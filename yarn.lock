@@ -1732,7 +1732,6 @@ __metadata:
     hls.js: "npm:v1.7.3"
     html-minifier-terser: "npm:^7.2.0"
     pdfjs-dist: "npm:6.4.299"
-    terser: "npm:^5.51.4"
     write-file-atomic: "npm:^8.0.0"
     yauzl: "npm:^3.4.0"
     yazl: "npm:^3.3.1"
@@ -3778,20 +3777,6 @@ __metadata:
   linkType: hard
 
 "terser@npm:^5.15.1":
-  version: 5.44.1
-  resolution: "terser@npm:5.44.1"
-  dependencies:
-    "@jridgewell/source-map": "npm:^0.3.3"
-    acorn: "npm:^8.15.0"
-    commander: "npm:^2.20.0"
-    source-map-support: "npm:~0.5.20"
-  bin:
-    terser: bin/terser
-  checksum: 10c0/ee7a76692cb39b1ed22c30ff366c33ff3c977d9bb769575338ff5664676168fcba59192fb5168ef80c7cd901ef5411a1b0351261f5eaa50decf0fc71f63bde75
-  languageName: node
-  linkType: hard
-
-"terser@npm:^5.51.4":
   version: 5.51.4
   resolution: "terser@npm:5.51.4"
   dependencies:
