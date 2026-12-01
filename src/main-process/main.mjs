@@ -4469,7 +4469,7 @@ async function handleShowImportSongDialog(event) {
     defaultPath: await getInitialMediaFolder(),
     properties: ["openFile", "multiSelections"],
     filters: [
-      { name: "Songs (JSON, text, EasyWorship profile or Songs.db)", extensions: ["json", "txt", "ewp", "db"] },
+      { name: "Songs (JSON, text, EasyWorship profile or Songs.db)", extensions: ["json", "txt", "ewp", "EWP", "db", "DB"] },
     ],
   });
   if (result.canceled || !result.filePaths?.length) {

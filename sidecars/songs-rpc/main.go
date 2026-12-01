@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"emsmediasystem/songs-rpc/internal/embedding"
 	"emsmediasystem/songs-rpc/internal/songimport"
@@ -67,21 +68,8 @@ func main() {
 		store.StartSemanticIndex(func(ctx context.Context) (songstore.Encoder, error) { return embedding.Load(ctx, *models) })
 	}
 
-	importCtx, cancelImport := context.WithCancel(context.Background())
-	importDone := make(chan struct{})
-	go func() {
-		defer close(importDone)
-		paths := songimport.InstalledSongLibraries()
-		if len(paths) == 0 {
-			return
-		}
-		store.ImportInstalledEW(importCtx, paths)
-		if importCtx.Err() == nil {
-			writeResponse(os.Stdout, &stdoutMu, map[string]string{"jsonrpc": "2.0", "method": "songs.installedImportFinished"})
-		}
-	}()
-	stopImport := func() { cancelImport(); <-importDone }
-	defer stopImport()
+	stopImport := startInstalledSync(store)
+	defer func() { stopImport() }()
 
 	type searchJob struct {
 		id   any
@@ -164,7 +152,78 @@ func main() {
 			stopImport()
 		}
 		handleRequest(store, req)
+		if req.Method == "songs.resetDatabase" {
+			// The reset cleared import memberships, so a fresh sync pass
+			// re-imports the installed libraries and keeps watching them.
+			stopImport = startInstalledSync(store)
+		}
 	}
+}
+
+// startInstalledSync imports installed EasyWorship libraries in the background
+// (in parallel), then keeps polling them so new or modified songs are picked
+// up automatically. Returns an idempotent stop function that cancels the
+// watcher and waits for any in-flight import to finish.
+func startInstalledSync(store *songstore.SongStore) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		signatures := map[string]string{}
+		syncLibraries := func(rediscover bool) bool {
+			var paths []string
+			if rediscover {
+				paths = songimport.InstalledSongLibraries()
+			} else {
+				for path := range signatures {
+					paths = append(paths, path)
+				}
+			}
+			var stale []string
+			for _, path := range paths {
+				sig := songimport.LibrarySignature(path)
+				if sig == "" || sig == signatures[path] {
+					continue
+				}
+				signatures[path] = sig
+				stale = append(stale, path)
+			}
+			if len(stale) == 0 || ctx.Err() != nil {
+				return false
+			}
+			changed, failed := store.ImportInstalledEW(ctx, stale)
+			for _, path := range failed {
+				// Forget the recorded signature so a library that failed while
+				// locked or mid-write is retried even if its files never
+				// change again (for example after EasyWorship exits).
+				delete(signatures, path)
+			}
+			if changed && ctx.Err() == nil {
+				writeResponse(os.Stdout, &stdoutMu, map[string]string{"jsonrpc": "2.0", "method": "songs.installedImportFinished"})
+			}
+			return changed
+		}
+		syncLibraries(true)
+		const rescanEvery = 45 * time.Second
+		const rediscoverEvery = 10 * time.Minute
+		ticker := time.NewTicker(rescanEvery)
+		defer ticker.Stop()
+		nextRediscover := time.Now().Add(rediscoverEvery)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				rediscover := !time.Now().Before(nextRediscover)
+				if rediscover {
+					nextRediscover = time.Now().Add(rediscoverEvery)
+				}
+				syncLibraries(rediscover)
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(func() { cancel(); <-done }) }
 }
 
 func parseSearchOptions(params json.RawMessage) songstore.SearchOptions {

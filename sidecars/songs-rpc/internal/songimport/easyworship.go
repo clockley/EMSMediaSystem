@@ -105,6 +105,13 @@ func visitEWRows(ctx context.Context, path string, after *int64, limit int, ids 
 	if e != nil {
 		return e
 	}
+	paradox, err := ewParadox(path)
+	if err != nil {
+		return err
+	}
+	if paradox {
+		return readEWParadox(ctx, path, after, limit, ids, visit)
+	}
 	return readEWDatabases(ctx, path, path, after, limit, ids, visit)
 }
 

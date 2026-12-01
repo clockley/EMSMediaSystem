@@ -114,6 +114,11 @@
         "to": ""
       },
       {
+        "from": "sidecars/songs-rpc/helpers/paradox/vendor",
+        "to": "licenses/ems-paradox",
+        "filter": ["COPYING", "UPSTREAM.txt", "paradoxds.pas"]
+      },
+      {
         "from": "derived/bin",
         "to": "bin"
       },

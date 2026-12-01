@@ -9,6 +9,8 @@ import (
 	"log"
 	"maps"
 	"slices"
+	"sync"
+	"sync/atomic"
 
 	"emsmediasystem/songs-rpc/internal/songimport"
 )
@@ -126,18 +128,29 @@ func (s *SongStore) saveEWRow(row songimport.EWRow, folder *string, source *ewVi
 	if source != nil {
 		// Keep the source membership after a local deletion. A future
 		// automatic scan can distinguish a deletion from a new source song.
-		result, err := tx.Exec("INSERT OR IGNORE INTO "+source.table+"(song_id) VALUES (?)", id)
+		insertSQL := "INSERT OR IGNORE INTO " + source.table + "(song_id) VALUES (?)"
+		args := []any{id}
+		if source.table == installedEWTable {
+			insertSQL = "INSERT OR IGNORE INTO " + installedEWTable + "(song_id, source_label) VALUES (?,?)"
+			args = []any{id, source.label}
+		}
+		result, err := tx.Exec(insertSQL, args...)
 		if err != nil {
 			return "", err
 		}
-		if action == "New" {
-			added, err := result.RowsAffected()
-			if err != nil {
+		added, err := result.RowsAffected()
+		if err != nil {
+			return "", err
+		}
+		if added == 0 && source.table == installedEWTable {
+			// Membership predates version labels or the song now comes from a
+			// different library; keep the virtual folder matching its source.
+			if _, err := tx.Exec("UPDATE "+installedEWTable+" SET source_label=? WHERE song_id=? AND source_label<>?", source.label, id, source.label); err != nil {
 				return "", err
 			}
-			if added == 0 {
-				return "", nil
-			}
+		}
+		if action == "New" && added == 0 {
+			return "", nil
 		}
 	}
 	if action == "Unchanged" {
@@ -213,49 +226,107 @@ func genericEWMetadata(doc map[string]any) map[string]any {
 }
 
 const installedEWFolderID = "__installed_easyworship__"
+const installedEWFolderPrefix = installedEWFolderID + ":"
+const installedEWTable = "installed_ew_songs"
 
-type ewVirtualFolder struct{ id, name, table string }
+type ewVirtualFolder struct{ id, name, table, label string }
 
-var ewProfileFolder = ewVirtualFolder{installedEWFolderID, "EasyWorship Songs", "installed_ew_songs"}
-var ewDemoFolder = ewVirtualFolder{"__easyworship_demo__", "EasyWorship Demo Songs", "ew_demo_songs"}
+var ewDemoFolder = ewVirtualFolder{"__easyworship_demo__", "EasyWorship Demo Songs", "ew_demo_songs", ""}
 
-// Sync once per sidecar launch. Each committed row is immediately searchable.
-func (s *SongStore) ImportInstalledEW(ctx context.Context, paths []string) {
+func installedEWFolderIDForLabel(label string) string {
+	if label == "" {
+		return installedEWFolderID
+	}
+	return installedEWFolderPrefix + label
+}
+
+func installedEWFolderNameForLabel(label string) string {
+	if label == "" {
+		return "EasyWorship Songs"
+	}
+	return label + " Imported Songs"
+}
+
+func installedEWSource(label string) ewVirtualFolder {
+	return ewVirtualFolder{installedEWFolderIDForLabel(label), installedEWFolderNameForLabel(label), installedEWTable, label}
+}
+
+// ImportInstalledEW syncs the given libraries, importing them in parallel.
+// Each committed row is immediately searchable. Database writes serialize on
+// the store's single connection, so the win is overlapping source reads and
+// RTF parsing across libraries. Reports whether any song was added or updated
+// and which libraries failed and should be retried.
+func (s *SongStore) ImportInstalledEW(ctx context.Context, paths []string) (bool, []string) {
+	var changed atomic.Bool
+	var mu sync.Mutex
+	var failed []string
+	var wg sync.WaitGroup
 	for _, path := range paths {
 		if ctx.Err() != nil {
+			break
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			libraryChanged, err := s.importInstalledEWLibrary(ctx, path)
+			if libraryChanged {
+				changed.Store(true)
+			}
+			if err != nil {
+				mu.Lock()
+				failed = append(failed, path)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return changed.Load(), failed
+}
+
+func (s *SongStore) importInstalledEWLibrary(ctx context.Context, path string) (bool, error) {
+	var source *ewVirtualFolder
+	if songimport.IsEWDemoPack(path) {
+		source = &ewDemoFolder
+	} else {
+		installed := installedEWSource(songimport.LibraryVersionLabel(path))
+		source = &installed
+	}
+	changed := false
+	var after *int64
+	importRow := func(row songimport.EWRow) {
+		after = &row.RowID
+		if row.Error != "" {
+			log.Printf("EasyWorship %s row %d: %s", path, row.RowID, row.Error)
 			return
 		}
-		source := &ewProfileFolder
-		if songimport.IsEWDemoPack(path) {
-			source = &ewDemoFolder
+		id, err := s.saveEWRow(row, nil, source, "")
+		if err != nil {
+			log.Printf("EasyWorship %s row %d: %v", path, row.RowID, err)
+			return
 		}
-		var after *int64
-		importRow := func(row songimport.EWRow) {
-			after = &row.RowID
-			if row.Error != "" {
-				log.Printf("EasyWorship %s row %d: %s", path, row.RowID, row.Error)
-				return
-			}
-			if _, err := s.saveEWRow(row, nil, source, ""); err != nil {
-				log.Printf("EasyWorship %s row %d: %v", path, row.RowID, err)
-			}
-		}
-		var err error
-		if source == &ewDemoFolder {
-			err = songimport.VisitEWLibrary(ctx, path, importRow)
-		} else {
-			for ctx.Err() == nil {
-				before := after
-				s.ewImportMu.Lock()
-				err = songimport.VisitEWPage(ctx, path, after, nil, importRow)
-				s.ewImportMu.Unlock()
-				if err != nil || before == after {
-					break
-				}
-			}
-		}
-		if err != nil && ctx.Err() == nil {
-			log.Printf("EasyWorship library %s: %v", path, err)
+		if id != "" {
+			changed = true
 		}
 	}
+	var err error
+	if source == &ewDemoFolder {
+		err = songimport.VisitEWLibrary(ctx, path, importRow)
+	} else {
+		for ctx.Err() == nil {
+			before := after
+			s.ewImportMu.Lock()
+			err = songimport.VisitEWPage(ctx, path, after, nil, importRow)
+			s.ewImportMu.Unlock()
+			if err != nil || before == after {
+				break
+			}
+		}
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Printf("EasyWorship library %s: %v", path, err)
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return changed, err
 }

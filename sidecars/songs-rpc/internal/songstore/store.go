@@ -163,7 +163,7 @@ func (s *SongStore) Close() error {
 func (s *SongStore) createSchema() error {
 	query := `
 	CREATE TABLE IF NOT EXISTS ew_demo_songs (song_id TEXT PRIMARY KEY);
-	CREATE TABLE IF NOT EXISTS installed_ew_songs (song_id TEXT PRIMARY KEY);
+	CREATE TABLE IF NOT EXISTS installed_ew_songs (song_id TEXT PRIMARY KEY, source_label TEXT NOT NULL DEFAULT '');
 	CREATE TABLE IF NOT EXISTS song_folders (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
@@ -322,6 +322,12 @@ func (s *SongStore) migrateSchema() error {
 			return fmt.Errorf("failed to add derived_deck_version column: %w", err)
 		}
 	}
+	if err := s.migrateInstalledEWSourceLabel(); err != nil {
+		return err
+	}
+	if err := s.healEWMembershipAfterReset(); err != nil {
+		return err
+	}
 	if err := s.backfillSongNumbersFromJSON(); err != nil {
 		return err
 	}
@@ -335,6 +341,69 @@ func (s *SongStore) migrateSchema() error {
 		return err
 	}
 	return s.rebuildSearchIndex()
+}
+
+// migrateInstalledEWSourceLabel adds the per-library source_label column to
+// installed_ew_songs tables created before per-version import folders.
+func (s *SongStore) migrateInstalledEWSourceLabel() error {
+	rows, err := s.db.Query(`PRAGMA table_info(installed_ew_songs)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	hasSourceLabel := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dfltValue, &pk); err != nil {
+			return err
+		}
+		if name == "source_label" {
+			hasSourceLabel = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	if !hasSourceLabel {
+		if _, err := s.db.Exec(`ALTER TABLE installed_ew_songs ADD COLUMN source_label TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("failed to add source_label column: %w", err)
+		}
+	}
+	return nil
+}
+
+// healEWMembershipAfterReset repairs databases reset by an older build whose
+// ResetDatabase left installed_ew_songs/ew_demo_songs populated, blocking
+// every re-import. Runs once per database (tracked via PRAGMA user_version):
+// membership rows also mark intentional local deletions, so this must not
+// re-trigger for a user who later deletes every song by hand.
+func (s *SongStore) healEWMembershipAfterReset() error {
+	var version int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= 1 {
+		return nil
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT count(*) FROM songs`).Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		if _, err := s.db.Exec(`DELETE FROM installed_ew_songs`); err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`DELETE FROM ew_demo_songs`); err != nil {
+			return err
+		}
+	}
+	_, err := s.db.Exec(`PRAGMA user_version = 1`)
+	return err
 }
 
 func (s *SongStore) ConvertToAST(song Song) map[string]interface{} {
@@ -1860,6 +1929,15 @@ func (s *SongStore) ResetDatabase() error {
 	if _, err := tx.Exec(`DELETE FROM song_folders`); err != nil {
 		return err
 	}
+	// Membership tables suppress re-importing songs the user deleted locally.
+	// A full reset means "start over", so clear them too; otherwise every
+	// installed EasyWorship song would be skipped as locally deleted forever.
+	if _, err := tx.Exec(`DELETE FROM installed_ew_songs`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM ew_demo_songs`); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -1919,12 +1997,17 @@ func (s *SongStore) folderFilterSQL(opts SearchOptions) (string, []interface{}) 
 		return " AND s.folder_id IS NULL", nil
 	}
 	if opts.FolderID != nil && strings.TrimSpace(*opts.FolderID) != "" {
-		for _, source := range []ewVirtualFolder{ewProfileFolder, ewDemoFolder} {
-			if *opts.FolderID == source.id {
-				return " AND s.id IN (SELECT song_id FROM " + source.table + ")", nil
-			}
+		folderID := strings.TrimSpace(*opts.FolderID)
+		if folderID == ewDemoFolder.id {
+			return " AND s.id IN (SELECT song_id FROM " + ewDemoFolder.table + ")", nil
 		}
-		return " AND s.folder_id = ?", []interface{}{strings.TrimSpace(*opts.FolderID)}
+		if folderID == installedEWFolderID {
+			return " AND s.id IN (SELECT song_id FROM " + installedEWTable + ")", nil
+		}
+		if label, ok := strings.CutPrefix(folderID, installedEWFolderPrefix); ok {
+			return " AND s.id IN (SELECT song_id FROM " + installedEWTable + " WHERE source_label = ?)", []interface{}{label}
+		}
+		return " AND s.folder_id = ?", []interface{}{folderID}
 	}
 	return "", nil
 }
@@ -2054,7 +2137,11 @@ func (s *SongStore) ListFolders() ([]Folder, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, source := range []ewVirtualFolder{ewProfileFolder, ewDemoFolder} {
+	folders, err = s.appendInstalledEWFolders(folders)
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range []ewVirtualFolder{ewDemoFolder} {
 		var count int
 		if err := s.db.QueryRow("SELECT count(*) FROM " + source.table + " i JOIN songs s ON s.id=i.song_id").Scan(&count); err != nil {
 			return nil, err
@@ -2064,6 +2151,25 @@ func (s *SongStore) ListFolders() ([]Folder, error) {
 		}
 	}
 	return folders, nil
+}
+
+// appendInstalledEWFolders lists one virtual folder per imported EasyWorship
+// library generation (for example "EasyWorship 2009 Imported Songs").
+func (s *SongStore) appendInstalledEWFolders(folders []Folder) ([]Folder, error) {
+	rows, err := s.db.Query("SELECT i.source_label, count(*) FROM " + installedEWTable + " i JOIN songs s ON s.id=i.song_id GROUP BY i.source_label ORDER BY i.source_label")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var label string
+		var count int
+		if err := rows.Scan(&label, &count); err != nil {
+			return nil, err
+		}
+		folders = append(folders, Folder{ID: installedEWFolderIDForLabel(label), Name: installedEWFolderNameForLabel(label), SongCount: count, Virtual: true})
+	}
+	return folders, rows.Err()
 }
 
 func newFolderID() string {

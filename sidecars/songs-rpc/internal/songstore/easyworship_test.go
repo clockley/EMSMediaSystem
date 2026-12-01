@@ -218,6 +218,64 @@ func TestInstalledEWVirtualFolder(t *testing.T) {
 
 }
 
+func TestInstalledEWVersionFolders(t *testing.T) {
+	dir := t.TempDir()
+	makeLib := func(sub, title string) string {
+		data := filepath.Join(dir, sub, "Databases", "Data")
+		if err := os.MkdirAll(data, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for name, ddl := range map[string]string{
+			"Songs.db":     "CREATE TABLE song(title,song_item_uid); INSERT INTO song VALUES ('" + title + "','uid-" + title + "')",
+			"SongWords.db": `CREATE TABLE word(song_id,words); INSERT INTO word VALUES (1,'{\rtf1 Sing}')`,
+		} {
+			db, err := sql.Open("sqlite", filepath.Join(data, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(ddl)
+			db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return filepath.Join(data, "Songs.db")
+	}
+	legacy := makeLib("EasyWorship 2009", "Legacy hymn")
+	modern := makeLib("EasyWorship.v7", "Modern hymn")
+	s, err := InitStore(filepath.Join(dir, "ems.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.ImportInstalledEW(t.Context(), []string{legacy, modern})
+	folders, err := s.ListFolders()
+	if err != nil || len(folders) != 2 {
+		t.Fatal(folders, err)
+	}
+	if folders[0].Name != "EasyWorship 2009 Imported Songs" || folders[1].Name != "EasyWorship 7 Imported Songs" ||
+		!folders[0].Virtual || !folders[1].Virtual || folders[0].SongCount != 1 || folders[1].SongCount != 1 {
+		t.Fatal(folders)
+	}
+	for i, want := range []string{"Legacy hymn", "Modern hymn"} {
+		scope := folders[i].ID
+		hits, err := s.Search(SearchOptions{FolderID: &scope, LexicalOnly: true, Query: "hymn"})
+		if err != nil || len(hits) != 1 || hits[0].Title != want {
+			t.Fatal(scope, hits, err)
+		}
+	}
+	// Unlabeled memberships created before per-version folders adopt the
+	// current library label on the next sync.
+	if _, err := s.db.Exec("UPDATE installed_ew_songs SET source_label=''"); err != nil {
+		t.Fatal(err)
+	}
+	s.ImportInstalledEW(t.Context(), []string{legacy, modern})
+	folders, err = s.ListFolders()
+	if err != nil || len(folders) != 2 || folders[0].Name != "EasyWorship 2009 Imported Songs" {
+		t.Fatal(folders, err)
+	}
+}
+
 func TestConcurrentEWCommitsShareReview(t *testing.T) {
 	dir := t.TempDir()
 	for name, ddl := range map[string]string{"Songs.db": "CREATE TABLE song(title); INSERT INTO song VALUES ('Song')", "SongWords.db": `CREATE TABLE word(song_id,words); INSERT INTO word VALUES(1,'{\rtf1 Words}')`} {
@@ -261,5 +319,72 @@ func TestConcurrentEWCommitsShareReview(t *testing.T) {
 	}
 	if saved != 1 || skipped != 1 || len(req.Selected) != 1 {
 		t.Fatalf("saved %d, skipped %d, selection %v", saved, skipped, req.Selected)
+	}
+}
+
+func TestResetDatabaseResyncsInstalledEW(t *testing.T) {
+	dir := t.TempDir()
+	for name, ddl := range map[string]string{
+		"Songs.db":     "CREATE TABLE song(title,song_item_uid); INSERT INTO song VALUES ('Reset hymn','reset-uid')",
+		"SongWords.db": `CREATE TABLE word(song_id,words); INSERT INTO word VALUES (1,'{\rtf1 Sing}')`,
+	} {
+		db, err := sql.Open("sqlite", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(ddl)
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	lib := filepath.Join(dir, "Songs.db")
+	emsPath := filepath.Join(dir, "ems.db")
+	s, err := InitStore(emsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		t.Helper()
+		hits, err := s.Search(SearchOptions{All: true, LexicalOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(hits)
+	}
+	if changed, failed := s.ImportInstalledEW(t.Context(), []string{lib}); !changed || len(failed) != 0 || count() != 1 {
+		t.Fatal(changed, failed, count())
+	}
+	if changed, failed := s.ImportInstalledEW(t.Context(), []string{lib}); changed || len(failed) != 0 {
+		t.Fatal("unchanged sync reported changes", failed)
+	}
+	if _, failed := s.ImportInstalledEW(t.Context(), []string{filepath.Join(dir, "missing", "Songs.db")}); len(failed) != 1 {
+		t.Fatal("unreadable library not reported for retry", failed)
+	}
+	// A full reset must clear import memberships so the next sync re-imports.
+	if err := s.ResetDatabase(); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatal("reset left songs behind")
+	}
+	if changed, _ := s.ImportInstalledEW(t.Context(), []string{lib}); !changed || count() != 1 {
+		t.Fatalf("reset blocked re-import: changed=%v count=%d", changed, count())
+	}
+	// Databases reset by an older build kept membership rows with an empty
+	// songs table; reopening the store must heal that state once. Older
+	// builds also predate the user_version marker, so roll it back.
+	for _, q := range []string{"DELETE FROM song_fts", "DELETE FROM songs", "PRAGMA user_version = 0"} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = InitStore(emsPath); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if changed, _ := s.ImportInstalledEW(t.Context(), []string{lib}); !changed || count() != 1 {
+		t.Fatalf("stale membership blocked re-import: changed=%v count=%d", changed, count())
 	}
 }

@@ -114,6 +114,7 @@ BUILD_ARTIFACTS_DIR = build-artifacts
 # be supplied through the environment or command line; otherwise the shell's
 # PATH selects the matching go/GOROOT installation.
 GO ?= go
+FPC ?= fpc
 # Shipped x64 sidecars must run on the original AMD64 baseline. Keep this
 # explicit so a developer or CI-level GOAMD64 setting cannot raise it.
 override GOAMD64_BASELINE := v1
@@ -141,6 +142,10 @@ BIBLE_RPC_GO_SOURCES = $(wildcard $(BIBLE_RPC_ROOT)/*.go) $(wildcard $(BIBLE_RPC
 MEDIA_WATCHER_GO_SOURCES = $(MEDIA_WATCHER_ROOT)/main.go $(MEDIA_WATCHER_ROOT)/go.mod $(MEDIA_WATCHER_ROOT)/go.sum
 MEDIA_LIBRARY_RPC_GO_SOURCES = $(wildcard $(MEDIA_LIBRARY_RPC_ROOT)/*.go) $(MEDIA_LIBRARY_RPC_ROOT)/go.mod $(MEDIA_LIBRARY_RPC_ROOT)/go.sum
 SONGS_RPC_GO_SOURCES = $(wildcard $(SONGS_RPC_ROOT)/*.go) $(wildcard $(SONGS_RPC_ROOT)/internal/*/*.go) $(SONG_MODEL_MANIFEST) $(SONGS_RPC_ROOT)/go.mod $(SONGS_RPC_ROOT)/go.sum
+PARADOX_HELPER_ROOT = $(SONGS_RPC_ROOT)/helpers/paradox
+PARADOX_HELPER_MAIN = $(PARADOX_HELPER_ROOT)/paradox_probe.pas
+PARADOX_HELPER_VENDOR = $(PARADOX_HELPER_ROOT)/vendor
+PARADOX_HELPER_SOURCES = $(wildcard $(PARADOX_HELPER_ROOT)/*.pas) $(wildcard $(PARADOX_HELPER_VENDOR)/*.pas)
 # Go source for the DB optimizer the asset builder runs via `go run`.
 BIBLE_OPTIMIZE_GO_SOURCES = $(BIBLE_RPC_ROOT)/cmd/bible-db-optimize/main.go $(BIBLE_RPC_ROOT)/internal/biblestore/text.go $(BIBLE_RPC_ROOT)/go.mod $(BIBLE_RPC_ROOT)/go.sum
 
@@ -168,6 +173,7 @@ BIBLE_SIDECAR_BINS := $(DERIVED_DIR)/bin/bible-rpc-linux-x64 $(DERIVED_DIR)/bin/
 MEDIA_WATCHER_BINS := $(DERIVED_DIR)/bin/media-watcher-linux-x64 $(DERIVED_DIR)/bin/media-watcher-win32-x64.exe
 MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-linux-x64 $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe
 SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-linux-x64 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
+PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-linux-x64 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOARCH_T := amd64
 $(DERIVED_DIR)/bin/bible-rpc-win32-x64.exe: GOOS_T := windows
@@ -184,6 +190,10 @@ $(DERIVED_DIR)/bin/songs-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/songs-rpc-linux-x64: GOARCH_T := amd64
 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe: GOOS_T := windows
 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe: GOARCH_T := amd64
+$(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_OS_T := linux
+$(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_CPU_T := x86_64
+$(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe: PARADOX_OS_T := win64
+$(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe: PARADOX_CPU_T := x86_64
 
 ifneq ($(WINDOWS), 1)
   HOST_GOOS := $(shell $(GO) env GOOS 2>/dev/null)
@@ -194,6 +204,7 @@ ifneq ($(WINDOWS), 1)
   MEDIA_WATCHER_HOST_BIN := $(DERIVED_DIR)/bin/media-watcher-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   MEDIA_LIBRARY_RPC_HOST_BIN := $(DERIVED_DIR)/bin/media-library-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   SONGS_HOST_BIN := $(DERIVED_DIR)/bin/songs-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
+  PARADOX_HOST_BIN := $(DERIVED_DIR)/bin/ems-paradox-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   ifeq ($(filter $(HOST_BIN),$(BIBLE_SIDECAR_BINS)),)
     BIBLE_SIDECAR_BINS += $(HOST_BIN)
     $(HOST_BIN): GOOS_T := $(HOST_GOOS)
@@ -209,6 +220,11 @@ ifneq ($(WINDOWS), 1)
     $(SONGS_HOST_BIN): GOOS_T := $(HOST_GOOS)
     $(SONGS_HOST_BIN): GOARCH_T := $(HOST_GOARCH)
   endif
+  ifeq ($(filter $(PARADOX_HOST_BIN),$(PARADOX_HELPER_BINS)),)
+    PARADOX_HELPER_BINS += $(PARADOX_HOST_BIN)
+    $(PARADOX_HOST_BIN): PARADOX_OS_T := $(if $(filter windows,$(HOST_GOOS)),win64,$(HOST_GOOS))
+    $(PARADOX_HOST_BIN): PARADOX_CPU_T := $(if $(filter amd64,$(HOST_GOARCH)),x86_64,$(if $(filter arm64,$(HOST_GOARCH)),aarch64,$(HOST_GOARCH)))
+  endif
   ifeq ($(filter $(MEDIA_LIBRARY_RPC_HOST_BIN),$(MEDIA_LIBRARY_RPC_BINS)),)
     MEDIA_LIBRARY_RPC_BINS += $(MEDIA_LIBRARY_RPC_HOST_BIN)
     $(MEDIA_LIBRARY_RPC_HOST_BIN): GOOS_T := $(HOST_GOOS)
@@ -221,11 +237,13 @@ ifeq ($(WINDOWS), 1)
   DEV_MEDIA_WATCHER_BINS := $(DERIVED_DIR)/bin/media-watcher-win32-x64.exe
   DEV_MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe
   DEV_SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
+  DEV_PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 else
   DEV_BIBLE_SIDECAR_BINS := $(HOST_BIN)
   DEV_MEDIA_WATCHER_BINS := $(MEDIA_WATCHER_HOST_BIN)
   DEV_MEDIA_LIBRARY_RPC_BINS := $(MEDIA_LIBRARY_RPC_HOST_BIN)
   DEV_SONGS_SIDECAR_BINS := $(SONGS_HOST_BIN)
+  DEV_PARADOX_HELPER_BINS := $(PARADOX_HOST_BIN)
 endif
 
 # Corresponding destination files in derived directory.
@@ -234,8 +252,8 @@ IMAGE_DEST := $(patsubst ./%,$(DERIVED_DIR)/%,$(IMAGE_SRC))
 DERIVED_RESOURCES = $(IMAGE_DEST) # Includes all copied binary/static resources
 SONG_MODEL_MANIFEST = $(SONGS_RPC_ROOT)/internal/embedding/assets.json
 SONG_MODEL_FILES = models/model_int8.onnx models/tokenizer.json models/LICENSE
-APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(SONGS_SIDECAR_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
-APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
 BIBLE_RESOURCES = $(BIBLE_DB_OUT) $(BIBLE_CACHE_OUT)
 
 ifeq ($(NO_COLOR), 1)
@@ -362,6 +380,225 @@ else
 	@[ "$(GOOS_T)" = "windows" ] || chmod 755 "$@"
 endif
 	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
+
+# --- Paradox Free Pascal helper (native + cross-compiled on Linux and Windows) ---
+#
+# First tries precompiled target RTL/FCL units; if missing, falls back to building
+# the required FCL (and, when cross-compiling or missing target PPUs, target RTL)
+# units directly from FPC sources (FPC_SOURCE_ROOT or standard fpcsrc locations).
+$(PARADOX_HELPER_BINS): $(PARADOX_HELPER_SOURCES) | $(DERIVED_DIR)
+	@echo "$(COLOR_YELLOW)Building Paradox helper $(PARADOX_OS_T)/$(PARADOX_CPU_T) -> $@$(COLOR_RESET)"
+ifeq ($(WINDOWS), 1)
+	@powershell -NoProfile -Command "$(strip \
+		$$ErrorActionPreference = 'Stop'; \
+		$$fpcCmd = Get-Command '$(FPC)' -ErrorAction SilentlyContinue; \
+		if (-not $$fpcCmd) { throw 'Free Pascal compiler ($(FPC)) is required to build $@' }; \
+		$$fpcExe = $$fpcCmd.Source; \
+		$$fpcBinDir = Split-Path -Parent $$fpcExe; \
+		$$ErrorActionPreference = 'Continue'; \
+		$$pb = ([string]::Join([char]10, (& $$fpcExe -PB 2>&1))).Trim(); \
+		$$ver = ([string]::Join([char]10, (& $$fpcExe -iV 2>&1))).Trim(); \
+		$$hostOs = ([string]::Join([char]10, (& $$fpcExe -iSO 2>&1))).Trim(); \
+		$$hostCpu = ([string]::Join([char]10, (& $$fpcExe -iSP 2>&1))).Trim(); \
+		$$ErrorActionPreference = 'Stop'; \
+		if ($$pb -and (Test-Path $$pb)) { $$fpcBinDir = Split-Path -Parent $$pb }; \
+		$$target = '$(PARADOX_OS_T)'; \
+		$$cpu = '$(PARADOX_CPU_T)'; \
+		$$out = '$@'; \
+		$$null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $$out); \
+		$$id = [guid]::NewGuid().ToString('N'); \
+		$$units = '$(DERIVED_DIR)/.paradox-units-' + $$target + '-' + $$cpu + '-' + $$id; \
+		$$staging = (Split-Path -Parent $$out).Replace('\', '/') + '/.ems-paradox-' + $$id; \
+		$$null = New-Item -ItemType Directory -Force -Path $$units, $$staging; \
+		$$bin = $$staging + '/' + (Split-Path -Leaf $$out); \
+		$$base = @('-vw-', '-O2', '-Xs', ('-T' + $$target), ('-P' + $$cpu), ('-FU' + $$units), ('-Fu' + $$units), ('-Fo' + $$units), '-Fu$(PARADOX_HELPER_VENDOR)'); \
+		$$extra = @('$(FPCFLAGS)'.Split([char[]]@([char]32, [char]9), [System.StringSplitOptions]::RemoveEmptyEntries)); \
+		if ($$extra.Count -gt 0) { $$base += $$extra }; \
+		$$linkArgs = @(); \
+		$$lld = $$null; \
+		if ($$target -eq 'linux') { \
+			foreach ($$pfx in @(($$cpu + '-linux-'), ($$cpu + '-linux-gnu-'))) { \
+				$$cand = Join-Path $$fpcBinDir ($$pfx + 'ld.exe'); \
+				if (Test-Path $$cand) { $$linkArgs = @(('-FD' + $$fpcBinDir), ('-XP' + $$pfx)); break }; \
+				$$gc = Get-Command ($$pfx + 'ld') -ErrorAction SilentlyContinue; \
+				if ($$gc) { $$linkArgs = @(('-FD' + (Split-Path -Parent $$gc.Source)), ('-XP' + $$pfx)); break }; \
+			}; \
+			if ($$linkArgs.Count -eq 0) { \
+				foreach ($$lc in @($$env:FPC_LINUX_LINKER, (Get-Command 'ld.lld' -ErrorAction SilentlyContinue).Source, ($$env:ProgramFiles + '/LLVM/bin/ld.lld.exe'), ($${env:ProgramFiles(x86)} + '/LLVM/bin/ld.lld.exe'))) { \
+					if ($$lc -and (Test-Path $$lc)) { $$lld = $$lc; break }; \
+				}; \
+				if (-not $$lld -and $$env:ProgramFiles) { \
+					$$vs = @(Get-ChildItem -Path ($$env:ProgramFiles + '/Microsoft Visual Studio/*/*/VC/Tools/Llvm/x64/bin/ld.lld.exe') -ErrorAction SilentlyContinue); \
+					if ($$vs.Count -gt 0) { $$lld = $$vs[0].FullName }; \
+				}; \
+			}; \
+		}; \
+		function Invoke-Fpc([string[]]$$a) { \
+			$$prev = $$ErrorActionPreference; \
+			$$ErrorActionPreference = 'Continue'; \
+			$$script:lastOut = [string]::Join([char]10, (& $$fpcExe @a 2>&1)); \
+			$$code = $$LASTEXITCODE; \
+			$$ErrorActionPreference = $$prev; \
+			return ($$code -eq 0); \
+		}; \
+		function Invoke-Program([string[]]$$opts) { \
+			if ($$target -eq 'linux' -and $$linkArgs.Count -eq 0 -and $$lld) { \
+				if (-not (Invoke-Fpc ($$opts + @('-s', ('-FE' + $$units), ('-o' + $$bin), '$(PARADOX_HELPER_MAIN)')))) { return $$false }; \
+				$$resFiles = @(Get-ChildItem -Path $$units -Filter 'link*.res'); \
+				if ($$resFiles.Count -eq 0) { $$script:lastOut = 'Missing FPC link.res'; return $$false }; \
+				$$res = $$resFiles[0].FullName; \
+				Set-Content -NoNewline -Path $$res -Value ((Get-Content -Raw $$res).Replace('\', '/')); \
+				$$emul = if ($$cpu -eq 'aarch64') { 'aarch64linux' } else { 'elf_x86_64' }; \
+				$$prev = $$ErrorActionPreference; \
+				$$ErrorActionPreference = 'Continue'; \
+				$$script:lastOut = [string]::Join([char]10, (& $$lld -m $$emul -s -o $$bin -T $$res -e _start 2>&1)); \
+				$$code = $$LASTEXITCODE; \
+				$$ErrorActionPreference = $$prev; \
+				return ($$code -eq 0); \
+			}; \
+			return (Invoke-Fpc ($$opts + $$linkArgs + @(('-o' + $$bin), '$(PARADOX_HELPER_MAIN)'))); \
+		}; \
+		try { \
+			$$ok = Invoke-Program $$base; \
+			if (-not $$ok) { \
+				$$fpcRoot = Split-Path -Parent (Split-Path -Parent $$fpcBinDir); \
+				$$fpcParent = if ($$fpcRoot) { Split-Path -Parent $$fpcRoot } else { '' }; \
+				$$root = $$null; \
+				foreach ($$c in @('$(FPC_SOURCE_ROOT)', $$env:FPC_SOURCE_ROOT, ($$fpcRoot + '/source'), ($$fpcRoot + '/fpcsrc'), ($$fpcParent + '/fpcsrc'), ('C:/FPC/' + $$ver + '/source'), ('C:/lazarus/fpc/' + $$ver + '/source'), ($$env:LOCALAPPDATA + '/Programs/Lazarus/fpc/' + $$ver + '/source'), ($$env:USERPROFILE + '/fpcupdeluxe/fpcsrc'))) { \
+					if ($$c -and (Test-Path ($$c + '/rtl')) -and (Test-Path ($$c + '/packages'))) { $$root = $$c.Replace('\', '/'); break }; \
+				}; \
+				if (-not $$root) { throw ($$script:lastOut + [char]10 + 'FPC target units or sources (set FPC_SOURCE_ROOT) not found for ' + $$target + '/' + $$cpu) }; \
+				$$pkgs = @('fcl-base/src', 'fcl-db/src/base', 'fcl-db/src/dbase', 'rtl-objpas/src/inc', 'rtl-extra/src/inc'); \
+				if ($$target -eq $$hostOs -and $$cpu -eq $$hostCpu) { \
+					$$sameOpts = @() + $$base; \
+					foreach ($$p in $$pkgs) { $$d = $$root + '/packages/' + $$p; $$sameOpts += ('-Fu' + $$d), ('-Fi' + $$d) }; \
+					$$ok = Invoke-Program $$sameOpts; \
+				}; \
+				if (-not $$ok) { \
+					Remove-Item -Force -ErrorAction SilentlyContinue ($$units + '/*'); \
+					if ($$target -eq 'linux' -and $$linkArgs.Count -eq 0 -and -not $$lld -and $$extra.Count -eq 0) { \
+						throw ('Cross-compiling Linux helper on Windows requires ' + $$cpu + '-linux-ld, ' + $$cpu + '-linux-gnu-ld, or ld.lld (e.g. winget install LLVM.LLVM)') \
+					}; \
+					$$crossOpts = @('-n', '-Sg') + $$base; \
+					if ($$target -eq 'win64') { \
+						$$rtlDirs = @('win64', 'win', 'inc', $$cpu, 'win/wininc', 'objpas', 'objpas/classes', 'objpas/sysutils', 'charmaps'); \
+						$$pkgDirs = $$pkgs + @('rtl-objpas/src/win'); \
+					} else { \
+						$$rtlDirs = @('linux', 'unix', 'inc', $$cpu, ('linux/' + $$cpu), 'objpas', 'objpas/classes', 'objpas/sysutils', 'charmaps'); \
+						$$pkgDirs = $$pkgs + @('rtl-objpas/src/common', 'rtl-extra/src/unix', 'rtl-extra/src/linux'); \
+					}; \
+					foreach ($$r in $$rtlDirs) { $$d = $$root + '/rtl/' + $$r; $$crossOpts += ('-Fu' + $$d), ('-Fi' + $$d) }; \
+					foreach ($$p in $$pkgDirs) { $$d = $$root + '/packages/' + $$p; $$crossOpts += ('-Fu' + $$d), ('-Fi' + $$d) }; \
+					if ($$target -eq 'win64') { \
+						if (-not (Invoke-Fpc ($$crossOpts + @('-Us', ($$root + '/rtl/win64/system.pp'))))) { throw $$script:lastOut }; \
+					} else { \
+						if (-not (Invoke-Fpc ($$crossOpts + @('-Us', ($$root + '/rtl/linux/system.pp'))))) { throw $$script:lastOut }; \
+						$$abi = $$units + '/abitag.pas'; \
+						Set-Content -NoNewline -Path $$abi -Value 'unit abitag; interface const Note: array[0..7] of LongWord = (4, 16, 1, 5590599, 0, 2, 4, 0); public name ''__abitag''; implementation end.'; \
+						if (-not (Invoke-Fpc ($$crossOpts + @($$abi)))) { throw $$script:lastOut }; \
+						if (-not (Invoke-Fpc ($$crossOpts + @(($$root + '/rtl/linux/si_prc.pp'))))) { throw $$script:lastOut }; \
+					}; \
+					if (-not (Invoke-Program $$crossOpts)) { throw $$script:lastOut }; \
+				}; \
+			}; \
+			Move-Item -Force $$bin $$out; \
+		} finally { \
+			Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $$units, $$staging; \
+		})"
+else
+	@set -eu; \
+		if ! command -v "$(FPC)" >/dev/null 2>&1 && [ ! -x "$(FPC)" ]; then \
+			echo "$(COLOR_RED)Error: Free Pascal compiler '$(FPC)' is required to build $@$(COLOR_RESET)" >&2; \
+			exit 1; \
+		fi; \
+		mkdir -p "$(dir $@)"; \
+		target="$(PARADOX_OS_T)"; \
+		cpu="$(PARADOX_CPU_T)"; \
+		units=$$(mktemp -d "$(DERIVED_DIR)/.paradox-units-$${target}-$${cpu}.XXXXXX"); \
+		staging=$$(mktemp -d "$(dir $@).ems-paradox.XXXXXX"); \
+		trap 'rm -rf "$$units" "$$staging"' EXIT; \
+		bin="$$staging/$(notdir $@)"; \
+		err_log="$$units/fpc.log"; \
+		host_os=$$("$(FPC)" -iSO 2>/dev/null | tr -d '\r\n'); \
+		host_cpu=$$("$(FPC)" -iSP 2>/dev/null | tr -d '\r\n'); \
+		base_flags="-vw- -O2 -Xs -T$$target -P$$cpu -FU$$units -Fu$$units -Fo$$units -Fu$(PARADOX_HELPER_VENDOR) $(FPCFLAGS)"; \
+		link_flags=""; \
+		lld_bin=""; \
+		if [ "$$target" = "linux" ] && [ "$$cpu" != "$$host_cpu" ]; then \
+			if command -v "$${cpu}-linux-gnu-ld" >/dev/null 2>&1; then \
+				link_flags="-XP$${cpu}-linux-gnu-"; \
+			elif command -v "$${cpu}-linux-ld" >/dev/null 2>&1; then \
+				link_flags="-XP$${cpu}-linux-"; \
+			elif command -v ld.lld >/dev/null 2>&1; then \
+				lld_bin=$$(command -v ld.lld); \
+			fi; \
+		fi; \
+		build_prog() { \
+			if [ -n "$$lld_bin" ]; then \
+				"$(FPC)" $$1 -s "-FE$$units" "-o$$bin" "$(PARADOX_HELPER_MAIN)" >"$$err_log" 2>&1 || return 1; \
+				res=$$(ls "$$units"/link*.res 2>/dev/null | head -n 1); \
+				[ -n "$$res" ] || { echo "Missing FPC link.res" >"$$err_log"; return 1; }; \
+				emul="elf_x86_64"; [ "$$cpu" = "aarch64" ] && emul="aarch64linux"; \
+				"$$lld_bin" -m "$$emul" -s -o "$$bin" -T "$$res" -e _start >"$$err_log" 2>&1 || return 1; \
+			else \
+				"$(FPC)" $$1 $$link_flags "-o$$bin" "$(PARADOX_HELPER_MAIN)" >"$$err_log" 2>&1 || return 1; \
+			fi; \
+		}; \
+		if ! build_prog "$$base_flags"; then \
+			ver=$$("$(FPC)" -iV 2>/dev/null | tr -d '\r\n'); \
+			ppc_bin=$$("$(FPC)" -PB 2>/dev/null | tr -d '\r\n'); \
+			ppc_root=""; \
+			if [ -n "$$ppc_bin" ] && [ -e "$$ppc_bin" ]; then \
+				ppc_root=$$(cd "$$(dirname "$$ppc_bin")/../.." 2>/dev/null && pwd || true); \
+			fi; \
+			root=""; \
+			for cand in "$(FPC_SOURCE_ROOT)" "/usr/share/fpcsrc/$$ver" "/usr/share/fpcsrc" "/usr/lib/fpc/$$ver/source" "$$ppc_root/source" "$$ppc_root/fpcsrc"; do \
+				if [ -n "$$cand" ] && [ -d "$$cand/rtl" ] && [ -d "$$cand/packages" ]; then \
+					root="$$cand"; \
+					break; \
+				fi; \
+			done; \
+			if [ -z "$$root" ]; then \
+				cat "$$err_log" >&2; \
+				echo "$(COLOR_RED)Error: FPC target units or sources (set FPC_SOURCE_ROOT) not found for $$target/$$cpu$(COLOR_RESET)" >&2; \
+				exit 1; \
+			fi; \
+			pkg_Flags=""; \
+			for p in fcl-base/src fcl-db/src/base fcl-db/src/dbase rtl-objpas/src/inc rtl-extra/src/inc; do \
+				pkg_Flags="$$pkg_Flags -Fu$$root/packages/$$p -Fi$$root/packages/$$p"; \
+			done; \
+			built=0; \
+			if [ "$$target" = "$$host_os" ] && [ "$$cpu" = "$$host_cpu" ]; then \
+				if build_prog "$$base_flags $$pkg_Flags"; then built=1; fi; \
+			fi; \
+			if [ "$$built" -eq 0 ]; then \
+				rm -f "$$units"/*.ppu "$$units"/*.o "$$units"/link*.res; \
+				cross_flags="-n -Sg $$base_flags"; \
+				if [ "$$target" = "win64" ]; then \
+					for r in win64 win inc "$$cpu" win/wininc objpas objpas/classes objpas/sysutils charmaps; do \
+						cross_flags="$$cross_flags -Fu$$root/rtl/$$r -Fi$$root/rtl/$$r"; \
+					done; \
+					cross_flags="$$cross_flags $$pkg_Flags -Fu$$root/packages/rtl-objpas/src/win -Fi$$root/packages/rtl-objpas/src/win"; \
+					"$(FPC)" $$cross_flags -Us "$$root/rtl/win64/system.pp" >"$$err_log" 2>&1 || { cat "$$err_log" >&2; exit 1; }; \
+				else \
+					for r in linux unix inc "$$cpu" "linux/$$cpu" objpas objpas/classes objpas/sysutils charmaps; do \
+						cross_flags="$$cross_flags -Fu$$root/rtl/$$r -Fi$$root/rtl/$$r"; \
+					done; \
+					cross_flags="$$cross_flags $$pkg_Flags -Fu$$root/packages/rtl-objpas/src/common -Fi$$root/packages/rtl-objpas/src/common -Fu$$root/packages/rtl-extra/src/unix -Fi$$root/packages/rtl-extra/src/unix -Fu$$root/packages/rtl-extra/src/linux -Fi$$root/packages/rtl-extra/src/linux"; \
+					"$(FPC)" $$cross_flags -Us "$$root/rtl/linux/system.pp" >"$$err_log" 2>&1 || { cat "$$err_log" >&2; exit 1; }; \
+					printf '%s\n' "unit abitag; interface const Note: array[0..7] of LongWord = (4, 16, 1, 5590599, 0, 2, 4, 0); public name '__abitag'; implementation end." > "$$units/abitag.pas"; \
+					"$(FPC)" $$cross_flags "$$units/abitag.pas" >"$$err_log" 2>&1 || { cat "$$err_log" >&2; exit 1; }; \
+					"$(FPC)" $$cross_flags "$$root/rtl/linux/si_prc.pp" >"$$err_log" 2>&1 || { cat "$$err_log" >&2; exit 1; }; \
+				fi; \
+				build_prog "$$cross_flags" || { cat "$$err_log" >&2; exit 1; }; \
+			fi; \
+		fi; \
+		[ "$$target" = "win64" ] || chmod 755 "$$bin"; \
+		mv -f "$$bin" "$@"
+endif
+	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
+
+$(foreach bin,$(SONGS_SIDECAR_BINS),$(eval $(bin): | $(subst songs-rpc-,ems-paradox-,$(bin))))
 
 # --- Songs RPC Go sidecar (built directly by Make) ---
 $(MEDIA_LIBRARY_RPC_BINS): $(MEDIA_LIBRARY_RPC_GO_SOURCES) | $(DERIVED_DIR)
