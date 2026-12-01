@@ -118,11 +118,13 @@ type ParsedBlockPrimary struct {
 }
 
 type ParsedBlock struct {
-	Type         string             `json:"type"`
-	ID           string             `json:"id"`
-	Primary      ParsedBlockPrimary `json:"primary"`
-	Translations []any              `json:"translations"`
-	Annotations  []any              `json:"annotations"`
+	ParagraphStyle map[string]float64 `json:"paragraphStyle,omitempty"`
+	Align          string             `json:"align,omitempty"`
+	Type           string             `json:"type"`
+	ID             string             `json:"id"`
+	Primary        ParsedBlockPrimary `json:"primary"`
+	Translations   []any              `json:"translations"`
+	Annotations    []any              `json:"annotations"`
 }
 
 func newParsedTextBlock(text string) ParsedBlock {

@@ -1,0 +1,265 @@
+package songstore
+
+import (
+	"archive/zip"
+	"database/sql"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestEasyWorshipLibraryImport(t *testing.T) {
+	dir := t.TempDir()
+	open := func(name string) *sql.DB {
+		db, e := sql.Open("sqlite", filepath.Join(dir, name))
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	exec := func(db *sql.DB, q string, args ...any) {
+		t.Helper()
+		if _, e := db.Exec(q, args...); e != nil {
+			t.Fatal(e)
+		}
+	}
+	src := open("Songs.db")
+	exec(src, "CREATE TABLE song(title TEXT,song_item_uid TEXT)")
+	exec(src, "INSERT INTO song VALUES ('Same','one'),('Same','two'),('Missing','three')")
+	words := open("SongWords.db")
+	exec(words, "CREATE TABLE word(song_id INTEGER,words TEXT)")
+	exec(words, "INSERT INTO word VALUES (1,?),(2,?)", `{\rtf1 First}`, `{\rtf1 Other}`)
+	store, e := InitStore(filepath.Join(dir, "ems.db"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer store.Close()
+	p := EWPageRequest{Path: filepath.Join(dir, "Songs.db")}
+	preview := func() {
+		t.Helper()
+		r, e := store.EWPage(p, false)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(r.Rows) != 3 || r.Rows[2].Error == "" {
+			t.Fatal(r)
+		}
+		p.Selected = map[int64]string{1: r.Rows[0].Fingerprint, 2: r.Rows[1].Fingerprint}
+	}
+	commit := func() EWPageResult {
+		t.Helper()
+		r, e := store.EWPage(p, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r
+	}
+	preview()
+	r := commit()
+	if len(r.Imported) != 2 || r.Imported[0] == r.Imported[1] {
+		t.Fatal(r)
+	}
+	id := r.Imported[0]
+	// Retry the original request, including its pre-import fingerprints.
+	if r = commit(); r.Skipped != 2 || len(r.Failed) != 0 {
+		t.Fatalf("retry lost selections: %+v", r)
+	}
+	preview()
+	if r = commit(); r.Skipped != 2 {
+		t.Fatal(r)
+	}
+	preview()
+	exec(words, "UPDATE word SET words=? WHERE song_id=1", `{\rtf1 Changed}`)
+	if r = commit(); len(r.Failed) != 1 {
+		t.Fatal(r)
+	}
+	preview()
+	if r = commit(); len(r.Imported) != 1 || r.Imported[0] != id {
+		t.Fatal(r)
+	}
+	doc, e := store.GetSong(id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	song := doc.(map[string]any)
+	song["title"] = "Local edit"
+	if e = store.SaveSongDocument(song, ""); e != nil {
+		t.Fatal(e)
+	}
+	exec(words, "UPDATE word SET words=? WHERE song_id=1", `{\rtf1 Changed again}`)
+	preview()
+	if r = commit(); len(r.Failed) != 1 || r.Skipped != 1 {
+		t.Fatal(r)
+	}
+	doc, e = store.GetSong(id)
+	if e != nil || doc.(map[string]any)["title"] != "Local edit" {
+		t.Fatal(doc, e)
+	}
+	preview()
+	// An unchanged song deleted while the review dialog was open must stay deleted.
+	second, err := store.Search(SearchOptions{Query: "Other", LexicalOnly: true})
+	if err != nil || len(second) != 1 {
+		t.Fatal(second, err)
+	}
+	if err = store.DeleteSong(second[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	p.Selected = map[int64]string{2: p.Selected[2]}
+	if r = commit(); len(r.Failed) != 1 || len(r.Imported) != 0 {
+		t.Fatalf("stale selection resurrected a deletion: %+v", r)
+	}
+	preview()
+	p.Selected = map[int64]string{2: p.Selected[2]}
+	// Row IDs, rather than the previous page's location, identify reviewed records.
+	staleCursor := int64(99)
+	p.After = &staleCursor
+	missing := "deleted-folder"
+	p.FolderID = &missing
+	if r = commit(); len(r.Failed) != 1 || len(r.Imported) != 0 {
+		t.Fatalf("imported into a missing folder: %+v", r)
+	}
+	p.FolderID = nil
+	if r = commit(); len(r.Imported) != 1 || len(r.Failed) != 0 {
+		t.Fatalf("could not commit selected ID: %+v", r)
+	}
+
+}
+
+func TestInstalledEWVirtualFolder(t *testing.T) {
+	dir := t.TempDir()
+	for name, ddl := range map[string]string{
+		"Songs.db":     "CREATE TABLE song(title,song_item_uid); INSERT INTO song VALUES ('Installed hymn','abc')",
+		"SongWords.db": `CREATE TABLE word(song_id,words); INSERT INTO word VALUES (1,'{\rtf1 Sing}')`,
+	} {
+		db, err := sql.Open("sqlite", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(ddl)
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := InitStore(filepath.Join(dir, "ems.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	pack := filepath.Join(dir, "demo.v4.ewpck")
+	file, err := os.Create(pack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	for _, name := range []string{"Songs.db", "SongWords.db"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := writer.Create("Data/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = entry.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sync := func() { s.ImportInstalledEW(t.Context(), []string{filepath.Join(dir, "Songs.db"), pack}) }
+	sync()
+	sync()
+	folders, err := s.ListFolders()
+	if err != nil || len(folders) != 2 || folders[1].Name != "EasyWorship Demo Songs" || !folders[1].Virtual || folders[1].SongCount != 1 || !folders[0].Virtual || folders[0].SongCount != 1 {
+		t.Fatal(folders, err)
+	}
+	scope := folders[0].ID
+	search := func(query string) []SearchResult {
+		r, err := s.Search(SearchOptions{FolderID: &scope, Query: query, LexicalOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	hits := search("Installed")
+	if len(hits) != 1 {
+		t.Fatal(hits)
+	}
+	id := hits[0].ID
+	folder, err := s.CreateFolder("Sunday")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MoveSongToFolder(id, &folder.ID); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	hits = search("")
+	if len(hits) != 1 || hits[0].FolderID == nil || *hits[0].FolderID != folder.ID {
+		t.Fatal(hits)
+	}
+	if err = s.DeleteSong(id); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if hits = search(""); len(hits) != 0 {
+		t.Fatal(hits)
+	}
+	scope = folders[1].ID
+	if hits = search("Installed"); len(hits) != 1 || hits[0].ID == id {
+		t.Fatal("profile deletion affected demo song", hits)
+	}
+
+}
+
+func TestConcurrentEWCommitsShareReview(t *testing.T) {
+	dir := t.TempDir()
+	for name, ddl := range map[string]string{"Songs.db": "CREATE TABLE song(title); INSERT INTO song VALUES ('Song')", "SongWords.db": `CREATE TABLE word(song_id,words); INSERT INTO word VALUES(1,'{\rtf1 Words}')`} {
+		db, err := sql.Open("sqlite", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.Exec(ddl)
+		db.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := InitStore(filepath.Join(dir, "ems.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	req := EWPageRequest{Path: filepath.Join(dir, "Songs.db")}
+	review, err := store.EWPage(req, false)
+	if err != nil || len(review.Rows) != 1 {
+		t.Fatal(review, err)
+	}
+	req.Selected = map[int64]string{1: review.Rows[0].Fingerprint}
+	type response struct {
+		result EWPageResult
+		err    error
+	}
+	done := make(chan response, 2)
+	for range 2 {
+		go func() { r, e := store.EWPage(req, true); done <- response{r, e} }()
+	}
+	saved, skipped := 0, 0
+	for range 2 {
+		r := <-done
+		if r.err != nil || len(r.result.Failed) > 0 {
+			t.Fatal(r)
+		}
+		saved += len(r.result.Imported)
+		skipped += r.result.Skipped
+	}
+	if saved != 1 || skipped != 1 || len(req.Selected) != 1 {
+		t.Fatalf("saved %d, skipped %d, selection %v", saved, skipped, req.Selected)
+	}
+}

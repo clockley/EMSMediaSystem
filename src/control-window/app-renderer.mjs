@@ -951,6 +951,11 @@ function attachElectronBridge() {
   send = ipcRenderer.send;
   invoke = ipcRenderer.invoke;
   on = ipcRenderer.on;
+  on("songs-installed-import-finished", async () => {
+    await refreshSongFolders();
+    const search = document.getElementById("songsSearchInput");
+    if (search) await refreshSongsBrowser(search.value);
+  });
   getPathForFile = webUtils.getPathForFile;
 
   // Local MP4/M4V/MOV clips load through ems-media:// so the main process can

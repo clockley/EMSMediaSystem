@@ -32,9 +32,10 @@ export function platformBinaryName(platform = process.platform, arch = process.a
 }
 
 export class SongsRpcClient {
-  constructor({ app, devRoot }) {
+  constructor({ app, devRoot, onInstalledImportFinished }) {
     this.app = app;
     this.devRoot = devRoot;
+    this.onInstalledImportFinished = onInstalledImportFinished;
     this.child = null;
     this.buffer = "";
     this.nextId = 1;
@@ -168,6 +169,10 @@ export class SongsRpcClient {
       if (!line.trim()) continue;
       try {
         const response = JSON.parse(line);
+        if (response.method === "songs.installedImportFinished") {
+          this.onInstalledImportFinished?.();
+          continue;
+        }
         const pendingCall = this.pending.get(response.id);
         if (pendingCall) {
           this.pending.delete(response.id);

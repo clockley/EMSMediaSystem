@@ -11,13 +11,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 )
 
 type SongStore struct {
-	db       *sql.DB
-	semantic semanticIndex
+	ewImportMu sync.Mutex // Serializes source snapshots with their writes, one profile page at a time.
+	db         *sql.DB
+	semantic   semanticIndex
 }
 
 type SongMetadata struct {
@@ -53,11 +55,13 @@ type SongSection struct {
 }
 
 type SongBlock struct {
-	Type         string           `json:"type"`
-	ID           string           `json:"id"`
-	Primary      SongBlockPrimary `json:"primary"`
-	Translations []any            `json:"translations,omitempty"`
-	Annotations  []any            `json:"annotations,omitempty"`
+	ParagraphStyle map[string]float64 `json:"paragraphStyle,omitempty"`
+	Align          string             `json:"align,omitempty"`
+	Type           string             `json:"type"`
+	ID             string             `json:"id"`
+	Primary        SongBlockPrimary   `json:"primary"`
+	Translations   []any              `json:"translations,omitempty"`
+	Annotations    []any              `json:"annotations,omitempty"`
 }
 
 type SongBlockPrimary struct {
@@ -84,6 +88,7 @@ type PlayOrderEntry struct {
 }
 
 type Folder struct {
+	Virtual   bool    `json:"virtual,omitempty"`
 	ID        string  `json:"id"`
 	Name      string  `json:"name"`
 	ParentID  *string `json:"parentId,omitempty"`
@@ -157,6 +162,8 @@ func (s *SongStore) Close() error {
 
 func (s *SongStore) createSchema() error {
 	query := `
+	CREATE TABLE IF NOT EXISTS ew_demo_songs (song_id TEXT PRIMARY KEY);
+	CREATE TABLE IF NOT EXISTS installed_ew_songs (song_id TEXT PRIMARY KEY);
 	CREATE TABLE IF NOT EXISTS song_folders (
 		id TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
@@ -1895,35 +1902,9 @@ func (s *SongStore) SearchContext(ctx context.Context, opts SearchOptions) ([]Se
 		return fuseResults(query, lexical, hits), nil
 	}
 
-	orderBy := ` ORDER BY CASE WHEN song_number IS NULL THEN 1 ELSE 0 END, song_number, title`
-	useFolderFilter := !opts.All && opts.FolderID != nil && !opts.Unfiled
-	useUnfiledFilter := !opts.All && opts.Unfiled
-
-	if useUnfiledFilter {
-		rows, err := s.db.QueryContext(ctx, `
-			SELECT id, title, author, folder_id, song_number, meter
-			FROM songs
-			WHERE folder_id IS NULL`+orderBy,
-		)
-		if err != nil {
-			return nil, err
-		}
-		return scanSearchResults(rows)
-	}
-
-	if useFolderFilter {
-		rows, err := s.db.QueryContext(ctx, `
-			SELECT id, title, author, folder_id, song_number, meter
-			FROM songs
-			WHERE folder_id = ?`+orderBy,
-			nullableString(opts.FolderID))
-		if err != nil {
-			return nil, err
-		}
-		return scanSearchResults(rows)
-	}
-
-	rows, err := s.db.QueryContext(ctx, `SELECT id, title, author, folder_id, song_number, meter FROM songs`+orderBy)
+	filter, args := s.folderFilterSQL(opts)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id,s.title,s.author,s.folder_id,s.song_number,s.meter FROM songs s WHERE 1=1`+filter+
+		` ORDER BY CASE WHEN song_number IS NULL THEN 1 ELSE 0 END, song_number, title`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1938,6 +1919,11 @@ func (s *SongStore) folderFilterSQL(opts SearchOptions) (string, []interface{}) 
 		return " AND s.folder_id IS NULL", nil
 	}
 	if opts.FolderID != nil && strings.TrimSpace(*opts.FolderID) != "" {
+		for _, source := range []ewVirtualFolder{ewProfileFolder, ewDemoFolder} {
+			if *opts.FolderID == source.id {
+				return " AND s.id IN (SELECT song_id FROM " + source.table + ")", nil
+			}
+		}
 		return " AND s.folder_id = ?", []interface{}{strings.TrimSpace(*opts.FolderID)}
 	}
 	return "", nil
@@ -2064,6 +2050,18 @@ func (s *SongStore) ListFolders() ([]Folder, error) {
 		}
 		folder.ParentID = scanNullableString(parentID)
 		folders = append(folders, folder)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, source := range []ewVirtualFolder{ewProfileFolder, ewDemoFolder} {
+		var count int
+		if err := s.db.QueryRow("SELECT count(*) FROM " + source.table + " i JOIN songs s ON s.id=i.song_id").Scan(&count); err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			folders = append(folders, Folder{ID: source.id, Name: source.name, SongCount: count, Virtual: true})
+		}
 	}
 	return folders, nil
 }

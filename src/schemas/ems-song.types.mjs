@@ -28,6 +28,8 @@ The matching JSON Schema lives next to this file as ems-song.v1.schema.json.
 
 /**
  * @typedef {Object} EmsSongBlock
+ * @property {"left"|"right"|"center"|"justify"} [align]
+ * @property {{leftPt?: number, rightPt?: number, firstLinePt?: number, beforePt?: number, afterPt?: number}} [paragraphStyle]
  * @property {"lyricLine"|"spacer"|"comment"|"speaker"} type
  * @property {string} id
  * @property {EmsSongLineLanguage} primary
@@ -72,6 +74,7 @@ The matching JSON Schema lives next to this file as ems-song.v1.schema.json.
 
 /**
  * @typedef {Object} EmsSongPresentation
+ * @property {boolean} [explicitPageBoundaries]
  * @property {EmsSongChunking} [defaultChunking]
  * @property {EmsSongManualBreak[]} [manualBreaks]
  * @property {Object<string, EmsSongPageOverride>} [pageOverrides]

@@ -714,7 +714,7 @@ export function deckToTransientSong(deck) {
         documentType: norm.documentType || norm.type || "deck",
       },
     },
-    languages: [{ id: "en", name: "English", default: true }],
+    languages: structuredClone(canonicalSong.languages ?? [{ id: "en", name: "English", default: true }]),
     sections,
     playOrder: Array.isArray(norm.playOrder) && norm.playOrder.length
       ? norm.playOrder.map((entry) => ({ ...entry }))

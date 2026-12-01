@@ -92,8 +92,49 @@ async function callSongs(method, params = []) {
 // the fixed RPC deadline after only part of the selection has been written.
 const SONG_IMPORT_BATCH_SIZE = 50;
 
+async function importEasyWorshipLibrary(path, folderId, review, combined) {
+  const pages = [];
+  let after = null;
+  while (true) {
+    const preview = await callSongs("songs.previewEasyWorship", [{ path, after }]);
+    const rows = preview.rows ?? [];
+    if (!rows.length) break;
+    pages.push(rows);
+    after = rows.at(-1).rowId;
+  }
+  const requested = await review(pages.flat());
+  if (!requested?.length) {
+    combined.dismissed = true;
+    return;
+  }
+  const ids = new Set(requested);
+  let lastID;
+  for (const rows of pages) {
+    const selected = Object.fromEntries(rows
+      .filter(row => !row.error && ids.has(row.rowId))
+      .map(row => [row.rowId, row.fingerprint]));
+    if (!Object.keys(selected).length) continue;
+    let result;
+    try {
+      result = await callSongs("songs.importEasyWorship", [{ path, selected, folderId }]);
+    } catch (error) {
+      for (const row of rows.filter(row => Object.hasOwn(selected, row.rowId))) {
+        combined.failed.push({ path: row.title || path, error: error.message || "Import could not be confirmed" });
+      }
+      continue;
+    }
+    combined.imported.push(...(result.imported ?? []));
+    combined.failed.push(...(result.failed ?? []));
+    combined.skipped += result.skipped ?? 0;
+    lastID = result.imported?.at(-1) ?? lastID;
+  }
+  if (lastID) combined.lastSong = await callSongs("songs.get", [lastID]);
+}
+
 async function importSongFiles(paths, options = {}) {
-  const selectedPaths = Array.isArray(paths) ? paths.filter(Boolean) : [];
+  const allPaths = Array.isArray(paths) ? paths.filter(Boolean) : [];
+  const libraryPath = path => /(?:^|[\\/])Songs\.db$/i.test(path) || /\.ewp$/i.test(path);
+  const selectedPaths = allPaths.filter(path => !libraryPath(path));
   const requestOptions = {
     defaultFolderId: options.defaultFolderId ?? null,
     search: {
@@ -105,11 +146,20 @@ async function importSongFiles(paths, options = {}) {
   };
   const combined = {
     imported: [],
+    skipped: 0,
     failed: [],
     lastSong: null,
     folders: null,
     searchResults: null,
   };
+
+  for (const path of new Set(allPaths.filter(libraryPath))) {
+    try {
+      await importEasyWorshipLibrary(path, requestOptions.defaultFolderId, options.reviewEasyWorship, combined);
+    } catch (error) {
+      combined.failed.push({ path, error: error.message || "EasyWorship import failed" });
+    }
+  }
 
   for (let offset = 0; offset < selectedPaths.length; offset += SONG_IMPORT_BATCH_SIZE) {
     const batch = selectedPaths.slice(offset, offset + SONG_IMPORT_BATCH_SIZE);

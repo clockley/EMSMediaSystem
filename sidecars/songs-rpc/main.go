@@ -67,6 +67,22 @@ func main() {
 		store.StartSemanticIndex(func(ctx context.Context) (songstore.Encoder, error) { return embedding.Load(ctx, *models) })
 	}
 
+	importCtx, cancelImport := context.WithCancel(context.Background())
+	importDone := make(chan struct{})
+	go func() {
+		defer close(importDone)
+		paths := songimport.InstalledSongLibraries()
+		if len(paths) == 0 {
+			return
+		}
+		store.ImportInstalledEW(importCtx, paths)
+		if importCtx.Err() == nil {
+			writeResponse(os.Stdout, &stdoutMu, map[string]string{"jsonrpc": "2.0", "method": "songs.installedImportFinished"})
+		}
+	}()
+	stopImport := func() { cancelImport(); <-importDone }
+	defer stopImport()
+
 	type searchJob struct {
 		id   any
 		ctx  context.Context
@@ -143,6 +159,9 @@ func main() {
 				jobs <- searchJob{req.ID, ctx, opts}
 				continue
 			}
+		}
+		if req.Method == "songs.resetDatabase" {
+			stopImport()
 		}
 		handleRequest(store, req)
 	}
@@ -222,7 +241,7 @@ func handleRequest(store *songstore.SongStore, req JSONRPCRequest) {
 			var document map[string]interface{}
 			if e := json.Unmarshal(songJSON, &document); e == nil {
 				originalImportJSON := ""
-				if len(params) > 1 {
+				if len(params) > 1 && params[1] != nil {
 					originalImportJSON = fmt.Sprintf("%v", params[1])
 				}
 				err = store.SaveSongDocument(document, originalImportJSON)
@@ -295,6 +314,13 @@ func handleRequest(store *songstore.SongStore, req JSONRPCRequest) {
 		} else {
 			err = fmt.Errorf("invalid parameters")
 		}
+	case "songs.previewEasyWorship", "songs.importEasyWorship":
+		var params []songstore.EWPageRequest
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) == 1 && params[0].Path != "" {
+			result, err = store.EWPage(params[0], req.Method == "songs.importEasyWorship")
+		} else {
+			err = fmt.Errorf("invalid EasyWorship library parameters")
+		}
 	case "songs.importFiles":
 		var paramList []importFilesParams
 		if e := json.Unmarshal(req.Params, &paramList); e == nil && len(paramList) > 0 && len(paramList[0].Paths) > 0 {
@@ -353,7 +379,7 @@ func send(resp JSONRPCResponse) {
 	writeResponse(os.Stdout, &stdoutMu, resp)
 }
 
-func writeResponse(w io.Writer, mu *sync.Mutex, resp JSONRPCResponse) {
+func writeResponse(w io.Writer, mu *sync.Mutex, resp any) {
 	b, err := json.Marshal(resp)
 	if err != nil {
 		log.Printf("Failed to marshal response: %v", err)

@@ -182,6 +182,9 @@ const bibleRpcClient = new BibleRpcClient({
   devRoot: derivedRoot,
 });
 const songsRpcClient = new SongsRpcClient({
+  onInstalledImportFinished() {
+    if (win && !win.isDestroyed()) win.webContents.send("songs-installed-import-finished");
+  },
   app,
   devRoot: derivedRoot,
 });
@@ -4466,7 +4469,7 @@ async function handleShowImportSongDialog(event) {
     defaultPath: await getInitialMediaFolder(),
     properties: ["openFile", "multiSelections"],
     filters: [
-      { name: "Song Files", extensions: ["json", "txt"] },
+      { name: "Songs (JSON, text, EasyWorship profile or Songs.db)", extensions: ["json", "txt", "ewp", "db"] },
     ],
   });
   if (result.canceled || !result.filePaths?.length) {

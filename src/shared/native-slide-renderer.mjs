@@ -54,7 +54,19 @@ export function renderSongSectionHTML(blocks) {
           const html = block.primary.segments
             .map((segment) => renderSongSegmentHTML(segment))
             .join("");
-          return `<div class="song-block">${html || "&nbsp;"}</div>`;
+          const styles = [];
+          if (["left", "center", "right", "justify"].includes(block.align)) styles.push(`text-align: ${block.align}`);
+          const metrics = block.paragraphStyle;
+          if (metrics) {
+            for (const [key, property] of Object.entries({
+              leftPt: "margin-left", rightPt: "margin-right", firstLinePt: "text-indent",
+              beforePt: "padding-top", afterPt: "padding-bottom",
+            })) {
+              if (Number.isFinite(metrics[key])) styles.push(`${property}: ${metrics[key]}pt`);
+            }
+          }
+          const attribute = styles.length ? ` style="${styles.join("; ")}"` : "";
+          return `<div class="song-block"${attribute}>${html || "&nbsp;"}</div>`;
         }
         return `<div class="song-block song-block--spacer">&nbsp;</div>`;
       })
@@ -72,6 +84,7 @@ export function renderSongSegmentHTML(segment) {
 export function songSegmentStyleAttribute(style) {
   if (!style || typeof style !== "object") return "";
   const declarations = [];
+  if (Number.isFinite(style.fontSizePt) && style.fontSizePt > 0 && style.fontSizePt <= 1638) declarations.push(`font-size: ${style.fontSizePt}pt`);
   const color = typeof style.color === "string" ? style.color.trim() : "";
   const fontFamily = typeof style.fontFamily === "string" ? style.fontFamily.trim() : "";
   const backgroundColor = typeof style.backgroundColor === "string" ? style.backgroundColor.trim() : "";

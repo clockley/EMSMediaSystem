@@ -131,6 +131,9 @@ test("audience and stage share AST formatting and safe escaping", async () => {
   assert.match(audience, /import \{ renderSongSectionHTML \} from "\.\.\/shared\/native-slide-renderer\.min\.mjs"/);
   assert.equal(escapeHtml(`<>&"'`), "&lt;&gt;&amp;&quot;&#039;");
   assert.equal(escapeHtml(0), ""); // Deliberately retain audience falsy semantics.
+  const imported = { ...line("Lyrics", { fontSizePt: 24 }), align: "right", paragraphStyle: { beforePt: 6 } };
+  assert.match(renderSongSectionHTML([imported]), /text-align: right; padding-top: 6pt/);
+  assert.match(renderSongSectionHTML([imported]), /font-size: 24pt/);
   assert.equal(renderSongSectionHTML(null), "");
   assert.equal(renderSongSectionHTML([]), "");
   assert.match(renderSongSectionHTML([line(""), { type: "spacer" }]), /song-block--spacer/);

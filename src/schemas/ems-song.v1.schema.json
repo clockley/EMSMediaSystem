@@ -79,6 +79,7 @@
     "presentation": {
       "type": "object",
       "properties": {
+        "explicitPageBoundaries": { "type": "boolean" },
         "defaultChunking": {
           "type": "object",
           "properties": {
@@ -149,6 +150,18 @@
           "enum": ["lyricLine", "spacer", "comment", "speaker"]
         },
         "id": { "type": "string" },
+        "paragraphStyle": {
+          "type": "object",
+          "description": "Line indents and paragraph spacing, measured in points.",
+          "properties": {
+            "leftPt": { "type": "number" },
+            "rightPt": { "type": "number" },
+            "firstLinePt": { "type": "number" },
+            "beforePt": { "type": "number" },
+            "afterPt": { "type": "number" }
+          }
+        },
+        "align": { "enum": ["left", "right", "center", "justify"] },
         "primary": { "$ref": "#/$defs/LineLanguage" },
         "translations": {
           "type": "array",
@@ -179,7 +192,7 @@
       "properties": {
         "type": { "type": "string", "enum": ["text"] },
         "text": { "type": "string" },
-        "style": { "type": "object", "additionalProperties": true }
+        "style": { "type": "object", "properties": { "fontSizePt": { "type": "number", "exclusiveMinimum": 0 } }, "additionalProperties": true }
       },
       "additionalProperties": true
     },

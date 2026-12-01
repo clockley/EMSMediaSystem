@@ -919,6 +919,7 @@ function syncSongsBulkMoveFolderOptions() {
   select.innerHTML =
     '<option value="">Move to folder…</option><option value="__unfiled__">Default</option>';
   for (const folder of songFoldersCache) {
+    if (folder.virtual) continue;
     const option = document.createElement("option");
     option.value = folder.id;
     option.textContent = folder.name;
@@ -1134,6 +1135,7 @@ function syncSongEditorFolderOptions(selectedFolderId = "") {
     "";
   select.innerHTML = '<option value="">Default</option>';
   for (const folder of songFoldersCache) {
+    if (folder.virtual) continue;
     const option = document.createElement("option");
     option.value = folder.id;
     option.textContent = folder.name;
@@ -1149,6 +1151,7 @@ function syncSongsMoveFolderSelect(song = currentWorkspaceSong, inLibrary = true
   select.innerHTML =
     '<option value="">Move to folder…</option><option value="__unfiled__">Default</option>';
   for (const folder of songFoldersCache) {
+    if (folder.virtual) continue;
     const option = document.createElement("option");
     option.value = folder.id;
     option.textContent = folder.name;
@@ -2347,6 +2350,10 @@ async function refreshSongFolders(prefetchedFolders = null) {
     );
     if (!songFolderQueryGate.isCurrent(request)) return false;
     songFoldersCache = folders;
+    if (currentSongFolderFilter !== SONG_FOLDER_ALL && currentSongFolderFilter !== SONG_FOLDER_UNFILED
+        && !folders.some(folder => folder.id === currentSongFolderFilter)) {
+      currentSongFolderFilter = SONG_FOLDER_ALL;
+    }
   } catch (err) {
     if (!songFolderQueryGate.isCurrent(request)) return false;
     console.error("Failed to load song folders:", err);
@@ -2363,6 +2370,7 @@ async function refreshSongFolders(prefetchedFolders = null) {
       id: folder.id,
       name: folder.name,
       count: folder.songCount,
+      virtual: folder.virtual,
     })),
   ];
 
@@ -2396,7 +2404,7 @@ async function refreshSongFolders(prefetchedFolders = null) {
       void refreshSongsBrowser(searchInput?.value || "").catch(console.error);
     });
 
-    if (entry.id !== SONG_FOLDER_ALL) {
+    if (entry.id !== SONG_FOLDER_ALL && !entry.virtual) {
       row.addEventListener("dragover", (event) => {
         if (!songDragSongId) return;
         event.preventDefault();
@@ -3942,7 +3950,76 @@ async function insertSongInSchedule() {
   });
 }
 
+function reviewEasyWorshipSongs(rows) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "adw-dialog renderer-prompt-dialog";
+  dialog.setAttribute("aria-label", "Import EasyWorship songs");
+  const form = document.createElement("form");
+  form.className = "renderer-prompt-dialog__form";
+  form.method = "dialog";
+  const heading = document.createElement("h2");
+  heading.textContent = "Import EasyWorship songs";
+  const detail = document.createElement("p");
+  detail.textContent = rows.length
+    ? "Select songs to import with their lyrics, cue order and text formatting. EMS supplies the theme and background."
+    : "This library contains no songs.";
+  const list = document.createElement("div");
+  list.style.cssText = "overflow:auto;max-height:50vh";
+  const checks = [];
+  const selectAll = document.createElement("input");
+  selectAll.type = "checkbox";
+  const selectLabel = document.createElement("label");
+  selectLabel.append(selectAll, " Select all songs");
+  for (const row of rows) {
+    const label = document.createElement("label");
+    label.style.display = "block";
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.checked = !row.error;
+    check.disabled = Boolean(row.error);
+    if (!check.disabled) checks.push({ check, id: row.rowId });
+    const details = row.error || [row.action, `${row.cues} cue(s)`, ...(row.warnings ?? [])].join(" · ");
+    label.append(check, ` ${row.title || "Untitled song"} — ${details}`);
+    list.append(label);
+  }
+  const actions = document.createElement("div");
+  actions.className = "renderer-prompt-dialog__actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "Close";
+  cancel.onclick = () => dialog.close();
+  const accept = document.createElement("button");
+  accept.className = "suggested-action";
+  accept.value = "import";
+  const update = () => {
+    const count = checks.filter(entry => entry.check.checked).length;
+    selectAll.checked = count > 0 && count === checks.length;
+    selectAll.indeterminate = count > 0 && count < checks.length;
+    selectAll.disabled = !checks.length;
+    accept.disabled = !count;
+    accept.textContent = `Import ${count} song${count === 1 ? "" : "s"}`;
+  };
+  selectAll.onchange = () => {
+    for (const entry of checks) entry.check.checked = selectAll.checked;
+    update();
+  };
+  list.onchange = update;
+  update();
+  actions.append(cancel, accept);
+  form.append(heading, detail, selectLabel, list, actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "import" ? checks.filter(entry => entry.check.checked).map(entry => entry.id) : []);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
 async function importSongFromDialog() {
+  const libraryIntentRequest = songLibraryIntentGate.begin();
   try {
     const res = await invoke("show-import-song-dialog");
     if (!res || res.canceled) return;
@@ -3957,12 +4034,10 @@ async function importSongFromDialog() {
 
     const searchInput = document.getElementById("songsSearchInput");
     const defaultFolderId =
-      currentSongFolderFilter !== SONG_FOLDER_ALL &&
-      currentSongFolderFilter !== SONG_FOLDER_UNFILED
-        ? currentSongFolderFilter
-        : null;
+      songFoldersCache.find(folder => !folder.virtual && folder.id === currentSongFolderFilter)?.id ?? null;
 
     const result = await songsAPI.importFiles(filePaths, {
+      reviewEasyWorship: reviewEasyWorshipSongs,
       defaultFolderId,
       search: {
         query: searchInput?.value || "",
@@ -3973,22 +4048,24 @@ async function importSongFromDialog() {
     const importedCount = Array.isArray(result?.imported) ? result.imported.length : 0;
     const failedCount = Array.isArray(result?.failed) ? result.failed.length : 0;
 
-    if (result?.lastSong) {
-      currentSongRenderState = mergeSongRenderState(DEFAULT_SONG_RENDER, {
+    if (result?.lastSong && songLibraryIntentGate.isCurrent(libraryIntentRequest)) {
+      const render = mergeSongRenderState(DEFAULT_SONG_RENDER, {
         copyright: result.lastSong.metadata?.copyright || "",
         ccliNumber: result.lastSong.metadata?.ccliNumber || null,
       });
-      await loadSongIntoWorkspace(result.lastSong, {
-        render: currentSongRenderState,
-      });
+      await loadSongIntoWorkspace(result.lastSong, { render, libraryIntentRequest });
     }
 
-    await refreshSongFolders(result?.folders ?? null);
+    await refreshSongFolders();
     if (searchInput) {
-      await refreshSongsBrowser(searchInput.value, result?.searchResults ?? null);
+      await refreshSongsBrowser(searchInput.value);
     }
 
-    if (importedCount > 0 && failedCount === 0) {
+    if (result?.skipped && failedCount === 0) {
+      showGnomeToast(`Imported ${importedCount}, ${result.skipped} already in the library`);
+    } else if (result?.dismissed && !importedCount && !failedCount) {
+      return;
+    } else if (importedCount > 0 && failedCount === 0) {
       showGnomeToast(`Imported ${importedCount} song${importedCount === 1 ? "" : "s"}`);
     } else if (importedCount > 0) {
       showGnomeToast(`Imported ${importedCount} song(s), ${failedCount} failed`);
@@ -8009,10 +8086,7 @@ async function openSongEditor(song, opts = {}) {
     authorInput.value = "";
     if (folderInput) {
       folderInput.value =
-        currentSongFolderFilter !== SONG_FOLDER_ALL &&
-        currentSongFolderFilter !== SONG_FOLDER_UNFILED
-          ? currentSongFolderFilter
-          : "";
+        songFoldersCache.find(folder => !folder.virtual && folder.id === currentSongFolderFilter)?.id ?? "";
     }
     textarea.value = "";
     currentSongRenderState = { ...DEFAULT_SONG_RENDER };
@@ -8492,7 +8566,7 @@ function hideSongContextMenu() {
 function buildSongContextMenuMarkup() {
   const folderItems = [
     `<button type="button" role="menuitem" data-song-action="move" data-folder-id="${SONG_FOLDER_UNFILED}">Default</button>`,
-    ...songFoldersCache.map(
+    ...songFoldersCache.filter(folder => !folder.virtual).map(
       (folder) =>
         `<button type="button" role="menuitem" data-song-action="move" data-folder-id="${escapeHtml(folder.id)}">${escapeHtml(folder.name)}</button>`,
     ),
