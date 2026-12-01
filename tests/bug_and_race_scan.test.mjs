@@ -123,6 +123,46 @@ test("MediaWatcher notifies renderer when stabilizing check settles unchanged an
   assert.equal(item.pendingMediaUpdate, undefined);
 });
 
+test("MediaWatcher truncates fractional fs.stat mtimeMs values for sidecar watch.set and metadata comparison", async () => {
+  const sent = [];
+  const watcher = new MediaWatcher({
+    app: { isPackaged: false },
+    devRoot: "/tmp",
+    sendToRenderer: (channel, payload) => sent.push([channel, payload]),
+  });
+  let recordedCalls = [];
+  watcher.sidecar.call = async (method, params) => {
+    recordedCalls.push({ method, params });
+    return { watchedDirectories: 1, pollIntervalMs: 5000 };
+  };
+
+  await watcher.sync([
+    {
+      queueItemId: "q-float",
+      originalPath: "/media/clip.mp4",
+      pinnedSizeBytes: 2048,
+      pinnedMtimeMs: 1796082875223.623,
+    },
+  ]);
+
+  assert.equal(recordedCalls.length, 1);
+  assert.equal(recordedCalls[0].method, "watch.set");
+  assert.equal(recordedCalls[0].params[0].items[0].pinnedMtimeMs, 1796082875223);
+  assert.equal(recordedCalls[0].params[0].items[0].pinnedSizeBytes, 2048);
+
+  // Sidecar reports integer millisecond mtime; metadata-only pinned item must match as unchanged.
+  watcher.handleSidecarChanged({
+    originalPath: "/media/clip.mp4",
+    queueItemIds: ["q-float"],
+    status: "ready",
+    sizeBytes: 2048,
+    mtimeMs: 1796082875223,
+  });
+  assert.equal(sent.at(-1)?.[0], "media-source-changed");
+  assert.equal(sent.at(-1)?.[1]?.status, "unchanged");
+  assert.equal(sent.at(-1)?.[1]?.matchesPinned, true);
+});
+
 test("Theme Manager item operations follow the item object across schedule reorder and deletion", async () => {
   const firstSong = { name: "Opening Hymn", type: "song", path: "ems-song://1" };
   const secondSong = { name: "Closing Hymn", type: "song", path: "ems-song://2" };

@@ -160,6 +160,43 @@ func TestParseSetWatchesParamsOptions(t *testing.T) {
 	}
 }
 
+func TestParseSetWatchesParamsFractionalMetadataAndVariants(t *testing.T) {
+	payload := json.RawMessage(`[{"items":[{"queueItemId":"2","originalPath":"/tmp/media.mov","pinnedSizeBytes":4096.0,"pinnedMtimeMs":1796082875223.623},{"queueItemId":"3","originalPath":"/tmp/other.mov","pinnedSizeBytes":null,"pinnedMtimeMs":null}]}]`)
+	items, _, err := parseSetWatchesParams(payload)
+	if err != nil {
+		t.Fatalf("fractional metadata rejected: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items length = %d, want 2", len(items))
+	}
+	if items[0].PinnedSizeBytes == nil || *items[0].PinnedSizeBytes != 4096 {
+		t.Fatalf("pinnedSizeBytes = %#v, want 4096", items[0].PinnedSizeBytes)
+	}
+	if items[0].PinnedMtimeMs == nil || *items[0].PinnedMtimeMs != 1796082875223 {
+		t.Fatalf("pinnedMtimeMs = %#v, want 1796082875223", items[0].PinnedMtimeMs)
+	}
+	if items[1].PinnedSizeBytes != nil || items[1].PinnedMtimeMs != nil {
+		t.Fatalf("null metadata should unmarshal to nil pointers, got %#v", items[1])
+	}
+
+	for _, arrayPayload := range []json.RawMessage{
+		json.RawMessage(`[{"queueItemId":"1","originalPath":"/tmp/a.mov"}]`),
+		json.RawMessage(`[[{"queueItemId":"1","originalPath":"/tmp/a.mov"}]]`),
+	} {
+		parsed, _, err := parseSetWatchesParams(arrayPayload)
+		if err != nil || len(parsed) != 1 || parsed[0].OriginalPath != "/tmp/a.mov" {
+			t.Fatalf("item array %s failed: items=%#v err=%v", string(arrayPayload), parsed, err)
+		}
+	}
+
+	if _, _, err := parseSetWatchesParams(json.RawMessage(`[{"items":[{"originalPath":"/tmp/a.mov","pinnedMtimeMs":"bad"}]}]`)); err == nil || !strings.Contains(err.Error(), "invalid pinnedMtimeMs") {
+		t.Fatalf("expected invalid pinnedMtimeMs error, got %v", err)
+	}
+	if _, _, err := parseSetWatchesParams(json.RawMessage(`[{}]`)); err == nil || err.Error() != "watch.set expects {items:[...]} or an item array" {
+		t.Fatalf("expected shape error for empty object, got %v", err)
+	}
+}
+
 func TestHashLocalFileMatchesMediaHashAlgorithm(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "hello.txt")
 	if err := os.WriteFile(filePath, []byte("hello"), 0o600); err != nil {

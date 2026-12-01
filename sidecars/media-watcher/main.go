@@ -11,14 +11,17 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -70,6 +73,56 @@ type watchItem struct {
 	PinnedFileHash  string `json:"pinnedFileHash,omitempty"`
 	PinnedSizeBytes *int64 `json:"pinnedSizeBytes,omitempty"`
 	PinnedMtimeMs   *int64 `json:"pinnedMtimeMs,omitempty"`
+}
+
+func parseOptionalTruncatedInt64(raw json.RawMessage, fieldName string) (*int64, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	str := string(trimmed)
+	if v, err := strconv.ParseInt(str, 10, 64); err == nil {
+		return &v, nil
+	}
+	f, err := strconv.ParseFloat(str, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil, fmt.Errorf("invalid %s: %s", fieldName, str)
+	}
+	maxBound := math.Ldexp(1, 63)
+	if f >= maxBound || f < -maxBound {
+		return nil, fmt.Errorf("%s out of range: %s", fieldName, str)
+	}
+	v := int64(math.Trunc(f))
+	return &v, nil
+}
+
+func (item *watchItem) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		QueueItemID     string          `json:"queueItemId"`
+		OriginalPath    string          `json:"originalPath"`
+		PinnedFileHash  string          `json:"pinnedFileHash"`
+		PinnedSizeBytes json.RawMessage `json:"pinnedSizeBytes"`
+		PinnedMtimeMs   json.RawMessage `json:"pinnedMtimeMs"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	sizeBytes, err := parseOptionalTruncatedInt64(raw.PinnedSizeBytes, "pinnedSizeBytes")
+	if err != nil {
+		return err
+	}
+	mtimeMs, err := parseOptionalTruncatedInt64(raw.PinnedMtimeMs, "pinnedMtimeMs")
+	if err != nil {
+		return err
+	}
+	*item = watchItem{
+		QueueItemID:     raw.QueueItemID,
+		OriginalPath:    raw.OriginalPath,
+		PinnedFileHash:  raw.PinnedFileHash,
+		PinnedSizeBytes: sizeBytes,
+		PinnedMtimeMs:   mtimeMs,
+	}
+	return nil
 }
 
 type watchOptionsPatch struct {
@@ -1094,27 +1147,71 @@ func (server *watchServer) writeJSON(value any) {
 	}
 }
 
+func parseSetWatchesObjectParams(raw json.RawMessage, probe map[string]json.RawMessage) ([]watchItem, watchOptions, bool, error) {
+	rawItems, hasItems := probe["items"]
+	if !hasItems {
+		return nil, defaultWatchOptions(), false, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(rawItems), []byte("null")) {
+		return nil, defaultWatchOptions(), true, errors.New("watch.set expects {items:[...]} or an item array")
+	}
+	var objectParams setWatchesParams
+	if err := json.Unmarshal(raw, &objectParams); err != nil {
+		return nil, defaultWatchOptions(), true, fmt.Errorf("watch.set invalid params: %w", err)
+	}
+	return objectParams.Items, normalizeWatchOptions(objectParams.Options), true, nil
+}
+
 func parseSetWatchesParams(raw json.RawMessage) ([]watchItem, watchOptions, error) {
-	if len(raw) == 0 {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, defaultWatchOptions(), nil
 	}
 
-	var positional []json.RawMessage
-	if err := json.Unmarshal(raw, &positional); err == nil {
+	if trimmed[0] == '{' {
+		var probe map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &probe); err != nil {
+			return nil, defaultWatchOptions(), fmt.Errorf("watch.set invalid params: %w", err)
+		}
+		if items, opts, matched, err := parseSetWatchesObjectParams(trimmed, probe); matched {
+			return items, opts, err
+		}
+		return nil, defaultWatchOptions(), errors.New("watch.set expects {items:[...]} or an item array")
+	}
+
+	if trimmed[0] == '[' {
+		var positional []json.RawMessage
+		if err := json.Unmarshal(trimmed, &positional); err != nil {
+			return nil, defaultWatchOptions(), fmt.Errorf("watch.set invalid params: %w", err)
+		}
 		if len(positional) == 0 {
 			return nil, defaultWatchOptions(), nil
 		}
-		raw = positional[0]
-	}
-
-	var objectParams setWatchesParams
-	if err := json.Unmarshal(raw, &objectParams); err == nil && objectParams.Items != nil {
-		return objectParams.Items, normalizeWatchOptions(objectParams.Options), nil
-	}
-
-	var items []watchItem
-	if err := json.Unmarshal(raw, &items); err == nil {
-		return items, defaultWatchOptions(), nil
+		first := bytes.TrimSpace(positional[0])
+		if len(positional) == 1 && len(first) > 0 && first[0] == '[' {
+			var items []watchItem
+			if err := json.Unmarshal(first, &items); err != nil {
+				return nil, defaultWatchOptions(), fmt.Errorf("watch.set invalid params: %w", err)
+			}
+			return items, defaultWatchOptions(), nil
+		}
+		if len(first) > 0 && first[0] == '{' {
+			var probe map[string]json.RawMessage
+			if err := json.Unmarshal(first, &probe); err == nil {
+				if len(positional) == 1 {
+					if items, opts, matched, err := parseSetWatchesObjectParams(first, probe); matched {
+						return items, opts, err
+					}
+				}
+				if _, hasOriginalPath := probe["originalPath"]; hasOriginalPath {
+					var items []watchItem
+					if err := json.Unmarshal(trimmed, &items); err != nil {
+						return nil, defaultWatchOptions(), fmt.Errorf("watch.set invalid params: %w", err)
+					}
+					return items, defaultWatchOptions(), nil
+				}
+			}
+		}
 	}
 
 	return nil, defaultWatchOptions(), errors.New("watch.set expects {items:[...]} or an item array")

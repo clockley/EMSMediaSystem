@@ -54,6 +54,10 @@ function normalizeLocalPath(filePath) {
   }
 }
 
+function normalizeWatchInteger(value) {
+  return Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
 function pinnedMetadataMatches(item, payload) {
   return (
     Number.isFinite(item.pinnedSizeBytes) &&
@@ -101,9 +105,21 @@ class MediaWatcherSidecarClient {
   }
 
   async setWatches(items, options = {}) {
+    const normalizedItems = Array.isArray(items)
+      ? items.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const pinnedSizeBytes = normalizeWatchInteger(item.pinnedSizeBytes);
+          const pinnedMtimeMs = normalizeWatchInteger(item.pinnedMtimeMs);
+          return {
+            ...item,
+            pinnedSizeBytes: pinnedSizeBytes !== null ? pinnedSizeBytes : undefined,
+            pinnedMtimeMs: pinnedMtimeMs !== null ? pinnedMtimeMs : undefined,
+          };
+        })
+      : [];
     return this.call("watch.set", [
       {
-        items: Array.isArray(items) ? items : [],
+        items: normalizedItems,
         options,
       },
     ]);
@@ -381,11 +397,11 @@ export class MediaWatcher {
       originalPath,
       pinnedFileHash,
       pinnedSizeBytes: Number.isFinite(raw.pinnedSizeBytes)
-        ? raw.pinnedSizeBytes
+        ? Math.trunc(raw.pinnedSizeBytes)
         : Number.isFinite(raw.sizeBytes)
-          ? raw.sizeBytes
+          ? Math.trunc(raw.sizeBytes)
           : null,
-      pinnedMtimeMs: Number.isFinite(raw.pinnedMtimeMs) ? raw.pinnedMtimeMs : null,
+      pinnedMtimeMs: normalizeWatchInteger(raw.pinnedMtimeMs),
       pending: false,
     };
   }
@@ -434,8 +450,8 @@ export class MediaWatcher {
 
   sidecarFacts(payload) {
     return {
-      mtimeMs: Number.isFinite(payload?.mtimeMs) ? payload.mtimeMs : undefined,
-      sizeBytes: Number.isFinite(payload?.sizeBytes) ? payload.sizeBytes : undefined,
+      mtimeMs: Number.isFinite(payload?.mtimeMs) ? Math.trunc(payload.mtimeMs) : undefined,
+      sizeBytes: Number.isFinite(payload?.sizeBytes) ? Math.trunc(payload.sizeBytes) : undefined,
       modifiedTime:
         typeof payload?.modifiedTime === "string" ? payload.modifiedTime : undefined,
       fileHash:
