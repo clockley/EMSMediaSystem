@@ -1,0 +1,948 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+
+import {
+  AUDIENCE_TRANSITION_EFFECT_INDEX,
+  createAudienceTransitions,
+} from "../src/media-window/audience-transitions.mjs";
+import {
+  normalizeSlideTransition,
+  OPTIONS_SLIDE_TRANSITION,
+  SLIDE_TRANSITION_EFFECT_LABELS,
+  SLIDE_TRANSITION_FADE,
+  SLIDE_TRANSITION_INHERIT,
+  SLIDE_TRANSITION_NONE,
+} from "../src/shared/app-media-utils.mjs";
+import { createSerializedAsyncQueue } from "../src/shared/async-operation-ownership.mjs";
+import {
+  configureOutputHold,
+  resetAudienceOutputHold,
+  setAudienceHoldMode,
+  toggleLogoHold,
+  applyOutputHoldPreferences,
+} from "../src/shared/app-output-hold.mjs";
+
+const [mediaSource, mainSource, logoHoldSource] = await Promise.all([
+  readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8"),
+  readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8"),
+  readFile(new URL("../src/control-window/app-logo-hold.mjs", import.meta.url), "utf8"),
+]);
+
+function extractFunction(source, name) {
+  const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+  assert.ok(match, `Expected function ${name}`);
+  return match[0];
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function createMockWebGLTransitionEnv() {
+  let now = 100;
+  let nextRafId = 1;
+  const rafs = new Map();
+  const uploads = [];
+  const renders = [];
+  const captures = [];
+  const listeners = new Map();
+  let paintQueued = false;
+
+  const makePlane = (id) => ({
+    id,
+    attributes: new Map(),
+    setAttribute(k, v) {
+      this.attributes.set(k, v);
+    },
+  });
+  const background = makePlane("audienceBackground");
+  const foreground = makePlane("audienceForeground");
+  const hold = makePlane("audienceHold");
+
+  let uniformCounter = 1;
+  const uniformValues = new Map();
+  const uniformNames = new Map();
+  const gl = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    ARRAY_BUFFER: 0x8892,
+    STATIC_DRAW: 0x88e4,
+    BLEND: 0x0be2,
+    FRAMEBUFFER: 0x8d40,
+    COLOR_ATTACHMENT0: 0x8ce0,
+    FRAMEBUFFER_COMPLETE: 0x8cd5,
+    TEXTURE0: 0x84c0,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    LINEAR: 0x2601,
+    CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    FLOAT: 0x1406,
+    TRIANGLES: 0x0004,
+    activeUnit: 0,
+    boundTextures: new Map(),
+    boundFramebuffer: null,
+    currentProgram: null,
+    createShader: (type) => ({ type, source: "" }),
+    shaderSource: (shader, src) => {
+      shader.source = src;
+    },
+    compileShader() {},
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => "",
+    createProgram: () => ({ shaders: [] }),
+    attachShader: (prog, shader) => prog.shaders.push(shader),
+    linkProgram(prog) {
+      prog.isBlend = prog.shaders.some((s) => s.source.includes("incomingWeight"));
+    },
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => "",
+    getAttribLocation: () => 0,
+    getUniformLocation: (_prog, name) => {
+      const loc = uniformCounter++;
+      uniformNames.set(loc, name);
+      return loc;
+    },
+    createBuffer: () => ({}),
+    bindBuffer() {},
+    bufferData() {},
+    disable() {},
+    createTexture: () => ({ id: Symbol("tex") }),
+    deleteTexture() {},
+    activeTexture(unit) {
+      this.activeUnit = unit - this.TEXTURE0;
+    },
+    bindTexture(_target, tex) {
+      this.boundTextures.set(this.activeUnit, tex);
+    },
+    texParameteri() {},
+    texImage2D() {},
+    texElementSubImage2D(_target, _level, _x, _y, layer) {
+      uploads.push(layer.id);
+    },
+    createFramebuffer: () => ({ targetTex: null }),
+    deleteFramebuffer() {},
+    bindFramebuffer(_target, fb) {
+      this.boundFramebuffer = fb;
+    },
+    framebufferTexture2D(_target, _attachment, _texTarget, tex) {
+      if (this.boundFramebuffer) this.boundFramebuffer.targetTex = tex;
+    },
+    checkFramebufferStatus: () => 0x8cd5,
+    viewport() {},
+    useProgram(prog) {
+      this.currentProgram = prog;
+    },
+    uniform1f(loc, val) {
+      uniformValues.set(uniformNames.get(loc), val);
+    },
+    uniform1i() {},
+    enableVertexAttribArray() {},
+    vertexAttribPointer() {},
+    drawArrays() {
+      if (this.currentProgram?.isBlend) {
+        renders.push({
+          incomingWeight: uniformValues.get("incomingWeight"),
+          outgoingWeight: uniformValues.get("outgoingWeight"),
+          bgProgress: uniformValues.get("bgProgress"),
+          effect: uniformValues.get("effect"),
+          lockBackground: uniformValues.get("lockBackground"),
+        });
+      } else if (this.boundFramebuffer) {
+        captures.push({
+          premultiplySource: uniformValues.get("premultiplySource"),
+        });
+      }
+    },
+    readPixels() {},
+    getError: () => 0,
+    isContextLost: () => false,
+  };
+
+  const canvas = {
+    id: "",
+    width: 0,
+    height: 0,
+    clientWidth: 1920,
+    clientHeight: 1080,
+    onpaint: null,
+    children: [],
+    setAttribute() {},
+    moveBefore(layer) {
+      this.children.push(layer);
+    },
+    requestPaint() {
+      paintQueued = true;
+    },
+    updateElementGeometry() {},
+    getContext: (kind) => (kind === "webgl2" ? gl : null),
+    addEventListener(type, cb) {
+      const list = listeners.get(type) ?? [];
+      list.push(cb);
+      listeners.set(type, list);
+    },
+  };
+  background.before = () => {};
+
+  const savedGlobals = {
+    document: globalThis.document,
+    devicePixelRatio: globalThis.devicePixelRatio,
+    DOMMatrix: globalThis.DOMMatrix,
+    performance: globalThis.performance,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  };
+
+  function installGlobals() {
+    globalThis.document = {
+      getElementById: (id) =>
+        id === "audienceBackground"
+          ? background
+          : id === "audienceForeground"
+            ? foreground
+            : id === "audienceHold"
+              ? hold
+              : null,
+      createElement: (tag) => {
+        assert.equal(tag, "canvas");
+        return canvas;
+      },
+    };
+    globalThis.devicePixelRatio = 1;
+    globalThis.DOMMatrix = class {};
+    globalThis.performance = { now: () => now };
+    globalThis.requestAnimationFrame = (cb) => {
+      const id = nextRafId++;
+      rafs.set(id, cb);
+      return id;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      rafs.delete(id);
+    };
+  }
+
+  function restoreGlobals() {
+    for (const [k, v] of Object.entries(savedGlobals)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+
+  function flushPaint(changedElements = null) {
+    paintQueued = false;
+    canvas.onpaint?.(changedElements ? { changedElements } : {});
+  }
+
+  function stepFrame(deltaMs) {
+    now += deltaMs;
+    const pending = [...rafs.entries()];
+    rafs.clear();
+    for (const [, cb] of pending) cb(now);
+  }
+
+  return {
+    background,
+    foreground,
+    hold,
+    canvas,
+    uploads,
+    renders,
+    captures,
+    rafs,
+    isPaintQueued: () => paintQueued,
+    setNow: (v) => {
+      now = v;
+    },
+    installGlobals,
+    restoreGlobals,
+    flushPaint,
+    stepFrame,
+  };
+}
+
+test("every UI transition effect maps to a WebGL shader effect and runs a timed blend", async () => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  try {
+    const p = createAudienceTransitions((err) => {
+      throw err;
+    });
+    env.flushPaint();
+    const transitions = await p;
+
+    for (const effect of Object.keys(SLIDE_TRANSITION_EFFECT_LABELS)) {
+      if (effect === SLIDE_TRANSITION_INHERIT || effect === SLIDE_TRANSITION_NONE) continue;
+      assert.ok(
+        Object.hasOwn(AUDIENCE_TRANSITION_EFFECT_INDEX, effect),
+        `Effect "${effect}" must be supported by WebGL transitions`,
+      );
+      env.renders.length = 0;
+      const reveal = transitions.begin({ effect, durationMs: 400 }, false);
+      assert.equal(typeof reveal, "function");
+      reveal();
+      env.flushPaint([env.foreground]);
+      env.stepFrame(200);
+      const mid = env.renders.at(-1);
+      assert.equal(mid.effect, AUDIENCE_TRANSITION_EFFECT_INDEX[effect]);
+      assert.ok(mid.incomingWeight > 0 && mid.incomingWeight < 1, `${effect} should blend mid-transition`);
+      env.stepFrame(250);
+      assert.equal(env.renders.at(-1).incomingWeight, 1);
+    }
+  } finally {
+    env.restoreGlobals();
+  }
+});
+
+test("dirty planes recorded while take is unready still upload after cancel, and unrevealed takes preserve lockBackground", async () => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  try {
+    const init = createAudienceTransitions((err) => {
+      throw err;
+    });
+    env.flushPaint();
+    const transitions = await init;
+    env.uploads.length = 0;
+
+    // Begin an unready take; while unready, Chromium reports a change on #audienceHold.
+    const firstReveal = transitions.begin({ effect: "fade", durationMs: 300 }, false);
+    env.flushPaint([env.hold]);
+    assert.deepEqual(env.uploads, [], "paints are held while take is unready");
+
+    // Cancelling the unready take re-uploads the dirtied hold plane instead of losing changedElements.
+    firstReveal.cancel();
+    assert.equal(env.isPaintQueued(), true);
+    env.flushPaint([]);
+    assert.ok(env.uploads.includes("audienceHold"));
+
+    // Starting an unready take and superseding it before it ever paints preserves lockBackground.
+    env.renders.length = 0;
+    transitions.begin({ effect: "fade", durationMs: 300 }, false);
+    const secondReveal = transitions.begin(
+      { effect: "fade", durationMs: 300 },
+      { lockBackground: true, sharedLiveBackground: true },
+    );
+    secondReveal();
+    env.flushPaint([env.foreground]);
+    env.stepFrame(150);
+    assert.equal(env.renders.at(-1).lockBackground, 1);
+    assert.equal(env.renders.at(-1).bgProgress, 1);
+  } finally {
+    env.restoreGlobals();
+  }
+});
+
+test("reapplyOutputHoldIfActive during logo decode does not orphan take, and redundant mode=none does not cut active blends", async () => {
+  const logoDecode = deferred();
+  const reveals = [];
+  const cuts = [];
+  let activeUnreadyTake = false;
+  const overlay = {
+    hidden: true,
+    style: {},
+    dataset: {},
+    classList: { add() {}, remove() {} },
+    setAttribute() {},
+  };
+  const logoImage = {
+    hidden: true,
+    src: "",
+    style: {},
+    removeAttribute() {
+      this.src = "";
+    },
+    decode: () => logoDecode.promise,
+  };
+  const logoVideo = {
+    hidden: true,
+    style: {},
+    pause() {},
+    removeAttribute() {},
+    load() {},
+    getAttribute: () => "",
+  };
+  const context = vm.createContext({
+    OUTPUT_HOLD_NONE: "none",
+    OUTPUT_HOLD_BLACK: "black",
+    OUTPUT_HOLD_LOGO: "logo",
+    DEFAULT_OUTPUT_HOLD_BLACK: "#000000",
+    DEFAULT_OUTPUT_HOLD_TRANSITION_MS: 350,
+    SLIDE_TRANSITION_FADE,
+    SLIDE_TRANSITION_NONE,
+    normalizeSlideTransition,
+    outputHoldState: {
+      mode: "none",
+      blackColor: "#000000",
+      logoBackground: "#000000",
+      logoUrl: "",
+      logoFit: "contain",
+    },
+    outputHoldHideTimer: null,
+    outputHoldGeneration: 0,
+    outputHoldPendingReveal: null,
+    isPptx: false,
+    liveStreamMode: false,
+    textPresentationState: { lastMessage: null },
+    observeProjectedSong() {},
+    waitForMediaElementVideoFrame: async () => {},
+    window: {
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+    },
+    document: {
+      getElementById: (id) =>
+        id === "outputHoldOverlay"
+          ? overlay
+          : id === "outputHoldLogoImage"
+            ? logoImage
+            : id === "outputHoldLogoVideo"
+              ? logoVideo
+              : null,
+    },
+    audienceTransitions: {
+      cut() {
+        activeUnreadyTake = false;
+        cuts.push("cut");
+      },
+      begin() {
+        activeUnreadyTake = true;
+        const handle = () => {
+          activeUnreadyTake = false;
+          reveals.push("reveal");
+        };
+        handle.cancel = () => {
+          activeUnreadyTake = false;
+          reveals.push("cancel");
+        };
+        return handle;
+      },
+    },
+  });
+  for (const name of [
+    "normalizeOutputHoldColor",
+    "outputHoldTransitionMs",
+    "outputHoldTransitionSpec",
+    "isVideoLogoUrl",
+    "hideOutputHoldLogoElements",
+    "awaitProjectionImageReady",
+    "applyOutputHold",
+    "reapplyOutputHoldIfActive",
+  ]) {
+    vm.runInContext(extractFunction(mediaSource, name), context);
+  }
+
+  // Redundant mode="none" while already hidden/none must not cut an in-flight item blend.
+  cuts.length = 0;
+  context.applyOutputHold({ mode: "none", transitionDurationMs: 350 });
+  assert.deepEqual(cuts, []);
+
+  // Activate logo hold; while logoImage.decode() is still pending, reapplyOutputHoldIfActive runs.
+  context.applyOutputHold({ mode: "logo", logoUrl: "file:///logo.png" });
+  assert.equal(activeUnreadyTake, true);
+  context.reapplyOutputHoldIfActive();
+  logoDecode.resolve();
+  await logoDecode.promise;
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(activeUnreadyTake, false, "logo reveal must fire even after preserveHold");
+  assert.deepEqual(reveals, ["reveal"]);
+});
+
+test("queued slipstreams capture outgoing state at turn execution and preserve committed PPTX cut semantics", async () => {
+  const imageGate = deferred();
+  const pptxGate = deferred();
+  const events = [];
+
+  function makeSlipstreamContext(initialPptx) {
+    const ctx = vm.createContext({
+      SLIPSTREAM_TARGET_TEXT: "text",
+      SLIPSTREAM_TARGET_PPTX: "pptx",
+      SLIPSTREAM_TARGET_IMAGE: "image",
+      SLIPSTREAM_TARGET_VIDEO: "video",
+      OUTPUT_HOLD_NONE: "none",
+      normalizeSlideTransition,
+      slipstreamActivationQueue: createSerializedAsyncQueue(),
+      slipstreamActivationGeneration: 0,
+      audiencePlaybackId: "init",
+      mediaFile: "",
+      isText: !initialPptx,
+      isPptx: initialPptx,
+      isImg: false,
+      streamActsAsLiveEdge: false,
+      liveStreamMode: false,
+      pptxMediaLoad: null,
+      outputHoldState: { mode: "none" },
+      window: { _emsCommittedIsPptx: initialPptx },
+      document: { body: { classList: { remove: () => events.push("clear-transparent") } } },
+      audienceTransitions: {
+        cut: () => events.push("cut"),
+        hold: () => {
+          events.push("hold-begin");
+          const h = () => events.push("hold-reveal");
+          h.cancel = () => events.push("hold-cancel");
+          return h;
+        },
+        begin: (transition) => {
+          events.push(`begin:${transition.effect}`);
+          const h = () => events.push(`reveal:${transition.effect}`);
+          h.cancel = () => events.push(`cancel:${transition.effect}`);
+          return h;
+        },
+      },
+      tracePlayback() {},
+      installICPHandlers() {},
+      publishStageLocalMedia() {},
+      hideStreamStatus() {},
+      applyOutputHold() {},
+      setLoopEnabled() {},
+      teardownTextPresentation() {},
+      teardownPptxViewer() {},
+      teardownImageElement() {},
+      teardownVideoElement() {},
+      reapplyOutputHoldIfActive() {},
+      textLockOptionsForMessage: () => ({ lockBackground: false, sharedLiveBackground: false }),
+      awaitTextBackgroundMediaReady: async () => {},
+      activateTextTarget: () => events.push("activate:text"),
+      activatePptxTarget: async () => {
+        events.push("activate:pptx-start");
+        await pptxGate.promise;
+      },
+      activateImageTarget: async () => {
+        events.push("activate:img-start");
+        await imageGate.promise;
+      },
+      activateVideoTarget: async () => {},
+    });
+    for (const name of [
+      "resolveSlipstreamTargetType",
+      "applySlipstream",
+      "applySlipstreamActivation",
+    ]) {
+      vm.runInContext(extractFunction(mediaSource, name), ctx);
+    }
+    return ctx;
+  }
+
+  // Case 1: PPTX is committed on screen; S1 (Image) starts and is superseded by S2 (Text).
+  // S2 must still cut rather than shader-blending out of the uncommitted image / committed PPTX.
+  const fromPptx = makeSlipstreamContext(true);
+  const s1 = fromPptx.applySlipstream({
+    isImg: true,
+    mediaFile: "/slow.png",
+    playbackId: "p1",
+    transition: { effect: "fade", durationMs: 350 },
+  });
+  await new Promise((r) => setImmediate(r));
+  const s2 = fromPptx.applySlipstream({
+    isText: true,
+    mediaFile: "ems-song://1",
+    playbackId: "p2",
+    transition: { effect: "fade", durationMs: 350 },
+  });
+  assert.ok(
+    !events.includes("begin:fade"),
+    "S2 must not begin a shader blend before its queued turn or out of committed PPTX",
+  );
+  imageGate.resolve();
+  await Promise.all([s1, s2]);
+  assert.ok(!events.includes("begin:fade"), "leaving committed PPTX must cut, not shader-blend");
+  assert.equal(fromPptx.window._emsCommittedIsPptx, false);
+
+  // Case 2: Song is committed on screen; S1 (PPTX) is superseded mid-open by S2 (Song zoom).
+  // S2 must still run its zoom transition because PPTX never committed to the screen.
+  events.length = 0;
+  const fromText = makeSlipstreamContext(false);
+  const p1 = fromText.applySlipstream({
+    isPptx: true,
+    mediaFile: "/deck.pptx",
+    playbackId: "p3",
+  });
+  await new Promise((r) => setImmediate(r));
+  const p2 = fromText.applySlipstream({
+    isText: true,
+    mediaFile: "ems-song://2",
+    playbackId: "p4",
+    transition: { effect: "zoom", durationMs: 400 },
+  });
+  pptxGate.resolve();
+  await Promise.all([p1, p2]);
+  assert.ok(events.includes("begin:zoom"));
+  assert.ok(events.includes("reveal:zoom"));
+});
+
+test("waitForMediaElementVideoFrame waits for decoded frame data instead of resolving on loadedmetadata", async () => {
+  const listeners = new Map();
+  let frameCb = null;
+  const mediaEl = {
+    HAVE_CURRENT_DATA: 2,
+    readyState: 0,
+    videoWidth: 0,
+    videoHeight: 0,
+    paused: true,
+    addEventListener(type, cb) {
+      listeners.set(type, cb);
+    },
+    removeEventListener(type, cb) {
+      if (listeners.get(type) === cb) listeners.delete(type);
+    },
+    requestVideoFrameCallback(cb) {
+      frameCb = cb;
+      return 1;
+    },
+    cancelVideoFrameCallback() {
+      frameCb = null;
+    },
+  };
+  const context = vm.createContext({
+    HTMLMediaElement: { HAVE_CURRENT_DATA: 2 },
+    PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS: 250,
+    window: {
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (id) => clearTimeout(id),
+    },
+  });
+  vm.runInContext(extractFunction(mediaSource, "mediaElementHasVideoFrame"), context);
+  vm.runInContext(extractFunction(mediaSource, "waitForMediaElementVideoFrame"), context);
+
+  // Paused element (underLogoHold): loadedmetadata (readyState=1) must NOT settle.
+  let settled = false;
+  const pausedWait = context.waitForMediaElementVideoFrame(mediaEl, 2000).then(() => {
+    settled = true;
+  });
+  mediaEl.readyState = 1;
+  mediaEl.videoWidth = 1920;
+  mediaEl.videoHeight = 1080;
+  listeners.get("loadedmetadata")?.();
+  await Promise.resolve();
+  assert.equal(settled, false, "loadedmetadata does not guarantee a decoded frame");
+
+  // Once HAVE_CURRENT_DATA is reached on loadeddata, paused wait settles immediately.
+  mediaEl.readyState = 2;
+  listeners.get("loadeddata")?.();
+  await pausedWait;
+  assert.equal(settled, true);
+
+  // Playing element with requestVideoFrameCallback waits for the compositor frame callback.
+  listeners.clear();
+  mediaEl.paused = false;
+  mediaEl.readyState = 2;
+  let playingSettled = false;
+  const playingWait = context.waitForMediaElementVideoFrame(mediaEl, 2000).then(() => {
+    playingSettled = true;
+  });
+  listeners.get("playing")?.();
+  await Promise.resolve();
+  assert.equal(playingSettled, false, "waits for requestVideoFrameCallback while playing");
+  assert.equal(typeof frameCb, "function");
+  frameCb();
+  await playingWait;
+  assert.equal(playingSettled, true);
+});
+
+test("base transparency exit invalidates WebGL planes and main update-text clears transparent output first", () => {
+  const events = [];
+  const classSet = new Set(["is-transparent-output"]);
+  const context = vm.createContext({
+    audienceCompositorState: { layers: { base: { transparent: false } } },
+    document: {
+      body: {
+        classList: {
+          contains: (c) => classSet.has(c),
+          toggle: (c, force) => {
+            events.push(`toggle:${force}`);
+            if (force) classSet.add(c);
+            else classSet.delete(c);
+          },
+        },
+      },
+    },
+    audienceTransitions: {
+      cut: () => events.push("cut"),
+      invalidate: () => events.push("invalidate"),
+    },
+    renderLiveBackground() {},
+    renderAudienceAlert() {},
+    applyOutputHold() {},
+    observeProjectedSong() {},
+    textPresentationState: { lastMessage: null },
+  });
+  vm.runInContext(extractFunction(mediaSource, "renderAudienceLayer"), context);
+
+  context.renderAudienceLayer("base");
+  assert.deepEqual(events, ["toggle:false", "invalidate"]);
+
+  const updateTextStart = mainSource.indexOf('ipcMain.on("update-text"');
+  const updateTextEnd = mainSource.indexOf('\n  ipcMain.on("set-output-hold"', updateTextStart);
+  const updateTextHandler = mainSource.slice(updateTextStart, updateTextEnd);
+  const clearIdx = updateTextHandler.indexOf("setAudienceWindowTransparent(");
+  const sendIdx = updateTextHandler.indexOf('mediaWindow.webContents.send("update-text"');
+  assert.ok(clearIdx > 0 && clearIdx < sendIdx, "clear transparent mode before sending update-text");
+});
+
+test("text background media waits for decode on new background URLs while shared backgrounds reveal synchronously", async () => {
+  const imgDecode = deferred();
+  const events = [];
+  class MockImage {
+    src = "";
+    decode() {
+      events.push(`probe:${this.src}`);
+      return imgDecode.promise;
+    }
+  }
+  const textCanvas = { style: {}, querySelector: () => null };
+  const bodyEl = { style: {}, textContent: "", innerHTML: "" };
+  const refEl = { style: {}, textContent: "", hidden: true };
+  const attrEl = { style: {}, textContent: "", hidden: true };
+  const boxEl = { style: {} };
+  const textContent = {
+    style: {},
+    dataset: {},
+    classList: { toggle() {}, remove() {}, add() {} },
+    replaceChildren() {},
+  };
+  const backgroundSurface = { hidden: true, style: {} };
+  const context = vm.createContext({
+    DEFAULT_TEXT_PRESENTATION: {
+      fontSize: 64,
+      minFontSize: 28,
+      fontWeight: 700,
+      lineHeight: 1.18,
+      referenceFontSize: 38,
+      autoSplit: true,
+      position: { vertical: "center", horizontal: "center" },
+    },
+    SCRIPTURE_LOOK_FULLSCREEN: "fullscreen",
+    SCRIPTURE_LOOK_LOWER_THIRD: "lower-third",
+    OUTPUT_HOLD_NONE: "none",
+    OPTIONS_SLIDE_TRANSITION,
+    normalizeSlideTransition,
+    isLowerThirdOutput: false,
+    isText: true,
+    outputHoldState: { mode: "none" },
+    textPresentationState: {
+      signature: "",
+      contentSignature: "",
+      lastMessage: null,
+      backgroundVideo: "",
+    },
+    Image: MockImage,
+    window: {
+      innerWidth: 1920,
+      innerHeight: 1080,
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+    },
+    document: {
+      body: { classList: { contains: () => false } },
+      getElementById: (id) =>
+        id === "textCanvas"
+          ? textCanvas
+          : id === "textContent"
+            ? textContent
+            : id === "textBackgroundSurface"
+              ? backgroundSurface
+              : null,
+    },
+    audienceTransitions: {
+      cut: () => events.push("cut"),
+      invalidate: () => events.push("invalidate"),
+      begin: (_t, lockOpts) => {
+        events.push(`begin:lock=${Boolean(lockOpts?.lockBackground)}`);
+        return () => events.push("reveal");
+      },
+    },
+    publishStageLocalMedia() {},
+    applyLowerThirdChromaPolicy() {},
+    normalizeScriptureLook: (v) => v || "fullscreen",
+    normalizeScriptureAutosizeMode: (v) => v || "fit",
+    ensureScriptureTextShell: () => ({ box: boxEl, body: bodyEl, reference: refEl, attribution: attrEl }),
+    applyScriptureRenderVariables() {},
+    applyLowerThirdBarBackground() {},
+    renderSongSectionHTML: () => "",
+    renderTextCopyrightOverlay() {},
+    refitCurrentTextPresentation() {},
+    scheduleStableTextPresentationRefit() {},
+    applyTextPresentationTransition() {},
+    resetTextBackgroundVideo() {},
+  });
+  for (const name of [
+    "awaitProjectionImageReady",
+    "textPresentationSignature",
+    "textPresentationContentSignature",
+    "applyTextCanvasBackground",
+    "applyTextBackgroundVideoState",
+    "sharesTextBackground",
+    "awaitTextBackgroundMediaReady",
+    "textLockOptionsForMessage",
+    "applyTextMessage",
+  ]) {
+    vm.runInContext(extractFunction(mediaSource, name), context);
+  }
+
+  // Slide 1 introduces a new background image -> reveal waits until decode settles.
+  context.applyTextMessage({
+    type: "song",
+    bodyText: "Verse 1",
+    currentSlideId: "s1",
+    backgroundImage: "file:///bg.jpg",
+    transition: { effect: "fade", durationMs: 350 },
+  });
+  assert.deepEqual(events, ["begin:lock=false", "probe:file:///bg.jpg"]);
+  imgDecode.resolve();
+  await imgDecode.promise;
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(events, ["begin:lock=false", "probe:file:///bg.jpg", "reveal"]);
+
+  // Slide 2 shares the same background image -> locks background and reveals synchronously!
+  events.length = 0;
+  context.applyTextMessage({
+    type: "song",
+    bodyText: "Verse 2",
+    currentSlideId: "s2",
+    backgroundImage: "file:///bg.jpg",
+    transition: { effect: "fade", durationMs: 350 },
+  });
+  assert.deepEqual(events, ["begin:lock=true", "reveal"]);
+});
+
+test("hold recovery defers releasing audience hold until takeQueueItemLive completes, and concurrent take supersedes logo hold startup", async () => {
+  const prevDocument = globalThis.document;
+  globalThis.document = { getElementById: () => null };
+  try {
+    const ipcEvents = [];
+    configureOutputHold({
+      send: (channel, payload) => ipcEvents.push({ channel, mode: payload?.mode }),
+      getTransition: () => ({ effect: "fade", durationMs: 350 }),
+      isActiveMediaWindow: () => true,
+      showGnomeToast: () => {},
+      pathToMediaUrl: (p) => `file://${p}`,
+    });
+    applyOutputHoldPreferences({ logoPath: "/logo.png" });
+    setAudienceHoldMode("logo", { quiet: true });
+    ipcEvents.length = 0;
+
+    let holdSentBeforeTakeFinished = false;
+    const item = { path: "/clip.mp4" };
+    const context = vm.createContext({
+      mediaQueue: [item],
+      outputHoldRecoveryGeneration: 0,
+      liveTextClearActive: false,
+      logoHoldStagedPlayback: false,
+      logoHoldOnlyPresentation: false,
+      isQueuePlaying: false,
+      activeMediaWindowContentType: "video",
+      isActiveMediaWindowCache: true,
+      isPlaying: true,
+      currentMode: 0,
+      STREAMPLAYER: 1,
+      document: { getElementById: () => null },
+      itc: 0,
+      audiencePlaybackCoordinator: {
+        activePlaybackId: () => "",
+        stagedPlaybackId: () => "",
+      },
+      requestAudienceOutputDevice: async () => ({ selectedDisplay: "display:0" }),
+      ensurePendingMediaUpdateApproved: async () => true,
+      queueIndexIsCurrentLivePresentation: () => false,
+      queueIndexMatchesCurrentLiveOutput: () => false,
+      confirmLiveSwitchAccepted: async () => true,
+      isAnyAudienceHoldActive: () => true,
+      setSelectedQueueAnchor() {},
+      queueItemSupportsCueStartTime: () => false,
+      queueItemCueStartTime: () => 0,
+      setSharedRendererState(patch) {
+        Object.assign(context, patch);
+      },
+      send: (channel) => ipcEvents.push({ channel }),
+      updateClearLiveTextButtonState() {},
+      updateOutputHoldButtonStates() {},
+      updateDynUI() {},
+      showGnomeToast() {},
+      resetAudienceOutputHold,
+      takeQueueItemLive: async (_idx, _start, opts) => {
+        assert.equal(opts.clearOutputHold, true);
+        holdSentBeforeTakeFinished = ipcEvents.some((e) => e.channel === "set-output-hold");
+        return true;
+      },
+      invoke: async () => 1,
+      performance: { now: () => 0 },
+      Date,
+      Number,
+      Boolean,
+    });
+    for (const name of [
+      "performStartLogoHoldOnlyPresentation",
+      "releaseOutputHoldsForRecovery",
+      "releaseOutputHoldsAndGoLiveQueueIndex",
+    ]) {
+      vm.runInContext(extractFunction(logoHoldSource, name), context);
+    }
+
+    await context.releaseOutputHoldsAndGoLiveQueueIndex(0, 0);
+    assert.equal(
+      holdSentBeforeTakeFinished,
+      false,
+      "audience hold must stay active until clearOutputHold slipstream runs",
+    );
+    assert.deepEqual(ipcEvents, [{ channel: "set-output-hold", mode: "none" }]);
+
+    // Concurrent queue take while logo-hold window creation is still pending:
+    const createGate = deferred();
+    let activeId = "";
+    context.audiencePlaybackCoordinator = {
+      activePlaybackId: () => activeId,
+      stagedPlaybackId: () => "",
+    };
+    context.isActiveMediaWindowCache = false;
+    context.activeMediaWindowContentType = null;
+    context.invoke = async (channel) => {
+      if (channel === "get-system-time") return { systemTime: 1, ipcTimestamp: Date.now() };
+      assert.equal(channel, "create-media-window");
+      assert.equal(
+        context.activeMediaWindowContentType,
+        null,
+        "must not expose activeMediaWindowContentType='logo-hold' before window finishes bootstrapping",
+      );
+      return createGate.promise;
+    };
+    configureOutputHold({
+      send: (channel, payload) => ipcEvents.push({ channel, mode: payload?.mode }),
+      getTransition: () => ({ effect: "fade", durationMs: 350 }),
+      isActiveMediaWindow: () => context.isActiveMediaWindowCache,
+      showGnomeToast: () => {},
+      pathToMediaUrl: (p) => `file://${p}`,
+      startLogoHoldPresentation: () => context.performStartLogoHoldOnlyPresentation(),
+    });
+    ipcEvents.length = 0;
+    const togglePromise = toggleLogoHold();
+    await new Promise((r) => setImmediate(r));
+    // Simulate a queue take superseding logo-hold startup before create-media-window resolves:
+    activeId = "playback-queue-1";
+    context.logoHoldOnlyPresentation = false;
+    context.isQueuePlaying = true;
+    context.activeMediaWindowContentType = "video";
+    createGate.resolve(42);
+    assert.equal(await togglePromise, false);
+    assert.deepEqual(
+      ipcEvents.filter((e) => e.channel === "set-output-hold" && e.mode === "logo"),
+      [],
+      "superseded logo-hold startup must not clobber the active queue take with logo hold",
+    );
+  } finally {
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});

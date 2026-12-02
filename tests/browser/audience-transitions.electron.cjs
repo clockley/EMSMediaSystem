@@ -1,0 +1,132 @@
+// Run with Electron after building js-minify and derived/src/media-window/media.prod.html.
+if (process.type === "renderer") {
+  const { contextBridge, ipcRenderer } = require("electron/renderer");
+  contextBridge.exposeInMainWorld("electron", {
+    argv: ["--test", "__isText", "__audience-session=transition-test"],
+    ipcRenderer: {
+      send: (channel, ...args) => ipcRenderer.send(channel, ...args),
+      on: (channel, fn) => ipcRenderer.on(channel, (_event, ...args) => fn({}, ...args)),
+    },
+  });
+} else {
+  const assert = require("node:assert/strict");
+  const { execFileSync } = require("node:child_process");
+  const fs = require("node:fs/promises");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { pathToFileURL } = require("node:url");
+  const { setTimeout: delay } = require("node:timers/promises");
+  const { app, BrowserWindow, ipcMain } = require("electron");
+  const root = path.resolve(__dirname, "../..");
+  app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+  if (process.platform === "linux" && process.env.DISPLAY) app.commandLine.appendSwitch("ozone-platform", "x11");
+  const page = path.join(root, "derived/src/media-window/media.prod.html");
+  async function run(directory) {
+    const file = path.join(directory, "moving.webm");
+    const window = new BrowserWindow({ width: 320, height: 180, useContentSize: true,
+      webPreferences: { preload: __filename, backgroundThrottling: false } });
+    const web = window.webContents;
+    const startup = new Promise((resolve, reject) => {
+      const failed = (_, data) => reject(new Error(data.message));
+      ipcMain.once("audience-output-failed", failed);
+      ipcMain.once("audience-output-ready", () => {
+        ipcMain.removeListener("audience-output-failed", failed);
+        resolve();
+      });
+    });
+    await Promise.all([startup, window.loadFile(page)]);
+    const take = data => web.executeJavaScript(`emsApplySlipstream(${JSON.stringify(data)})`);
+    const text = (id, color, duration, backgroundVideo = "") => take({ playbackId: id, isText: true,
+      textPayload: { contentKind: "scripture", bodyText: id, backgroundColor: color, backgroundVideo,
+        transition: { effect: "fade", durationMs: duration } } });
+    async function pixel(x = 20, y = 20) {
+      const image = await web.capturePage({ x, y, width: 1, height: 1 });
+      const [b, g, r] = image.toBitmap();
+      return [r, g, b];
+    }
+    async function waitForPixel(predicate, label) {
+      const deadline = Date.now() + 4000;
+      let rgb;
+      do {
+        rgb = await pixel();
+        if (predicate(...rgb)) return rgb;
+        await delay(20);
+      } while (Date.now() < deadline);
+      throw new Error(`${label}: last displayed pixel was ${rgb}`);
+    }
+    const url = pathToFileURL(file).href;
+    await text("First", "red", 0);
+    await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "First scripture");
+    assert(await web.executeJavaScript('audienceProgram.width === Math.round(innerWidth * devicePixelRatio)'));
+    const { createOutputCommand } = await import(pathToFileURL(path.join(root, "src/shared/output-compositor.mjs")));
+    web.send("audience-output-command", createOutputCommand({ commandId: "message", sessionId: "transition-test",
+      revision: 1, targetRole: "audience", layer: "alert", payload: { message: "Alert", backgroundColor: "#00ffff" } }));
+    await take({ playbackId: "video", mediaFile: url, transition: { effect: "fade", durationMs: 1800 } });
+    const mixed = await waitForPixel((r, g, b) => r > 75 && b > 75 && g < 8, "Scripture to video");
+    await text("Second", "lime", 1200);
+    const interrupted = await pixel();
+    assert(interrupted.every((value, index) => Math.abs(value - mixed[index]) < 40),
+      `Interrupted frame jumped from ${mixed} to ${interrupted}`);
+    const alert = await pixel(8, 170);
+    assert(alert[1] > 245 && alert[2] > 245, `Alert changed during transition: ${alert}`);
+    await waitForPixel((r, g, b) => g > 245 && r < 5 && b < 5, "Second scripture");
+    const picture = path.join(directory, "still.svg");
+    await fs.writeFile(picture, '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="red"/></svg>');
+    await take({ playbackId: "image", mediaFile: pathToFileURL(picture).href, isImg: true,
+      transition: { effect: "slide-left", durationMs: 1000 } });
+    await waitForPixel((r, g, b) => r > 50 && g > 50 && b < 5, "Image transition");
+    await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "Decoded image");
+    await text("Returning verse", "lime", 1000);
+    await waitForPixel((r, g, b) => r > 50 && g > 50 && b < 5, "Image to scripture");
+    await waitForPixel((r, g, b) => g > 245 && r < 5 && b < 5, "Returned scripture");
+    assert.deepEqual(BrowserWindow.getAllWindows().map(win => win.id), [window.id]);
+    await text("Verse one", "black", 0, url);
+    await waitForPixel((r, g, b) => b > 245 && r < 5 && g < 5, "Video background");
+    await web.executeJavaScript('window.testBackground = document.getElementById("textBackgroundVideo"); true');
+    await text("Verse two", "black", 3000, url);
+    await waitForPixel((r, g, b) => r > 245 && g > 245 && b < 5, "Moving background during lyric fade");
+    assert(await web.executeJavaScript('window.testBackground === document.getElementById("textBackgroundVideo")'));
+    window.setContentSize(1920, 1080);
+    await text("Resized", "magenta", 0);
+    await waitForPixel((r, g, b) => r > 245 && b > 245 && g < 5, "Resized program");
+    assert(await web.executeJavaScript(`audienceProgram.width === Math.round(innerWidth * devicePixelRatio)
+      && audienceProgram.height === Math.round(innerHeight * devicePixelRatio)`));
+    await web.executeJavaScript(`new Promise(resolve => {
+      const gl = audienceProgram.getContext("webgl2") || audienceProgram.getContext("webgl");
+      window.contextLoss = gl.getExtension("WEBGL_lose_context");
+      audienceProgram.addEventListener("webglcontextlost", () => resolve(true), { once: true });
+      contextLoss.loseContext();
+    })`);
+    await text("During context loss", "red", 0);
+    const [r, g, b] = await pixel();
+    assert(!(r > 245 && g < 5 && b < 5), "The pending red slide must remain behind the lost canvas");
+    assert(await web.executeJavaScript('audienceProgram.contains(textCanvas)'));
+    await web.executeJavaScript("contextLoss.restoreContext()");
+    await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "WebGL context restored");
+    window.destroy();
+  }
+  app.on("window-all-closed", () => {});
+  app.whenReady().then(async () => {
+    const timer = setTimeout(() => { console.error("Audience transition smoke test timed out"); app.exit(1); }, 90000);
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ems-audience-transitions-"));
+    try {
+      execFileSync("ffmpeg", ["-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=24:d=2",
+        "-f", "lavfi", "-i", "color=c=yellow:s=320x180:r=24:d=3",
+        "-filter_complex", "concat=n=2:v=1:a=0", "-c:v", "libvpx",
+        path.join(directory, "moving.webm")]);
+      await run(directory);
+      const unavailable = new BrowserWindow({ webPreferences: { preload: __filename, webgl: false } });
+      const failure = new Promise(resolve => ipcMain.once("audience-output-failed", (_, data) => resolve(data)));
+      await unavailable.loadFile(page);
+      assert.match((await failure).message, /WebGL/);
+      assert(await unavailable.webContents.executeJavaScript("audienceProgram.contains(textCanvas)"));
+      unavailable.destroy();
+      console.log("Audience WebGL transition pixel checks passed");
+    } finally {
+      clearTimeout(timer);
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+    app.exit(0);
+  }).catch(error => { console.error(error); app.exit(1); });
+}

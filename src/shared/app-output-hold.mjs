@@ -198,13 +198,14 @@ export async function toggleLogoHold() {
 
 export function resetAudienceOutputHold(options = {}) {
   const force = options.force === true;
+  const sendToAudience = options.sendToAudience !== false;
   if (audienceHoldMode === OUTPUT_HOLD_NONE && !force) {
     updateOutputHoldButtonStates();
     return false;
   }
   const previous = audienceHoldMode;
   audienceHoldMode = OUTPUT_HOLD_NONE;
-  if (canUseAudienceHold() || force) {
+  if (sendToAudience && (canUseAudienceHold() || force)) {
     sendAudienceOutputHold(OUTPUT_HOLD_NONE);
   }
   updateOutputHoldButtonStates();

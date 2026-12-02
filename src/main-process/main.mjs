@@ -6887,10 +6887,14 @@ function setIPC() {
   ipcMain.on("media-preview-rtc-to-media", handleMediaPreviewRtcToMedia);
   ipcMain.on("media-preview-rtc-to-control", handleMediaPreviewRtcToControl);
   ipcMain.on("update-text", (_event, message) => {
+    audienceContentKind =
+      message?.contentKind ||
+      message?.type ||
+      (audienceContentKind !== "none" ? audienceContentKind : "text");
+    setAudienceWindowTransparent(audienceContentKind === "none");
     if (mediaWindow && !mediaWindow.isDestroyed()) {
       mediaWindow.webContents.send("update-text", message);
     }
-    audienceContentKind = message?.contentKind || message?.type || audienceContentKind || "text";
     sendOutputLayer("audience", "content", {
       kind: audienceContentKind,
       slideId: message?.resolvedPresentation?.navigation?.activeSlideId || message?.slideId || null,

@@ -12,6 +12,7 @@ the Free Software Foundation, either version 3 of the License, or
  */
 
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
+import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 
 import {
   __dirname,
@@ -135,15 +136,28 @@ async function performStartLogoHoldOnlyPresentation() {
     },
   };
 
+  const startGeneration = outputHoldRecoveryGeneration;
   setSharedRendererState({ logoHoldOnlyPresentation: true });
   setSharedRendererState({ logoHoldStagedPlayback: false });
   setSharedRendererState({ isActiveMediaWindowCache: true });
-  setSharedRendererState({ activeMediaWindowContentType: "logo-hold" });
+  setSharedRendererState({ activeMediaWindowContentType: null });
   setSharedRendererState({ isPlaying: true });
   setSharedRendererState({ isQueuePlaying: false });
 
   try {
     const windowId = await invoke("create-media-window", windowOptions, selectedDisplay);
+    const superseded =
+      startGeneration !== outputHoldRecoveryGeneration ||
+      !logoHoldOnlyPresentation ||
+      isQueuePlaying ||
+      activeMediaWindowContentType !== null ||
+      Boolean(
+        audiencePlaybackCoordinator.activePlaybackId() ||
+          audiencePlaybackCoordinator.stagedPlaybackId(),
+      );
+    if (superseded) {
+      return false;
+    }
     if (!windowId) {
       setSharedRendererState({ logoHoldOnlyPresentation: false });
       setSharedRendererState({ isActiveMediaWindowCache: false });
@@ -151,14 +165,23 @@ async function performStartLogoHoldOnlyPresentation() {
       setSharedRendererState({ isPlaying: false });
       return false;
     }
+    setSharedRendererState({ activeMediaWindowContentType: "logo-hold" });
     updateOutputHoldButtonStates();
     updateDynUI();
     return true;
   } catch (err) {
-    setSharedRendererState({ logoHoldOnlyPresentation: false });
-    setSharedRendererState({ isActiveMediaWindowCache: false });
-    setSharedRendererState({ activeMediaWindowContentType: null });
-    setSharedRendererState({ isPlaying: false });
+    if (
+      startGeneration === outputHoldRecoveryGeneration &&
+      logoHoldOnlyPresentation &&
+      !isQueuePlaying &&
+      !audiencePlaybackCoordinator.activePlaybackId() &&
+      !audiencePlaybackCoordinator.stagedPlaybackId()
+    ) {
+      setSharedRendererState({ logoHoldOnlyPresentation: false });
+      setSharedRendererState({ isActiveMediaWindowCache: false });
+      setSharedRendererState({ activeMediaWindowContentType: null });
+      setSharedRendererState({ isPlaying: false });
+    }
     throw err;
   }
 }
@@ -250,6 +273,7 @@ function hasActiveOutputRecoveryState() {
 }
 
 async function releaseOutputHoldsForRecovery() {
+  const deferAudienceHoldSend = Boolean(arguments[0]?.deferAudienceHoldSend);
   setSharedRendererState({ outputHoldRecoveryGeneration: outputHoldRecoveryGeneration + (1) });
   let changed = false;
   if (liveTextClearActive) {
@@ -282,7 +306,11 @@ async function releaseOutputHoldsForRecovery() {
   if (isAnyAudienceHoldActive() || logoHoldStagedPlayback) {
     setSharedRendererState({ logoHoldStagedPlayback: false });
     setSharedRendererState({ logoHoldOnlyPresentation: false });
-    resetAudienceOutputHold({ quiet: true, force: true });
+    resetAudienceOutputHold({
+      quiet: true,
+      force: true,
+      sendToAudience: !deferAudienceHoldSend,
+    });
     changed = true;
   }
   return changed;
@@ -302,58 +330,88 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
     queueIndexMatchesCurrentLiveOutput(index);
   if (!isCurrentLiveItem && !(await confirmLiveSwitchAccepted(item))) return;
 
-  await releaseOutputHoldsForRecovery();
-  const currentIndex = mediaQueue.indexOf(item);
-  if (currentIndex < 0) {
-    showGnomeToast("The selected schedule item is no longer available");
-    return false;
+  const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
+  await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
+  try {
+    const currentIndex = mediaQueue.indexOf(item);
+    if (currentIndex < 0) {
+      showGnomeToast("The selected schedule item is no longer available");
+      return false;
+    }
+    setSelectedQueueAnchor(currentIndex);
+    const itemStart =
+      queueItemSupportsCueStartTime(item) && Number.isFinite(startTime) && startTime > 0
+        ? startTime
+        : queueItemCueStartTime(item);
+    return await takeQueueItemLive(currentIndex, itemStart, {
+      skipLogoHoldPrep: true,
+      clearOutputHold: true,
+    });
+  } finally {
+    if (syncDeferredHoldRelease) {
+      resetAudienceOutputHold({ quiet: true, force: true });
+    }
   }
-  setSelectedQueueAnchor(currentIndex);
-  const itemStart =
-    queueItemSupportsCueStartTime(item) && Number.isFinite(startTime) && startTime > 0
-      ? startTime
-      : queueItemCueStartTime(item);
-  return takeQueueItemLive(currentIndex, itemStart, { skipLogoHoldPrep: true });
 }
 
 async function recoverOutputHoldsToSongSection(sectionId, options = {}) {
   if (!currentWorkspaceSong || !sectionId) return false;
   const hadRecovery = hasActiveOutputRecoveryState();
-  await releaseOutputHoldsForRecovery();
-  await selectSongSection(sectionId, {
-    syncLive: false,
-    sequenceEntryId: options.sequenceEntryId,
-    slideId: options.slideId,
-  });
-  const queueIndex = queueIndexForCurrentWorkspaceSong();
-  if (queueIndex >= 0) {
-    if (hadRecovery || !queueIndexIsCurrentLivePresentation(queueIndex)) {
-      await takeQueueItemLive(queueIndex, 0, { skipLogoHoldPrep: true });
-    } else {
-      await syncActiveScheduledSongPresentation();
+  const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
+  await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
+  try {
+    await selectSongSection(sectionId, {
+      syncLive: false,
+      sequenceEntryId: options.sequenceEntryId,
+      slideId: options.slideId,
+    });
+    const queueIndex = queueIndexForCurrentWorkspaceSong();
+    if (queueIndex >= 0) {
+      if (hadRecovery || !queueIndexIsCurrentLivePresentation(queueIndex)) {
+        await takeQueueItemLive(queueIndex, 0, {
+          skipLogoHoldPrep: true,
+          clearOutputHold: true,
+        });
+      } else {
+        await syncActiveScheduledSongPresentation();
+      }
+      return true;
+    }
+    if (hadRecovery || !hasLiveAudienceTextPresentation("song")) {
+      if (hasLiveAudienceTextPresentation("song")) {
+        await syncActiveScheduledSongPresentation();
+      } else {
+        await showSongTextNow();
+      }
     }
     return true;
-  }
-  if (hadRecovery || !hasLiveAudienceTextPresentation("song")) {
-    if (hasLiveAudienceTextPresentation("song")) {
-      await syncActiveScheduledSongPresentation();
-    } else {
-      await showSongTextNow();
+  } finally {
+    if (syncDeferredHoldRelease) {
+      resetAudienceOutputHold({ quiet: true, force: true });
     }
   }
-  return true;
 }
 
 async function recoverOutputHoldsToDeckPage(pageId) {
   if (!currentDeck || !pageId) return false;
   const hadRecovery = hasActiveOutputRecoveryState();
-  await releaseOutputHoldsForRecovery();
-  selectDeckPage(pageId);
-  const queueIndex = queueIndexForCurrentDeck();
-  if (queueIndex >= 0 && (hadRecovery || !queueIndexIsCurrentLivePresentation(queueIndex))) {
-    await takeQueueItemLive(queueIndex, 0, { skipLogoHoldPrep: true });
+  const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
+  await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
+  try {
+    selectDeckPage(pageId);
+    const queueIndex = queueIndexForCurrentDeck();
+    if (queueIndex >= 0 && (hadRecovery || !queueIndexIsCurrentLivePresentation(queueIndex))) {
+      await takeQueueItemLive(queueIndex, 0, {
+        skipLogoHoldPrep: true,
+        clearOutputHold: true,
+      });
+    }
+    return true;
+  } finally {
+    if (syncDeferredHoldRelease) {
+      resetAudienceOutputHold({ quiet: true, force: true });
+    }
   }
-  return true;
 }
 
 async function loadOutputHoldPreferencesFromSettings() {

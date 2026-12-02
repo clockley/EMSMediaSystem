@@ -34,11 +34,38 @@ vec4 over(vec4 front, vec4 back) { return front + (1.0 - front.a) * back; }
 void main() {
   float incoming = incomingWeight;
   float outgoingW = outgoingWeight;
+  float bgMix = bgProgress;
   float remainder = 1.0 - incoming;
   vec2 dest = uv;
   if (effect == 1.0) { dest.x -= remainder * 0.035; }
   if (effect == 2.0) { dest.x += remainder * 0.035; }
   if (effect == 3.0) { dest = (uv - 0.5) / (1.0 - 0.035 * remainder) + 0.5; }
+  if (effect == 4.0) { dest.y -= remainder * 0.035; }
+  if (effect == 5.0) { dest.y += remainder * 0.035; }
+  if (effect >= 6.0 && effect <= 9.0) {
+    float edge = effect == 6.0 ? 1.0 - uv.x
+      : effect == 7.0 ? uv.x
+      : effect == 8.0 ? 1.0 - uv.y
+      : uv.y;
+    float feather = 0.02;
+    float wipe = smoothstep(edge - feather, edge + feather, incoming * (1.0 + 2.0 * feather) - feather);
+    incoming = wipe;
+    outgoingW = 1.0 - wipe;
+    if (bgMix < 1.0) { bgMix = wipe; }
+  } else if (effect == 10.0) {
+    if (incoming < 0.5) {
+      outgoingW = 1.0 - incoming * 2.0;
+      incoming = 0.0;
+    } else {
+      outgoingW = 0.0;
+      incoming = (incoming - 0.5) * 2.0;
+    }
+  } else if (effect == 11.0) {
+    float noise = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
+    incoming = incoming > noise ? 1.0 : 0.0;
+    outgoingW = 1.0 - incoming;
+    if (bgMix < 1.0) { bgMix = incoming; }
+  }
   bool inside = dest.x >= 0.0 && dest.y >= 0.0 && dest.x <= 1.0 && dest.y <= 1.0;
   vec4 fg = inside ? premultiply(texture2D(foreground, dest)) : vec4(0.0);
   vec4 bg = inside ? premultiply(texture2D(background, dest)) : vec4(0.0);
@@ -48,12 +75,17 @@ void main() {
     vec4 fgBlend = clamp(old * outgoingW + fg * incoming, 0.0, 1.0);
     vec4 oldBg = texture2D(outgoingBackground, uv);
     vec4 curBg = premultiply(texture2D(background, uv));
-    vec4 bgBlend = mix(oldBg, curBg, bgProgress);
+    vec4 bgBlend = effect == 10.0 && bgMix < 1.0
+      ? (bgMix < 0.5
+        ? mix(oldBg, vec4(0.0, 0.0, 0.0, 1.0), bgMix * 2.0)
+        : mix(vec4(0.0, 0.0, 0.0, 1.0), curBg, (bgMix - 0.5) * 2.0))
+      : mix(oldBg, curBg, bgMix);
     vec4 hlUv = premultiply(texture2D(hold, uv));
     gl_FragColor = over(hlUv, over(fgBlend, bgBlend));
   } else {
     vec4 incomingFrame = over(hl, over(fg, bg));
-    gl_FragColor = clamp(old * outgoingW + incomingFrame * incoming, 0.0, 1.0);
+    vec4 blended = clamp(old * outgoingW + incomingFrame * incoming, 0.0, 1.0);
+    gl_FragColor = effect == 10.0 ? over(blended, vec4(0.0, 0.0, 0.0, 1.0)) : blended;
   }
 }`;
 
@@ -70,7 +102,21 @@ void main() {
   gl_FragColor = premultiplySource > 0.5 ? vec4(c.rgb * c.a, c.a) : c;
 }`;
 
-const effectIndex = { fade: 0, "slide-left": 1, "slide-right": 2, zoom: 3 };
+export const AUDIENCE_TRANSITION_EFFECT_INDEX = Object.freeze({
+  fade: 0,
+  "slide-left": 1,
+  "slide-right": 2,
+  zoom: 3,
+  "slide-up": 4,
+  "slide-down": 5,
+  "wipe-left": 6,
+  "wipe-right": 7,
+  "wipe-up": 8,
+  "wipe-down": 9,
+  "fade-through-black": 10,
+  dissolve: 11,
+});
+const effectIndex = AUDIENCE_TRANSITION_EFFECT_INDEX;
 const FIRST_FRAME_WAIT_MS = 1500;
 
 function createWebGLBackend(canvas) {
@@ -239,6 +285,11 @@ export async function createAudienceTransitions(onError) {
   let verified = false;
   let stopped = false;
   let lost = false;
+  const dirtyPlanes = new Set();
+  function markAllDirty() {
+    for (const [, name] of planeEntries) dirtyPlanes.add(name);
+  }
+  markAllDirty();
   let resolveFirstFrame;
   let rejectFirstFrame;
   const firstFrame = new Promise((resolve, reject) => {
@@ -268,6 +319,7 @@ export async function createAudienceTransitions(onError) {
       backend = createWebGLBackend(canvas);
       sized = false;
       lost = false;
+      markAllDirty();
       canvas.requestPaint();
     } catch (error) { stop(error); }
   });
@@ -305,6 +357,13 @@ export async function createAudienceTransitions(onError) {
   }
 
   canvas.onpaint = event => {
+    if (event?.changedElements) {
+      for (const [layer, name] of planeEntries) {
+        if (event.changedElements.includes(layer)) dirtyPlanes.add(name);
+      }
+    } else {
+      markAllDirty();
+    }
     if (stopped || lost || (take && !take.ready)) return;
     try {
       const width = Math.round(canvas.clientWidth * devicePixelRatio);
@@ -318,13 +377,15 @@ export async function createAudienceTransitions(onError) {
         sized = true;
         presented = false;
         take = null;
+        markAllDirty();
         for (const [layer] of planeEntries) {
           canvas.updateElementGeometry(layer, { canvasTransform: new DOMMatrix() });
         }
       }
       for (const [layer, name] of planeEntries) {
-        if (!resized && (!take || take.painted) && event.changedElements && !event.changedElements.includes(layer)) continue;
+        if (!resized && (!take || take.painted) && !dirtyPlanes.has(name)) continue;
         backend.uploadLayer(layer, name);
+        dirtyPlanes.delete(name);
       }
       if (take) take.painted = true;
       draw(performance.now());
@@ -338,12 +399,50 @@ export async function createAudienceTransitions(onError) {
     clearTimeout(timeout);
   }
 
+  function createRevealHandle(next) {
+    const reveal = () => {
+      if (stopped || take !== next) return;
+      next.ready = true;
+      markAllDirty();
+      canvas.requestPaint();
+    };
+    reveal.cancel = () => {
+      if (stopped || take !== next) return;
+      take = null;
+      markAllDirty();
+      canvas.requestPaint();
+    };
+    return reveal;
+  }
+
   return {
     cut() {
       if (stopped || lost) return;
       cancelAnimationFrame(frame);
+      markAllDirty();
       take = { effect: "none", durationMs: 0, lock: false, ready: true, painted: false };
       canvas.requestPaint();
+    },
+    invalidate() {
+      if (stopped || lost) return;
+      markAllDirty();
+      if (take && !take.ready) return;
+      if (take) take.painted = false;
+      canvas.requestPaint();
+    },
+    hold() {
+      if (stopped || lost || !presented) return;
+      cancelAnimationFrame(frame);
+      const next = {
+        effect: "none",
+        durationMs: 0,
+        lock: false,
+        sharedLiveBackground: false,
+        ready: false,
+        painted: false,
+      };
+      take = next;
+      return createRevealHandle(next);
     },
     begin(transition = {}, lockOptions = false) {
       if (stopped || lost) return;
@@ -355,9 +454,10 @@ export async function createAudienceTransitions(onError) {
       const opts = typeof lockOptions === "object" && lockOptions !== null
         ? lockOptions
         : { lockBackground: Boolean(lockOptions || transition?.lockBackground), sharedLiveBackground: Boolean(lockOptions) };
-      // A take during a blend starts at the last submitted program picture.
-      // A locked background can keep playing while the foreground changes.
-      const lock = Boolean((opts.lockBackground || transition?.lockBackground) && !take);
+      // A take during a painted blend starts at the last submitted program
+      // picture; an unrevealed take never overwrote the live plane textures.
+      const activePaintedTake = Boolean(take && take.painted);
+      const lock = Boolean((opts.lockBackground || transition?.lockBackground) && !activePaintedTake);
       const sharedLiveBackground = Boolean(opts.sharedLiveBackground && lock);
       if (durationMs > 0) {
         try {
@@ -379,11 +479,7 @@ export async function createAudienceTransitions(onError) {
         painted: false,
       };
       take = next;
-      return () => {
-        if (stopped || take !== next) return;
-        next.ready = true;
-        canvas.requestPaint();
-      };
+      return createRevealHandle(next);
     },
   };
 }

@@ -1396,29 +1396,18 @@ async function startLiveStreamPlayback(url) {
 function applySlipstream(data) {
   if (!data?.playbackId) return Promise.reject(new TypeError("Slipstream playback identity is required"));
   const activationGeneration = ++slipstreamActivationGeneration;
-  // PowerPoint (ptPowerPoint) and web/streams (ptWeb) are excluded from shader
-  // blends and always cut; staging under an opaque hold also updates silently.
-  const reveal = audienceTransitions
-    ? isPptx ||
-      data?.isPptx ||
-      liveStreamMode ||
-      data?.underLogoHold ||
-      (outputHoldState.mode !== OUTPUT_HOLD_NONE && !data?.clearOutputHold)
-      ? () => audienceTransitions.cut()
-      : audienceTransitions.begin(
-          normalizeSlideTransition(data?.transition ?? data?.textPayload?.transition),
-          textLockOptionsForMessage(data?.textPayload),
-        )
-    : null;
+  window._emsPendingSlipstreams = (window._emsPendingSlipstreams || 0) + 1;
   // Invalidate pending PPTX work when requested, not after the activation queue
   // eventually reaches the replacement (which may be a non-PPTX source).
   if (pptxMediaLoad) teardownPptxViewer();
   return slipstreamActivationQueue.run(() =>
-    applySlipstreamActivation(data, activationGeneration, reveal),
-  );
+    applySlipstreamActivation(data, activationGeneration),
+  ).finally(() => {
+    window._emsPendingSlipstreams = Math.max(0, (window._emsPendingSlipstreams || 1) - 1);
+  });
 }
 
-async function applySlipstreamActivation(data, activationGeneration, reveal) {
+async function applySlipstreamActivation(data, activationGeneration) {
   tracePlayback(
     "applySlipstream",
     "file=" + (data?.mediaFile || ""),
@@ -1433,71 +1422,109 @@ async function applySlipstreamActivation(data, activationGeneration, reveal) {
   // will perform the real swap, so acknowledge this obsolete request without
   // touching the surface or making the newer request wait on unnecessary I/O.
   if (!ownsActivation()) return { playbackId: nextPlaybackId };
-  audiencePlaybackId = nextPlaybackId;
-  publishStageLocalMedia("text");
-  hideStreamStatus();
-  if (data?.clearOutputHold === true) {
-    applyOutputHold({ mode: OUTPUT_HOLD_NONE, transitionDurationMs: 0 }, false, {
-      skipTransition: true,
-    });
-  }
-  const target = resolveSlipstreamTargetType(data);
-  mediaFile = data.mediaFile ?? mediaFile;
-  setLoopEnabled(!!data.loopFile);
-
-  // Canonical content-type flags are derived solely from the new target so
-  // stale flags from the previous type can never leak through.
-  isText = target === SLIPSTREAM_TARGET_TEXT;
-  isPptx = target === SLIPSTREAM_TARGET_PPTX;
-  isImg = target === SLIPSTREAM_TARGET_IMAGE;
-  streamActsAsLiveEdge = false;
-  liveStreamMode = false;
-
-  // Tear down every subsystem that is not the new target. Each teardown is
-  // idempotent, so it is safe regardless of what was previously showing.
-  if (target !== SLIPSTREAM_TARGET_TEXT) teardownTextPresentation();
-  if (target !== SLIPSTREAM_TARGET_PPTX) teardownPptxViewer();
-  if (target !== SLIPSTREAM_TARGET_IMAGE) teardownImageElement();
-  // The video target reuses the <video> element directly (assigning .src), so
-  // the element must not be detached here; every other target releases it.
-  if (target !== SLIPSTREAM_TARGET_VIDEO) teardownVideoElement();
-
-  try {
-    switch (target) {
-      case SLIPSTREAM_TARGET_TEXT:
-        activateTextTarget(data, true);
-        break;
-      case SLIPSTREAM_TARGET_PPTX:
-        await activatePptxTarget(data);
-        break;
-      case SLIPSTREAM_TARGET_IMAGE:
-        await activateImageTarget();
-        break;
-      default:
-        await activateVideoTarget(data);
-        break;
-    }
-  } catch (err) {
-    // A newer request is queued behind this one. Its target has not started yet,
-    // but it owns the audience surface now; leave cleanup to that activation so
-    // this stale failure cannot tear down the replacement.
+  installICPHandlers();
+  if (!audienceTransitions && window._emsAudienceTransitionsInit) {
+    try {
+      await window._emsAudienceTransitionsInit;
+    } catch {}
     if (!ownsActivation()) return { playbackId: nextPlaybackId };
-    // The outgoing content was released before this point, so there is nothing
-    // left to roll back to. Leave a blank surface instead of a half-activated
-    // one and report the failure, which the control window answers by closing
-    // and rebuilding the window.
-    teardownTextPresentation();
-    teardownPptxViewer();
-    teardownImageElement();
-    teardownVideoElement();
-    reveal?.();
-    throw err;
   }
+  // PowerPoint (ptPowerPoint) and web/streams (ptWeb) are excluded from shader
+  // blends and always cut; staging under an opaque hold also updates silently.
+  const reveal = audienceTransitions
+    ? data?.underLogoHold ||
+      (outputHoldState.mode !== OUTPUT_HOLD_NONE && !data?.clearOutputHold)
+      ? (() => {
+          audienceTransitions.cut();
+          return () => audienceTransitions.cut();
+        })()
+      : (window._emsCommittedIsPptx ?? isPptx) || data?.isPptx || liveStreamMode
+        ? audienceTransitions.hold?.() ?? (() => audienceTransitions.cut())
+        : audienceTransitions.begin(
+            normalizeSlideTransition(data?.transition ?? data?.textPayload?.transition),
+            textLockOptionsForMessage(data?.textPayload),
+          )
+    : null;
+  let revealed = false;
+  try {
+    audiencePlaybackId = nextPlaybackId;
+    publishStageLocalMedia("text");
+    hideStreamStatus();
+    if (data?.clearOutputHold === true) {
+      applyOutputHold({ mode: OUTPUT_HOLD_NONE, transitionDurationMs: 0 }, false, {
+        skipTransition: true,
+      });
+    }
+    const target = resolveSlipstreamTargetType(data);
+    mediaFile = data.mediaFile ?? mediaFile;
+    setLoopEnabled(!!data.loopFile);
 
-  if (!ownsActivation()) return { playbackId: nextPlaybackId };
-  reveal?.();
-  reapplyOutputHoldIfActive();
-  return { playbackId: nextPlaybackId };
+    // Canonical content-type flags are derived solely from the new target so
+    // stale flags from the previous type can never leak through.
+    isText = target === SLIPSTREAM_TARGET_TEXT;
+    isPptx = target === SLIPSTREAM_TARGET_PPTX;
+    isImg = target === SLIPSTREAM_TARGET_IMAGE;
+    streamActsAsLiveEdge = false;
+    liveStreamMode = false;
+
+    // Tear down every subsystem that is not the new target. Each teardown is
+    // idempotent, so it is safe regardless of what was previously showing.
+    if (target !== SLIPSTREAM_TARGET_TEXT) teardownTextPresentation();
+    if (target !== SLIPSTREAM_TARGET_PPTX) teardownPptxViewer();
+    if (target !== SLIPSTREAM_TARGET_IMAGE) teardownImageElement();
+    // The video target reuses the <video> element directly (assigning .src), so
+    // the element must not be detached here; every other target releases it.
+    if (target !== SLIPSTREAM_TARGET_VIDEO) teardownVideoElement();
+
+    try {
+      switch (target) {
+        case SLIPSTREAM_TARGET_TEXT:
+          activateTextTarget(data, true);
+          if (audienceTransitions && data.textPayload) {
+            await awaitTextBackgroundMediaReady(data.textPayload);
+          }
+          break;
+        case SLIPSTREAM_TARGET_PPTX:
+          await activatePptxTarget(data);
+          break;
+        case SLIPSTREAM_TARGET_IMAGE:
+          await activateImageTarget();
+          break;
+        default:
+          await activateVideoTarget(data);
+          break;
+      }
+    } catch (err) {
+      // A newer request is queued behind this one. Its target has not started yet,
+      // but it owns the audience surface now; leave cleanup to that activation so
+      // this stale failure cannot tear down the replacement.
+      if (!ownsActivation()) return { playbackId: nextPlaybackId };
+      // The outgoing content was released before this point, so there is nothing
+      // left to roll back to. Leave a blank surface instead of a half-activated
+      // one and report the failure, which the control window answers by closing
+      // and rebuilding the window.
+      teardownTextPresentation();
+      teardownPptxViewer();
+      teardownImageElement();
+      teardownVideoElement();
+      window._emsCommittedIsPptx = false;
+      revealed = true;
+      reveal?.();
+      throw err;
+    }
+
+    if (!ownsActivation()) return { playbackId: nextPlaybackId };
+    window._emsCommittedIsPptx = isPptx;
+    document.body?.classList?.remove?.("is-transparent-output");
+    revealed = true;
+    reveal?.();
+    reapplyOutputHoldIfActive();
+    return { playbackId: nextPlaybackId };
+  } finally {
+    if (!revealed && ownsActivation()) {
+      reveal?.cancel?.();
+    }
+  }
 }
 
 window.emsApplySlipstream = applySlipstream;
@@ -1531,6 +1558,7 @@ let outputHoldState = {
 };
 let outputHoldHideTimer = null;
 let outputHoldGeneration = 0;
+let outputHoldPendingReveal = null;
 
 function normalizeOutputHoldColor(value) {
   const color = String(value || "").trim();
@@ -1650,10 +1678,30 @@ function applyOutputHold(payload = {}, observeRelease = true, opts = {}) {
       window.clearTimeout(outputHoldHideTimer);
       outputHoldHideTimer = null;
     }
+    if (opts.preserveHold) {
+      if (mode !== OUTPUT_HOLD_NONE) {
+        overlay.hidden = false;
+        overlay.setAttribute("aria-hidden", "false");
+        overlay.dataset.mode = mode;
+        overlay.classList.add("is-output-hold-visible");
+        paintHoldContent();
+      }
+      return;
+    }
     const generation = ++outputHoldGeneration;
+    const previousPendingReveal = outputHoldPendingReveal;
+    outputHoldPendingReveal = null;
     const shouldRunHoldTransition =
-      !opts.skipTransition && !opts.preserveHold && mode !== previousMode && !isPptx && !liveStreamMode;
+      !opts.skipTransition &&
+      mode !== previousMode &&
+      !(window._emsCommittedIsPptx ?? isPptx) &&
+      !liveStreamMode;
     if (mode === OUTPUT_HOLD_NONE) {
+      if (previousMode === OUTPUT_HOLD_NONE && overlay.hidden) {
+        if (observeRelease) observeProjectedSong(textPresentationState.lastMessage, true);
+        if (opts.skipTransition) previousPendingReveal?.cancel?.();
+        return;
+      }
       const reveal = opts.skipTransition
         ? null
         : shouldRunHoldTransition
@@ -1666,23 +1714,26 @@ function applyOutputHold(payload = {}, observeRelease = true, opts = {}) {
       overlay.style.backgroundColor = "";
       hideOutputHoldLogoElements(logoImage, logoVideo);
       if (observeRelease) observeProjectedSong(textPresentationState.lastMessage, true);
-      reveal?.();
+      if (reveal) reveal();
+      else previousPendingReveal?.cancel?.();
       return;
     }
     const reveal = opts.skipTransition
       ? null
       : shouldRunHoldTransition
         ? audienceTransitions.begin(holdTransition, false)
-        : !opts.preserveHold
-          ? () => audienceTransitions.cut()
-          : null;
+        : () => audienceTransitions.cut();
     overlay.hidden = false;
     overlay.setAttribute("aria-hidden", "false");
     overlay.dataset.mode = mode;
     overlay.classList.add("is-output-hold-visible");
     paintHoldContent();
-    if (!reveal) return;
+    if (!reveal) {
+      previousPendingReveal?.cancel?.();
+      return;
+    }
     if (mode === OUTPUT_HOLD_LOGO && outputHoldState.logoUrl) {
+      outputHoldPendingReveal = reveal;
       const ready = isVideoLogoUrl(outputHoldState.logoUrl)
         ? waitForMediaElementVideoFrame(logoVideo, 300)
         : Promise.race([
@@ -1690,7 +1741,10 @@ function applyOutputHold(payload = {}, observeRelease = true, opts = {}) {
             new Promise((resolve) => window.setTimeout(resolve, 400)),
           ]);
       void ready.finally(() => {
-        if (generation === outputHoldGeneration) reveal();
+        if (generation === outputHoldGeneration) {
+          if (outputHoldPendingReveal === reveal) outputHoldPendingReveal = null;
+          reveal();
+        }
       });
       return;
     }
@@ -1805,21 +1859,27 @@ function mediaElementHasVideoFrame(mediaEl) {
 }
 
 function waitForMediaElementVideoFrame(mediaEl, timeoutMs = PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS) {
-  if (!mediaEl || timeoutMs <= 0 || mediaElementHasVideoFrame(mediaEl)) {
+  if (!mediaEl || timeoutMs <= 0) {
+    return Promise.resolve();
+  }
+  const canRequestFrame = typeof mediaEl.requestVideoFrameCallback === "function";
+  if (mediaElementHasVideoFrame(mediaEl) && (!canRequestFrame || mediaEl.paused)) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
     let settled = false;
     let frameHandle = null;
     let timeoutTimer = null;
+    let armedFrameCallback = false;
     const finish = () => {
       if (settled) return;
       settled = true;
-      mediaEl.removeEventListener?.("loadedmetadata", finish);
-      mediaEl.removeEventListener?.("loadeddata", finish);
-      mediaEl.removeEventListener?.("canplay", finish);
-      mediaEl.removeEventListener?.("playing", finish);
-      mediaEl.removeEventListener?.("timeupdate", finish);
+      mediaEl.removeEventListener?.("loadeddata", onMediaProgress);
+      mediaEl.removeEventListener?.("canplay", onMediaProgress);
+      mediaEl.removeEventListener?.("playing", onMediaProgress);
+      mediaEl.removeEventListener?.("timeupdate", onMediaProgress);
+      mediaEl.removeEventListener?.("seeked", onMediaProgress);
+      mediaEl.removeEventListener?.("error", finish);
       if (
         frameHandle !== null &&
         typeof mediaEl.cancelVideoFrameCallback === "function"
@@ -1831,18 +1891,26 @@ function waitForMediaElementVideoFrame(mediaEl, timeoutMs = PREVIEW_RTC_CAPTURE_
       if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
       resolve();
     };
+    const onMediaProgress = () => {
+      if (mediaElementHasVideoFrame(mediaEl) && (!armedFrameCallback || mediaEl.paused)) {
+        finish();
+      }
+    };
 
-    mediaEl.addEventListener?.("loadedmetadata", finish, { once: true });
-    mediaEl.addEventListener?.("loadeddata", finish, { once: true });
-    mediaEl.addEventListener?.("canplay", finish, { once: true });
-    mediaEl.addEventListener?.("playing", finish, { once: true });
-    mediaEl.addEventListener?.("timeupdate", finish, { once: true });
-    if (typeof mediaEl.requestVideoFrameCallback === "function") {
+    mediaEl.addEventListener?.("loadeddata", onMediaProgress);
+    mediaEl.addEventListener?.("canplay", onMediaProgress);
+    mediaEl.addEventListener?.("playing", onMediaProgress);
+    mediaEl.addEventListener?.("timeupdate", onMediaProgress);
+    mediaEl.addEventListener?.("seeked", onMediaProgress);
+    mediaEl.addEventListener?.("error", finish, { once: true });
+    if (canRequestFrame && !mediaEl.paused) {
       try {
         frameHandle = mediaEl.requestVideoFrameCallback(finish);
+        armedFrameCallback = frameHandle !== null && frameHandle !== undefined;
       } catch {}
     }
     timeoutTimer = window.setTimeout(finish, timeoutMs);
+    onMediaProgress();
   });
 }
 
@@ -2308,8 +2376,14 @@ function renderLiveBackground(payload) {
 
 function renderAudienceLayer(layer) {
   if (layer === "base") {
-    if (audienceCompositorState.layers.base?.transparent) audienceTransitions?.cut();
-    document.body.classList.toggle("is-transparent-output", audienceCompositorState.layers.base?.transparent === true);
+    const transparent = audienceCompositorState.layers.base?.transparent === true;
+    const wasTransparent = document.body.classList.contains("is-transparent-output");
+    document.body.classList.toggle("is-transparent-output", transparent);
+    if (transparent) {
+      audienceTransitions?.cut();
+    } else if (wasTransparent) {
+      audienceTransitions?.invalidate?.();
+    }
   }
   if (layer === "media") renderLiveBackground(audienceCompositorState.layers.media);
   if (layer === "alert") renderAudienceAlert(audienceCompositorState.layers.alert);
@@ -3738,7 +3812,7 @@ function applyTextCanvasBackground(textCanvas, safeMessage, lowerThirdOutput, lo
   }
 }
 
-function seekTextBackgroundVideoToPreview(backgroundVideo, sync) {
+function seekTextBackgroundVideoToPreview(backgroundVideo, sync, { onlyIfDrifted = false } = {}) {
   if (
     !backgroundVideo ||
     !sync ||
@@ -3754,6 +3828,13 @@ function seekTextBackgroundVideoToPreview(backgroundVideo, sync) {
   );
   if (Number.isFinite(backgroundVideo.duration) && backgroundVideo.duration > 0) {
     target %= backgroundVideo.duration;
+  }
+  if (
+    onlyIfDrifted &&
+    Number.isFinite(backgroundVideo.currentTime) &&
+    Math.abs(backgroundVideo.currentTime - target) <= 0.35
+  ) {
+    return;
   }
   try {
     backgroundVideo.currentTime = target;
@@ -3789,16 +3870,23 @@ function applyTextBackgroundVideoState(safeMessage) {
       textPresentationState.backgroundVideo !== safeMessage.backgroundVideo ||
       backgroundVideo.getAttribute("src") !== safeMessage.backgroundVideo;
     if (shouldReloadVideo) {
+      const expectedVideoUrl = safeMessage.backgroundVideo;
       backgroundVideo.addEventListener(
         "loadedmetadata",
-        () => seekTextBackgroundVideoToPreview(backgroundVideo, safeMessage.backgroundVideoSync),
+        () => {
+          if (textPresentationState.backgroundVideo === expectedVideoUrl) {
+            seekTextBackgroundVideoToPreview(backgroundVideo, safeMessage.backgroundVideoSync);
+          }
+        },
         { once: true },
       );
       backgroundVideo.src = safeMessage.backgroundVideo;
       backgroundVideo.load();
       textPresentationState.backgroundVideo = safeMessage.backgroundVideo;
     } else {
-      seekTextBackgroundVideoToPreview(backgroundVideo, safeMessage.backgroundVideoSync);
+      seekTextBackgroundVideoToPreview(backgroundVideo, safeMessage.backgroundVideoSync, {
+        onlyIfDrifted: !backgroundVideo.paused,
+      });
     }
     backgroundVideo.hidden = false;
     backgroundVideo.style.display = "block";
@@ -3830,6 +3918,35 @@ function sharesTextBackground(message) {
     (message.backgroundImage || "") === (previous.backgroundImage || "") &&
     (message.backgroundColor || "#000000") === (previous.backgroundColor || "#000000")
   );
+}
+
+function awaitTextBackgroundMediaReady(message, timeoutMs = 250) {
+  if (
+    !message ||
+    typeof message !== "object" ||
+    isLowerThirdOutput ||
+    message.outputRole === "lower-third" ||
+    normalizeScriptureLook(message.look) === SCRIPTURE_LOOK_LOWER_THIRD
+  ) {
+    return Promise.resolve();
+  }
+  const waits = [];
+  if (message.backgroundVideo) {
+    const backgroundVideo = document.getElementById("textBackgroundVideo");
+    if (backgroundVideo) {
+      waits.push(waitForMediaElementVideoFrame(backgroundVideo, timeoutMs));
+    }
+  } else if (message.backgroundImage && typeof Image === "function") {
+    const probe = new Image();
+    probe.src = message.backgroundImage;
+    waits.push(
+      Promise.race([
+        awaitProjectionImageReady(probe).catch(() => {}),
+        new Promise((resolve) => window.setTimeout(resolve, timeoutMs)),
+      ]),
+    );
+  }
+  return waits.length ? Promise.all(waits).then(() => {}) : Promise.resolve();
 }
 
 function textLockOptionsForMessage(message) {
@@ -3997,8 +4114,9 @@ function applyTextMessage(message, takingItem = false) {
   const isOptionsTransition =
     safeMessage.goLiveState === "options" ||
     safeMessage.goLiveState === "restore-options";
-  if ((contentChanged || isOptionsTransition) && !takingItem && !lowerThirdOutput) {
-    const reveal = audienceTransitions
+  const hadSharedBackground = sharesTextBackground(safeMessage);
+  const reveal =
+    (contentChanged || isOptionsTransition) && !takingItem && !lowerThirdOutput && audienceTransitions
       ? outputHoldState.mode !== OUTPUT_HOLD_NONE
         ? () => audienceTransitions.cut()
         : isOptionsTransition
@@ -4008,9 +4126,22 @@ function applyTextMessage(message, takingItem = false) {
               textLockOptionsForMessage(safeMessage),
             )
       : null;
-    // The paint event runs after the synchronous DOM/layout edits below.
-    reveal?.();
-  }
+  const commitTextReveal = () => {
+    if (!reveal) {
+      if (!takingItem && !lowerThirdOutput) audienceTransitions?.invalidate?.();
+      return;
+    }
+    const needsAsyncBackgroundWait =
+      !hadSharedBackground &&
+      outputHoldState.mode === OUTPUT_HOLD_NONE &&
+      look !== SCRIPTURE_LOOK_LOWER_THIRD &&
+      Boolean(safeMessage.backgroundImage || safeMessage.backgroundVideo);
+    if (needsAsyncBackgroundWait) {
+      void awaitTextBackgroundMediaReady(safeMessage).finally(() => reveal());
+    } else {
+      reveal();
+    }
+  };
   textPresentationState.signature = signature;
   textPresentationState.contentSignature = contentSignature;
   if (slideObjects.length > 0) {
@@ -4030,6 +4161,7 @@ function applyTextMessage(message, takingItem = false) {
       lowerThirdOutput,
       contentChanged,
     );
+    commitTextReveal();
     return;
   }
   textContent.classList.remove("scripture-render--slide-objects");
@@ -4110,6 +4242,7 @@ function applyTextMessage(message, takingItem = false) {
     lowerThirdOutput,
     contentChanged,
   );
+  commitTextReveal();
 }
 
 // Main-process acknowledged clear hook. Unlike fire-and-forget IPC, callers
@@ -4135,27 +4268,60 @@ function installTextHandlers() {
   if (textIpcHandlersInstalled) return;
   textIpcHandlersInstalled = true;
   ipcRenderer.on("update-text", (evt, message) => {
-    if (message?.playbackId && message.playbackId !== audiencePlaybackId) return;
-    const replacingMedia = !isText;
-    const reveal =
-      replacingMedia && audienceTransitions
-        ? isPptx || liveStreamMode || outputHoldState.mode !== OUTPUT_HOLD_NONE
-          ? () => audienceTransitions.cut()
-          : audienceTransitions.begin(normalizeSlideTransition(message?.transition), false)
-        : null;
-    if (replacingMedia) {
-      isText = true;
-      isPptx = false;
-      isImg = false;
-      teardownPptxViewer();
-      teardownImageElement();
-      teardownVideoElement();
-      setProjectionVideoVisible(false);
+    const runUpdateText = () => {
+      if (message?.playbackId && message.playbackId !== audiencePlaybackId) return;
+      const lowerThird = isLowerThirdOutput || message?.outputRole === "lower-third";
+      if (!lowerThird && (window._emsPendingSlipstreams || 0) > 0 && !message?.playbackId) {
+        return;
+      }
+      const replacingMedia = !isText;
+      if (!lowerThird) {
+        document.body?.classList?.remove?.("is-transparent-output");
+      }
+      const reveal =
+        replacingMedia && audienceTransitions
+          ? (window._emsCommittedIsPptx ?? isPptx) || liveStreamMode || outputHoldState.mode !== OUTPUT_HOLD_NONE
+            ? () => audienceTransitions.cut()
+            : audienceTransitions.begin(normalizeSlideTransition(message?.transition), false)
+          : null;
+      if (replacingMedia) {
+        isText = true;
+        isPptx = false;
+        isImg = false;
+        window._emsCommittedIsPptx = false;
+        teardownPptxViewer();
+        teardownImageElement();
+        teardownVideoElement();
+        setProjectionVideoVisible(false);
+      }
+      activateTextTarget({ textPayload: message }, replacingMedia);
+      const textCanvas = document.getElementById("textCanvas");
+      if (textCanvas) textCanvas.style.visibility = "";
+      if (reveal) {
+        if (
+          outputHoldState.mode === OUTPUT_HOLD_NONE &&
+          !lowerThird &&
+          (message?.backgroundImage || message?.backgroundVideo)
+        ) {
+          void awaitTextBackgroundMediaReady(message).finally(() => reveal());
+        } else {
+          reveal();
+        }
+      }
+    };
+    if (
+      !isLowerThirdOutput &&
+      message?.outputRole !== "lower-third" &&
+      (window._emsPendingSlipstreams || 0) > 0
+    ) {
+      const generation = slipstreamActivationGeneration;
+      void slipstreamActivationQueue.run(() => {
+        if (generation !== slipstreamActivationGeneration) return;
+        runUpdateText();
+      });
+      return;
     }
-    activateTextTarget({ textPayload: message }, replacingMedia);
-    reveal?.();
-    const textCanvas = document.getElementById("textCanvas");
-    if (textCanvas) textCanvas.style.visibility = "";
+    runUpdateText();
   });
   ipcRenderer.on("clear-lower-third-text", (_evt, payload = {}) => {
     applyTextMessage({
@@ -4312,9 +4478,17 @@ async function bootstrapMediaWindow() {
   const activationGeneration = slipstreamActivationGeneration;
   if (disableContentTransitions) document.body.classList.add("disable-content-transitions");
   if (!isLowerThirdOutput && !disableContentTransitions && !liveStreamMode) {
-    audienceTransitions = await createAudienceTransitions(error =>
+    const initPromise = createAudienceTransitions(error =>
       reportProjectionError("WebGL audience rendering interrupted", error),
     );
+    window._emsAudienceTransitionsInit = initPromise;
+    try {
+      audienceTransitions = await initPromise;
+    } finally {
+      if (window._emsAudienceTransitionsInit === initPromise) {
+        window._emsAudienceTransitionsInit = null;
+      }
+    }
   }
   if (activationGeneration !== slipstreamActivationGeneration) return;
   const loaded = await loadMedia();
@@ -4322,6 +4496,7 @@ async function bootstrapMediaWindow() {
   // its place while import/read/open/render was pending.
   if (loaded === false || playbackId !== audiencePlaybackId ||
       activationGeneration !== slipstreamActivationGeneration) return;
+  window._emsCommittedIsPptx = Boolean(isPptx && !logoHoldOnly);
   ipcRenderer.send("audience-output-ready", {
     playbackId,
     audienceSessionId,
