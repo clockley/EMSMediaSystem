@@ -4100,23 +4100,46 @@ async function importSongFromDialog() {
 }
 
 async function openSongsWorkspaceFromButton() {
-  currentWorkspaceSong = null;
-  currentWorkspaceSongDeck = null;
-  currentSongSectionId = null;
-  currentSongSequenceEntryId = null;
-  currentSongSlideId = null;
-  currentSongQueueItem = null;
+  // Restore the previously selected song (and its folder filter, which
+  // persists in currentSongFolderFilter) when returning to the browser;
+  // only reset to the launcher when no song was selected.
+  const restoreSongId = currentWorkspaceSong?.id || null;
+  if (!restoreSongId) {
+    currentWorkspaceSong = null;
+    currentWorkspaceSongDeck = null;
+    currentSongSectionId = null;
+    currentSongSequenceEntryId = null;
+    currentSongSlideId = null;
+    currentSongQueueItem = null;
+    const launcher = document.getElementById("songsLauncher");
+    const slide = document.getElementById("songsPreviewSlide");
+    if (launcher) launcher.hidden = false;
+    if (slide) slide.hidden = true;
+  }
   document.getElementById("songEditorDrawer")?.setAttribute("hidden", "");
-  const launcher = document.getElementById("songsLauncher");
-  const slide = document.getElementById("songsPreviewSlide");
-  if (launcher) launcher.hidden = false;
-  if (slide) slide.hidden = true;
   syncSongSlideNavigator();
 
   showSongsWorkspace();
+  // showSongsWorkspace syncs the sidebar to deck view when a song is loaded,
+  // which hides the search field, folders and songs list. The Songs button
+  // always returns to the browser, with the restored song still selected.
+  setSongNavigatorDeckMode(false);
   await songsAPI.waitForReady();
   await refreshSongFolders();
-  await refreshSongsBrowser();
+  const searchInput = document.getElementById("songsSearchInput");
+  await refreshSongsBrowser(searchInput?.value || "");
+  // Re-check after the awaits: the selection may have changed (user clicked
+  // another song, deleted this one, or the database was cleared) while the
+  // folder/browser refreshes were in flight.
+  if (restoreSongId && currentWorkspaceSong?.id === restoreSongId) {
+    const row = Array.from(document.querySelectorAll("#songsList .songs-list-item")).find(
+      (el) => el.dataset.songId === restoreSongId,
+    );
+    if (row) {
+      row.classList.add("is-selected");
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }
 }
 
 /* ════════════════════════════════════════════════════════════
