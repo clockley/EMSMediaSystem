@@ -12,10 +12,10 @@ export function configureConfidenceCaptureRuntime({ platform, electronVersion, c
 }
 
 /** Run in the Node launcher, BEFORE Electron/Chromium initializes Ozone. */
-export function confidenceCaptureLaunchArguments({ platform, electronVersion, args, x11Available }) {
-  // Electron 40 native capture reproduced SIGILL on Wayland, even with GPU
-  // disabled. X11/XWayland passed the full production workflow with GPU on.
-  if (platform === "linux" && /^40\./.test(electronVersion || "") && x11Available &&
+export function confidenceCaptureLaunchArguments({ platform, args, x11Available }) {
+  // The output windows use global monitor coordinates. Native Wayland leaves
+  // their placement to the compositor, including on current Electron releases.
+  if (platform === "linux" && x11Available &&
       !args.some((arg) => /^--ozone-platform(?:=|$)/.test(arg))) {
     return [...args, "--ozone-platform=x11"];
   }

@@ -1893,24 +1893,20 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
   if (nextItem && !isScheduleItemCurrentlyPlayable(nextItem)) {
     return abandonStandaloneTransition();
   }
-  const allowBibleInPlaceSwitch =
-    Boolean(nextItem) &&
-    isQueueItemBible(nextItem) &&
-    activeMediaWindowContentType === "bible" &&
-    isActiveMediaWindow();
-  const allowSongInPlaceSwitch =
-    Boolean(nextItem) &&
-    isQueueItemSong(nextItem) &&
-    activeMediaWindowContentType === "song" &&
-    isActiveMediaWindow();
+  // An explicit take can reuse the audience window opened by Show Now.
+  // Show Now owns a playback but deliberately leaves queue playback stopped.
+  const takingLiveOutput = transitionWasSupplied && Boolean(activeMediaWindowContentType);
+  const updatingLiveText =
+    (isQueueItemBible(nextItem) && activeMediaWindowContentType === "bible") ||
+    (isQueueItemSong(nextItem) && activeMediaWindowContentType === "song");
   const allowLogoHoldStaging =
     Boolean(opts.underLogoHold) &&
     isAudienceLogoHoldActive() &&
     isActiveMediaWindow();
   if (
     !isQueuePlaying &&
-    !allowBibleInPlaceSwitch &&
-    !allowSongInPlaceSwitch &&
+    !takingLiveOutput &&
+    !updatingLiveText &&
     !allowLogoHoldStaging
   ) {
     return abandonStandaloneTransition();
@@ -2080,7 +2076,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
           isImg: isImgFile,
           isPptx: isPptxFile,
           pptxStartSlide: isPptxFile ? pptxStartSlideForItem(nextItem) : 0,
-          transition: isPptxFile ? slideTransitionPayloadForQueueItem(nextItem) : undefined,
+          transition: slipstreamTransition,
           loopFile: loopEnabledForQueueItem(nextItem),
           startVolume: video ? video.volume : 1,
           startTime: requestedStart,

@@ -114,17 +114,12 @@ function songDeckWithResolvedTheme(deck, resolvedTheme) {
     lineHeight: Number(typography.lineHeight) || 1.18,
     textFrame: { ...textFrame },
     backdrop: structuredClone(backdrop),
-    transition: structuredClone(resolvedTheme.transition || {}),
   };
   for (const page of themed.pages || []) {
     page.backgroundOverride = false;
     page.background = background.type === "image" || background.type === "video"
       ? { type: background.type, color: background.color || "#000000", path: background.assetUrl || background.url || background.path || "", ...(background.assetId ? { assetId: background.assetId } : {}) }
       : { type: "color", color: background.color || DEFAULT_DECK_THEME.backgroundColor };
-    if (resolvedTheme.transition) page.transition = {
-      effect: resolvedTheme.transition.type || "none",
-      durationMs: resolvedTheme.transition.durationMs || 0,
-    };
     for (const object of page.objects || []) {
       if (object.kind !== "text") continue;
       clearTextObjectInlineStyles(object);
@@ -177,10 +172,6 @@ function itemThemeProfileFromSongDeck(deck, baseProfile = {}) {
     },
     textFrame: { ...frame },
     backdrop: structuredClone(theme.backdrop || baseProfile.backdrop || {}),
-    transition: (() => {
-      const transition = deck?.pages?.[0]?.transition || theme.transition || baseProfile.transition || {};
-      return { type: transition.type || transition.effect || "none", durationMs: Number(transition.durationMs) || 0 };
-    })(),
   };
 }
 
@@ -3373,6 +3364,7 @@ function buildSongLowerThirdMessage() {
     bibleDesignerState.lowerThirdChromaKeyColor || lowerThirdPreferenceChromaKeyColor;
   const message = {
     ...base,
+    transition: item?.transition,
     blocks: [],
     slideObjects: [],
     slideTextObjects: [],
@@ -3676,15 +3668,7 @@ async function sendSongTextToOutput(item = null, options = {}) {
   const presentation = resolvedSongPresentation(sourceItem);
   if (!presentation?.message) return false;
   const message = { ...presentation.message };
-  const transitionItem =
-    item && isQueueItemTransitionCapable(item)
-      ? item
-      : item && mediaQueue.includes(item) && isQueueItemSong(item)
-        ? item
-        : null;
-  if (transitionItem) {
-    message.transition = slideTransitionPayloadForQueueItem(transitionItem);
-  }
+  message.transition = slideTransitionPayloadForQueueItem(sourceItem);
   if (!stillOwnsAudience()) return false;
   if (expectedPlaybackId) message.playbackId = expectedPlaybackId;
   const stageItem = Object.prototype.hasOwnProperty.call(options, "stageItem")
@@ -4747,7 +4731,8 @@ async function saveCurrentDeck() {
       updated.autoAdvance = previous.autoAdvance;
       updated.cueStartTime = queueItemCueStartTime(previous);
       updated.cueVolume = previous.cueVolume;
-      updated.transition = previous.transition;
+      const priorPage = findPage(previous.deckSnapshot, previous.source?.pageId);
+      if (!updated.transition && !priorPage?.transition) updated.transition = previous.transition;
       updated.itemTheme = setItemThemeRole(previous.itemTheme, {
         theme: currentSongThemeEditingContext.theme,
         outputRole: "audience",
@@ -8185,14 +8170,8 @@ async function updateScheduleSongsWithUpdatedSong(song, opts = {}) {
       if (!updatedEntry) continue;
       updatedEntry.autoAdvance = item.autoAdvance;
       updatedEntry.cueStartTime = queueItemCueStartTime(item);
-      if (applyTransitionOverride) {
-        const transitionOverride = normalizeItemSlideTransitionOverride(render.transition);
-        if (transitionOverride) {
-          updatedEntry.transition = transitionOverride;
-        } else {
-          delete updatedEntry.transition;
-        }
-      } else if (item.transition) {
+      if (!applyTransitionOverride && !updatedEntry.transition && item.transition &&
+          !findPage(item.deckSnapshot, item.source?.pageId)?.transition) {
         updatedEntry.transition = item.transition;
       }
       // Queue entries are observed by the live-output and editor controllers.
@@ -8413,12 +8392,6 @@ async function saveSongToSchedule() {
       if (!updatedEntry) continue;
       updatedEntry.autoAdvance = item.autoAdvance;
       updatedEntry.cueStartTime = queueItemCueStartTime(item);
-      const transitionOverride = normalizeItemSlideTransitionOverride(renderSnapshot.transition);
-      if (transitionOverride) {
-        updatedEntry.transition = transitionOverride;
-      } else {
-        delete updatedEntry.transition;
-      }
       reconcileSongQueueEntryInPlace(item, updatedEntry);
       updatedCount++;
     }
@@ -9177,7 +9150,6 @@ import {
   isPlaying,
   isQueueItemDeck,
   isQueueItemSong,
-  isQueueItemTransitionCapable,
   isQueuePlaying,
   isSlideDeckDocument,
   isSlidesWorkspaceVisible,

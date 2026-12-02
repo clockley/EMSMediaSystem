@@ -23,6 +23,7 @@ import {
   DEFAULT_ITEM_SLIDE_TRANSITION,
   DEFAULT_SLIDE_TRANSITION,
   DEFAULT_SLIDE_TRANSITION_DURATION_MS,
+  SLIDE_TRANSITION_EFFECT_LABELS,
   SLIDE_TRANSITION_INHERIT,
   SLIDE_TRANSITION_NONE,
   bibleQueuePath,
@@ -1780,20 +1781,16 @@ function isQueueItemVideo(item) {
 }
 
 function isQueueItemTransitionCapable(item) {
-  return isQueueItemBible(item) || isQueueItemSong(item) || isQueueItemPptx(item);
+  return isQueueItemBible(item) || isQueueItemSong(item) || isQueueItemPptx(item) ||
+    isQueueItemImage(item) || isQueueItemVideo(item);
 }
 
 function normalizeItemSlideTransitionOverride(transition) {
   return slideTransitionOverrideSnapshot(transition);
 }
 
-function effectiveSlideTransitionForQueueItem(item) {
-  if (!isQueueItemTransitionCapable(item)) return { ...DEFAULT_SLIDE_TRANSITION };
-  return slideTransitionForPlayback(item?.transition, globalSlideTransitionState);
-}
-
 function slideTransitionPayloadForQueueItem(item) {
-  return effectiveSlideTransitionForQueueItem(item);
+  return slideTransitionForPlayback(item?.transition, globalSlideTransitionState);
 }
 
 function slideTransitionBadgeMarkup(item) {
@@ -3184,6 +3181,11 @@ function syncSlideTransitionControls(effectId, durationId, transition, { allowIn
       ? DEFAULT_ITEM_SLIDE_TRANSITION
       : slideTransitionForPlayback(transition, DEFAULT_SLIDE_TRANSITION);
   if (effectEl) {
+    if (!effectEl.options.length) {
+      for (const [value, label] of Object.entries(SLIDE_TRANSITION_EFFECT_LABELS)) {
+        if (allowInherit || value !== SLIDE_TRANSITION_INHERIT) effectEl.add(new Option(label, value));
+      }
+    }
     effectEl.value =
       allowInherit && normalized.effect === SLIDE_TRANSITION_INHERIT
         ? SLIDE_TRANSITION_INHERIT

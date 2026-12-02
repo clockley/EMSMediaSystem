@@ -89,7 +89,7 @@ test("automatically selected Wayland is never changed after Chromium initializat
 
 test("Node launcher selects X11 before spawning Electron, without disabling GPU", () => {
   const args = [".", "--remote-debugging-port=9222"];
-  const selected = confidenceCaptureLaunchArguments({ platform: "linux", electronVersion: "40.10.6", args, x11Available: true });
+  const selected = confidenceCaptureLaunchArguments({ platform: "linux", electronVersion: "46.0.0-alpha.15", args, x11Available: true });
   assert.deepEqual(selected, [...args, "--ozone-platform=x11"]);
   assert.deepEqual(args, [".", "--remote-debugging-port=9222"]);
 });
@@ -100,7 +100,7 @@ for (const args of [[".", "--ozone-platform=wayland"], [".", "--ozone-platform",
   });
 }
 
-for (const input of [{ platform: "win32" }, { platform: "darwin" }, { electronVersion: "41.0.0" }, { x11Available: false }]) {
+for (const input of [{ platform: "win32" }, { platform: "darwin" }, { x11Available: false }]) {
   test(`launcher leaves other environments unchanged ${JSON.stringify(input)}`, () => {
     assert.deepEqual(confidenceCaptureLaunchArguments({ platform: "linux", electronVersion: "40.10.6", args: ["."], x11Available: true, ...input }), ["."]);
   });

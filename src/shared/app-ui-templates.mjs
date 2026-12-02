@@ -516,14 +516,7 @@ export function generateMediaFormHTML() {
                           <div class="boxed-list-row">
                             <label for="songEditorTransitionEffect">Transition</label>
                             <div class="transition-inline-controls">
-                              <select id="songEditorTransitionEffect" class="display-select" aria-label="Song slide transition">
-                                <option value="inherit">Use Global</option>
-                                <option value="none">Off</option>
-                                <option value="fade">Fade</option>
-                                <option value="slide-left">Slide Left</option>
-                                <option value="slide-right">Slide Right</option>
-                                <option value="zoom">Zoom</option>
-                              </select>
+                              <select id="songEditorTransitionEffect" class="display-select" aria-label="Song slide transition"></select>
                               <input id="songEditorTransitionDuration" class="url-input transition-duration-input" type="number" min="0" max="3000" step="50" value="350" aria-label="Song transition duration in milliseconds">
                             </div>
                           </div>
@@ -829,14 +822,7 @@ export function generateMediaFormHTML() {
                   <div class="boxed-list">
                     <div class="boxed-list-row">
                       <label for="slidesPageTransitionEffect">Effect</label>
-                      <select id="slidesPageTransitionEffect" class="display-select" aria-label="Slide transition effect">
-                        <option value="inherit">Use Global</option>
-                        <option value="none">Off</option>
-                        <option value="fade">Fade</option>
-                        <option value="slide-left">Slide Left</option>
-                        <option value="slide-right">Slide Right</option>
-                        <option value="zoom">Zoom</option>
-                      </select>
+                      <select id="slidesPageTransitionEffect" class="display-select" aria-label="Slide transition effect"></select>
                     </div>
                     <div class="boxed-list-row">
                       <label for="slidesPageTransitionDuration">Duration</label>

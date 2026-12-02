@@ -1367,10 +1367,6 @@ function liveThemeFields(resolved) {
           height: `${textFrame.height * 100}%`,
         }
       : undefined,
-    transition: {
-      effect: resolved.transition?.type || "none",
-      durationMs: resolved.transition?.durationMs || 0,
-    },
     themeId: resolved.themeId,
     themeRevision: resolved.themeRevision,
     resolvedThemeVersion: resolved.resolvedThemeVersion,
@@ -1471,16 +1467,10 @@ async function applyThemeToLivePresentation(theme) {
           ? "transparent"
           : resolved.backdrop?.background?.color,
     });
-    sendBibleLowerThirdTextMessage({
-      ...message,
-      transition: { effect: "none", durationMs: 0 },
-    });
+    sendBibleLowerThirdTextMessage(message);
   }
   if (bibleLowerThirdOutputActive && activeLowerThirdContentType === "song") {
-    sendBibleLowerThirdTextMessage({
-      ...buildSongLowerThirdMessage(),
-      transition: { effect: "none", durationMs: 0 },
-    });
+    sendBibleLowerThirdTextMessage(buildSongLowerThirdMessage());
   }
   if (document.getElementById("bibleWorkspace")?.hidden === false) {
     applyBiblePreview(bibleDesignerState, { show: false });

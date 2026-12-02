@@ -93,7 +93,6 @@ function ensureProfile(kind, role) {
   const target = draft.profiles[kind][role]; target.typography ||= {}; target.canvas ||= {};
   target.canvas.background ||= {}; target.canvas.safeMargins ||= {};
   target.backdrop ||= {}; target.backdrop.background ||= {};
-  target.transition ||= {};
   return target;
 }
 
@@ -180,8 +179,6 @@ function fillEditor() {
   $("tmSafeMargin").value = Math.round(themeSafeMargin(target.canvas.safeMargins.left) * 100);
   $("tmBackdrop").checked = target.backdrop.enabled === true;
   $("tmBackdropColor").value = color(target.backdrop.background.color, "#101010");
-  $("tmTransition").value = ["none", "fade", "slide-left", "slide-right", "zoom"].includes(target.transition.type) ? target.transition.type : "fade";
-  $("tmDuration").value = Number.isFinite(Number(target.transition.durationMs)) ? Number(target.transition.durationMs) : 350;
   updateDirtyState(); renderPreview();
 }
 
@@ -217,8 +214,6 @@ function readEditor() {
       type: "color",
       color: $("tmBackdropColor").value,
     };
-    target.transition.type = $("tmTransition").value;
-    target.transition.durationMs = Math.max(0, Math.min(5000, Number($("tmDuration").value) || 0));
   }
   draft.updatedAt = new Date().toISOString(); $("tmTitle").textContent = draft.name;
   updateDirtyState(); renderPreview(); renderList();

@@ -147,6 +147,7 @@ function harness() {
     isPptx: true, isText: false, isImg: false, isLowerThirdOutput: false,
     logoHoldOnly: false, streamActsAsLiveEdge: false, liveStreamMode: false,
     projectionVideoSource: "", video: { pause() {}, removeAttribute() {}, load() {}, addEventListener() {} },
+    audienceTransitions: null, createAudienceTransitions: async () => null,
     argv: [], disableContentTransitions: false, waitForDomReady: async () => {},
     SLIPSTREAM_TARGET_TEXT: "text", SLIPSTREAM_TARGET_PPTX: "pptx",
     SLIPSTREAM_TARGET_IMAGE: "image", SLIPSTREAM_TARGET_VIDEO: "video",

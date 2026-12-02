@@ -1,0 +1,389 @@
+// Chromium paints the audience planes directly into GPU textures. Alerts remain
+// sibling DOM overlays above #audienceProgram so ticker and nursery chips never
+// become part of a frozen outgoing frame.
+import { evaluateTransitionWeights } from "../shared/app-media-utils.mjs";
+
+// Element textures are y-down (row 0 is the element's top edge), so
+// intermediate passes map uv straight from clip space and only the present
+// pass flips for the y-up drawing buffer.
+const glVertexShader = `
+attribute vec2 position;
+uniform float flipY;
+varying vec2 uv;
+void main() {
+  uv = position * 0.5 + 0.5;
+  if (flipY > 0.5) { uv.y = 1.0 - uv.y; }
+  gl_Position = vec4(position, 0.0, 1.0);
+}`;
+
+const glBlendShader = `
+precision mediump float;
+uniform sampler2D background;
+uniform sampler2D foreground;
+uniform sampler2D hold;
+uniform sampler2D outgoing;
+uniform sampler2D outgoingBackground;
+uniform float incomingWeight;
+uniform float outgoingWeight;
+uniform float bgProgress;
+uniform float effect;
+uniform float lockBackground;
+varying vec2 uv;
+vec4 premultiply(vec4 c) { return vec4(c.rgb * c.a, c.a); }
+vec4 over(vec4 front, vec4 back) { return front + (1.0 - front.a) * back; }
+void main() {
+  float incoming = incomingWeight;
+  float outgoingW = outgoingWeight;
+  float remainder = 1.0 - incoming;
+  vec2 dest = uv;
+  if (effect == 1.0) { dest.x -= remainder * 0.035; }
+  if (effect == 2.0) { dest.x += remainder * 0.035; }
+  if (effect == 3.0) { dest = (uv - 0.5) / (1.0 - 0.035 * remainder) + 0.5; }
+  bool inside = dest.x >= 0.0 && dest.y >= 0.0 && dest.x <= 1.0 && dest.y <= 1.0;
+  vec4 fg = inside ? premultiply(texture2D(foreground, dest)) : vec4(0.0);
+  vec4 bg = inside ? premultiply(texture2D(background, dest)) : vec4(0.0);
+  vec4 hl = inside ? premultiply(texture2D(hold, dest)) : vec4(0.0);
+  vec4 old = texture2D(outgoing, uv);
+  if (lockBackground == 1.0) {
+    vec4 fgBlend = clamp(old * outgoingW + fg * incoming, 0.0, 1.0);
+    vec4 oldBg = texture2D(outgoingBackground, uv);
+    vec4 curBg = premultiply(texture2D(background, uv));
+    vec4 bgBlend = mix(oldBg, curBg, bgProgress);
+    vec4 hlUv = premultiply(texture2D(hold, uv));
+    gl_FragColor = over(hlUv, over(fgBlend, bgBlend));
+  } else {
+    vec4 incomingFrame = over(hl, over(fg, bg));
+    gl_FragColor = clamp(old * outgoingW + incomingFrame * incoming, 0.0, 1.0);
+  }
+}`;
+
+// Copies a texture; outgoing foreground/background captures premultiply
+// straight-alpha uploads, while the present pass copies the already
+// premultiplied program picture to the backbuffer.
+const glCopyShader = `
+precision mediump float;
+uniform sampler2D source;
+uniform float premultiplySource;
+varying vec2 uv;
+void main() {
+  vec4 c = texture2D(source, uv);
+  gl_FragColor = premultiplySource > 0.5 ? vec4(c.rgb * c.a, c.a) : c;
+}`;
+
+const effectIndex = { fade: 0, "slide-left": 1, "slide-right": 2, zoom: 3 };
+const FIRST_FRAME_WAIT_MS = 1500;
+
+function createWebGLBackend(canvas) {
+  const attributes = { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false };
+  const gl = canvas.getContext("webgl2", attributes) || canvas.getContext("webgl", attributes);
+  if (!gl || typeof gl.texElementSubImage2D !== "function") throw new Error("WebGL element textures are unavailable");
+  function compile(type, source) {
+    const compiled = gl.createShader(type);
+    gl.shaderSource(compiled, source);
+    gl.compileShader(compiled);
+    if (!gl.getShaderParameter(compiled, gl.COMPILE_STATUS)) {
+      throw new Error(`Shader compile failed: ${gl.getShaderInfoLog(compiled)}`);
+    }
+    return compiled;
+  }
+  function link(fragmentSource, uniforms) {
+    const program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, glVertexShader));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(`Program link failed: ${gl.getProgramInfoLog(program)}`);
+    }
+    const locations = { program, position: gl.getAttribLocation(program, "position"), flipY: gl.getUniformLocation(program, "flipY") };
+    for (const name of uniforms) locations[name] = gl.getUniformLocation(program, name);
+    return locations;
+  }
+  const blend = link(glBlendShader, [
+    "background", "foreground", "hold", "outgoing", "outgoingBackground",
+    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground",
+  ]);
+  const copy = link(glCopyShader, ["source", "premultiplySource"]);
+  const vertices = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.disable(gl.BLEND);
+  let textures = null;
+  let framebuffers = null;
+  function beginPass(program, framebuffer, flipY) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(program.program);
+    gl.uniform1f(program.flipY, flipY);
+  }
+  function bindTexture(unit, location, texture) {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(location, unit);
+  }
+  function drawPass(program) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
+    gl.enableVertexAttribArray(program.position);
+    gl.vertexAttribPointer(program.position, 2, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  return {
+    resize(width, height) {
+      for (const texture of Object.values(textures ?? {})) gl.deleteTexture(texture);
+      for (const framebuffer of Object.values(framebuffers ?? {})) gl.deleteFramebuffer(framebuffer);
+      const allocate = () => {
+        const texture = gl.createTexture();
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        return texture;
+      };
+      const target = texture => {
+        const framebuffer = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+          throw new Error("Transition framebuffer is incomplete");
+        }
+        return framebuffer;
+      };
+      textures = {
+        background: allocate(),
+        foreground: allocate(),
+        hold: allocate(),
+        outgoing: allocate(),
+        outgoingBackground: allocate(),
+        displayed: allocate(),
+      };
+      framebuffers = {
+        outgoing: target(textures.outgoing),
+        outgoingBackground: target(textures.outgoingBackground),
+        displayed: target(textures.displayed),
+      };
+    },
+    uploadLayer(layer, name) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, textures[name]);
+      gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer);
+    },
+    captureOutgoing(lock) {
+      // The blend shader reads premultiplied outgoing pixels. `displayed`
+      // already is; straight-alpha foreground/background captures premultiply here.
+      beginPass(copy, framebuffers.outgoing, 0);
+      bindTexture(0, copy.source, lock ? textures.foreground : textures.displayed);
+      gl.uniform1f(copy.premultiplySource, lock ? 1 : 0);
+      drawPass(copy);
+      if (lock) {
+        beginPass(copy, framebuffers.outgoingBackground, 0);
+        bindTexture(0, copy.source, textures.background);
+        gl.uniform1f(copy.premultiplySource, 1);
+        drawPass(copy);
+      }
+    },
+    confirm() {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers.displayed);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      const error = gl.getError();
+      if (error || gl.isContextLost()) {
+        throw new Error(`WebGL transition rendering failed: 0x${error.toString(16)}`);
+      }
+    },
+    render(incomingWeight, outgoingWeight, bgProgress, effect, lock) {
+      beginPass(blend, framebuffers.displayed, 0);
+      bindTexture(0, blend.background, textures.background);
+      bindTexture(1, blend.foreground, textures.foreground);
+      bindTexture(2, blend.hold, textures.hold);
+      bindTexture(3, blend.outgoing, textures.outgoing);
+      bindTexture(4, blend.outgoingBackground, textures.outgoingBackground);
+      gl.uniform1f(blend.incomingWeight, incomingWeight);
+      gl.uniform1f(blend.outgoingWeight, outgoingWeight);
+      gl.uniform1f(blend.bgProgress, bgProgress);
+      gl.uniform1f(blend.effect, effect);
+      gl.uniform1f(blend.lockBackground, Number(lock));
+      drawPass(blend);
+      beginPass(copy, null, 1);
+      bindTexture(0, copy.source, textures.displayed);
+      gl.uniform1f(copy.premultiplySource, 0);
+      drawPass(copy);
+    },
+  };
+}
+
+export async function createAudienceTransitions(onError) {
+  const background = document.getElementById("audienceBackground");
+  const foreground = document.getElementById("audienceForeground");
+  const hold = document.getElementById("audienceHold");
+  if (!background || !foreground) throw new Error("Audience rendering layers are missing");
+  const planeEntries = [
+    [background, "background"],
+    [foreground, "foreground"],
+    ...(hold ? [[hold, "hold"]] : []),
+  ];
+  const canvas = document.createElement("canvas");
+  canvas.id = "audienceProgram";
+  canvas.setAttribute("content", "drawable");
+  background.before(canvas);
+  for (const [layer] of planeEntries) {
+    layer.setAttribute("drawable", "");
+    canvas.moveBefore(layer, null);
+  }
+  if (!canvas.requestPaint) throw new Error("WebGL audience layer painting is unavailable");
+  let backend = createWebGLBackend(canvas);
+  let take = null;
+  let frame = 0;
+  let sized = false;
+  let presented = false;
+  let verified = false;
+  let stopped = false;
+  let lost = false;
+  let resolveFirstFrame;
+  let rejectFirstFrame;
+  const firstFrame = new Promise((resolve, reject) => {
+    resolveFirstFrame = resolve;
+    rejectFirstFrame = reject;
+  });
+  function stop(error) {
+    if (stopped) return;
+    stopped = true;
+    cancelAnimationFrame(frame);
+    canvas.onpaint = null;
+    rejectFirstFrame(error);
+    if (verified) onError(error);
+  }
+
+  canvas.addEventListener("webglcontextlost", event => {
+    event.preventDefault();
+    lost = true;
+    take = null;
+    presented = false;
+    cancelAnimationFrame(frame);
+    if (verified && !stopped) onError(new Error("WebGL context lost"));
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    if (stopped) return;
+    try {
+      backend = createWebGLBackend(canvas);
+      sized = false;
+      lost = false;
+      canvas.requestPaint();
+    } catch (error) { stop(error); }
+  });
+
+  function draw(now) {
+    cancelAnimationFrame(frame);
+    if (stopped || lost || !sized || (take && !take.painted)) return;
+    try {
+      const elapsed = take ? now - (take.start ??= now) : 0;
+      const rawProgress = take?.durationMs
+        ? Math.max(0, Math.min(1, elapsed / take.durationMs))
+        : 1;
+      const weights = rawProgress < 1 && take
+        ? evaluateTransitionWeights(rawProgress, take)
+        : { incoming: 1, outgoing: 0 };
+      const bgProgress = take?.sharedLiveBackground || rawProgress >= 1 || !take
+        ? 1
+        : evaluateTransitionWeights(rawProgress, {}).incoming;
+      backend.render(
+        weights.incoming,
+        weights.outgoing,
+        bgProgress,
+        effectIndex[take?.effect] || 0,
+        !!take?.lock,
+      );
+      if (!verified) {
+        backend.confirm();
+        verified = true;
+        resolveFirstFrame();
+      }
+      presented = true;
+      if (rawProgress < 1) frame = requestAnimationFrame(draw);
+      else take = null;
+    } catch (error) { stop(error); }
+  }
+
+  canvas.onpaint = event => {
+    if (stopped || lost || (take && !take.ready)) return;
+    try {
+      const width = Math.round(canvas.clientWidth * devicePixelRatio);
+      const height = Math.round(canvas.clientHeight * devicePixelRatio);
+      if (!width || !height) return;
+      const resized = !sized || width !== canvas.width || height !== canvas.height;
+      if (resized) {
+        canvas.width = width;
+        canvas.height = height;
+        backend.resize(width, height);
+        sized = true;
+        presented = false;
+        take = null;
+        for (const [layer] of planeEntries) {
+          canvas.updateElementGeometry(layer, { canvasTransform: new DOMMatrix() });
+        }
+      }
+      for (const [layer, name] of planeEntries) {
+        if (!resized && (!take || take.painted) && event.changedElements && !event.changedElements.includes(layer)) continue;
+        backend.uploadLayer(layer, name);
+      }
+      if (take) take.painted = true;
+      draw(performance.now());
+    } catch (error) { stop(error); }
+  };
+  const timeout = setTimeout(() => stop(new Error("WebGL audience output did not render its first frame")), FIRST_FRAME_WAIT_MS);
+  try {
+    canvas.requestPaint();
+    await firstFrame;
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  return {
+    cut() {
+      if (stopped || lost) return;
+      cancelAnimationFrame(frame);
+      take = { effect: "none", durationMs: 0, lock: false, ready: true, painted: false };
+      canvas.requestPaint();
+    },
+    begin(transition = {}, lockOptions = false) {
+      if (stopped || lost) return;
+      cancelAnimationFrame(frame);
+      if (!presented) return;
+      const effect = transition?.effect;
+      let durationMs = Number(transition?.durationMs) || 0;
+      if (!(effect in effectIndex)) durationMs = 0;
+      const opts = typeof lockOptions === "object" && lockOptions !== null
+        ? lockOptions
+        : { lockBackground: Boolean(lockOptions || transition?.lockBackground), sharedLiveBackground: Boolean(lockOptions) };
+      // A take during a blend starts at the last submitted program picture.
+      // A locked background can keep playing while the foreground changes.
+      const lock = Boolean((opts.lockBackground || transition?.lockBackground) && !take);
+      const sharedLiveBackground = Boolean(opts.sharedLiveBackground && lock);
+      if (durationMs > 0) {
+        try {
+          backend.captureOutgoing(lock);
+        } catch (error) {
+          stop(error);
+          return;
+        }
+      }
+      const next = {
+        effect,
+        durationMs,
+        easing: transition?.easing,
+        ramp: transition?.ramp,
+        mirrorEasing: Boolean(transition?.mirrorEasing),
+        lock,
+        sharedLiveBackground,
+        ready: false,
+        painted: false,
+      };
+      take = next;
+      return () => {
+        if (stopped || take !== next) return;
+        next.ready = true;
+        canvas.requestPaint();
+      };
+    },
+  };
+}

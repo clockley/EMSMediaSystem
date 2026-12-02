@@ -2358,7 +2358,7 @@ async function createMediaWindow(options) {
       contextIsolation: true,
       sandbox: true,
       enableWebSQL: false,
-      webgl: false,
+      webgl: true,
       skipTaskbar: true,
       additionalArguments: [
         "__mediafile-ems=" + encodeURIComponent(projectionMediaFile),

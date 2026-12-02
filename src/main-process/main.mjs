@@ -319,7 +319,9 @@ async function broadcastThemeApplied(theme) {
   }
 }
 
-app.commandLine.appendSwitch("enable-features", "CustomizableSelectElement");
+const chromiumFeatures = new Set(app.commandLine.getSwitchValue("enable-features").split(",").filter(Boolean));
+chromiumFeatures.add("CustomizableSelectElement");
+app.commandLine.appendSwitch("enable-features", [...chromiumFeatures].join(","));
 
 // Force IPv4 for all outbound connections. YouTube signs HLS/DASH segment
 // URLs against the *exact* client IP that requested the manifest (the URL
@@ -1663,7 +1665,6 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
         additionalArguments: [
           ...(Array.isArray(incomingPrefs.additionalArguments) ? incomingPrefs.additionalArguments : []),
           `__audience-session=${audienceSessionId}`,
-          ...(hasActiveAlerts() ? ["__disable-content-transitions=true"] : []),
         ],
       },
     };
@@ -6899,7 +6900,7 @@ function setIPC() {
   ipcMain.on("set-output-hold", (_event, payload) => {
     audienceHoldMode = ["black", "logo"].includes(payload?.mode) ? payload.mode : "none";
     audienceHoldPayload = audienceHoldMode === "none" ? null : payload;
-    sendOutputLayer("audience", "hold", audienceHoldPayload);
+    sendOutputLayer("audience", "hold", payload);
   });
   ipcMain.on("update-lower-third-text", (_event, message) => {
     if (lowerThirdWindow && !lowerThirdWindow.isDestroyed()) {

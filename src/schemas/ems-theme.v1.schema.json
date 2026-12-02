@@ -70,7 +70,6 @@
         "reference": { "type": "object" },
         "attribution": { "type": "object" },
         "copyright": { "type": "object" },
-        "transition": { "type": "object" },
         "key": { "type": "object" },
         "placement": { "type": "object" },
         "cueLayout": { "type": "object" },

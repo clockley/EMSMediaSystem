@@ -23,6 +23,7 @@ import { normalizeSnapshotId, stagedMediaPathForSnapshot } from "./staging-index
 import { normalizeToSongAST } from "../shared/app-song-utils.mjs";
 import { DEFAULT_SCHEDULE_GROUP_NAME } from "../shared/schedule-item-availability.mjs";
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
+import { SLIDE_TRANSITION_EFFECT_LABELS } from "../shared/app-media-utils.mjs";
 import yauzl from "yauzl";
 import yazl from "yazl";
 
@@ -55,13 +56,6 @@ const MAX_PROJECT_ARCHIVE_ENTRY_BYTES = 128 * 1024 * 1024 * 1024;
 const MAX_PROJECT_ARCHIVE_TOTAL_BYTES = 256 * 1024 * 1024 * 1024;
 const activeExtractedProjectRoots = new Set();
 const extractedProjectRootBySnapshot = new WeakMap();
-const SLIDE_TRANSITION_EFFECTS = new Set([
-  SLIDE_TRANSITION_NONE,
-  "fade",
-  "slide-left",
-  "slide-right",
-  "zoom",
-]);
 const DEFAULT_QUEUE_SECTION_LABEL = DEFAULT_SCHEDULE_GROUP_NAME;
 const SHA256_HASH_ALG = "sha256";
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
@@ -155,7 +149,7 @@ function normalizeProjectSlideTransition(transition = {}, { allowInherit = false
   if (effect === "global") effect = SLIDE_TRANSITION_INHERIT;
   if (allowInherit && (!effect || effect === SLIDE_TRANSITION_INHERIT)) {
     effect = SLIDE_TRANSITION_INHERIT;
-  } else if (!SLIDE_TRANSITION_EFFECTS.has(effect)) {
+  } else if (effect === SLIDE_TRANSITION_INHERIT || !Object.hasOwn(SLIDE_TRANSITION_EFFECT_LABELS, effect)) {
     effect = SLIDE_TRANSITION_NONE;
   }
   const duration = Number(source.durationMs ?? source.duration);
@@ -1169,7 +1163,7 @@ function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
     cueVolume: Number.isFinite(item?.playback?.volume) ? item.playback.volume : undefined,
     loop: item?.playback?.loop === true && kind !== "presentation",
     pptxSlideIndex: Number.isFinite(item?.startSlide) ? item.startSlide - 1 : -1,
-    transition: kind === "presentation" ? projectSlideTransitionOverride(item?.transition) : undefined,
+    transition: ["presentation", "image", "video"].includes(kind) ? projectSlideTransitionOverride(item?.transition) : undefined,
     liveSource:
       item?.liveSource && typeof item.liveSource === "object"
         ? liveSourceFields(item.liveSource, resolvedPath, {
@@ -2275,7 +2269,7 @@ async function saveEmprojSnapshotUnlocked(
         missingBehavior: sourceKind === "missing" ? "showPlaceholder" : undefined,
       },
       presentationPath: isPresentation ? bundledPath : undefined,
-      transition: isPresentation ? projectSlideTransitionOverride(item.transition) : undefined,
+      transition: ["presentation", "image", "video"].includes(kind) ? projectSlideTransitionOverride(item.transition) : undefined,
       liveSource: queueLiveSource,
       startSlide:
         Number.isFinite(item.pptxSlideIndex) && item.pptxSlideIndex >= 0

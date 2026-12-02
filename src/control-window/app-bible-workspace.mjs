@@ -3459,9 +3459,9 @@ async function sendBibleTextToOutput(
     isQueueItemBible(mediaQueue[currentQueueIndex])
       ? mediaQueue[currentQueueIndex]
       : null;
-  if (liveQueueItem) {
-    message.transition = slideTransitionPayloadForQueueItem(liveQueueItem);
-  }
+  message.transition = slideTransitionPayloadForQueueItem(
+    liveQueueItem || { type: "bible", transition: resolvedEntry.transition },
+  );
   if (!stillOwnsAudience()) return false;
   if (expectedPlaybackId) message.playbackId = expectedPlaybackId;
   sendAudienceTextMessage("bible", message);
@@ -3519,7 +3519,8 @@ function sendBibleLowerThirdTextMessage(message, options = {}) {
   if (remember) {
     setSharedRendererState({ lastLowerThirdBibleTextMessage: { ...message } });
   }
-  send("update-lower-third-text", audienceTextMessageForSend("lower-third", message, options));
+  const outgoing = { ...message, transition: slideTransitionPayloadForQueueItem(message) };
+  send("update-lower-third-text", audienceTextMessageForSend("lower-third", outgoing, options));
   syncConfidenceMonitorCarousel();
   syncLowerThirdRendererPreviewCapture();
   if (clearToggle && !applyClearState) {
@@ -4998,6 +4999,9 @@ async function slipstreamBiblePresentation(
   }
   const audienceMessage = buildBibleTextMessage(resolvedEntry, {
     look: SCRIPTURE_LOOK_FULLSCREEN,
+  });
+  audienceMessage.transition = slideTransitionPayloadForQueueItem({
+    type: "bible", transition: resolvedEntry.transition,
   });
   const textPayload = audienceTextMessageForSend("bible", audienceMessage);
   const activation = await activateAudienceSlipstream(

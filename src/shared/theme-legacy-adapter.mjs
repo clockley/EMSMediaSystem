@@ -20,7 +20,6 @@ export function legacyStyleToThemeOverrides(style = {}, outputRole = "audience")
   return compact({
     typography: compact({ fontFamily: style.fontFamily, fontSize: style.fontSize, minFontSize: style.minFontSize, color: style.color || style.textColor, autosizeMode: style.autosizeMode }),
     canvas: { background: compact({ type: style.backgroundPath ? "image" : "color", color: style.backgroundColor, path: style.backgroundPath }) },
-    transition: style.transition,
   });
 }
 

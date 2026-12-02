@@ -30,10 +30,26 @@ export const SLIDE_TRANSITION_FADE = "fade";
 export const SLIDE_TRANSITION_SLIDE_LEFT = "slide-left";
 export const SLIDE_TRANSITION_SLIDE_RIGHT = "slide-right";
 export const SLIDE_TRANSITION_ZOOM = "zoom";
+export const SLIDE_TRANSITION_EASING_LINEAR = "linear";
+export const SLIDE_TRANSITION_EASING_IN = "ease-in";
+export const SLIDE_TRANSITION_EASING_OUT = "ease-out";
+export const SLIDE_TRANSITION_EASING_IN_OUT = "ease-in-out";
+export const DEFAULT_SLIDE_TRANSITION_EASING = SLIDE_TRANSITION_EASING_IN_OUT;
+export const DEFAULT_SLIDE_TRANSITION_RAMP = 0.5;
 export const DEFAULT_SLIDE_TRANSITION_DURATION_MS = 350;
+export const OPTIONS_SLIDE_TRANSITION_DURATION_MS = 500;
+export const TRANSITION_GROUP_IN = "in";
+export const TRANSITION_GROUP_BLACK = "black";
+export const TRANSITION_GROUP_LOGO = "logo";
+export const TRANSITION_GROUP_CLEAR = "clear";
 export const DEFAULT_SLIDE_TRANSITION = Object.freeze({
-  effect: SLIDE_TRANSITION_NONE,
+  effect: SLIDE_TRANSITION_FADE,
   durationMs: DEFAULT_SLIDE_TRANSITION_DURATION_MS,
+});
+// Keep live appearance edits on a consistent half-second fade.
+export const OPTIONS_SLIDE_TRANSITION = Object.freeze({
+  effect: SLIDE_TRANSITION_FADE,
+  durationMs: OPTIONS_SLIDE_TRANSITION_DURATION_MS,
 });
 export const DEFAULT_ITEM_SLIDE_TRANSITION = Object.freeze({
   effect: SLIDE_TRANSITION_INHERIT,
@@ -75,22 +91,70 @@ export const SLIDE_TRANSITION_EFFECT_LABELS = Object.freeze({
   [SLIDE_TRANSITION_INHERIT]: "Use Global",
   [SLIDE_TRANSITION_NONE]: "Off",
   [SLIDE_TRANSITION_FADE]: "Fade",
-  [SLIDE_TRANSITION_SLIDE_LEFT]: "Slide Left",
-  [SLIDE_TRANSITION_SLIDE_RIGHT]: "Slide Right",
+  [SLIDE_TRANSITION_SLIDE_LEFT]: "Push Left",
+  [SLIDE_TRANSITION_SLIDE_RIGHT]: "Push Right",
+  "slide-up": "Push Up",
+  "slide-down": "Push Down",
+  "wipe-left": "Wipe Left",
+  "wipe-right": "Wipe Right",
+  "wipe-up": "Wipe Up",
+  "wipe-down": "Wipe Down",
+  "fade-through-black": "Fade Through Black",
+  dissolve: "Dissolve",
   [SLIDE_TRANSITION_ZOOM]: "Zoom",
 });
-const slideTransitionEffects = new Set([
-  SLIDE_TRANSITION_NONE,
-  SLIDE_TRANSITION_FADE,
-  SLIDE_TRANSITION_SLIDE_LEFT,
-  SLIDE_TRANSITION_SLIDE_RIGHT,
-  SLIDE_TRANSITION_ZOOM,
+const slideTransitionEasings = new Set([
+  SLIDE_TRANSITION_EASING_LINEAR,
+  SLIDE_TRANSITION_EASING_IN,
+  SLIDE_TRANSITION_EASING_OUT,
+  SLIDE_TRANSITION_EASING_IN_OUT,
 ]);
 
 function clampSlideTransitionDuration(value, fallback = DEFAULT_SLIDE_TRANSITION_DURATION_MS) {
   const numeric = Number(value);
   const resolved = Number.isFinite(numeric) ? numeric : fallback;
   return Math.max(0, Math.min(3000, Math.round(resolved)));
+}
+
+function normalizeSlideTransitionEffectName(raw) {
+  const token = String(raw || "").trim().toLowerCase();
+  if (token === "global") return SLIDE_TRANSITION_INHERIT;
+  if (token === "crossfade") return SLIDE_TRANSITION_FADE;
+  if (token === "cut") return SLIDE_TRANSITION_NONE;
+  return token;
+}
+
+function normalizeSlideTransitionEasing(value) {
+  const token = String(value || "").trim().toLowerCase();
+  if (token === "easein" || token === "in") return SLIDE_TRANSITION_EASING_IN;
+  if (token === "easeout" || token === "out") return SLIDE_TRANSITION_EASING_OUT;
+  if (token === "easeinout" || token === "in-out" || token === "smooth") {
+    return SLIDE_TRANSITION_EASING_IN_OUT;
+  }
+  return slideTransitionEasings.has(token) ? token : undefined;
+}
+
+function normalizeSlideTransitionRamp(value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return undefined;
+  return Math.max(0, Math.min(1, numeric));
+}
+
+function formatNormalizedSlideTransition({
+  effect,
+  durationMs,
+  easing,
+  ramp,
+  mirrorEasing,
+  lockBackground,
+}) {
+  const result = { effect, durationMs };
+  if (easing && easing !== DEFAULT_SLIDE_TRANSITION_EASING) result.easing = easing;
+  if (ramp !== undefined && ramp !== DEFAULT_SLIDE_TRANSITION_RAMP) result.ramp = ramp;
+  if (mirrorEasing === true) result.mirrorEasing = true;
+  if (lockBackground === true) result.lockBackground = true;
+  return result;
 }
 
 export function normalizeSlideTransition(transition = {}, opts = {}) {
@@ -101,41 +165,164 @@ export function normalizeSlideTransition(transition = {}, opts = {}) {
       : transition && typeof transition === "object"
         ? transition
         : {};
-  const rawEffect = String(source.effect || source.type || "").trim().toLowerCase();
-  let effect = rawEffect;
-  if (effect === "global") effect = SLIDE_TRANSITION_INHERIT;
+  let effect = normalizeSlideTransitionEffectName(source.effect ?? source.type);
   if (allowInherit && (!effect || effect === SLIDE_TRANSITION_INHERIT)) {
     effect = SLIDE_TRANSITION_INHERIT;
-  } else if (!slideTransitionEffects.has(effect)) {
+  } else if (effect === SLIDE_TRANSITION_INHERIT || !Object.hasOwn(SLIDE_TRANSITION_EFFECT_LABELS, effect)) {
     effect = SLIDE_TRANSITION_NONE;
   }
   const fallbackDuration = Number.isFinite(opts.fallbackDurationMs)
     ? opts.fallbackDurationMs
     : DEFAULT_SLIDE_TRANSITION_DURATION_MS;
-  return {
+  const easing = normalizeSlideTransitionEasing(source.easing);
+  const ramp = normalizeSlideTransitionRamp(source.ramp);
+  return formatNormalizedSlideTransition({
     effect,
-    durationMs: clampSlideTransitionDuration(source.durationMs ?? source.duration, fallbackDuration),
-  };
+    durationMs: clampSlideTransitionDuration(
+      source.durationMs ?? source.duration,
+      fallbackDuration,
+    ),
+    easing,
+    ramp,
+    mirrorEasing: source.mirrorEasing === true,
+    lockBackground: source.lockBackground === true,
+  });
 }
 
 export function slideTransitionOverridesGlobal(transition) {
-  if (!transition || typeof transition !== "object") return false;
-  return (
-    normalizeSlideTransition(transition, {
-      allowInherit: true,
-    }).effect !== SLIDE_TRANSITION_INHERIT
-  );
+  return slideTransitionOverrideSnapshot(transition) !== undefined;
 }
 
+/** Only persist properties the item supplies. "Use Global" controls also send
+ * their displayed duration, which belongs to the global setting. */
 export function slideTransitionOverrideSnapshot(transition) {
-  const normalized = normalizeSlideTransition(transition, { allowInherit: true });
-  return normalized.effect === SLIDE_TRANSITION_INHERIT ? undefined : normalized;
+  const source = typeof transition === "string" ? { effect: transition } : transition;
+  if (!source || typeof source !== "object") return undefined;
+  const normalized = normalizeSlideTransition(source, { allowInherit: true });
+  const override = {};
+  if (normalized.effect !== SLIDE_TRANSITION_INHERIT) override.effect = normalized.effect;
+  const duration = source.durationMs ?? source.duration;
+  if (duration != null && (override.effect || (source.effect ?? source.type) == null)) {
+    override.durationMs = normalized.durationMs;
+  }
+  const easing = normalizeSlideTransitionEasing(source.easing);
+  const ramp = normalizeSlideTransitionRamp(source.ramp);
+  if (easing !== undefined) override.easing = easing;
+  if (ramp !== undefined) override.ramp = ramp;
+  if (typeof source.mirrorEasing === "boolean") override.mirrorEasing = source.mirrorEasing;
+  if (typeof source.lockBackground === "boolean") override.lockBackground = source.lockBackground;
+  return Object.keys(override).length ? override : undefined;
 }
 
 export function slideTransitionForPlayback(itemTransition, globalTransition) {
-  const item = normalizeSlideTransition(itemTransition, { allowInherit: true });
-  if (item.effect !== SLIDE_TRANSITION_INHERIT) return item;
-  return normalizeSlideTransition(globalTransition || DEFAULT_SLIDE_TRANSITION);
+  return normalizeSlideTransition({
+    ...normalizeSlideTransition(globalTransition || DEFAULT_SLIDE_TRANSITION),
+    ...slideTransitionOverrideSnapshot(itemTransition),
+  });
+}
+
+export function normalizeTransitionGroupName(group) {
+  const token = String(group || "").trim().toLowerCase();
+  if (token === "black" || token === "transitionblack") {
+    return TRANSITION_GROUP_BLACK;
+  }
+  if (token === "logo" || token === "transitionlogo") {
+    return TRANSITION_GROUP_LOGO;
+  }
+  if (token === "clear" || token === "transitionclear") {
+    return TRANSITION_GROUP_CLEAR;
+  }
+  return TRANSITION_GROUP_IN;
+}
+
+function readGroupOverrideFromContainer(container, normalizedGroup) {
+  if (!container || typeof container !== "object") return undefined;
+  switch (normalizedGroup) {
+    case TRANSITION_GROUP_BLACK:
+      return container.transitionBlack ?? container.black;
+    case TRANSITION_GROUP_LOGO:
+      return container.transitionLogo ?? container.logo;
+    case TRANSITION_GROUP_CLEAR:
+      return container.transitionClear ?? container.clear;
+    default:
+      return container.transition ?? container.in;
+  }
+}
+
+/** Resolve an item or hold transition against EMS output defaults. */
+export function resolveTransitionGroupForPlayback(
+  group,
+  { item = null, globalTransitions = null } = {},
+) {
+  const normalizedGroup = normalizeTransitionGroupName(group);
+  const itemGroup =
+    normalizedGroup === TRANSITION_GROUP_IN && item && !("transition" in item) && ("effect" in item || "type" in item)
+      ? item
+      : readGroupOverrideFromContainer(item, normalizedGroup);
+  let globalGroup = DEFAULT_SLIDE_TRANSITION;
+  if (globalTransitions && typeof globalTransitions === "object") {
+    const candidate = readGroupOverrideFromContainer(globalTransitions, normalizedGroup);
+    if (candidate && typeof candidate === "object") {
+      globalGroup = candidate;
+    } else if ("effect" in globalTransitions || "type" in globalTransitions) {
+      globalGroup = globalTransitions;
+    } else if (globalTransitions.in && typeof globalTransitions.in === "object") {
+      globalGroup = globalTransitions.in;
+    }
+  }
+  const resolved = slideTransitionForPlayback(itemGroup, globalGroup);
+  if (normalizedGroup === TRANSITION_GROUP_CLEAR) {
+    const explicitUnlock =
+      (itemGroup?.lockBackground ?? globalGroup.lockBackground) === false;
+    if (!explicitUnlock && !resolved.lockBackground) {
+      return { ...resolved, lockBackground: true };
+    }
+  }
+  return resolved;
+}
+
+function evaluateTransitionCurve(t, easing, power) {
+  switch (easing) {
+    case SLIDE_TRANSITION_EASING_LINEAR:
+      return t;
+    case SLIDE_TRANSITION_EASING_IN:
+      return t ** power;
+    case SLIDE_TRANSITION_EASING_OUT:
+      return 1 - (1 - t) ** power;
+    default:
+      return t < 0.5
+        ? 0.5 * (2 * t) ** power
+        : 1 - 0.5 * (2 * (1 - t)) ** power;
+  }
+}
+
+/** Compute the incoming and outgoing image weights for the current frame. */
+export function evaluateTransitionWeights(progress, transition = {}) {
+  const numeric = Number(progress);
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return { incoming: 0, outgoing: 1 };
+  }
+  if (numeric >= 1) {
+    return { incoming: 1, outgoing: 0 };
+  }
+  const easing =
+    normalizeSlideTransitionEasing(transition?.easing) ??
+    DEFAULT_SLIDE_TRANSITION_EASING;
+  const ramp =
+    normalizeSlideTransitionRamp(transition?.ramp) ??
+    DEFAULT_SLIDE_TRANSITION_RAMP;
+  const power = 1 + ramp * 2;
+  const incoming = evaluateTransitionCurve(numeric, easing, power);
+  const mirror = Boolean(transition?.mirrorEasing);
+  const outgoing = mirror
+    ? evaluateTransitionCurve(1 - numeric, easing, power)
+    : 1 - incoming;
+  return { incoming, outgoing };
+}
+
+export function slideTransitionIsCut(transition) {
+  const normalized = normalizeSlideTransition(transition);
+  return normalized.effect === SLIDE_TRANSITION_NONE || normalized.durationMs <= 0;
 }
 
 export function slideTransitionLabel(transition) {

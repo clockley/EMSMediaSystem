@@ -28,7 +28,7 @@ const path = require("node:path");
 const { spawn, execFileSync } = require("node:child_process");
 
 const DEADLINE_MS = 90_000;
-const EXPECTED_ELECTRON = "45.4.1";
+const EXPECTED_ELECTRON = "46.0.0-alpha.15";
 const PREFIX = "NATIVE_WINDOW_CAPTURE";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const errorInfo = (error) => ({ name: error.name, message: error.message, stack: error.stack });

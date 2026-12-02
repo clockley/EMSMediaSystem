@@ -5,7 +5,6 @@ import { confidenceCaptureLaunchArguments } from "../src/main-process/confidence
 const require = createRequire(import.meta.url);
 const args = confidenceCaptureLaunchArguments({
   platform: process.platform,
-  electronVersion: require("electron/package.json").version,
   args: [".", ...process.argv.slice(2)],
   x11Available: Boolean(process.env.DISPLAY),
 });

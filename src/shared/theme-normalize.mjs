@@ -28,8 +28,7 @@ export function normalizeProfile(profile = {}) {
   typography.lineHeight = clamp(typography.lineHeight, 0.5, 3, 1.18);
   typography.letterSpacing = clamp(typography.letterSpacing, -10, 40, 0);
   typography.maxLines = Math.round(clamp(typography.maxLines, 1, 100, 8));
-  result.transition ||= {};
-  result.transition.durationMs = Math.round(clamp(result.transition.durationMs, 0, 5000, 350));
+  delete result.transition;
   for (const group of [result.canvas?.safeMargins, result.textFrame]) {
     if (!isPlainObject(group)) continue;
     for (const key of ["top", "right", "bottom", "left", "x", "y", "width", "height"]) {

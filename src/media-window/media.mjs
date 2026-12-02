@@ -29,6 +29,16 @@ import {
   localPathFromFileUrl,
 } from "../shared/ems-media-url.min.mjs";
 
+import {
+  normalizeSlideTransition,
+  OPTIONS_SLIDE_TRANSITION,
+  SLIDE_TRANSITION_FADE,
+  SLIDE_TRANSITION_NONE,
+} from "../shared/app-media-utils.mjs";
+import { createAudienceTransitions } from "./audience-transitions.mjs";
+
+let audienceTransitions = null;
+
 const {
   ipcRenderer,
   argv,
@@ -148,41 +158,13 @@ const SCRIPTURE_AUTOSIZE_FIT = "fit";
 const SCRIPTURE_AUTOSIZE_NORMALIZE = "normalize";
 const SCRIPTURE_DEFAULT_AUTOSIZE_MODE = SCRIPTURE_AUTOSIZE_FIT;
 const TEXT_BACKGROUND_VIDEO_LOAD_COMPENSATION_SEC = 0.15;
-const SLIDE_TRANSITION_NONE = "none";
-const SLIDE_TRANSITION_DEFAULT_DURATION_MS = 350;
-const slideTransitionEffects = new Set([
-  SLIDE_TRANSITION_NONE,
-  "fade",
-  "slide-left",
-  "slide-right",
-  "zoom",
-]);
 /** Live edge: true HLS-style live (no sync/duration UI); false for YouTube VOD in stream mode. */
 var streamActsAsLiveEdge = false;
 let i = argv.length - 1;
 
-function normalizeSlideTransition(transition = {}) {
-  const source =
-    typeof transition === "string"
-      ? { effect: transition }
-      : transition && typeof transition === "object"
-        ? transition
-        : {};
-  let effect = String(source.effect || source.type || "").trim().toLowerCase();
-  if (effect === "inherit" || effect === "global") effect = SLIDE_TRANSITION_NONE;
-  if (!slideTransitionEffects.has(effect)) effect = SLIDE_TRANSITION_NONE;
-  const duration = Number(source.durationMs ?? source.duration);
-  return {
-    effect,
-    durationMs: Number.isFinite(duration)
-      ? Math.max(0, Math.min(3000, Math.round(duration)))
-      : SLIDE_TRANSITION_DEFAULT_DURATION_MS,
-  };
-}
-
 function applySlideTransition(el, transition) {
   if (!el) return;
-  if (disableContentTransitions) {
+  if (disableContentTransitions || audienceTransitions) {
     clearSlideTransition(el);
     return;
   }
@@ -1069,6 +1051,12 @@ function teardownTextPresentation() {
     textCanvas.style.backgroundSize = "";
     textCanvas.style.backgroundPosition = "";
   }
+  const backgroundSurface = document.getElementById("textBackgroundSurface");
+  if (backgroundSurface) {
+    backgroundSurface.hidden = true;
+    backgroundSurface.style.backgroundColor = "";
+    backgroundSurface.style.backgroundImage = "";
+  }
   const backgroundVideo = document.getElementById("textBackgroundVideo");
   if (backgroundVideo) {
     resetTextBackgroundVideo(backgroundVideo);
@@ -1127,12 +1115,12 @@ function teardownAudienceContent() {
   liveStreamMode = false;
 }
 
-function activateTextTarget(data) {
+function activateTextTarget(data, takingItem = false) {
   installTextHandlers();
   const textCanvas = document.getElementById("textCanvas");
   if (textCanvas) textCanvas.style.display = "flex";
   if (data.textPayload) {
-    applyTextMessage(data.textPayload);
+    applyTextMessage(data.textPayload, takingItem);
     observeProjectedSong(data.textPayload);
   } else {
     publishStageLocalMedia("text");
@@ -1191,7 +1179,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
     window._pptxMediaViewer = viewer;
     load.ready = true;
     // Navigation received during import/read/open supersedes the start slide.
-    await showPptxSlideInMediaWindow(load.slideIndex, load.transition);
+    await showPptxSlideInMediaWindow(load.slideIndex, load.transition, true);
     return ownsPptxMediaLoad(load);
   } catch (error) {
     if (!ownsPptxMediaLoad(load)) return false;
@@ -1227,8 +1215,8 @@ function awaitProjectionImageReady(element) {
 async function activateImageTarget() {
   if (!img) {
     img = document.createElement("img");
-    img.setAttribute("id", "bigPlayer");
-    document.body.appendChild(img);
+    img.id = "projectionImage";
+    document.getElementById("audienceBackground").appendChild(img);
   }
   img.src = mediaFile;
   img.style.display = "block";
@@ -1268,6 +1256,7 @@ async function activateVideoTarget(data) {
     } catch {}
   }
   if (data.underLogoHold) {
+    await waitForMediaElementVideoFrame(video, 500);
     try {
       video.pause();
     } catch {}
@@ -1277,6 +1266,7 @@ async function activateVideoTarget(data) {
   }
   const started = await playVideoWithStartupBuffer("Projection video playback did not start");
   if (!started) throw new Error("Projection video playback did not start");
+  await waitForMediaElementVideoFrame(video, 250);
 }
 
 /**
@@ -1404,16 +1394,31 @@ async function startLiveStreamPlayback(url) {
  * streams are not slipstreamed; the queue close/reopens the window for those.)
  */
 function applySlipstream(data) {
+  if (!data?.playbackId) return Promise.reject(new TypeError("Slipstream playback identity is required"));
   const activationGeneration = ++slipstreamActivationGeneration;
+  // PowerPoint (ptPowerPoint) and web/streams (ptWeb) are excluded from shader
+  // blends and always cut; staging under an opaque hold also updates silently.
+  const reveal = audienceTransitions
+    ? isPptx ||
+      data?.isPptx ||
+      liveStreamMode ||
+      data?.underLogoHold ||
+      (outputHoldState.mode !== OUTPUT_HOLD_NONE && !data?.clearOutputHold)
+      ? () => audienceTransitions.cut()
+      : audienceTransitions.begin(
+          normalizeSlideTransition(data?.transition ?? data?.textPayload?.transition),
+          textLockOptionsForMessage(data?.textPayload),
+        )
+    : null;
   // Invalidate pending PPTX work when requested, not after the activation queue
   // eventually reaches the replacement (which may be a non-PPTX source).
   if (pptxMediaLoad) teardownPptxViewer();
   return slipstreamActivationQueue.run(() =>
-    applySlipstreamActivation(data, activationGeneration),
+    applySlipstreamActivation(data, activationGeneration, reveal),
   );
 }
 
-async function applySlipstreamActivation(data, activationGeneration) {
+async function applySlipstreamActivation(data, activationGeneration, reveal) {
   tracePlayback(
     "applySlipstream",
     "file=" + (data?.mediaFile || ""),
@@ -1422,7 +1427,6 @@ async function applySlipstreamActivation(data, activationGeneration) {
     "isPptx=" + !!data?.isPptx,
   );
   const nextPlaybackId = String(data?.playbackId || "");
-  if (!nextPlaybackId) throw new TypeError("Slipstream playback identity is required");
   const ownsActivation = () =>
     activationGeneration === slipstreamActivationGeneration;
   // A newer request can arrive while this activation is waiting its turn. It
@@ -1433,7 +1437,9 @@ async function applySlipstreamActivation(data, activationGeneration) {
   publishStageLocalMedia("text");
   hideStreamStatus();
   if (data?.clearOutputHold === true) {
-    applyOutputHold({ mode: OUTPUT_HOLD_NONE, transitionDurationMs: 0 }, false);
+    applyOutputHold({ mode: OUTPUT_HOLD_NONE, transitionDurationMs: 0 }, false, {
+      skipTransition: true,
+    });
   }
   const target = resolveSlipstreamTargetType(data);
   mediaFile = data.mediaFile ?? mediaFile;
@@ -1459,7 +1465,7 @@ async function applySlipstreamActivation(data, activationGeneration) {
   try {
     switch (target) {
       case SLIPSTREAM_TARGET_TEXT:
-        activateTextTarget(data);
+        activateTextTarget(data, true);
         break;
       case SLIPSTREAM_TARGET_PPTX:
         await activatePptxTarget(data);
@@ -1484,10 +1490,12 @@ async function applySlipstreamActivation(data, activationGeneration) {
     teardownPptxViewer();
     teardownImageElement();
     teardownVideoElement();
+    reveal?.();
     throw err;
   }
 
   if (!ownsActivation()) return { playbackId: nextPlaybackId };
+  reveal?.();
   reapplyOutputHoldIfActive();
   return { playbackId: nextPlaybackId };
 }
@@ -1522,6 +1530,7 @@ let outputHoldState = {
   logoFit: "contain",
 };
 let outputHoldHideTimer = null;
+let outputHoldGeneration = 0;
 
 function normalizeOutputHoldColor(value) {
   const color = String(value || "").trim();
@@ -1531,10 +1540,24 @@ function normalizeOutputHoldColor(value) {
 }
 
 function outputHoldTransitionMs(payload = {}) {
+  if (payload?.transition && typeof payload.transition === "object") {
+    const normalized = normalizeSlideTransition(payload.transition);
+    return normalized.effect === SLIDE_TRANSITION_NONE ? 0 : normalized.durationMs;
+  }
   const ms = Number(payload?.transitionDurationMs);
   return Number.isFinite(ms) && ms >= 0
     ? Math.min(3000, Math.round(ms))
     : DEFAULT_OUTPUT_HOLD_TRANSITION_MS;
+}
+
+function outputHoldTransitionSpec(payload = {}, fallbackMs = DEFAULT_OUTPUT_HOLD_TRANSITION_MS) {
+  if (payload?.transition && typeof payload.transition === "object") {
+    return normalizeSlideTransition(payload.transition);
+  }
+  return {
+    effect: fallbackMs > 0 ? SLIDE_TRANSITION_FADE : SLIDE_TRANSITION_NONE,
+    durationMs: fallbackMs,
+  };
 }
 
 function isVideoLogoUrl(url = "") {
@@ -1554,12 +1577,13 @@ function hideOutputHoldLogoElements(logoImage, logoVideo) {
   }
 }
 
-function applyOutputHold(payload = {}, observeRelease = true) {
+function applyOutputHold(payload = {}, observeRelease = true, opts = {}) {
   const overlay = document.getElementById("outputHoldOverlay");
   const logoImage = document.getElementById("outputHoldLogoImage");
   const logoVideo = document.getElementById("outputHoldLogoVideo");
   if (!overlay) return;
 
+  const previousMode = outputHoldState.mode;
   const mode =
     payload?.mode === OUTPUT_HOLD_BLACK
       ? OUTPUT_HOLD_BLACK
@@ -1567,6 +1591,7 @@ function applyOutputHold(payload = {}, observeRelease = true) {
         ? OUTPUT_HOLD_LOGO
         : OUTPUT_HOLD_NONE;
   const transitionMs = outputHoldTransitionMs(payload);
+  const holdTransition = outputHoldTransitionSpec(payload, transitionMs);
   overlay.style.transition = `opacity ${transitionMs}ms ease`;
   outputHoldState = {
     mode,
@@ -1576,6 +1601,7 @@ function applyOutputHold(payload = {}, observeRelease = true) {
     ),
     logoUrl: typeof payload?.logoUrl === "string" ? payload.logoUrl : "",
     logoFit: payload?.logoFit === "cover" ? "cover" : "contain",
+    transition: holdTransition,
   };
 
   const paintHoldContent = () => {
@@ -1619,12 +1645,72 @@ function applyOutputHold(payload = {}, observeRelease = true) {
     }
   };
 
+  if (audienceTransitions) {
+    if (outputHoldHideTimer) {
+      window.clearTimeout(outputHoldHideTimer);
+      outputHoldHideTimer = null;
+    }
+    const generation = ++outputHoldGeneration;
+    const shouldRunHoldTransition =
+      !opts.skipTransition && !opts.preserveHold && mode !== previousMode && !isPptx && !liveStreamMode;
+    if (mode === OUTPUT_HOLD_NONE) {
+      const reveal = opts.skipTransition
+        ? null
+        : shouldRunHoldTransition
+          ? audienceTransitions.begin(holdTransition, false)
+          : () => audienceTransitions.cut();
+      overlay.classList.remove("is-output-hold-visible");
+      overlay.setAttribute("aria-hidden", "true");
+      overlay.dataset.mode = OUTPUT_HOLD_NONE;
+      overlay.hidden = true;
+      overlay.style.backgroundColor = "";
+      hideOutputHoldLogoElements(logoImage, logoVideo);
+      if (observeRelease) observeProjectedSong(textPresentationState.lastMessage, true);
+      reveal?.();
+      return;
+    }
+    const reveal = opts.skipTransition
+      ? null
+      : shouldRunHoldTransition
+        ? audienceTransitions.begin(holdTransition, false)
+        : !opts.preserveHold
+          ? () => audienceTransitions.cut()
+          : null;
+    overlay.hidden = false;
+    overlay.setAttribute("aria-hidden", "false");
+    overlay.dataset.mode = mode;
+    overlay.classList.add("is-output-hold-visible");
+    paintHoldContent();
+    if (!reveal) return;
+    if (mode === OUTPUT_HOLD_LOGO && outputHoldState.logoUrl) {
+      const ready = isVideoLogoUrl(outputHoldState.logoUrl)
+        ? waitForMediaElementVideoFrame(logoVideo, 300)
+        : Promise.race([
+            awaitProjectionImageReady(logoImage).catch(() => {}),
+            new Promise((resolve) => window.setTimeout(resolve, 400)),
+          ]);
+      void ready.finally(() => {
+        if (generation === outputHoldGeneration) reveal();
+      });
+      return;
+    }
+    reveal();
+    return;
+  }
+
   if (mode === OUTPUT_HOLD_NONE) {
     overlay.classList.remove("is-output-hold-visible");
     overlay.setAttribute("aria-hidden", "true");
     overlay.dataset.mode = OUTPUT_HOLD_NONE;
     if (observeRelease) observeProjectedSong(textPresentationState.lastMessage, true);
     if (outputHoldHideTimer) window.clearTimeout(outputHoldHideTimer);
+    if (transitionMs <= 0 || opts.skipTransition) {
+      overlay.hidden = true;
+      overlay.style.backgroundColor = "";
+      hideOutputHoldLogoElements(logoImage, logoVideo);
+      outputHoldHideTimer = null;
+      return;
+    }
     outputHoldHideTimer = window.setTimeout(() => {
       overlay.hidden = true;
       overlay.style.backgroundColor = "";
@@ -1650,7 +1736,7 @@ function applyOutputHold(payload = {}, observeRelease = true) {
 
 function reapplyOutputHoldIfActive() {
   if (outputHoldState.mode !== OUTPUT_HOLD_NONE) {
-    applyOutputHold(outputHoldState);
+    applyOutputHold(outputHoldState, false, { preserveHold: true });
   }
 }
 
@@ -2222,6 +2308,7 @@ function renderLiveBackground(payload) {
 
 function renderAudienceLayer(layer) {
   if (layer === "base") {
+    if (audienceCompositorState.layers.base?.transparent) audienceTransitions?.cut();
     document.body.classList.toggle("is-transparent-output", audienceCompositorState.layers.base?.transparent === true);
   }
   if (layer === "media") renderLiveBackground(audienceCompositorState.layers.media);
@@ -2252,6 +2339,7 @@ ipcRenderer.on("audience-output-command", (_event, command) => {
 
 ipcRenderer.on("audience-enter-alert-only", () => {
   document.body.classList.add("is-transparent-output");
+  audienceTransitions?.cut();
   stageAudiencePeerHost.close({ notify: false });
   teardownAudienceContent();
 });
@@ -2352,7 +2440,7 @@ function getPptxSlidesInMediaWindow(pptxCanvas) {
     .map((el, idx) => ({ idx, el }));
 }
 
-async function showPptxSlideInMediaWindow(index, transition = null) {
+async function showPptxSlideInMediaWindow(index, transition = null, opening = false) {
   const load = pptxMediaLoad;
   if (!ownsPptxMediaLoad(load) || !Number.isInteger(index) || index < 0) return false;
   if (load.ready && load.viewer.slideCount > 0) {
@@ -2369,6 +2457,8 @@ async function showPptxSlideInMediaWindow(index, transition = null) {
   // queue: a post-render token check alone cannot stop old work painting last.
   return load.queue.run(async () => {
     if (!ownsSlide()) return false;
+    // PowerPoint presentations (ptPowerPoint) cut rather than shader-blend.
+    const reveal = opening || !audienceTransitions ? null : () => audienceTransitions.cut();
     try {
       await viewer.renderSlide(index);
       if (!ownsSlide()) return false;
@@ -2387,11 +2477,13 @@ async function showPptxSlideInMediaWindow(index, transition = null) {
       if (!ownsSlide()) return false;
       pptxCurrentSlide = index;
       schedulePptxTextInkGuard(pptxCanvas, ownsSlide);
+      reveal?.();
       applySlideTransition(load.canvas, transition);
       publishStageLocalMedia("pptx", load.file, index);
       return true;
     } catch (error) {
       if (!ownsSlide()) return false;
+      reveal?.();
       throw error;
     }
   });
@@ -2671,7 +2763,12 @@ function bindProjectionVideoEndHandler() {
       "playbackId=" + playbackId,
     );
     if (loopFile || video.loop) return;
-    setProjectionVideoVisible(false);
+    // Keep the final decoded video frame on #audienceBackground when the GPU
+    // compositor is active so an auto-advance slipstream blends out of the
+    // video's last frame rather than cutting to black first.
+    if (typeof audienceTransitions === "undefined" || !audienceTransitions) {
+      setProjectionVideoVisible(false);
+    }
     ipcRenderer.send("media-playback-ended", {
       mediaFile: endedMediaFile,
       playbackId,
@@ -3557,6 +3654,7 @@ function textPresentationSignature(message, bodyText, referenceText, attribution
     backgroundImage: message.backgroundImage || "",
     backgroundVideo: message.backgroundVideo || "",
     backgroundPath: message.backgroundPath || "",
+    themeRevision: message.themeRevision || "",
     chromaKeyColor: message.chromaKeyColor || "",
     lowerThirdFontFamily: message.lowerThirdFontFamily || "",
     lowerThirdFontSize: Number.isFinite(message.lowerThirdFontSize)
@@ -3595,29 +3693,48 @@ function textPresentationContentSignature(
 function applyTextCanvasBackground(textCanvas, safeMessage, lowerThirdOutput, look) {
   textCanvas.style.alignItems = safeMessage.position.vertical;
   textCanvas.style.justifyContent = safeMessage.position.horizontal;
-  textCanvas.style.backgroundColor =
-    lowerThirdOutput
-      ? safeMessage.chromaKeyColor || "#00ff00"
-      : look === SCRIPTURE_LOOK_LOWER_THIRD
-      ? "transparent"
-      : safeMessage.backgroundColor;
-  textCanvas.style.backgroundRepeat = "no-repeat";
-
-  if (!lowerThirdOutput && look !== SCRIPTURE_LOOK_LOWER_THIRD && safeMessage.backgroundImage) {
-    textCanvas.style.backgroundImage = `url('${safeMessage.backgroundImage}')`;
-    textCanvas.style.backgroundSize = "cover";
-    textCanvas.style.backgroundPosition = "center";
-  } else {
+  const backgroundSurface = document.getElementById("textBackgroundSurface");
+  const useBackgroundPlane =
+    Boolean(backgroundSurface) && !lowerThirdOutput && look !== SCRIPTURE_LOOK_LOWER_THIRD;
+  if (useBackgroundPlane) {
+    backgroundSurface.hidden = false;
+    backgroundSurface.style.backgroundColor = safeMessage.backgroundColor;
+    backgroundSurface.style.backgroundImage = safeMessage.backgroundImage
+      ? `url('${safeMessage.backgroundImage}')`
+      : "";
+    textCanvas.style.backgroundColor = "transparent";
     textCanvas.style.backgroundImage = "";
     textCanvas.style.backgroundSize = "";
     textCanvas.style.backgroundPosition = "";
+  } else {
+    if (backgroundSurface) {
+      backgroundSurface.hidden = true;
+      backgroundSurface.style.backgroundColor = "";
+      backgroundSurface.style.backgroundImage = "";
+    }
+    textCanvas.style.backgroundColor =
+      lowerThirdOutput
+        ? safeMessage.chromaKeyColor || "#00ff00"
+        : look === SCRIPTURE_LOOK_LOWER_THIRD
+        ? "transparent"
+        : safeMessage.backgroundColor;
+    textCanvas.style.backgroundRepeat = "no-repeat";
+    if (!lowerThirdOutput && look !== SCRIPTURE_LOOK_LOWER_THIRD && safeMessage.backgroundImage) {
+      textCanvas.style.backgroundImage = `url('${safeMessage.backgroundImage}')`;
+      textCanvas.style.backgroundSize = "cover";
+      textCanvas.style.backgroundPosition = "center";
+    } else {
+      textCanvas.style.backgroundImage = "";
+      textCanvas.style.backgroundSize = "";
+      textCanvas.style.backgroundPosition = "";
+    }
   }
 
   if (lowerThirdOutput || look === SCRIPTURE_LOOK_LOWER_THIRD) {
     const backgroundVideo = document.getElementById("textBackgroundVideo");
     if (backgroundVideo) resetTextBackgroundVideo(backgroundVideo);
   } else {
-    applyTextBackgroundVideoState(safeMessage, textCanvas);
+    applyTextBackgroundVideoState(safeMessage);
   }
 }
 
@@ -3652,9 +3769,10 @@ function resetTextBackgroundVideo(backgroundVideo, { keepSource = false } = {}) 
     textPresentationState.backgroundVideo = "";
   }
   backgroundVideo.style.display = "none";
+  backgroundVideo.hidden = true;
 }
 
-function applyTextBackgroundVideoState(safeMessage, textCanvas) {
+function applyTextBackgroundVideoState(safeMessage) {
   let backgroundVideo = document.getElementById("textBackgroundVideo");
   if (safeMessage.backgroundVideo) {
     if (!backgroundVideo) {
@@ -3664,7 +3782,7 @@ function applyTextBackgroundVideoState(safeMessage, textCanvas) {
       backgroundVideo.loop = true;
       backgroundVideo.muted = true;
       backgroundVideo.playsInline = true;
-      textCanvas.prepend(backgroundVideo);
+      document.getElementById("audienceBackground").prepend(backgroundVideo);
     }
 
     const shouldReloadVideo =
@@ -3682,6 +3800,7 @@ function applyTextBackgroundVideoState(safeMessage, textCanvas) {
     } else {
       seekTextBackgroundVideoToPreview(backgroundVideo, safeMessage.backgroundVideoSync);
     }
+    backgroundVideo.hidden = false;
     backgroundVideo.style.display = "block";
     backgroundVideo.muted = true;
     backgroundVideo.defaultMuted = true;
@@ -3694,7 +3813,37 @@ function applyTextBackgroundVideoState(safeMessage, textCanvas) {
   }
 }
 
-function applyTextMessage(message) {
+function sharesTextBackground(message) {
+  if (!message || !isText) return false;
+  if (message.backgroundVideo && message.backgroundVideo === textPresentationState.backgroundVideo) {
+    return true;
+  }
+  if (message.backgroundVideo || textPresentationState.backgroundVideo) {
+    return false;
+  }
+  if (document.body.classList.contains("has-live-background")) {
+    return true;
+  }
+  const previous = textPresentationState.lastMessage;
+  if (!previous) return false;
+  return (
+    (message.backgroundImage || "") === (previous.backgroundImage || "") &&
+    (message.backgroundColor || "#000000") === (previous.backgroundColor || "#000000")
+  );
+}
+
+function textLockOptionsForMessage(message) {
+  const shared = sharesTextBackground(message);
+  const explicitLock = Boolean(
+    message?.transition?.lockBackground,
+  );
+  return {
+    lockBackground: explicitLock || shared,
+    sharedLiveBackground: shared,
+  };
+}
+
+function applyTextMessage(message, takingItem = false) {
   const textCanvas = document.getElementById("textCanvas");
   const textContent = document.getElementById("textContent");
   const safeMessage =
@@ -3837,13 +3986,30 @@ function applyTextMessage(message) {
       const shell = ensureScriptureTextShell(textContent);
       applyLowerThirdBarBackground(shell.box, safeMessage);
     } else {
-      applyTextBackgroundVideoState(safeMessage, textCanvas);
+      applyTextBackgroundVideoState(safeMessage);
     }
     renderTextCopyrightOverlay(textCanvas, copyrightText);
     textPresentationState.lastMessage = { ...safeMessage, look };
     refitCurrentTextPresentation();
     scheduleStableTextPresentationRefit();
     return;
+  }
+  const isOptionsTransition =
+    safeMessage.goLiveState === "options" ||
+    safeMessage.goLiveState === "restore-options";
+  if ((contentChanged || isOptionsTransition) && !takingItem && !lowerThirdOutput) {
+    const reveal = audienceTransitions
+      ? outputHoldState.mode !== OUTPUT_HOLD_NONE
+        ? () => audienceTransitions.cut()
+        : isOptionsTransition
+          ? audienceTransitions.begin(OPTIONS_SLIDE_TRANSITION, false)
+          : audienceTransitions.begin(
+              normalizeSlideTransition(safeMessage.transition),
+              textLockOptionsForMessage(safeMessage),
+            )
+      : null;
+    // The paint event runs after the synchronous DOM/layout edits below.
+    reveal?.();
   }
   textPresentationState.signature = signature;
   textPresentationState.contentSignature = contentSignature;
@@ -3970,7 +4136,14 @@ function installTextHandlers() {
   textIpcHandlersInstalled = true;
   ipcRenderer.on("update-text", (evt, message) => {
     if (message?.playbackId && message.playbackId !== audiencePlaybackId) return;
-    if (!isText) {
+    const replacingMedia = !isText;
+    const reveal =
+      replacingMedia && audienceTransitions
+        ? isPptx || liveStreamMode || outputHoldState.mode !== OUTPUT_HOLD_NONE
+          ? () => audienceTransitions.cut()
+          : audienceTransitions.begin(normalizeSlideTransition(message?.transition), false)
+        : null;
+    if (replacingMedia) {
       isText = true;
       isPptx = false;
       isImg = false;
@@ -3979,7 +4152,8 @@ function installTextHandlers() {
       teardownVideoElement();
       setProjectionVideoVisible(false);
     }
-    activateTextTarget({ textPayload: message });
+    activateTextTarget({ textPayload: message }, replacingMedia);
+    reveal?.();
     const textCanvas = document.getElementById("textCanvas");
     if (textCanvas) textCanvas.style.visibility = "";
   });
@@ -4134,9 +4308,15 @@ async function bootstrapMediaWindow() {
     });
     return;
   }
-  if (disableContentTransitions) document.body.classList.add("disable-content-transitions");
   const playbackId = audiencePlaybackId;
   const activationGeneration = slipstreamActivationGeneration;
+  if (disableContentTransitions) document.body.classList.add("disable-content-transitions");
+  if (!isLowerThirdOutput && !disableContentTransitions && !liveStreamMode) {
+    audienceTransitions = await createAudienceTransitions(error =>
+      reportProjectionError("WebGL audience rendering interrupted", error),
+    );
+  }
+  if (activationGeneration !== slipstreamActivationGeneration) return;
   const loaded = await loadMedia();
   // A cancelled startup PPTX load must not acknowledge whichever source took
   // its place while import/read/open/render was pending.

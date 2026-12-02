@@ -31,6 +31,7 @@ let holdLogoSettings = {
 
 const outputHoldDeps = {
   send: () => {},
+  getTransition: () => ({ effect: "fade", durationMs: OUTPUT_HOLD_TRANSITION_MS }),
   isActiveMediaWindow: () => false,
   showGnomeToast: () => {},
   pathToMediaUrl: () => "",
@@ -112,7 +113,6 @@ function buildHoldPayload(mode = audienceHoldMode) {
     return {
       mode: OUTPUT_HOLD_BLACK,
       blackColor: DEFAULT_BLACK_COLOR,
-      transitionDurationMs: OUTPUT_HOLD_TRANSITION_MS,
     };
   }
   if (mode === OUTPUT_HOLD_LOGO) {
@@ -124,14 +124,14 @@ function buildHoldPayload(mode = audienceHoldMode) {
       logoBackground: holdLogoSettings.logoBackground,
       logoUrl,
       logoFit: holdLogoSettings.logoFit,
-      transitionDurationMs: OUTPUT_HOLD_TRANSITION_MS,
     };
   }
-  return { mode: OUTPUT_HOLD_NONE, transitionDurationMs: OUTPUT_HOLD_TRANSITION_MS };
+  return { mode: OUTPUT_HOLD_NONE };
 }
 
 export function sendAudienceOutputHold(mode = audienceHoldMode) {
-  outputHoldDeps.send("set-output-hold", buildHoldPayload(mode));
+  const transition = outputHoldDeps.getTransition(mode);
+  outputHoldDeps.send("set-output-hold", { ...buildHoldPayload(mode), transition, transitionDurationMs: transition.durationMs });
 }
 
 export function setAudienceHoldMode(mode, options = {}) {

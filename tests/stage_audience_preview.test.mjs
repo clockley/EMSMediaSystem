@@ -132,7 +132,7 @@ test("stage native viewport uses the shared native renderer factory and lifecycl
 });
 
 test("only audience applyTextMessage publishes native resolved text at audience output dimensions", () => {
-  const applyText = mediaWindow.match(/^function applyTextMessage\(message\) \{[\s\S]*?^\}/m)?.[0];
+  const applyText = mediaWindow.match(/^function applyTextMessage\(message[^)]*\) \{[\s\S]*?^\}/m)?.[0];
   assert.ok(applyText, "real audience text application function exists");
   assert.match(applyText, /const lowerThirdOutput = isLowerThirdOutput \|\| safeMessage\.outputRole === "lower-third"/);
   assert.match(applyText, /if \(!lowerThirdOutput\) \{\s+publishStageLocalMedia\("native", "", 0, \{\s+\.\.\.safeMessage,\s+outputSize: \{ width: window\.innerWidth, height: window\.innerHeight \},\s+\}\);\s+\}/);

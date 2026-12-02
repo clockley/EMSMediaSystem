@@ -180,13 +180,10 @@ test("rerouting the same audience alert preserves its ticker animation phase", a
   assert.match(media, /--audience-alert-scroll-delay/);
 });
 
-test("content transitions are suppressed when a live alert owns the audience timeline", async () => {
-  const [main, media] = await Promise.all([
-    readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8"),
-    readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8"),
-  ]);
-  assert.match(main, /hasActiveAlerts\(\) \? \["__disable-content-transitions=true"\]/);
-  assert.match(media, /if \(disableContentTransitions\)[\s\S]*clearSlideTransition/);
+test("audience alerts remain above both program layers during content transitions", async () => {
+  const html = await readFile(new URL("../src/media-window/media.html", import.meta.url), "utf8");
+  assert.match(html, /#audienceProgram \{ z-index: 10; \}/);
+  assert.match(html, /#audienceAlertLayer \{[^}]*z-index: 20;/);
 });
 
 test("operator controls expose background and text color pickers for both alert types", async () => {

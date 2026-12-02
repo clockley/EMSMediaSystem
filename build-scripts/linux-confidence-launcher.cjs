@@ -39,7 +39,6 @@ async function installLinuxConfidenceLauncher(context) {
   if (typeof version !== "string" || !/^\d+\./.test(version)) {
     throw new Error("Cannot determine the packaged Electron runtime for Linux confidence capture");
   }
-  if (!/^40\./.test(version)) return false;
   const name = context.packager.executableName;
   if (typeof name !== "string" || !name || name === "." || name === ".." || /[/\\\r\n\0]/.test(name)) {
     throw new Error("Invalid Linux executable name for confidence launcher");

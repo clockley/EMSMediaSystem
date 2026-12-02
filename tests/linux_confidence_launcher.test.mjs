@@ -19,7 +19,7 @@ async function harness(t, name = "emsmediasystem") {
   const executable = path.join(appOutDir, name);
   const original = `#!/usr/bin/env node\nconsole.log(JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),appImage:process.env.APPIMAGE,node:process.env.ELECTRON_RUN_AS_NODE}));process.exit(Number(process.env.EMS_TEST_EXIT||0));\n`;
   await writeFile(executable, original, { mode: 0o751 });
-  const context = { appOutDir, electronPlatformName: "linux", packager: { executableName: name, config: {}, info: { framework: { version: "40.10.6" } } } };
+  const context = { appOutDir, electronPlatformName: "linux", packager: { executableName: name, config: {}, info: { framework: { version: "46.0.0-alpha.15" } } } };
   const launch = async (entry = executable, args = [], environment = {}) => {
     const { stdout } = await run(entry, args, { cwd: root, env: { ...process.env, DISPLAY: ":0", ELECTRON_RUN_AS_NODE: "", ...environment } });
     return JSON.parse(stdout);
@@ -87,11 +87,10 @@ test("repeated packaging hooks are idempotent and do not overwrite the runtime",
   assert.deepEqual((await h.launch()).args, ["--ozone-platform=x11"]);
 });
 
-for (const input of [{ electronPlatformName: "win32" }, { electronPlatformName: "darwin" }, { version: "41.0.0" }]) {
+for (const input of [{ electronPlatformName: "win32" }, { electronPlatformName: "darwin" }]) {
   test(`other packaged runtimes remain unchanged ${JSON.stringify(input)}`, async (t) => {
     const h = await harness(t);
-    if (input.version) h.context.packager.info.framework.version = input.version;
-    else h.context.electronPlatformName = input.electronPlatformName;
+    h.context.electronPlatformName = input.electronPlatformName;
     assert.equal(await installLinuxConfidenceLauncher(h.context), false);
     assert.equal(await readFile(h.executable, "utf8"), h.original);
   });

@@ -903,7 +903,7 @@ function sendPptxSlideToMediaWindow(
     // from the project path used by the operator preview.
     filePath: activeResolvedMediaFile || livePptxPath,
     playbackId: String(playbackId || ""),
-    transition: livePptxItem ? slideTransitionPayloadForQueueItem(livePptxItem) : undefined,
+    transition: slideTransitionPayloadForQueueItem(livePptxItem),
   });
   const hasNextSlide = Number.isInteger(slideIndex) && slideIndex + 1 < pptxSlideCount;
   const nextSlide = hasNextSlide ? `Slide ${slideIndex + 2}` : "";

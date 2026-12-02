@@ -25,6 +25,7 @@ import {
   configureOutputHold,
   confirmLiveSwitchAccepted,
   currentDeck,
+  currentLiveQueueItem,
   currentMode,
   currentWorkspaceSong,
   ensurePendingMediaUpdateApproved,
@@ -63,6 +64,7 @@ import {
   setSharedRendererState,
   showGnomeToast,
   showSongTextNow,
+  slideTransitionPayloadForQueueItem,
   slipstreamQueueItemAtIndex,
   startTime,
   syncActiveScheduledSongPresentation,
@@ -76,6 +78,9 @@ import {
 
 function configureOutputHoldBridge() {
   configureOutputHold({
+    getTransition: (mode) => slideTransitionPayloadForQueueItem(
+      mode === "none" && isQueuePlaying ? currentLiveQueueItem() : null,
+    ),
     send: (...args) => send(...args),
     isActiveMediaWindow: () => isActiveMediaWindow(),
     showGnomeToast: (...args) => showGnomeToast(...args),
@@ -123,7 +128,7 @@ async function performStartLogoHoldOnlyPresentation() {
       contextIsolation: true,
       sandbox: true,
       enableWebSQL: false,
-      webgl: false,
+      webgl: true,
       skipTaskbar: true,
       additionalArguments: ["__logoHoldOnly=true", birth],
       devTools: true,
