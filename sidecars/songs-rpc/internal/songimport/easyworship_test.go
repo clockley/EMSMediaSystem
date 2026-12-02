@@ -151,6 +151,25 @@ func TestLibraryVersionLabel(t *testing.T) {
 			t.Fatalf("LibraryVersionLabel(%s) = %q, want %q", path, got, want)
 		}
 	}
+	for path, want := range map[string]string{
+		"/x/Softouch/Easyworship/Default/v6.1/Databases/Data/Songs.db":     "EasyWorship 6.1 (Default)",
+		"/x/Softouch/EasyWorship 2009/Databases/Data/Songs.db":             "EasyWorship 2009",
+		"/x/Softouch/EasyWorship 2009/Default_1_2/Databases/Data/Songs.db": "EasyWorship 2009 (Default_1_2)",
+	} {
+		if got := LibraryProfileLabel(path); got != want {
+			t.Fatalf("LibraryProfileLabel(%s) = %q, want %q", path, got, want)
+		}
+	}
+	profiled := filepath.Join(dir, "Default_1_2", "Databases", "Data", "Songs.DB")
+	if err := os.MkdirAll(filepath.Dir(profiled), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profiled, hdr, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := LibraryProfileLabel(profiled); got != "EasyWorship 2009 (Default_1_2)" {
+		t.Fatalf("LibraryProfileLabel(%s) = %q", profiled, got)
+	}
 }
 
 func TestLibrarySignature(t *testing.T) {

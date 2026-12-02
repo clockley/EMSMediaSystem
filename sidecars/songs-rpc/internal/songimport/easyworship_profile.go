@@ -129,6 +129,42 @@ func LibraryVersionLabel(path string) string {
 	return "EasyWorship " + version
 }
 
+// LibraryProfileLabel extends LibraryVersionLabel with the profile directory
+// name, for example "EasyWorship 2009 (Default_1_2)", so coexisting profiles
+// of the same generation (including stale copies EasyWorship leaves behind
+// after a rebuild or import) land in separate virtual folders instead of
+// mixing duplicates. Falls back to the bare version label when the layout has
+// no profile directory (e.g. EW 2006 directly under its product folder).
+func LibraryProfileLabel(path string) string {
+	version := LibraryVersionLabel(path)
+	if version == "" {
+		return ""
+	}
+	profile := ""
+	comps := strings.Split(filepath.ToSlash(path), "/")
+	for i, comp := range comps {
+		if !strings.EqualFold(comp, "Databases") {
+			continue
+		}
+		for j := i - 1; j >= 0; j-- {
+			name := comps[j]
+			if name == "" || ewDataDirVersion(name) != "" {
+				continue
+			}
+			lower := strings.ToLower(name)
+			if !strings.HasPrefix(lower, "easyworship") && lower != "softouch" {
+				profile = name
+			}
+			break
+		}
+		break
+	}
+	if profile == "" {
+		return version
+	}
+	return version + " (" + profile + ")"
+}
+
 // LibrarySignature fingerprints a library's on-disk state (sizes and
 // modification times of the database and its companion files) so a watcher
 // can cheaply detect new or modified songs. Returns "" when unreadable.

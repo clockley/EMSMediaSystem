@@ -288,7 +288,7 @@ func (s *SongStore) importInstalledEWLibrary(ctx context.Context, path string) (
 	if songimport.IsEWDemoPack(path) {
 		source = &ewDemoFolder
 	} else {
-		installed := installedEWSource(songimport.LibraryVersionLabel(path))
+		installed := installedEWSource(songimport.LibraryProfileLabel(path))
 		source = &installed
 	}
 	changed := false
