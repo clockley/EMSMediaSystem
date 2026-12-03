@@ -59,11 +59,19 @@ func TestEWModernRTF(t *testing.T) {
 	}
 	b := sections[0].Blocks[0]
 	r := b.Primary.Segments[0]
-	if b.Align != "center" || r.Text != "First" || r.Style["fontWeight"] != "bold" || r.Style["fontFamily"] != "Calibri" || r.Style["fontSizePt"] != 16.0 || r.Style["color"] != "#ff0000" {
-		t.Fatalf("wrong formatting: %+v", b)
+	if r.Text != "First" || b.Align != "" || len(r.Style) != 0 || len(b.ParagraphStyle) != 0 || len(sections[0].Blocks[1].ParagraphStyle) != 0 {
+		t.Fatalf("lyrics should stay unformatted for the EMS theme: %+v", b)
 	}
-	if b.ParagraphStyle["leftPt"] != 6 || b.ParagraphStyle["beforePt"] != 3 || b.ParagraphStyle["afterPt"] != 0 || sections[0].Blocks[1].ParagraphStyle["afterPt"] != 4 || sections[0].Blocks[1].ParagraphStyle["beforePt"] != 0 {
-		t.Fatal("soft break duplicated paragraph spacing")
+	parsed, _, err := readEWRTF(raw, &row.Warnings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := parsed[1].runs[0]
+	if parsed[1].align != "center" || run.Text != "First" || run.Style["fontWeight"] != "bold" || run.Style["fontFamily"] != "Calibri" || run.Style["fontSizePt"] != 16.0 || run.Style["color"] != "#ff0000" {
+		t.Fatalf("RTF formatting was not retained by the parser: %+v", run)
+	}
+	if parsed[1].metrics.left != 120 || parsed[1].metrics.before != 60 || parsed[1].metrics.after != 80 {
+		t.Fatalf("RTF paragraph metrics were not retained: %+v", parsed[1].metrics)
 	}
 	if got := parsedBlockText(sections[0].Blocks[1]); got != "😀" {
 		t.Fatal(got)

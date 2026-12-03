@@ -22,7 +22,7 @@ import {
   normalizeScriptureFontSize,
   scriptureReferencePresentationForBackground,
 } from "./app-bible-scripture-render.mjs";
-import { resolveSongSlides } from "./song-slides.mjs";
+import { resolveSongSlides, themeLyricBlocks, themeSlideObjects } from "./song-slides.mjs";
 import { stableValueHash } from "./resolved-presentation.mjs";
 
 export const songUriPrefix = "song://";
@@ -631,13 +631,16 @@ function buildResolvedSongUnitTextMessage({
     style.backgroundColor,
     { forceLight: Boolean(style.backgroundPath || backgroundVideo) },
   );
-  const sourceSlideObjects = Array.isArray(resolvedUnit?.slideObjects)
-    ? resolvedUnit.slideObjects
-    : Array.isArray(section?.slideObjects) && section.slideObjects.length > 0
-    ? section.slideObjects
-    : Array.isArray(section?.slideTextObjects)
-      ? section.slideTextObjects
-      : [];
+  const sourceSlideObjects = themeSlideObjects(
+    song,
+    Array.isArray(resolvedUnit?.slideObjects)
+      ? resolvedUnit.slideObjects
+      : Array.isArray(section?.slideObjects) && section.slideObjects.length > 0
+      ? section.slideObjects
+      : Array.isArray(section?.slideTextObjects)
+        ? section.slideTextObjects
+        : [],
+  );
   const slideObjects = sourceSlideObjects.map((object) => {
     const kind = object?.kind === "image" || object?.kind === "shape" ? object.kind : "text";
     const bg = object?.background && typeof object.background === "object"
@@ -672,7 +675,7 @@ function buildResolvedSongUnitTextMessage({
   const slideTextObjects = slideObjects.filter((object) => object?.kind === "text");
 
   return {
-    blocks: resolvedUnit?.blocks || section?.blocks || [],
+    blocks: themeLyricBlocks(song, resolvedUnit?.blocks || section?.blocks || []),
     text: bodyText,
     bodyText,
     reference: referenceText,

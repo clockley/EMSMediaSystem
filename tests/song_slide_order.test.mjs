@@ -357,3 +357,59 @@ test("editor section changes reconcile play order without removing repeats", () 
     ],
   );
 });
+
+test("EasyWorship songs present with the EMS theme while keeping stored RTF formatting", () => {
+  const song = {
+    schema: "ems.song.v1",
+    id: "ew_theme",
+    title: "Imported",
+    metadata: { extra: { easyworship: { song_item_uid: "abc" } } },
+    sections: [{
+      id: "verse_1",
+      kind: "verse",
+      label: "Verse 1",
+      blocks: [{
+        id: "line_1",
+        type: "lyricLine",
+        align: "left",
+        paragraphStyle: { beforePt: 12, leftPt: 18 },
+        primary: {
+          lang: "en",
+          segments: [
+            { type: "text", text: "Amazing ", style: { fontFamily: "Calibri", fontSizePt: 14, color: "#ff0000", fontWeight: "bold" } },
+            { type: "text", text: "grace", style: { fontWeight: "bold", fontFamily: "Calibri", color: "#ff0000" } },
+          ],
+        },
+      }],
+    }],
+    playOrder: [{ id: "play_1", sectionId: "verse_1", enabled: true }],
+  };
+  const presentation = resolvedSongPresentation({
+    songSnapshot: song,
+    render: { currentSectionId: "verse_1", fontFamily: "Theme Sans", fontSize: 96, color: "#ffffff" },
+    resolvedTheme: { typography: { fontFamily: "Theme Sans", fontSize: 96, color: "#ffffff", align: "center" } },
+  });
+  const block = presentation.message.blocks[0];
+  assert.equal(block.primary.segments.map((segment) => segment.text).join(""), "Amazing grace");
+  assert.equal(block.align, undefined);
+  assert.equal(block.paragraphStyle, undefined);
+  assert.equal(block.primary.segments[0].style, undefined);
+  assert.equal(block.primary.segments[1].style.fontWeight, "bold");
+  assert.equal(block.primary.segments[1].style.fontFamily, undefined);
+  assert.equal(block.primary.segments[1].style.color, undefined);
+  assert.equal(presentation.message.fontFamily, "Theme Sans");
+  assert.equal(presentation.message.color, "#ffffff");
+  assert.equal(song.sections[0].blocks[0].align, "left");
+  assert.equal(song.sections[0].blocks[0].primary.segments[0].style.fontSizePt, 14);
+
+  const native = resolvedSongPresentation({
+    songSnapshot: {
+      ...song,
+      id: "native_theme",
+      metadata: {},
+    },
+    render: { currentSectionId: "verse_1", fontFamily: "Theme Sans", fontSize: 96, color: "#ffffff" },
+  });
+  assert.equal(native.message.blocks[0].align, "left");
+  assert.equal(native.message.blocks[0].primary.segments[0].style.fontSizePt, 14);
+});

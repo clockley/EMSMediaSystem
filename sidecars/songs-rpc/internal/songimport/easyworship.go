@@ -255,9 +255,8 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 				continue
 			}
 			block := func() ParsedBlock {
-				return ParsedBlock{Type: "spacer", Translations: []any{}, Annotations: []any{}, ID: fmt.Sprintf("%s-b%d", sid, len(sec.Blocks)+1), Align: p.align, Primary: ParsedBlockPrimary{Lang: "und", Segments: []ParsedSegment{}}}
+				return ParsedBlock{Type: "spacer", Translations: []any{}, Annotations: []any{}, ID: fmt.Sprintf("%s-b%d", sid, len(sec.Blocks)+1), Primary: ParsedBlockPrimary{Lang: "und", Segments: []ParsedSegment{}}}
 			}
-			firstBlock := len(sec.Blocks)
 			b := block()
 			for _, run := range p.runs {
 				for n, part := range strings.Split(run.Text, "\n") {
@@ -267,31 +266,14 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 					}
 					if part != "" {
 						b.Type = "lyricLine"
-						b.Primary.Segments = append(b.Primary.Segments, ParsedSegment{Type: "text", Text: part, Style: run.Style})
+						// RTF face, point size, color, and paragraph metrics stay
+						// in the saved source document. Lyric blocks stay plain so
+						// playback uses the EMS theme, the same as a native import.
+						b.Primary.Segments = append(b.Primary.Segments, ParsedSegment{Type: "text", Text: part})
 					}
 				}
 			}
 			sec.Blocks = append(sec.Blocks, b)
-			// A soft break starts a line within the paragraph. Apply its
-			// first-line indent and external spacing once across those lines.
-			for j := firstBlock; j < len(sec.Blocks); j++ {
-				metrics := map[string]int{"leftPt": p.metrics.left, "rightPt": p.metrics.right}
-				if j == firstBlock {
-					metrics["firstLinePt"] = p.metrics.first
-					metrics["beforePt"] = p.metrics.before
-				}
-				if j == len(sec.Blocks)-1 {
-					metrics["afterPt"] = p.metrics.after
-				}
-				for key, twips := range metrics {
-					if twips != 0 {
-						if sec.Blocks[j].ParagraphStyle == nil {
-							sec.Blocks[j].ParagraphStyle = map[string]float64{}
-						}
-						sec.Blocks[j].ParagraphStyle[key] = float64(twips) / 20
-					}
-				}
-			}
 		}
 		sections = append(sections, sec)
 		order = append(order, ParsedSequenceEntry{ID: sid + "-cue", SectionID: sid})

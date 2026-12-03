@@ -11,7 +11,7 @@ import {
   waitForTextFonts,
 } from "./text-measure.mjs";
 
-export const SONG_SLIDE_RESOLVER_VERSION = 2;
+export const SONG_SLIDE_RESOLVER_VERSION = 3;
 const resolvedSongCache = new Map();
 const MAX_CACHE_ENTRIES = 100;
 
@@ -34,6 +34,79 @@ function cacheSet(key, value) {
 
 export function clearResolvedSongCache() {
   resolvedSongCache.clear();
+}
+
+function isEasyWorshipImportedSong(song) {
+  const extra = song?.metadata?.extra;
+  return Boolean(extra && typeof extra === "object" && extra.easyworship && typeof extra.easyworship === "object");
+}
+
+function segmentUsingSongTheme(segment) {
+  if (!segment || typeof segment !== "object" || !segment.style || typeof segment.style !== "object") return segment;
+  if (Object.prototype.hasOwnProperty.call(segment.style, "fontSizePt")) {
+    const next = { ...segment };
+    delete next.style;
+    return next;
+  }
+  const style = { ...segment.style };
+  delete style.fontFamily;
+  delete style.color;
+  delete style.backgroundColor;
+  if (Object.keys(style).length === 0) {
+    const next = { ...segment };
+    delete next.style;
+    return next;
+  }
+  return { ...segment, style };
+}
+
+function lyricBlocksUsingSongTheme(blocks) {
+  return (Array.isArray(blocks) ? blocks : []).map((block) => {
+    if (!block || typeof block !== "object") return block;
+    const next = { ...block };
+    delete next.align;
+    delete next.paragraphStyle;
+    if (next.primary && Array.isArray(next.primary.segments)) {
+      next.primary = {
+        ...next.primary,
+        segments: next.primary.segments.map(segmentUsingSongTheme),
+      };
+    }
+    if (Array.isArray(next.translations)) {
+      next.translations = next.translations.map((run) => (
+        run && Array.isArray(run.segments)
+          ? { ...run, segments: run.segments.map(segmentUsingSongTheme) }
+          : run
+      ));
+    }
+    return next;
+  });
+}
+
+function slideObjectsUsingSongTheme(objects) {
+  return objects.map((object) => {
+    if (!object || typeof object !== "object" || !Array.isArray(object.blocks)) return object;
+    return { ...object, blocks: lyricBlocksUsingSongTheme(object.blocks) };
+  });
+}
+
+/** EasyWorship RTF metrics stay stored on the song. Presentation uses the EMS theme. */
+export function themeLyricBlocks(song, blocks) {
+  if (!isEasyWorshipImportedSong(song)) return Array.isArray(blocks) ? blocks : [];
+  return lyricBlocksUsingSongTheme(blocks);
+}
+
+export function themeSlideObjects(song, objects) {
+  if (!isEasyWorshipImportedSong(song) || !Array.isArray(objects)) return Array.isArray(objects) ? objects : [];
+  return slideObjectsUsingSongTheme(objects);
+}
+
+function sectionUsingSongTheme(song, section) {
+  if (!isEasyWorshipImportedSong(song) || !section || typeof section !== "object") return section;
+  const next = { ...section, blocks: lyricBlocksUsingSongTheme(section.blocks) };
+  if (Array.isArray(section.slideObjects)) next.slideObjects = slideObjectsUsingSongTheme(section.slideObjects);
+  if (Array.isArray(section.slideTextObjects)) next.slideTextObjects = slideObjectsUsingSongTheme(section.slideTextObjects);
+  return next;
 }
 
 export function resolvedSongCacheStats() {
@@ -172,7 +245,8 @@ export function resolveSongSlides(song, options = {}) {
   } else {
     slides = [];
     for (const occurrence of arrangement.enabledEntries) {
-      const chunks = chunkSongSection(song, occurrence.section, {
+      const section = sectionUsingSongTheme(song, occurrence.section);
+      const chunks = chunkSongSection(song, section, {
         ...options,
         typography,
         outputSize: target.outputSize,
@@ -201,10 +275,10 @@ export function resolveSongSlides(song, options = {}) {
           sourceBlockStart: chunk.sourceBlockStart,
           sourceBlockEnd: chunk.sourceBlockEnd,
           layout: chunk.layout,
-          ...(Array.isArray(occurrence.section?.slideObjects)
+          ...(Array.isArray(section?.slideObjects)
             ? {
                 slideObjects: slideObjectsForChunk(
-                  occurrence.section.slideObjects,
+                  section.slideObjects,
                   chunk.blocks,
                 ),
               }

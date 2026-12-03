@@ -604,6 +604,10 @@ function sameSongSegmentStyle(a = {}, b = {}) {
 
 function applySongSegmentStyleToElement(el, style = {}) {
   if (!el) return;
+  // EasyWorship run metrics stay on the segment. The editor shows the EMS
+  // theme until that formatting is mapped on purpose. Operator styles do not
+  // carry fontSizePt, so they still paint.
+  if (style && typeof style === "object" && Object.prototype.hasOwnProperty.call(style, "fontSizePt")) return;
   const normalized = textStyleFromSegment({ style });
   if (normalized.color) el.style.color = normalized.color;
   if (normalized.fontFamily) el.style.fontFamily = songFontFamilyCSS(normalized.fontFamily);
