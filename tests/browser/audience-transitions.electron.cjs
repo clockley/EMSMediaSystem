@@ -74,7 +74,16 @@ if (process.type === "renderer") {
     await fs.writeFile(picture, '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="red"/></svg>');
     await take({ playbackId: "image", mediaFile: pathToFileURL(picture).href, isImg: true,
       transition: { effect: "slide-left", durationMs: 1000 } });
-    await waitForPixel((r, g, b) => r > 50 && g > 50 && b < 5, "Image transition");
+    await (async () => {
+      const deadline = Date.now() + 4000;
+      while (Date.now() < deadline) {
+        const [leftR, leftG, leftB] = await pixel(20, 20);
+        const [rightR, rightG, rightB] = await pixel(300, 20);
+        if (leftG > 245 && leftR < 5 && leftB < 5 && rightR > 245 && rightG < 5 && rightB < 5) return;
+        await delay(20);
+      }
+      throw new Error("Image push-left transition did not show outgoing left and incoming right simultaneously");
+    })();
     await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "Decoded image");
     await text("Returning verse", "lime", 1000);
     await waitForPixel((r, g, b) => r > 50 && g > 50 && b < 5, "Image to scripture");

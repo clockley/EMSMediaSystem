@@ -32,16 +32,36 @@ varying vec2 uv;
 vec4 premultiply(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 vec4 over(vec4 front, vec4 back) { return front + (1.0 - front.a) * back; }
 void main() {
-  float incoming = incomingWeight;
+  float incoming = clamp(incomingWeight, 0.0, 1.0);
   float outgoingW = outgoingWeight;
   float bgMix = bgProgress;
   float remainder = 1.0 - incoming;
   vec2 dest = uv;
-  if (effect == 1.0) { dest.x -= remainder * 0.035; }
-  if (effect == 2.0) { dest.x += remainder * 0.035; }
+  vec2 oldUv = uv;
+  bool isPush = effect == 1.0 || effect == 2.0 || effect == 4.0 || effect == 5.0;
+  if (isPush) {
+    bool pushIncoming = false;
+    if (effect == 1.0) {
+      dest.x = uv.x - remainder;
+      oldUv.x = uv.x + incoming;
+      pushIncoming = uv.x >= remainder;
+    } else if (effect == 2.0) {
+      dest.x = uv.x + remainder;
+      oldUv.x = uv.x - incoming;
+      pushIncoming = incoming >= 1.0 || uv.x < incoming;
+    } else if (effect == 4.0) {
+      dest.y = uv.y - remainder;
+      oldUv.y = uv.y + incoming;
+      pushIncoming = uv.y >= remainder;
+    } else {
+      dest.y = uv.y + remainder;
+      oldUv.y = uv.y - incoming;
+      pushIncoming = incoming >= 1.0 || uv.y < incoming;
+    }
+    incoming = pushIncoming ? 1.0 : 0.0;
+    outgoingW = 1.0 - incoming;
+  }
   if (effect == 3.0) { dest = (uv - 0.5) / (1.0 - 0.035 * remainder) + 0.5; }
-  if (effect == 4.0) { dest.y -= remainder * 0.035; }
-  if (effect == 5.0) { dest.y += remainder * 0.035; }
   if (effect >= 6.0 && effect <= 9.0) {
     float edge = effect == 6.0 ? 1.0 - uv.x
       : effect == 7.0 ? uv.x
@@ -67,10 +87,11 @@ void main() {
     if (bgMix < 1.0) { bgMix = incoming; }
   }
   bool inside = dest.x >= 0.0 && dest.y >= 0.0 && dest.x <= 1.0 && dest.y <= 1.0;
+  bool oldInside = oldUv.x >= 0.0 && oldUv.y >= 0.0 && oldUv.x <= 1.0 && oldUv.y <= 1.0;
   vec4 fg = inside ? premultiply(texture2D(foreground, dest)) : vec4(0.0);
   vec4 bg = inside ? premultiply(texture2D(background, dest)) : vec4(0.0);
   vec4 hl = inside ? premultiply(texture2D(hold, dest)) : vec4(0.0);
-  vec4 old = texture2D(outgoing, uv);
+  vec4 old = oldInside ? texture2D(outgoing, oldUv) : vec4(0.0);
   if (lockBackground == 1.0) {
     vec4 fgBlend = clamp(old * outgoingW + fg * incoming, 0.0, 1.0);
     vec4 oldBg = texture2D(outgoingBackground, uv);
