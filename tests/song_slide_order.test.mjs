@@ -414,16 +414,26 @@ test("EasyWorship songs present with the EMS theme while keeping stored RTF form
   assert.equal(native.message.blocks[0].primary.segments[0].style.fontSizePt, 14);
 });
 
-test("EasyWorship slides keep the EMS theme size instead of shrinking to preserve source slides", () => {
-  const blocks = Array.from({ length: 6 }, (_, index) => ({
+test("EasyWorship slides preserve authored section boundaries with EMS theme fitting while allowing explicit lower-third chunking", () => {
+  const blocks = [
+    "A mighty fortress is our God",
+    "A bulwark never failing",
+    "Our helper He amid the flood",
+    "Of mortal ills prevailing",
+    "For still our ancient foe",
+    "Does seek to work us woe",
+    "His craft and pow'r are great and",
+    "Armed with cruel hate",
+    "On earth is not his equal",
+  ].map((text, index) => ({
     id: `line_${index}`,
     type: "lyricLine",
-    primary: { lang: "en", segments: [{ type: "text", text: "Amazing grace how sweet the sound" }] },
+    primary: { lang: "en", segments: [{ type: "text", text }] },
   }));
   const song = {
     schema: "ems.song.v1",
     id: "ew_fit",
-    title: "Fit",
+    title: "A Mighty Fortress Is Our God",
     metadata: { extra: { easyworship: { song_item_uid: "abc" } } },
     presentation: { explicitPageBoundaries: true },
     sections: [{ id: "verse_1", kind: "verse", label: "Verse 1", blocks }],
@@ -432,24 +442,45 @@ test("EasyWorship slides keep the EMS theme size instead of shrinking to preserv
   const render = {
     currentSectionId: "verse_1",
     fontFamily: "Theme Sans",
-    fontSize: 96,
-    minFontSize: 20,
+    fontSize: 64,
+    minFontSize: 28,
     autosizeMode: "fit",
     outputRole: "audience",
-    outputSize: { width: 640, height: 360 },
+    outputSize: { width: 1920, height: 1080 },
   };
   const resolvedTheme = {
-    typography: { fontFamily: "Theme Sans", fontSize: 96, minFontSize: 20, autosizeMode: "fit", color: "#ffffff" },
+    typography: {
+      fontFamily: "Theme Sans",
+      fontSize: 64,
+      minFontSize: 28,
+      autosizeMode: "fit",
+      maxLines: 8,
+      color: "#ffffff",
+    },
   };
-  const fitted = resolvedSongPresentation({ songSnapshot: song, render, resolvedTheme });
-  const locked = resolvedSongPresentation({
-    songSnapshot: { ...song, id: "native_locked", metadata: {} },
-    render,
+  const audience = resolvedSongPresentation({ songSnapshot: song, render, resolvedTheme });
+  assert.equal(audience.resolvedPresentation.slides.length, 1);
+  assert.equal(audience.resolvedPresentation.slides[0].blocks.length, 9);
+  assert.equal(audience.resolvedPresentation.slides[0].layout.overflow, false);
+  assert.deepEqual(audience.resolvedPresentation.warnings, []);
+
+  // Smaller viewport still keeps the authored EasyWorship section intact and fits within minFontSize..fontSize.
+  const compact = resolvedSongPresentation({
+    songSnapshot: song,
+    render: { ...render, fontSize: 96, minFontSize: 20, outputSize: { width: 640, height: 360 } },
+    resolvedTheme: {
+      typography: { fontFamily: "Theme Sans", fontSize: 96, minFontSize: 20, autosizeMode: "fit", maxLines: 8, color: "#ffffff" },
+    },
+  });
+  assert.equal(compact.resolvedPresentation.slides.length, 1);
+  assert.ok(compact.message.fontSize < 96 && compact.message.fontSize >= 20);
+
+  // Explicit chunking (e.g. lower thirds) can still split the section into 2-line cues.
+  const lowerThird = resolvedSongPresentation({
+    songSnapshot: song,
+    chunking: { mode: "linesPerSlide", maxLines: 2, avoidOrphans: false },
+    render: { ...render, outputRole: "lowerThird" },
     resolvedTheme,
   });
-  assert.ok(fitted.resolvedPresentation.slides.length > 1);
-  assert.ok(fitted.resolvedPresentation.slides.every((slide) => slide.layout.resolvedFontSize === 96));
-  assert.equal(locked.resolvedPresentation.slides.length, 1);
-  assert.ok(locked.message.fontSize < 96);
-  assert.equal(song.presentation.explicitPageBoundaries, true);
+  assert.equal(lowerThird.resolvedPresentation.slides.length, 5);
 });

@@ -337,6 +337,9 @@ func (s *SongStore) migrateSchema() error {
 	if err := s.migrateCanonicalSongs(); err != nil {
 		return err
 	}
+	if err := s.reparseUntouchedEWSongs(); err != nil {
+		return err
+	}
 	if err := s.rebuildDerivedDeckCaches(); err != nil {
 		return err
 	}

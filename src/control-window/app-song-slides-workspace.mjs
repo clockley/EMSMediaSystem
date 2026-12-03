@@ -3117,11 +3117,11 @@ async function loadSongIntoWorkspace(song, opts = {}) {
   const strip = document.getElementById("songArrangementStrip");
   if (strip) {
     strip.innerHTML = "";
-    for (const { section, entryId } of currentSongSequenceItems()) {
+    currentSongSequenceItems().forEach(({ section, entryId }, index) => {
       const chip = document.createElement("button");
       chip.className = "pill-button";
       chip.type = "button";
-      chip.textContent = section.label;
+      chip.textContent = section.label || `Slide ${index + 1}`;
       chip.dataset.sectionId = section.id;
       chip.dataset.sequenceEntryId = entryId;
       if (entryId === currentSongSequenceEntryId) {
@@ -3131,7 +3131,7 @@ async function loadSongIntoWorkspace(song, opts = {}) {
         void selectSongSection(section.id, { sequenceEntryId: entryId }).catch(console.error);
       });
       strip.appendChild(chip);
-    }
+    });
   }
 
   const activeSection = currentSongActiveSection();

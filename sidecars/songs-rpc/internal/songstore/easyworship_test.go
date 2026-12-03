@@ -3,6 +3,7 @@ package songstore
 import (
 	"archive/zip"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -386,5 +387,110 @@ func TestResetDatabaseResyncsInstalledEW(t *testing.T) {
 	defer s.Close()
 	if changed, _ := s.ImportInstalledEW(t.Context(), []string{lib}); !changed || count() != 1 {
 		t.Fatalf("stale membership blocked re-import: changed=%v count=%d", changed, count())
+	}
+}
+
+func TestReparseUntouchedEWSongsUpgradesLegacySections(t *testing.T) {
+	dir := t.TempDir()
+	emsPath := filepath.Join(dir, "ems.db")
+	s, err := InitStore(emsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeMangledRow := func(id, title string) {
+		t.Helper()
+		rawRTF := []byte(`{\rtf1\ansi Slide 1\par Behold the Lamb\par Who was slain\par}`)
+		oldDoc := map[string]any{
+			"schema":    "ems.song.v1",
+			"id":        id,
+			"title":     title,
+			"languages": []any{map[string]any{"id": "und", "default": true}},
+			"sections": []any{
+				map[string]any{
+					"id":    id + "-s1",
+					"kind":  "section",
+					"label": "",
+					"blocks": []any{
+						map[string]any{"id": id + "-b1", "type": "lyricLine", "primary": map[string]any{"lang": "und", "segments": []any{map[string]any{"type": "text", "text": "Slide 1"}}}},
+						map[string]any{"id": id + "-b2", "type": "lyricLine", "primary": map[string]any{"lang": "und", "segments": []any{map[string]any{"type": "text", "text": "Behold the Lamb"}}}},
+					},
+				},
+			},
+			"playOrder":    []any{map[string]any{"id": id + "-s1-cue", "sectionId": id + "-s1"}},
+			"presentation": map[string]any{"explicitPageBoundaries": true},
+			"metadata": map[string]any{
+				"authors":   []string{},
+				"copyright": "",
+				"extra": map[string]any{
+					"easyworship": map[string]any{
+						"library": "/legacy/Songs.DB",
+						"rowId":   "1",
+						"title":   title,
+						"format":  "paradox",
+					},
+				},
+			},
+		}
+		norm, err := normalizeCanonicalSongDocument(oldDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline, _ := json.Marshal(ewStoredBaseline{
+			ewBaseline: ewBaseline{Fingerprint: "fp-" + id, Content: ewContentHash(norm)},
+			RTF:        rawRTF,
+		})
+		tx, err := s.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.saveSongDocumentTx(tx, norm, string(baseline)); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeMangledRow("ew-untouched", "Behold")
+	makeMangledRow("ew-edited", "Edited Behold")
+	editedDoc, err := s.GetSong("ew-edited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editedMap := editedDoc.(map[string]any)
+	editedMap["title"] = "Operator Edited Title"
+	if err := s.SaveSongDocument(editedMap, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	s, err = InitStore(emsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	upgraded, err := s.GetSong("ew-untouched")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secs := genericSlice(upgraded.(map[string]any)["sections"])
+	if len(secs) != 1 {
+		t.Fatalf("expected 1 upgraded section, got %d", len(secs))
+	}
+	sec0 := secs[0].(map[string]any)
+	blocks := genericSlice(sec0["blocks"])
+	if sec0["label"] != "Slide 1" || len(blocks) != 2 || textFromGenericBlock(blocks[0].(map[string]any)) != "Behold the Lamb" {
+		t.Fatalf("untouched song did not heal Slide 1 header: %+v", sec0)
+	}
+
+	preserved, err := s.GetSong("ew-edited")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preservedMap := preserved.(map[string]any)
+	if preservedMap["title"] != "Operator Edited Title" {
+		t.Fatalf("local edits were overwritten: %+v", preservedMap)
 	}
 }

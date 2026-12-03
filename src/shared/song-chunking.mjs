@@ -138,9 +138,11 @@ function defaultMeasure(bodyText, blocks, options) {
   });
 }
 
-function measureBlocks(blocks, options) {
+function measureBlocks(blocks, options, { enforceMaxLines = true } = {}) {
   const bodyText = songChunkBodyText(blocks);
-  const maxLines = Number(options.typography?.maxLines || options.maxLines || 0);
+  const maxLines = enforceMaxLines
+    ? Number(options.typography?.maxLines || options.maxLines || 0)
+    : 0;
   const result =
     typeof options.measure === "function"
       ? options.measure(bodyText, {
@@ -225,6 +227,8 @@ function avoidFinalOrphan(chunks, options, revalidate = false) {
 export function chunkSongSection(song, section, options = {}) {
   const blocks = Array.isArray(section?.blocks) ? section.blocks.filter(Boolean) : [];
   if (blocks.length === 0) return [];
+  const explicitBoundaries =
+    song?.presentation?.explicitPageBoundaries === true && !options.chunking;
   const chunking = normalizeChunking(song, section, options);
   const groups = hardGroups(
     blocks,
@@ -247,7 +251,9 @@ export function chunkSongSection(song, section, options = {}) {
       chunks = avoidFinalOrphan(chunks, options, chunking.mode === "autoFit");
     }
     chunks.forEach((chunkBlocks, groupChunkIndex) => {
-      const measured = measureBlocks(chunkBlocks, options);
+      const measured = measureBlocks(chunkBlocks, options, {
+        enforceMaxLines: !explicitBoundaries,
+      });
       results.push({
         blocks: chunkBlocks,
         bodyText: measured.bodyText,

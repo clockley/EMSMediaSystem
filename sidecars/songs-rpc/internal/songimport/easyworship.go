@@ -6,13 +6,112 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite"
 )
+
+const EWParserVersion = 2
+
+var (
+	ewRoleHeaderRE  = regexp.MustCompile(`(?i)^(verse|chorus|bridge|pre-?chorus|pre\s+chorus|tag|intro|introduction|ending|end|outro|interlude|misc|miscellaneous|refrain|coda|vamp|turnaround|instrumental|stanza|medley)(?:\s*(\d+))?(?:\s*(?:[a-d]|\([a-z0-9 -]{1,16}\)))?:?$`)
+	ewSlideHeaderRE = regexp.MustCompile(`(?i)^slide(?:\s*(\d+)|\s*\(([a-z0-9 -]{1,20})\))?:?$`)
+)
+
+func isEWSectionHeaderLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || len(trimmed) > 48 || strings.Contains(trimmed, "\n") {
+		return false
+	}
+	return isSectionHeaderLine(trimmed) || ewRoleHeaderRE.MatchString(trimmed) || ewSlideHeaderRE.MatchString(trimmed)
+}
+
+func normalizeEWRole(raw string) string {
+	role := strings.ToLower(strings.Join(strings.Fields(raw), " "))
+	switch role {
+	case "verse", "v", "stanza":
+		return "verse"
+	case "chorus", "c", "refrain":
+		return "chorus"
+	case "bridge", "b":
+		return "bridge"
+	case "pre-chorus", "prechorus", "pre chorus", "p":
+		return "pre-chorus"
+	case "tag", "t":
+		return "tag"
+	case "intro", "introduction", "i":
+		return "intro"
+	case "outro", "o":
+		return "outro"
+	case "ending", "end", "coda":
+		return "ending"
+	case "interlude", "turnaround", "instrumental":
+		return "interlude"
+	case "misc", "miscellaneous":
+		return "misc"
+	case "vamp":
+		return "vamp"
+	case "medley":
+		return "medley"
+	case "slide":
+		return "section"
+	default:
+		return role
+	}
+}
+
+func parsePositiveEWNumber(raw string) *int {
+	if raw == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return nil
+	}
+	return &n
+}
+
+func parseEWSectionHeaderLine(line string) sectionLabelInfo {
+	trimmed := strings.TrimSpace(line)
+	if bracketed := parseBracketedSectionLabel(trimmed); bracketed != nil {
+		bracketed.role = normalizeEWRole(bracketed.role)
+		return *bracketed
+	}
+	label := strings.TrimSpace(strings.TrimSuffix(trimmed, ":"))
+	if m := ewSlideHeaderRE.FindStringSubmatch(trimmed); m != nil {
+		if inner := strings.TrimSpace(m[2]); inner != "" && isEWSectionHeaderLine(inner) {
+			parsedInner := parseEWSectionHeaderLine(inner)
+			return sectionLabelInfo{
+				role:   parsedInner.role,
+				number: parsedInner.number,
+				label:  label,
+			}
+		}
+		return sectionLabelInfo{
+			role:   "section",
+			number: parsePositiveEWNumber(m[1]),
+			label:  label,
+		}
+	}
+	if m := ewRoleHeaderRE.FindStringSubmatch(trimmed); m != nil {
+		return sectionLabelInfo{
+			role:   normalizeEWRole(m[1]),
+			number: parsePositiveEWNumber(m[2]),
+			label:  label,
+		}
+	}
+	parsed := parseSectionHeaderLine(trimmed)
+	parsed.role = normalizeEWRole(parsed.role)
+	if parsed.number != nil && *parsed.number <= 0 {
+		parsed.number = nil
+	}
+	return parsed
+}
 
 type EWRow struct {
 	RowID       int64          `json:"rowId,string"`
@@ -226,9 +325,40 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 	id := fmt.Sprintf("ew-%x", sha256.Sum256([]byte(path+"\x00"+key)))
 	sections := []ParsedSection{}
 	order := []ParsedSequenceEntry{}
+	hasVisibleBody := func(from, to int) bool {
+		for k := from; k < to; k++ {
+			if !paragraphs[k].marker && !paragraphs[k].hidden && strings.TrimSpace(paragraphs[k].text()) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	isPlainEWHeader := func(p ewParagraph) bool {
+		if p.marker || p.hidden || p.reference {
+			return false
+		}
+		t := strings.TrimSpace(p.text())
+		return isEWSectionHeaderLine(t)
+	}
+	hasLyricSince := func(from, to int) bool {
+		for k := from; k < to; k++ {
+			p := paragraphs[k]
+			if p.marker || p.hidden || p.reference {
+				continue
+			}
+			t := strings.TrimSpace(p.text())
+			if t != "" && !isEWSectionHeaderLine(t) {
+				return true
+			}
+		}
+		return false
+	}
 	start := 0
 	add := func(end int) {
-		for end > start && strings.TrimSpace(paragraphs[end-1].text()) == "" {
+		for start < end && (paragraphs[start].marker || (!paragraphs[start].reference && strings.TrimSpace(paragraphs[start].text()) == "")) {
+			start++
+		}
+		for end > start && (paragraphs[end-1].marker || strings.TrimSpace(paragraphs[end-1].text()) == "") {
 			end--
 		}
 		if start == end {
@@ -236,14 +366,29 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 		}
 		sid := fmt.Sprintf("%s-s%d", id, len(sections)+1)
 		sec := ParsedSection{ID: sid, Kind: "section", Blocks: []ParsedBlock{}}
-		first := paragraphs[start]
-		heading := strings.TrimSpace(first.text())
-		if heading != "" && (first.reference || isSectionHeaderLine(heading)) {
-			label := parseSectionHeaderLine(heading)
-			sec.Kind = label.role
-			sec.Number = label.number
-			sec.Label = heading
-			start++
+		for start < end {
+			first := paragraphs[start]
+			if first.marker {
+				start++
+				continue
+			}
+			heading := strings.TrimSpace(first.text())
+			if heading == "" {
+				start++
+				continue
+			}
+			if !strings.Contains(heading, "\n") && (first.reference || (isEWSectionHeaderLine(heading) && hasVisibleBody(start+1, end))) {
+				label := parseEWSectionHeaderLine(heading)
+				sec.Kind = label.role
+				sec.Number = label.number
+				sec.Label = label.label
+				start++
+				if first.reference {
+					break
+				}
+				continue
+			}
+			break
 		}
 		for i := start; i < end; i++ {
 			p := paragraphs[i]
@@ -285,6 +430,9 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 			split = split || strings.TrimSpace(prev.text()) == "" && strings.TrimSpace(p.text()) != ""
 		} else {
 			split = split || prev.marker && !p.marker
+		}
+		if !split && isPlainEWHeader(p) && hasLyricSince(start, i) && i+1 < len(paragraphs) && !paragraphs[i+1].marker && strings.TrimSpace(paragraphs[i+1].text()) != "" {
+			split = true
 		}
 		if split {
 			add(i)
@@ -338,15 +486,75 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 		"schema": "ems.song.v1", "id": id, "title": row.Title,
 		"languages": []any{map[string]any{"id": "und", "default": true}},
 		"sections":  sections, "playOrder": order,
-		// The flag records EasyWorship's authored slides. Theme playback fits
-		// those lines at the EMS font instead of shrinking that font to keep
-		// each source slide on one screen.
 		"presentation": map[string]any{"explicitPageBoundaries": true},
 		"metadata": map[string]any{
 			"authors": authors, "tags": tags, "copyright": ewString(m["copyright"]),
 			"extra": map[string]any{"easyworship": m},
 		},
 	}, nil
+}
+
+// ReparseEWDocument rebuilds an untouched EasyWorship canonical song document
+// from its stored RTF payload while preserving its canonical identity and
+// library metadata.
+func ReparseEWDocument(existing map[string]any, rawRTF []byte) (map[string]any, error) {
+	if len(rawRTF) == 0 {
+		return nil, fmt.Errorf("empty EasyWorship RTF payload")
+	}
+	metaRoot, _ := existing["metadata"].(map[string]any)
+	extra, _ := metaRoot["extra"].(map[string]any)
+	ewRaw, ok := extra["easyworship"].(map[string]any)
+	if !ok || ewRaw == nil {
+		return nil, fmt.Errorf("missing EasyWorship metadata")
+	}
+	ewMeta := maps.Clone(ewRaw)
+	delete(ewMeta, "warnings")
+	rowID, _ := strconv.ParseInt(ewString(ewMeta["rowId"]), 10, 64)
+	title, _ := existing["title"].(string)
+	if title == "" {
+		title = ewString(ewMeta["title"])
+	}
+	row := EWRow{RowID: rowID, Title: title, OriginalRTF: rawRTF}
+	if ewString(ewMeta["format"]) == "paradox" {
+		for _, prevWarn := range sliceOfStrings(ewRaw["warnings"]) {
+			if strings.Contains(prevWarn, "Legacy background or presentation overrides omitted") {
+				row.Warnings = appendOnce(row.Warnings, prevWarn)
+			}
+		}
+	}
+	doc, err := ewDocument(ewString(ewMeta["library"]), ewMeta, string(rawRTF), &row)
+	if err != nil {
+		return nil, err
+	}
+	if existingID, ok := existing["id"].(string); ok && strings.TrimSpace(existingID) != "" {
+		doc["id"] = existingID
+	}
+	for _, key := range []string{"folderId", "songNumber"} {
+		if v, present := existing[key]; present {
+			doc[key] = v
+		}
+	}
+	if ccli, ok := metaRoot["ccliNumber"].(string); ok && strings.TrimSpace(ccli) != "" {
+		doc["metadata"].(map[string]any)["ccliNumber"] = ccli
+	}
+	return doc, nil
+}
+
+func sliceOfStrings(v any) []string {
+	switch items := v.(type) {
+	case []string:
+		return items
+	case []any:
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 func appendOnce(messages []string, message string) []string {
 	for _, v := range messages {

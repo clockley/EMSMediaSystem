@@ -91,8 +91,16 @@ func (s *SongStore) EWPage(p EWPageRequest, commit bool) (EWPageResult, error) {
 }
 
 type ewBaseline struct {
-	Fingerprint string `json:"easyWorshipFingerprint"`
-	Content     string `json:"contentHash"`
+	Fingerprint   string `json:"easyWorshipFingerprint"`
+	Content       string `json:"contentHash"`
+	ParserVersion int    `json:"parserVersion,omitempty"`
+}
+
+type ewStoredBaseline struct {
+	ewBaseline
+	// Preserve undecoded RTF bytes for a future conversion with more
+	// layout support. Only the canonical lyric blocks enter search.
+	RTF []byte `json:"rtfBase64"`
 }
 
 func ewContentHash(doc map[string]any) string {
@@ -173,12 +181,14 @@ func (s *SongStore) saveEWRow(row songimport.EWRow, folder *string, source *ewVi
 		}
 	}
 	doc["folderId"] = folder
-	baseline, _ := json.Marshal(struct {
-		ewBaseline
-		// Preserve undecoded RTF bytes for a future conversion with more
-		// layout support. Only the canonical lyric blocks enter search.
-		RTF []byte `json:"rtfBase64"`
-	}{ewBaseline{row.Fingerprint, ewContentHash(doc)}, row.OriginalRTF})
+	baseline, _ := json.Marshal(ewStoredBaseline{
+		ewBaseline: ewBaseline{
+			Fingerprint:   row.Fingerprint,
+			Content:       ewContentHash(doc),
+			ParserVersion: songimport.EWParserVersion,
+		},
+		RTF: row.OriginalRTF,
+	})
 	if err = s.saveSongDocumentTx(tx, doc, string(baseline)); err != nil {
 		return "", err
 	}
@@ -187,6 +197,91 @@ func (s *SongStore) saveEWRow(row songimport.EWRow, folder *string, source *ewVi
 	}
 	s.wakeIndexer()
 	return id, nil
+}
+
+// reparseUntouchedEWSongs upgrades already-imported EasyWorship songs from
+// their stored RTF baseline whenever EWParserVersion advances, skipping any
+// song that has been edited locally in EMS.
+func (s *SongStore) reparseUntouchedEWSongs() error {
+	rows, err := s.db.Query(`
+		SELECT id, canonical_json, original_import_json, folder_id
+		FROM songs
+		WHERE canonical_json IS NOT NULL AND canonical_json != ''
+		  AND original_import_json IS NOT NULL AND original_import_json != ''
+	`)
+	if err != nil {
+		return err
+	}
+	type upgradeCandidate struct {
+		id       string
+		existing map[string]any
+		stored   ewStoredBaseline
+		folderID *string
+	}
+	var candidates []upgradeCandidate
+	for rows.Next() {
+		var id, canonicalRaw, originalRaw string
+		var folder sql.NullString
+		if err := rows.Scan(&id, &canonicalRaw, &originalRaw, &folder); err != nil {
+			rows.Close()
+			return err
+		}
+		var stored ewStoredBaseline
+		if json.Unmarshal([]byte(originalRaw), &stored) != nil || stored.Fingerprint == "" || stored.Content == "" || stored.ParserVersion >= songimport.EWParserVersion || len(stored.RTF) == 0 {
+			continue
+		}
+		var existing map[string]any
+		if json.Unmarshal([]byte(canonicalRaw), &existing) != nil || ewContentHash(existing) != stored.Content {
+			continue
+		}
+		candidates = append(candidates, upgradeCandidate{
+			id:       id,
+			existing: existing,
+			stored:   stored,
+			folderID: scanNullableString(folder),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, cand := range candidates {
+		reparsed, err := songimport.ReparseEWDocument(cand.existing, cand.stored.RTF)
+		if err != nil {
+			continue
+		}
+		doc, err := normalizeCanonicalSongDocument(reparsed)
+		if err != nil {
+			continue
+		}
+		doc["id"] = cand.id
+		if cand.folderID != nil {
+			doc["folderId"] = *cand.folderID
+		} else {
+			doc["folderId"] = nil
+		}
+		cand.stored.Content = ewContentHash(doc)
+		cand.stored.ParserVersion = songimport.EWParserVersion
+		baseline, err := json.Marshal(cand.stored)
+		if err != nil {
+			return err
+		}
+		if err := s.saveSongDocumentTx(tx, doc, string(baseline)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 type ewQueryer interface{ QueryRow(string, ...any) *sql.Row }

@@ -95,6 +95,44 @@ func TestEWLegacyRTF(t *testing.T) {
 	}
 }
 
+func TestEWSectionHeadersAndUnblankedSplits(t *testing.T) {
+	raw := strings.Join([]string{
+		`{\rtf1\ansi`,
+		`Slide 1\par Behold the Lamb\par Who was slain\par\par`,
+		`Verse 1 (a) \par And the Lord wasn't jokin'\par`,
+		`Chorus 1(a)\par My Savior loves\par\par`,
+		`Slide (Vamp)\par Who will not fear You\par\par`,
+		`Misc 1\par BRIDGE\par You hold tomorrow\par\par`,
+		`End\par Sweet Jesus my Savior\par}`,
+	}, "\n")
+	row := EWRow{RowID: 7, Title: "EW Headers"}
+	doc, err := ewDocument("lib", map[string]any{"title": "EW Headers"}, raw, &row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections := doc["sections"].([]ParsedSection)
+	want := []struct {
+		kind, label, firstLine string
+		blocks                 int
+	}{
+		{"section", "Slide 1", "Behold the Lamb", 2},
+		{"verse", "Verse 1 (a)", "And the Lord wasn't jokin'", 1},
+		{"chorus", "Chorus 1(a)", "My Savior loves", 1},
+		{"vamp", "Slide (Vamp)", "Who will not fear You", 1},
+		{"bridge", "BRIDGE", "You hold tomorrow", 1},
+		{"ending", "End", "Sweet Jesus my Savior", 1},
+	}
+	if len(sections) != len(want) {
+		t.Fatalf("got %d sections, want %d: %+v", len(sections), len(want), sections)
+	}
+	for i, exp := range want {
+		sec := sections[i]
+		if sec.Kind != exp.kind || sec.Label != exp.label || len(sec.Blocks) != exp.blocks || parsedBlockText(sec.Blocks[0]) != exp.firstLine {
+			t.Fatalf("section %d = %+v (first=%q), want %+v", i, sec, parsedBlockText(sec.Blocks[0]), exp)
+		}
+	}
+}
+
 func TestInstalledEWDiscovery(t *testing.T) {
 	root := t.TempDir()
 	public := filepath.Join(root, "Public")
