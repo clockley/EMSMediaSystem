@@ -338,6 +338,9 @@ func ewDocument(path string, m map[string]any, raw string, row *EWRow) (map[stri
 		"schema": "ems.song.v1", "id": id, "title": row.Title,
 		"languages": []any{map[string]any{"id": "und", "default": true}},
 		"sections":  sections, "playOrder": order,
+		// The flag records EasyWorship's authored slides. Theme playback fits
+		// those lines at the EMS font instead of shrinking that font to keep
+		// each source slide on one screen.
 		"presentation": map[string]any{"explicitPageBoundaries": true},
 		"metadata": map[string]any{
 			"authors": authors, "tags": tags, "copyright": ewString(m["copyright"]),

@@ -11,7 +11,7 @@ import {
   waitForTextFonts,
 } from "./text-measure.mjs";
 
-export const SONG_SLIDE_RESOLVER_VERSION = 3;
+export const SONG_SLIDE_RESOLVER_VERSION = 4;
 const resolvedSongCache = new Map();
 const MAX_CACHE_ENTRIES = 100;
 
@@ -88,6 +88,27 @@ function slideObjectsUsingSongTheme(objects) {
     if (!object || typeof object !== "object" || !Array.isArray(object.blocks)) return object;
     return { ...object, blocks: lyricBlocksUsingSongTheme(object.blocks) };
   });
+}
+
+// EasyWorship's RTF is a document layout: point size, font, paragraph
+// metrics, and authored slide breaks. An EMS theme is a presentation:
+// one font, one frame, and slides that fit that font. Painting the
+// document metrics on the theme, or shrinking the theme font to preserve
+// an EasyWorship slide, uses both models on the same output. The saved
+// song keeps the RTF and explicitPageBoundaries. Presentation uses the theme.
+function emsThemePresentation(song, options, typography) {
+  if (!isEasyWorshipImportedSong(song) || options.chunking) {
+    return { options, typography };
+  }
+  return {
+    options: {
+      ...options,
+      chunking: { mode: "autoFit", avoidOrphans: true, spacerBreaks: true },
+    },
+    // Split when the theme font does not fit. Do not shrink it to the
+    // minimum just to keep a source slide on one screen.
+    typography: { ...typography, autosizeMode: "none" },
+  };
 }
 
 /** EasyWorship RTF metrics stay stored on the song. Presentation uses the EMS theme. */
@@ -210,6 +231,9 @@ export function resolveSongSlides(song, options = {}) {
     direction: typographySource.direction,
     maxLines: typographySource.maxLines,
   };
+  const themePresentation = emsThemePresentation(song, options, typography);
+  options = themePresentation.options;
+  const presentationTypography = themePresentation.typography;
   const sourceRevision = options.sourceRevision || stableValueHash({
     resolverVersion: SONG_SLIDE_RESOLVER_VERSION,
     song,
@@ -220,7 +244,7 @@ export function resolveSongSlides(song, options = {}) {
     content: { sourceRevision, arrangementId: arrangement.arrangementId },
     target,
     resolvedTheme: options.resolvedTheme,
-    typography,
+    typography: presentationTypography,
     presentation: {
       defaultChunking: song?.presentation?.defaultChunking,
       manualBreaks: song?.presentation?.manualBreaks,
@@ -248,7 +272,7 @@ export function resolveSongSlides(song, options = {}) {
       const section = sectionUsingSongTheme(song, occurrence.section);
       const chunks = chunkSongSection(song, section, {
         ...options,
-        typography,
+        typography: presentationTypography,
         outputSize: target.outputSize,
         safeMargins:
           options.safeMargins ||

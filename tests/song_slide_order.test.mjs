@@ -413,3 +413,43 @@ test("EasyWorship songs present with the EMS theme while keeping stored RTF form
   assert.equal(native.message.blocks[0].align, "left");
   assert.equal(native.message.blocks[0].primary.segments[0].style.fontSizePt, 14);
 });
+
+test("EasyWorship slides keep the EMS theme size instead of shrinking to preserve source slides", () => {
+  const blocks = Array.from({ length: 6 }, (_, index) => ({
+    id: `line_${index}`,
+    type: "lyricLine",
+    primary: { lang: "en", segments: [{ type: "text", text: "Amazing grace how sweet the sound" }] },
+  }));
+  const song = {
+    schema: "ems.song.v1",
+    id: "ew_fit",
+    title: "Fit",
+    metadata: { extra: { easyworship: { song_item_uid: "abc" } } },
+    presentation: { explicitPageBoundaries: true },
+    sections: [{ id: "verse_1", kind: "verse", label: "Verse 1", blocks }],
+    playOrder: [{ id: "play_1", sectionId: "verse_1", enabled: true }],
+  };
+  const render = {
+    currentSectionId: "verse_1",
+    fontFamily: "Theme Sans",
+    fontSize: 96,
+    minFontSize: 20,
+    autosizeMode: "fit",
+    outputRole: "audience",
+    outputSize: { width: 640, height: 360 },
+  };
+  const resolvedTheme = {
+    typography: { fontFamily: "Theme Sans", fontSize: 96, minFontSize: 20, autosizeMode: "fit", color: "#ffffff" },
+  };
+  const fitted = resolvedSongPresentation({ songSnapshot: song, render, resolvedTheme });
+  const locked = resolvedSongPresentation({
+    songSnapshot: { ...song, id: "native_locked", metadata: {} },
+    render,
+    resolvedTheme,
+  });
+  assert.ok(fitted.resolvedPresentation.slides.length > 1);
+  assert.ok(fitted.resolvedPresentation.slides.every((slide) => slide.layout.resolvedFontSize === 96));
+  assert.equal(locked.resolvedPresentation.slides.length, 1);
+  assert.ok(locked.message.fontSize < 96);
+  assert.equal(song.presentation.explicitPageBoundaries, true);
+});
