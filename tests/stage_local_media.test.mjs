@@ -168,11 +168,20 @@ test("PPTX current slide is bounded to 0..9999 and non-integers default to zero"
 
 test("PPTX rejects unresolved remote URLs and local files with the wrong extension", () => {
   for (const url of ["https://example.test/deck.pptx", "blob:https://example.test/deck.pptx", "javascript:deck.pptx",
-    "/srv/deck.ppt", "/srv/deck.pptx.exe", "", undefined]) {
+    "/srv/deck.pdf", "/srv/deck.pptx.exe", "", undefined]) {
     assert.deepEqual(sanitizeStageLocalMedia(descriptor({ kind: "pptx", url }), resolveLocalPath), {
       media: { ...identity, kind: "text" }, pptxPath: "",
     });
   }
+});
+
+test("legacy PPT uses the same private deck authorization as PPTX", () => {
+  const url = "/srv/legacy.PPT";
+  const result = sanitizeStageLocalMedia(descriptor({ kind: "pptx", url, slideIndex: 2 }), resolveLocalPath);
+  assert.equal(result.media.kind, "pptx");
+  assert.equal(result.media.deckKey, stageDeckKey(url));
+  assert.equal(result.media.slideIndex, 2);
+  assert.equal(result.pptxPath, url);
 });
 
 test("identity strings and integer source generations are normalized without inventing identities", () => {

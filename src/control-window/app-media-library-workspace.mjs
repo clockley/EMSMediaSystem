@@ -1,21 +1,11 @@
+import { PptxPlayback } from "../shared/pptx-playback.mjs";
+import { renderPptxSlidePng } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
 import {
   bindTransportTimeDisplay,
   paintTransportTimeDisplay,
 } from "../shared/app-controls-utils.mjs";
-import {
-  clampPptxSlideIndex,
-  enforcePptxCoverFit,
-  getElementContentSize,
-  getPptxNaturalSlideSize,
-  getPptxPdfjsConfig,
-  getPptxRenderedSlideElement,
-  waitForNextFrame,
-} from "../shared/app-pptx-utils.mjs";
-import {
-  ensurePptxProcessEnv,
-  renderPptxFirstSlideThumbnail,
-} from "../shared/app-pptx-thumbnail.mjs";
+import { clampPptxSlideIndex } from "../shared/app-pptx-utils.mjs";
 
 const LIBRARY_PREVIEW_PLAY_ICON = `<path d="M8 5v14l11-7z"/>`;
 const LIBRARY_PREVIEW_PAUSE_ICON = `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
@@ -40,15 +30,11 @@ let layoutObserver = null;
 let activePosterJobs = 0;
 const posterQueue = [];
 const posterCache = new Map();
+const posterBlobUrls = new Set();
 const runtimeMetadata = new Map();
 const runtimeMetadataJobs = new Map();
 let presentationPreviewToken = 0;
-let presentationSlideRenderToken = 0;
-let presentationOpenAbortController = null;
 let presentationViewer = null;
-let presentationSlideHandle = null;
-let presentationViewerHost = null;
-let presentationResizeObserver = null;
 let presentationSlideIndex = 0;
 let presentationSlideCount = 0;
 let scrollRestoreToken = 0;
@@ -134,39 +120,98 @@ function pumpPosterQueue() {
   }
 }
 
-async function renderPresentationCardThumbnail({ thumbnail, item }) {
-  if (!thumbnail?.isConnected) return;
-  ensurePptxProcessEnv();
-  const [renderer, arrayBuffer] = await Promise.all([
-    import("../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js"),
-    bridge.invoke("read-file-as-arraybuffer", item.localPath),
-  ]);
-  if (!thumbnail.isConnected) return;
-  const viewport = document.createElement("span");
-  viewport.className = "media-library__pptx-card-viewport";
-  thumbnail.insertBefore(viewport, thumbnail.querySelector(".media-library__kind-badge"));
-  let retained = false;
-  let rendered = null;
-  try {
-    rendered = await renderPptxFirstSlideThumbnail({
-      renderer,
-      arrayBuffer,
-      viewport,
-      width: Math.max(180, Math.round(thumbnail.clientWidth || 240)),
-      hostClassName: "media-library__presentation-renderer-host",
-      isCurrent: () => Boolean(thumbnail.isConnected),
-    });
-    if (!rendered || !thumbnail.isConnected) return;
-    thumbnail.querySelector("svg")?.remove();
-    rendered.element?.classList?.add("media-library__pptx-card-slide");
-    thumbnail._mediaLibraryPreviewCleanup = rendered.dispose;
-    retained = true;
-  } finally {
-    if (!retained) {
-      rendered?.dispose();
-      viewport.remove();
-    }
+function posterCacheKey(item) {
+  return `${item.id}:${item.contentIdentity}`;
+}
+
+function rememberPosterUrl(key, url) {
+  const previous = posterCache.get(key);
+  if (previous && previous !== url && posterBlobUrls.delete(previous)) {
+    try { URL.revokeObjectURL(previous); } catch {}
   }
+  posterCache.set(key, url);
+  if (String(url).startsWith("blob:")) posterBlobUrls.add(url);
+}
+
+function forgetPosterUrl(key) {
+  const url = posterCache.get(key);
+  posterCache.delete(key);
+  if (url && posterBlobUrls.delete(url)) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+}
+
+function releasePosterBlobs() {
+  for (const url of posterBlobUrls) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  posterBlobUrls.clear();
+}
+
+function paintLibraryPoster(thumbnail, url) {
+  let image = thumbnail.querySelector("img.media-library__pptx-card-slide");
+  if (!image) {
+    image = document.createElement("img");
+    image.alt = "";
+    image.loading = "lazy";
+    image.className = "media-library__pptx-card-slide";
+    image.addEventListener("error", () => {
+      const key = thumbnail.dataset.posterKey;
+      if (key && posterCache.get(key) === image.src) forgetPosterUrl(key);
+      image.remove();
+      if (!thumbnail.querySelector("svg")) thumbnail.insertAdjacentHTML("afterbegin", kindIcon("presentation"));
+    }, { once: true });
+    const icon = thumbnail.querySelector("svg");
+    if (icon) icon.replaceWith(image);
+    else thumbnail.insertBefore(image, thumbnail.querySelector(".media-library__kind-badge"));
+  }
+  if (image.getAttribute("src") !== url) image.src = url;
+}
+
+async function renderPresentationCardThumbnail({ thumbnail, item }) {
+  if (!thumbnail?.isConnected || !item?.localPath) return;
+  const cacheKey = posterCacheKey(item);
+  thumbnail.dataset.posterKey = cacheKey;
+  const cached = posterCache.get(cacheKey);
+  if (cached) {
+    paintLibraryPoster(thumbnail, cached);
+    return;
+  }
+  const token = (Number(thumbnail.dataset.posterToken) || 0) + 1;
+  thumbnail.dataset.posterToken = String(token);
+  const cssWidth = Math.max(180, Math.round(thumbnail.clientWidth || 240));
+  const stillThisCard = () => thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
+  let bytes = null;
+  try {
+    bytes = await bridge.invoke("read-file-as-arraybuffer", item.localPath);
+  } catch {
+    return;
+  }
+  if (!stillThisCard() || !bytes) return;
+  let png = null;
+  try {
+    png = await renderPptxSlidePng({
+      key: `${cacheKey}:${cssWidth}`,
+      bytes,
+      slideIndex: 0,
+      cssWidth,
+    });
+  } catch {
+    return;
+  }
+  if (!png?.bytes || !stillThisCard()) return;
+  const existing = posterCache.get(cacheKey);
+  if (existing) {
+    if (stillThisCard()) paintLibraryPoster(thumbnail, existing);
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([png.bytes], { type: "image/png" }));
+  if (!stillThisCard()) {
+    try { URL.revokeObjectURL(url); } catch {}
+    return;
+  }
+  rememberPosterUrl(cacheKey, url);
+  paintLibraryPoster(thumbnail, url);
 }
 
 function observeMediaThumbnail(thumbnail, item) {
@@ -177,7 +222,7 @@ function observeMediaThumbnail(thumbnail, item) {
     image.loading = "lazy";
     image.src = cached;
     image.addEventListener("error", () => {
-      posterCache.delete(`${item.id}:${item.contentIdentity}`);
+      forgetPosterUrl(`${item.id}:${item.contentIdentity}`);
       image.remove();
       thumbnail.insertAdjacentHTML("afterbegin", kindIcon(item.kind));
     }, { once: true });
@@ -1023,48 +1068,10 @@ function previewNode(item) {
 
 function disposePresentationPreview() {
   presentationPreviewToken += 1;
-  presentationSlideRenderToken += 1;
-  try { presentationOpenAbortController?.abort?.(); } catch {}
-  presentationOpenAbortController = null;
-  presentationResizeObserver?.disconnect?.();
-  presentationResizeObserver = null;
-  const handle = presentationSlideHandle;
-  presentationSlideHandle = null;
-  try { handle?.dispose?.(); } catch {}
-  document
-    .querySelector(".media-library__presentation-viewport")
-    ?.replaceChildren();
-  try { presentationViewer?.destroy?.(); } catch {}
+  presentationViewer?.destroy();
   presentationViewer = null;
-  presentationViewerHost?.remove?.();
-  presentationViewerHost = null;
   presentationSlideIndex = 0;
   presentationSlideCount = 0;
-}
-
-function fitPresentationSlide(viewport) {
-  const stage = viewport?.querySelector(".media-library__presentation-stage");
-  if (!stage) return;
-  const slide = getPptxRenderedSlideElement(presentationSlideHandle, stage);
-  const { width, height } = getPptxNaturalSlideSize(slide, {
-    slideWidth: presentationViewer?.slideWidth,
-    slideHeight: presentationViewer?.slideHeight,
-  });
-  const { width: availableWidth, height: availableHeight } = getElementContentSize(viewport);
-  const scale = availableWidth && availableHeight
-    ? Math.min(availableWidth / width, availableHeight / height)
-    : 1;
-  stage.style.width = `${width * scale}px`;
-  stage.style.height = `${height * scale}px`;
-  if (slide) {
-    slide.style.width = `${width}px`;
-    slide.style.height = `${height}px`;
-    slide.style.maxWidth = "none";
-    slide.style.maxHeight = "none";
-    slide.style.transform = `scale(${scale})`;
-    slide.style.transformOrigin = "top left";
-  }
-  enforcePptxCoverFit(stage);
 }
 
 function updatePresentationControls(shell) {
@@ -1078,36 +1085,9 @@ function updatePresentationControls(shell) {
 
 async function renderPresentationSlide(shell, requestedIndex, token) {
   if (!presentationViewer || token !== presentationPreviewToken || !shell.isConnected) return;
-  const viewer = presentationViewer;
-  presentationSlideRenderToken += 1;
-  const slideRenderToken = presentationSlideRenderToken;
+  if (!presentationSlideCount) return;
   presentationSlideIndex = clampPptxSlideIndex(requestedIndex, presentationSlideCount);
-  const viewport = shell.querySelector(".media-library__presentation-viewport");
-  try { presentationSlideHandle?.dispose?.(); } catch {}
-  presentationSlideHandle = null;
-  viewport.replaceChildren();
-  const stage = document.createElement("div");
-  stage.className = "media-library__presentation-stage";
-  stage.style.visibility = "hidden";
-  viewport.appendChild(stage);
-  const handle = viewer.renderSlideToContainer(presentationSlideIndex, stage, 1);
-  presentationSlideHandle = handle;
-  try { await handle?.ready; } catch {}
-  await waitForNextFrame();
-  if (
-    token !== presentationPreviewToken ||
-    slideRenderToken !== presentationSlideRenderToken ||
-    viewer !== presentationViewer ||
-    presentationSlideHandle !== handle ||
-    !shell.isConnected
-  ) {
-    if (presentationSlideHandle === handle) presentationSlideHandle = null;
-    try { handle?.dispose?.(); } catch {}
-    stage.remove();
-    return;
-  }
-  fitPresentationSlide(viewport);
-  stage.style.visibility = "";
+  presentationViewer.renderSlide(presentationSlideIndex);
   updatePresentationControls(shell);
 }
 
@@ -1136,60 +1116,19 @@ async function loadPresentationPreview(item, preview) {
     event.preventDefault();
     void renderPresentationSlide(shell, presentationSlideIndex + (event.key === "ArrowLeft" ? -1 : 1), token);
   });
-  let openingViewer = null;
-  let viewerHost = null;
-  let openAbortController = null;
   try {
-    if (!globalThis.process) globalThis.process = { env: {} };
-    else globalThis.process.env ||= {};
-    const [{ PptxViewer, RECOMMENDED_ZIP_LIMITS }, arrayBuffer] = await Promise.all([
-      import("../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js"),
-      bridge.invoke("read-file-as-arraybuffer", item.localPath),
-    ]);
+    const viewer = new PptxPlayback(shell.querySelector(".media-library__presentation-viewport"));
+    presentationViewer = viewer;
+    await viewer.open(bridge.invoke("read-file-as-arraybuffer", item.localPath));
     if (token !== presentationPreviewToken || !shell.isConnected) return;
-    viewerHost = document.createElement("div");
-    viewerHost.className = "media-library__presentation-renderer-host";
-    viewerHost.setAttribute("aria-hidden", "true");
-    document.body.appendChild(viewerHost);
-    presentationViewerHost = viewerHost;
-    openAbortController = new AbortController();
-    presentationOpenAbortController = openAbortController;
-    const viewerOptions = {
-      zipLimits: RECOMMENDED_ZIP_LIMITS,
-      fitMode: "contain",
-      renderMode: "slide",
-      pdfjs: getPptxPdfjsConfig(),
-    };
-    openingViewer = new PptxViewer(viewerHost, viewerOptions);
-    await openingViewer.open(arrayBuffer, {
-      renderMode: "slide",
-      signal: openAbortController.signal,
-    });
-    if (token !== presentationPreviewToken || !shell.isConnected) {
-      try { openingViewer?.destroy?.(); } catch {}
-      viewerHost.remove();
-      return;
-    }
-    presentationViewer = openingViewer;
-    presentationSlideCount = presentationViewer.slideCount ?? presentationViewer.slides?.length ?? 1;
-    presentationResizeObserver = new ResizeObserver(() => fitPresentationSlide(shell.querySelector(".media-library__presentation-viewport")));
-    presentationResizeObserver.observe(shell.querySelector(".media-library__presentation-viewport"));
-    await renderPresentationSlide(shell, 0, token);
+    presentationSlideCount = viewer.slideCount;
+    updatePresentationControls(shell);
   } catch (error) {
-    if (token !== presentationPreviewToken || !shell.isConnected) {
-      try { openingViewer?.destroy?.(); } catch {}
-      viewerHost?.remove?.();
-      return;
-    }
+    if (token !== presentationPreviewToken || !shell.isConnected) return;
     console.error("Failed to preview PowerPoint presentation:", error);
-    try { openingViewer?.destroy?.(); } catch {}
     disposePresentationPreview();
     shell.querySelector(".media-library__presentation-viewport").textContent = "This presentation could not be previewed.";
     shell.querySelector(".media-library__presentation-controls").hidden = true;
-  } finally {
-    if (presentationOpenAbortController === openAbortController) {
-      presentationOpenAbortController = null;
-    }
   }
 }
 
@@ -1772,6 +1711,7 @@ export function installMediaLibraryWorkspace() {
   const workspace = element("mediaLibraryWorkspace");
   if (!workspace || installed || !bridge) return;
   installed = true;
+  window.addEventListener("pagehide", releasePosterBlobs);
   bindEvents(workspace);
   layoutObserver = new ResizeObserver(([entry]) => {
     syncMediaLibraryLayout(entry.contentRect.width);

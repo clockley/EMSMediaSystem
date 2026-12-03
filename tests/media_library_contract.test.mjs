@@ -13,7 +13,8 @@ test("classifyMediaFile recognizes the supported first-release kinds", () => {
   assert.equal(classifyMediaFile("walk-in.FLAC").kind, "audio");
   assert.equal(classifyMediaFile("announcements.pptx").kind, "presentation");
   assert.equal(classifyMediaFile("handout.pdf"), null);
-  assert.equal(classifyMediaFile("legacy.ppt"), null);
+  assert.equal(classifyMediaFile("legacy.PPT").kind, "presentation");
+  assert.equal(classifyMediaFile("legacy.PPT").mimeType, "application/vnd.ms-powerpoint");
   assert.equal(classifyMediaFile("slides.odp"), null);
   assert.equal(classifyMediaFile("notes.txt"), null);
   assert.equal(displayNameForMedia("welcome.JPG"), "welcome");

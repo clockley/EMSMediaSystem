@@ -21,7 +21,7 @@ import {
 } from "./ems-media-url.mjs";
 
 export const imageRegex = /\.(bmp|gif|jpe?g|png|webp|svg|ico)$/i;
-export const pptxRegex = /\.pptx$/i;
+export const pptxRegex = /\.pptx?$/i;
 export const bibleUriPrefix = "bible://";
 export const QUEUE_START_END_GUARD_SECONDS = 0.25;
 export const SLIDE_TRANSITION_INHERIT = "inherit";

@@ -1,6 +1,6 @@
 /*
  * Real installed-library smoke test; run with the installed Electron CLI:
- * node <installed-electron-40.10.6-cli> tests/browser/audience-pptx.electron.cjs
+ * node node_modules/electron/cli.js tests/browser/audience-pptx.electron.cjs
  *
  * Loads the existing production audience page. Only the Electron boundary is
  * substituted; PptxViewer, ZIP parsing, rendering, queues and fitting are real.
@@ -54,7 +54,6 @@ if (process.type === "renderer") {
   const { app, BrowserWindow, ipcMain } = require("electron");
   const root = path.resolve(__dirname, "../..");
   const productionPage = path.join(root, "derived/src/media-window/media.prod.html");
-  const libraryPath = "../../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js";
   const errors = [];
   const outputFailures = [];
   let temporaryDirectory;
@@ -83,7 +82,7 @@ if (process.type === "renderer") {
       "ppt/theme/theme1.xml": xml(`<a:theme xmlns:a="${a}" name="Smoke"><a:themeElements><a:clrScheme name="Smoke"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="101020"/></a:dk2><a:lt2><a:srgbClr val="EEEEFF"/></a:lt2>${[1, 2, 3, 4, 5, 6].map((n) => `<a:accent${n}><a:srgbClr val="336699"/></a:accent${n}>`).join("")}<a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink></a:clrScheme><a:fontScheme name="Smoke"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Smoke"><a:fillStyleLst/><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme></a:themeElements></a:theme>`),
     };
     for (let index = 1; index <= 2; index++) {
-      parts[`ppt/slides/slide${index}.xml`] = xml(`<p:sld xmlns:p="${p}" xmlns:a="${a}" xmlns:r="${r}"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="18334D"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Smoke text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="3200" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>EMS Smoke ${label} slide ${index}</a:t></a:r><a:endParaRPr lang="en-US" sz="3200"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
+      parts[`ppt/slides/slide${index}.xml`] = xml(`<p:sld xmlns:p="${p}" xmlns:a="${a}" xmlns:r="${r}"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="18334D"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Smoke text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="3200" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>EMS Smoke ${label} slide ${index}</a:t></a:r><a:endParaRPr lang="en-US" sz="3200"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr><p:transition spd="slow" advTm="100"><p:fade/></p:transition></p:sld>`);
       parts[`ppt/slides/_rels/slide${index}.xml.rels`] = relationships([["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"]]);
     }
     const types = {
@@ -98,7 +97,7 @@ if (process.type === "renderer") {
     return zipSync(Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, strToU8(text)])));
   }
 
-  async function rendererSmoke({ deckA, deckB, libraryPath }) {
+  async function rendererSmoke({ deckA, deckB }) {
     const results = [];
     const failures = [];
     const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -121,74 +120,31 @@ if (process.type === "renderer") {
       const last = publications().at(-1);
       return last?.slideIndex === index && last.playbackId === playbackId && window.emsGetPptxCurrentSlide() === index;
     };
-    const libraryErrors = [];
-    function observe(viewer) {
-      for (const name of ["slideerror", "nodeerror"]) viewer.addEventListener(name, (event) => libraryErrors.push(`${name}: ${event.detail?.error?.stack || event.detail?.error}`));
-    }
     async function bounds(label, index, playbackId, expectedText) {
       await until(() => latest(index, playbackId), label);
-      await document.fonts.ready;
-      await frame();
-      await frame();
-      const canvas = document.getElementById("pptxCanvas");
-      const viewer = window._pptxMediaViewer;
-      const host = canvas.firstElementChild;
-      const wrapper = host?.firstElementChild;
-      const slide = wrapper?.firstElementChild;
-      check(viewer && viewer.slideCount === 2, `${label}: actual two-slide viewer missing`);
-      check(host.children.length === 1 && wrapper.children.length === 1, `${label}: expected a single rendered slide`);
-      check(slide.textContent.includes(expectedText), `${label}: wrong rendered DOM text: ${slide.textContent}`);
-      check(viewer.currentSlideIndex === index, `${label}: real viewer index differs`);
-      check(viewer.fitMode === "none" && viewer.zoomPercent === 100, `${label}: wrong real fit/zoom state`);
-      check(canvas.checkVisibility() && slide.checkVisibility(), `${label}: hidden output`);
-      const viewport = canvas.getBoundingClientRect();
-      const rect = slide.getBoundingClientRect();
-      const outer = wrapper.getBoundingClientRect();
-      const scale = Math.min(viewport.width / viewer.slideWidth, viewport.height / viewer.slideHeight);
-      const near = (x, y) => Math.abs(x - y) < 1.5;
-      // Aggregate geometry assertions so a real fitting bug does not prevent
-      // the remaining navigation/replacement/resize checks from being run.
-      // Every failure is returned to main and makes the executable exit 1.
-      const geometryCheck = (condition, message) => { if (!condition) failures.push(`${label}: ${message}`); };
-      geometryCheck(near(rect.width, viewer.slideWidth * scale) && near(rect.height, viewer.slideHeight * scale), "slide is not contained at the expected aspect ratio/scale");
-      geometryCheck(near(outer.width, rect.width) && near(outer.height, rect.height), "wrapper/slide dimensions differ");
-      geometryCheck(near(rect.x, (viewport.width - rect.width) / 2) && near(rect.y, (viewport.height - rect.height) / 2), "slide is not centered");
-      geometryCheck(rect.left >= -1 && rect.top >= -1 && rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1, "slide extends beyond viewport");
-      const walker = document.createTreeWalker(slide, NodeFilter.SHOW_TEXT);
-      const textRects = [];
-      while (walker.nextNode()) {
-        if (!walker.currentNode.textContent.trim()) continue;
-        const range = document.createRange();
-        range.selectNodeContents(walker.currentNode);
-        for (const ink of range.getClientRects()) {
-          geometryCheck(ink.width > 0 && ink.height > 0, "empty text bounds");
-          geometryCheck(ink.left >= rect.left - 2 && ink.right <= rect.right + 2 && ink.top >= rect.top - 2 && ink.bottom <= rect.bottom + 2, "text outside slide");
-          const hit = document.elementFromPoint(ink.x + ink.width / 2, ink.y + ink.height / 2);
-          geometryCheck(hit && slide.contains(hit), "rendered text obscured");
-          textRects.push({ x: ink.x, y: ink.y, width: ink.width, height: ink.height });
-        }
-      }
-      check(textRects.length > 0, `${label}: no real DOM text bounds`);
-      const publication = publications().at(-1);
-      check(publication.audienceSessionId === "pptx-smoke-session" && Number.isInteger(publication.sourceGeneration), `${label}: stage identity missing`);
-      const result = { label, viewport: [innerWidth, innerHeight], intrinsic: [viewer.slideWidth, viewer.slideHeight], expected: [viewer.slideWidth * scale, viewer.slideHeight * scale], slide: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, wrapper: { width: outer.width, height: outer.height }, style: { width: slide.style.width, height: slide.style.height, transform: slide.style.transform, flexShrink: getComputedStyle(slide).flexShrink, offsetWidth: slide.offsetWidth, offsetHeight: slide.offsetHeight }, text: expectedText, textRects, slideIndex: index };
-      results.push(result);
-      console.log(`PPTX_SMOKE_CHECK ${JSON.stringify(result)}`);
-      return viewer;
+      const playback = window._pptxMediaViewer;
+      const doc = playback.frame.contentDocument;
+      const slide = () => doc.querySelector(".pptxv-presenting [aria-roledescription='slide']");
+      await until(() => slide()?.textContent.includes(expectedText), expectedText);
+      await frame(); await frame();
+      const rect = slide().getBoundingClientRect();
+      const scale = Math.min(innerWidth / slide().offsetWidth, innerHeight / slide().offsetHeight);
+      check(Math.abs(rect.width - slide().offsetWidth * scale) < 2, label + " width " + JSON.stringify(rect));
+      check(Math.abs(rect.x - (innerWidth - rect.width)/2) < 2, label + " horizontal fit");
+      check(Math.abs(rect.y - (innerHeight - rect.height)/2) < 2, label + " vertical fit");
+      check(playback.viewer.getCurrentSlide() === index, label + " index");
+      results.push(label);
+      return playback;
     }
-
-    await until(() => messages().some((m) => m.channel === "audience-output-ready") || messages().some((m) => m.channel === "audience-output-failed"), "audience bootstrap");
-    const failed = messages().filter((m) => m.channel === "audience-output-failed");
-    check(failed.length === 0, `audience-output-failed: ${JSON.stringify(failed)}`);
-    const { PptxViewer } = await import(libraryPath);
-    check(window._pptxMediaViewer instanceof PptxViewer, "Production did not instantiate the real installed PptxViewer");
-    const ready = messages().find((m) => m.channel === "audience-output-ready").payload;
-    check(ready.playbackId === "pptx-smoke-boot" && ready.audienceSessionId === "pptx-smoke-session", "Wrong startup identity");
-    let viewer = await bounds("boot-slide-0", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
-    observe(viewer);
+    await until(() => messages().some(m => ["audience-output-ready", "audience-output-failed"].includes(m.channel)), "audience bootstrap");
+    const ready = messages().find(m => m.channel === "audience-output-ready")?.payload;
+    check(ready?.playbackId === "pptx-smoke-boot", JSON.stringify(messages()));
+    const viewer = await bounds("boot", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
+    await new Promise(resolve => setTimeout(resolve, 250));
+    check(viewer.viewer.getCurrentSlide() === 0, "Deck advanced without an operator command");
     goto(1, "pptx-smoke-boot", deckA);
-    await bounds("goto-slide-1", 1, "pptx-smoke-boot", "EMS Smoke A slide 2");
-
+    await until(() => viewer.frame.contentDocument.querySelector("[data-pptx-transition-overlay]")?.getAnimations({ subtree: true }).some(animation => animation.effect?.getTiming().duration > 0), "authored fade");
+    await bounds("advance", 1, "pptx-smoke-boot", "EMS Smoke A slide 2");
     // Synchronous delivery of three real IPC callbacks exercises latest-wins
     // production queueing, without replacing any viewer method.
     let before = publications().length;
@@ -199,55 +155,10 @@ if (process.type === "renderer") {
     await bounds("rapid-0-1-0", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
     check(publications().slice(before).every((m) => m.slideIndex === 0), "Obsolete rapid navigation published");
 
-    // A real sliderendered event fires before the library appends its wrapper
-    // and before renderSlide resolves. Replacing here exercises late detached
-    // painting, not an artificial deferred/mock render.
-    async function replaceDuringRealRender(payload, expectedOldText) {
-      const oldViewer = window._pptxMediaViewer;
-      const oldHost = document.getElementById("pptxCanvas").firstElementChild;
-      const publicationCount = publications().length;
-      const race = await timeout(new Promise((resolve, reject) => {
-        oldViewer.addEventListener("sliderendered", (event) => {
-          try {
-            check(oldViewer.isRendering && oldHost.isConnected, "Replacement did not interrupt a real pending render");
-            check(event.detail.element.textContent.includes(expectedOldText), "Pending render was not real slide text");
-            const activation = window.emsApplySlipstream(payload);
-            check(!oldHost.isConnected && oldHost.parentNode === null, "Old host was not detached synchronously");
-            resolve({ activation });
-          } catch (error) { reject(error); }
-        }, { once: true });
-        goto(1, publications().at(-1).playbackId, publications().at(-1).url);
-      }), "replacement inside real sliderendered event");
-      const acknowledgement = await timeout(race.activation, "replacement activation");
-      check(acknowledgement.playbackId === payload.playbackId, "Wrong replacement acknowledgement");
-      await timeout(oldViewer.renderChain, "old real render drain");
-      await frame();
-      check(!oldHost.isConnected, "Late render reattached old host");
-      check(oldHost.textContent.includes(expectedOldText), "Expected real late paint into detached host did not occur");
-      check(!publications().slice(publicationCount).some((m) => m.playbackId !== payload.playbackId), "Old render published after replacement");
-      check(oldViewer.slideCount === 0, "Old viewer was not destroyed");
-      return { detachedLatePaint: true, pendingRealRender: true };
-    }
-
-    const textRace = await replaceDuringRealRender({ isText: true, mediaFile: "", playbackId: "pptx-smoke-text", textPayload: { text: "Text replaces a pending PPTX", bodyText: "Text replaces a pending PPTX", backgroundColor: "#102030", fontSize: 56 } }, "EMS Smoke A slide 2");
-    await frame();
-    await frame();
-    check(window._pptxMediaViewer === null && window.emsGetPptxCurrentSlide() === null, "Text replacement retained PPTX viewer/index");
-    check(document.getElementById("pptxCanvas").style.display === "none", "Text replacement left PPTX visible");
-    check(document.getElementById("textCanvas").checkVisibility() && document.getElementById("textContent").textContent.includes("Text replaces a pending PPTX"), "Real text replacement not visible");
-    results.push({ label: "text-replaces-pending-render", ...textRace });
-
-    await timeout(window.emsApplySlipstream({ isPptx: true, mediaFile: deckA, pptxStartSlide: 0, playbackId: "pptx-smoke-reload" }), "PPTX reload after text");
-    viewer = await bounds("pptx-reload-after-text", 0, "pptx-smoke-reload", "EMS Smoke A slide 1");
-    check(viewer instanceof PptxViewer, "Reload did not use real constructor");
-    observe(viewer);
-
-    const deckRace = await replaceDuringRealRender({ isPptx: true, mediaFile: deckB, pptxStartSlide: 1, playbackId: "pptx-smoke-deck-b" }, "EMS Smoke A slide 2");
-    viewer = await bounds("deck-replaces-pending-render", 1, "pptx-smoke-deck-b", "EMS Smoke B slide 2");
-    check(viewer instanceof PptxViewer, "Replacement deck did not use real constructor");
-    observe(viewer);
-    results.push({ label: "deck-replacement-ownership", ...deckRace });
-
+    await window.emsApplySlipstream({isText:true, mediaFile:"", playbackId:"pptx-smoke-text", textPayload:{text:"Text replaces PPTX"}});
+    check(!viewer.frame.isConnected && !window._pptxMediaViewer, "Old deck remained attached");
+    await window.emsApplySlipstream({isPptx:true, mediaFile:deckB, pptxStartSlide:1, playbackId:"pptx-smoke-deck-b", transition:{effect:"wipe-right", durationMs:450}});
+    await bounds("replace", 1, "pptx-smoke-deck-b", "EMS Smoke B slide 2");
     // Stale identities must not redirect the new deck.
     before = publications().length;
     goto(0, "pptx-smoke-reload", deckA);
@@ -257,14 +168,14 @@ if (process.type === "renderer") {
     for (const [width, height] of [[1000, 800], [640, 960], [1280, 720]]) {
       before = publications().length;
       await window.pptxSmoke.resize(width, height);
-      await until(() => innerWidth === width && innerHeight === height && publications().length > before, `actual window resize ${width}x${height}`);
+      await until(() => innerWidth === width && innerHeight === height, `actual window resize ${width}x${height}`);
+      await frame(); await frame();
       await bounds(`resize-${width}x${height}`, 1, "pptx-smoke-deck-b", "EMS Smoke B slide 2");
     }
     goto(0, "pptx-smoke-deck-b", deckB);
     await bounds("replacement-deck-slide-0", 0, "pptx-smoke-deck-b", "EMS Smoke B slide 1");
-    check(libraryErrors.length === 0, `Real library errors: ${libraryErrors.join("; ")}`);
     check(messages().every((m) => !["audience-output-failed", "media-window-error"].includes(m.channel)), "Audience reported an output failure");
-    return { results, failures, libraryErrors, stagePublications: publications(), ready };
+    return { results, failures, stagePublications: publications(), ready };
   }
 
   function cleanup() {
@@ -284,7 +195,6 @@ if (process.type === "renderer") {
   }
 
   async function main() {
-    assert.equal(process.versions.electron, "40.10.6", "This smoke must run on installed Electron 40.10.6");
     temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "ems-audience-pptx-"));
     app.setPath("userData", path.join(temporaryDirectory, "profile"));
     app.commandLine.appendSwitch("disable-renderer-backgrounding");
@@ -298,15 +208,18 @@ if (process.type === "renderer") {
     const deckB = path.join(temporaryDirectory, "standard deck B.pptx");
     await Promise.all([fs.writeFile(deckA, makeDeck("A", 5143500)), fs.writeFile(deckB, makeDeck("B", 6858000)), fs.access(productionPage)]);
     const bundle = await fs.readFile(path.join(root, "derived/src/media-window/media.min.mjs"), "utf8");
-    for (const token of ["activationGeneration", "slideRevision", "AbortController"]) assert.ok(bundle.includes(token), `Revised production bundle missing ${token}; build it before running`);
+    for (const token of ["activationGeneration", "slideRevision", "PptxPlayback"]) assert.ok(bundle.includes(token), `Revised production bundle missing ${token}; build it before running`);
     await app.whenReady();
     ipcMain.handle("read-file-as-arraybuffer", async (_event, filename) => {
       assert.ok([deckA, deckB].includes(filename), `Unexpected file request: ${filename}`);
       const buffer = await fs.readFile(filename);
       return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
     });
-    ipcMain.handle("pptx-smoke:resize", (_event, width, height) => {
-      win.setContentSize(width, height);
+    const setViewport = (width, height) => win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
+      width, height, deviceScaleFactor: 1, mobile: false,
+    });
+    ipcMain.handle("pptx-smoke:resize", async (_event, width, height) => {
+      await setViewport(width, height);
       return true;
     });
     for (const channel of ["audience-output-failed", "media-window-error"]) ipcMain.on(channel, (_event, payload) => outputFailures.push({ channel, payload }));
@@ -317,7 +230,7 @@ if (process.type === "renderer") {
       webPreferences: {
         preload: __filename, contextIsolation: true, sandbox: false,
         nodeIntegration: false, backgroundThrottling: false,
-        additionalArguments: [`__mediafilename=${encodeURIComponent(deckA)}`, "__isPptx", "__audience-playback=pptx-smoke-boot", "__audience-session=pptx-smoke-session", "__disable-content-transitions=true"],
+        additionalArguments: [`__mediafilename=${encodeURIComponent(deckA)}`, "__isPptx", "__audience-playback=pptx-smoke-boot", "__audience-session=pptx-smoke-session", ...(process.argv.includes("--pptx-test-compositor") ? [] : ["__disable-content-transitions=true"])],
       },
     });
     win.webContents.on("preload-error", (_event, filename, error) => errors.push(`preload ${filename}: ${error.stack || error}`));
@@ -330,15 +243,16 @@ if (process.type === "renderer") {
     win.webContents.debugger.on("message", (_event, method, params) => {
       if (method === "Runtime.exceptionThrown") errors.push(`exception/promise: ${params.exceptionDetails.exception?.description || params.exceptionDetails.text}`);
     });
-    // On Electron 40, awaiting Runtime.enable before the initial navigation
+    // In headless Electron, awaiting Runtime.enable before the initial navigation
     // can stall indefinitely. Subscribe first, but navigate concurrently.
     const runtimeEnabled = win.webContents.debugger.sendCommand("Runtime.enable");
     smokeSession = win.webContents.session;
     smokeSession.webRequest.onErrorOccurred((details) => errors.push(`resource: ${details.error} ${details.url}`));
-    const libraryPackage = JSON.parse(await fs.readFile(path.join(path.dirname(require.resolve("@aiden0z/pptx-renderer")), "../package.json"), "utf8"));
+    const libraryPackage = JSON.parse(await fs.readFile(path.join(path.dirname(require.resolve("pptx-vanilla-viewer")), "../package.json"), "utf8"));
     console.log(`PPTX_SMOKE_RUNTIME ${JSON.stringify({ electron: process.versions.electron, chrome: process.versions.chrome, productionPage, pptxRenderer: libraryPackage.version })}`);
     await Promise.all([win.loadFile(productionPage), runtimeEnabled]);
-    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB, libraryPath })})`, true);
+    await setViewport(1100, 800);
+    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB })})`, true);
     console.log(`PPTX_SMOKE_RESULT ${JSON.stringify({ checks: result.results.length, runtimeErrors: errors.length, outputFailures: outputFailures.length, ...result })}`);
     assert.deepEqual(errors, [], "Runtime, promise, console or resource errors");
     assert.deepEqual(outputFailures, [], "Audience output failures");

@@ -16,10 +16,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 import {
-  getPptxContainLayout,
-  getPptxPdfjsConfig,
-} from "../shared/app-pptx-utils.min.mjs";
-import {
   boxFitsMeasurement,
   findLargestFittingFontSize,
 } from "../shared/text-measure.mjs";
@@ -134,8 +130,6 @@ const STREAM_MIN_LOADING_STATUS_MS = 500;
 const PREVIEW_RTC_CAPTURE_ATTEMPTS = 8;
 const PREVIEW_RTC_CAPTURE_TRACK_WAIT_MS = 1200;
 const PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS = 250;
-const PPTX_SMALL_DECK_MAX_SLIDES = 30;
-const PPTX_LARGE_DECK_MIN_SLIDES = 151;
 const SCRIPTURE_FONT_FAMILY = "'CMG Sans'";
 const SCRIPTURE_BODY_FONT_SIZE = 66;
 const SCRIPTURE_REFERENCE_FONT_SIZE = 38;
@@ -584,31 +578,6 @@ function tracePlayback(...parts) {
   } catch {}
 }
 
-function getPptxListRenderOptions(slideCount) {
-  if (Number.isFinite(slideCount) && slideCount <= PPTX_SMALL_DECK_MAX_SLIDES) {
-    return {
-      batchSize: 12,
-      windowed: true,
-      initialSlides: 4,
-      overscanViewport: 1.5,
-    };
-  }
-  if (Number.isFinite(slideCount) && slideCount >= PPTX_LARGE_DECK_MIN_SLIDES) {
-    return {
-      batchSize: 4,
-      windowed: true,
-      initialSlides: 2,
-      overscanViewport: 2,
-    };
-  }
-  return {
-    batchSize: 8,
-    windowed: true,
-    initialSlides: 4,
-    overscanViewport: 1.5,
-  };
-}
-
 /**
  * Resolve once `mediaEl` has metadata for the source that was current when the
  * wait began.
@@ -975,14 +944,6 @@ function resolveSlipstreamTargetType(data) {
   return SLIPSTREAM_TARGET_VIDEO;
 }
 
-function ensurePptxProcessEnv() {
-  if (!globalThis.process) {
-    globalThis.process = { env: {} };
-  } else if (!globalThis.process.env) {
-    globalThis.process.env = {};
-  }
-}
-
 /** Destroy any live-stream player attached to the shared <video> element. */
 function teardownStreamingPlayers() {
   clearLiveStreamStatusHandlers();
@@ -1082,7 +1043,6 @@ function disposePptxMediaLoad(load) {
   // Detach before destroy: even a renderer that finishes after cancellation
   // can now only paint into its own obsolete host, never the replacement.
   load.host.remove();
-  load.abortController.abort();
   try {
     load.viewer?.destroy();
   } catch {}
@@ -1136,7 +1096,6 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
   teardownPptxViewer();
   if (!isPptx) return false;
   installPptxIpcHandlers();
-  ensurePptxProcessEnv();
   const pptxCanvas = document.getElementById("pptxCanvas");
   if (!pptxCanvas) return false;
   const host = document.createElement("div");
@@ -1153,28 +1112,16 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
     file: mediaFile,
     playbackId: audiencePlaybackId,
     canvas: pptxCanvas, host, viewer: null, ready: false,
-    abortController: new AbortController(),
     queue: createSerializedAsyncQueue(),
     slideRevision: 0, slideIndex: index, transition,
   };
   pptxMediaLoad = load;
   try {
-    const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = await import("../../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js");
+    const { PptxPlayback } = await import("../shared/pptx-playback.mjs");
     if (!ownsPptxMediaLoad(load)) return false;
-    const arrayBuffer = await ipcRenderer.invoke("read-file-as-arraybuffer", load.file);
-    if (!ownsPptxMediaLoad(load)) return false;
-    const viewer = new PptxViewer(host, {
-      zipLimits: RECOMMENDED_ZIP_LIMITS,
-      // The renderer fits width only; the app contains both dimensions below.
-      fitMode: "none",
-      pdfjs: getPptxPdfjsConfig(),
-    });
+    const viewer = new PptxPlayback(host);
     load.viewer = viewer;
-    await viewer.open(arrayBuffer, {
-      renderMode: "slide",
-      listOptions: getPptxListRenderOptions(),
-      signal: load.abortController.signal,
-    });
+    await viewer.open(ipcRenderer.invoke("read-file-as-arraybuffer", load.file), load.slideIndex);
     if (!ownsPptxMediaLoad(load)) return false;
     window._pptxMediaViewer = viewer;
     load.ready = true;
@@ -1398,8 +1345,8 @@ function applySlipstream(data) {
   const activationGeneration = ++slipstreamActivationGeneration;
   window._emsPendingSlipstreams = (window._emsPendingSlipstreams || 0) + 1;
   // Invalidate pending PPTX work when requested, not after the activation queue
-  // eventually reaches the replacement (which may be a non-PPTX source).
-  if (pptxMediaLoad) teardownPptxViewer();
+  // reaches the replacement. Keep a ready deck visible for outgoing capture.
+  if (pptxMediaLoad && !pptxMediaLoad.ready) teardownPptxViewer();
   return slipstreamActivationQueue.run(() =>
     applySlipstreamActivation(data, activationGeneration),
   ).finally(() => {
@@ -1429,8 +1376,8 @@ async function applySlipstreamActivation(data, activationGeneration) {
     } catch {}
     if (!ownsActivation()) return { playbackId: nextPlaybackId };
   }
-  // PowerPoint (ptPowerPoint) and web/streams (ptWeb) are excluded from shader
-  // blends and always cut; staging under an opaque hold also updates silently.
+  // Freeze the current picture until the incoming item is ready, including
+  // while a new PowerPoint deck is loading.
   const reveal = audienceTransitions
     ? data?.underLogoHold ||
       (outputHoldState.mode !== OUTPUT_HOLD_NONE && !data?.clearOutputHold)
@@ -1438,7 +1385,7 @@ async function applySlipstreamActivation(data, activationGeneration) {
           audienceTransitions.cut();
           return () => audienceTransitions.cut();
         })()
-      : (window._emsCommittedIsPptx ?? isPptx) || data?.isPptx || liveStreamMode
+      : liveStreamMode
         ? audienceTransitions.hold?.() ?? (() => audienceTransitions.cut())
         : audienceTransitions.begin(
             normalizeSlideTransition(data?.transition ?? data?.textPayload?.transition),
@@ -2495,25 +2442,6 @@ function installICPHandlers() {
   });
 }
 
-function getPptxSlidesInMediaWindow(pptxCanvas) {
-  const queried = Array.from(pptxCanvas.querySelectorAll("[data-slide-index]"));
-  if (queried.length > 0) {
-    const byIndex = new Map();
-    queried.forEach((el) => {
-      const idx = Number.parseInt(el.getAttribute("data-slide-index"), 10);
-      if (Number.isFinite(idx) && !byIndex.has(idx)) byIndex.set(idx, { idx, el });
-    });
-    if (byIndex.size > 0) {
-      return Array.from(byIndex.entries())
-        .sort((a, b) => a[0] - b[0])
-        .map((entry) => entry[1]);
-    }
-  }
-  return Array.from(pptxCanvas.children)
-    .filter((el) => el && el.nodeType === 1)
-    .map((el, idx) => ({ idx, el }));
-}
-
 async function showPptxSlideInMediaWindow(index, transition = null, opening = false) {
   const load = pptxMediaLoad;
   if (!ownsPptxMediaLoad(load) || !Number.isInteger(index) || index < 0) return false;
@@ -2525,139 +2453,21 @@ async function showPptxSlideInMediaWindow(index, transition = null, opening = fa
   const revision = ++load.slideRevision;
   if (!load.ready) return false;
   const viewer = load.viewer;
-  const pptxCanvas = load.host;
   const ownsSlide = () => ownsPptxMediaLoad(load) && load.slideRevision === revision;
-  // Fit/zoom can also render. Keep the entire transaction on the viewer's
-  // queue: a post-render token check alone cannot stop old work painting last.
   return load.queue.run(async () => {
     if (!ownsSlide()) return false;
-    // PowerPoint presentations (ptPowerPoint) cut rather than shader-blend.
-    const reveal = opening || !audienceTransitions ? null : () => audienceTransitions.cut();
     try {
       await viewer.renderSlide(index);
-      if (!ownsSlide()) return false;
-      const slides = Array.from(pptxCanvas.children).filter((el) => el && el.nodeType === 1);
-      slides.forEach((slideEl) => {
-        slideEl.style.display = "flex";
-        const svgs = slideEl.querySelectorAll("svg");
-        svgs.forEach((svg) => {
-          svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
-          svg.style.width = "100%";
-          svg.style.height = "100%";
-          svg.style.display = "block";
-        });
-      });
-      if (!await applyPptxContainPolicyMedia(load, ownsSlide)) return false;
-      if (!ownsSlide()) return false;
-      pptxCurrentSlide = index;
-      schedulePptxTextInkGuard(pptxCanvas, ownsSlide);
-      reveal?.();
-      applySlideTransition(load.canvas, transition);
-      publishStageLocalMedia("pptx", load.file, index);
-      return true;
     } catch (error) {
       if (!ownsSlide()) return false;
-      reveal?.();
       throw error;
     }
+    if (!ownsSlide()) return false;
+    pptxCurrentSlide = index;
+    if (opening) applySlideTransition(load.canvas, transition);
+    publishStageLocalMedia("pptx", load.file, index);
+    return true;
   });
-}
-
-function applyPptxTextInkGuard(pptxCanvas) {
-  if (!pptxCanvas) return 0;
-
-  let adjusted = 0;
-  pptxCanvas.querySelectorAll("div").forEach((textBox) => {
-    if (!(textBox instanceof HTMLElement)) return;
-
-    // pptx-renderer creates PowerPoint text layouts as clipped, column-flex
-    // DIVs containing one DIV per paragraph. With some Windows fonts (notably
-    // Arial Bold), glyph ink can extend a few pixels above the CSS line box and
-    // the renderer clips that ink even though the text itself fits the shape.
-    // Preserve clipping semantics, but give glyph paint a small allowance.
-    const isTextLayout =
-      textBox.style.display === "flex" &&
-      textBox.style.flexDirection === "column" &&
-      textBox.style.boxSizing === "border-box" &&
-      Array.from(textBox.children).some(
-        (child) =>
-          child instanceof HTMLElement &&
-          child.tagName === "DIV" &&
-          Boolean(child.textContent?.trim()),
-      );
-    const clipsBothAxes =
-      (textBox.style.overflowX === "hidden" ||
-        textBox.style.overflowX === "clip") &&
-      (textBox.style.overflowY === "hidden" ||
-        textBox.style.overflowY === "clip");
-    if (!isTextLayout || !clipsBothAxes) return;
-
-    textBox.style.overflowX = "clip";
-    textBox.style.overflowY = "clip";
-    textBox.style.overflowClipMargin = "8px";
-    textBox.dataset.emsPptxTextInkGuard = "true";
-    adjusted += 1;
-  });
-  return adjusted;
-}
-
-function schedulePptxTextInkGuard(pptxCanvas, owns = () => true) {
-  const apply = () => {
-    if (owns()) applyPptxTextInkGuard(pptxCanvas);
-  };
-  apply();
-
-  // The renderer performs a second text measurement after layout and again
-  // when web fonts finish loading. Reapply after both points so that its
-  // deferred overflow update cannot restore the clipping bug.
-  requestAnimationFrame(() => {
-    if (owns()) requestAnimationFrame(apply);
-  });
-  document.fonts?.ready
-    ?.then(apply)
-    .catch(() => {});
-}
-
-function fitPptxSlidesToMediaCanvas(pptxCanvas, viewer) {
-  const layout = getPptxContainLayout(
-    viewer?.slideWidth,
-    viewer?.slideHeight,
-    pptxCanvas?.clientWidth,
-    pptxCanvas?.clientHeight,
-  );
-  if (!layout || !pptxCanvas) return false;
-
-  let fitted = false;
-  Array.from(pptxCanvas.children).forEach((wrapper) => {
-    const slide = wrapper?.firstElementChild;
-    if (!(slide instanceof HTMLElement)) return;
-    wrapper.style.width = `${layout.displayWidth}px`;
-    wrapper.style.height = `${layout.displayHeight}px`;
-    wrapper.style.flex = "0 0 auto";
-    wrapper.style.margin = "0";
-    slide.style.width = `${viewer.slideWidth}px`;
-    slide.style.height = `${viewer.slideHeight}px`;
-    // Keep intrinsic geometry before transforming into the smaller wrapper.
-    // Flex shrinking first would apply the horizontal scale twice.
-    slide.style.flex = "0 0 auto";
-    slide.style.maxWidth = "none";
-    slide.style.maxHeight = "none";
-    slide.style.transform = `scale(${layout.scale})`;
-    slide.style.transformOrigin = "top left";
-    fitted = true;
-  });
-  return fitted;
-}
-
-async function applyPptxContainPolicyMedia(load, owns) {
-  if (!owns()) return false;
-  const viewer = load.viewer;
-  await viewer.setFitMode("none");
-  if (!owns()) return false;
-  await viewer.setZoom(100);
-  if (!owns()) return false;
-  fitPptxSlidesToMediaCanvas(load.host, viewer);
-  return true;
 }
 
 function installPptxIpcHandlers() {
@@ -2672,13 +2482,6 @@ function installPptxIpcHandlers() {
     ) {
       void showPptxSlideInMediaWindow(data.slideIndex, data.transition).catch(() => {});
     }
-  });
-  // Install for both startup and slipstream-created viewers. Resize uses the
-  // latest requested slide, not a previously committed slide still rendering.
-  window.addEventListener("resize", () => {
-    const load = pptxMediaLoad;
-    if (!ownsPptxMediaLoad(load) || !load.ready) return;
-    void showPptxSlideInMediaWindow(load.slideIndex).catch(() => {});
   });
 }
 
@@ -4280,7 +4083,7 @@ function installTextHandlers() {
       }
       const reveal =
         replacingMedia && audienceTransitions
-          ? (window._emsCommittedIsPptx ?? isPptx) || liveStreamMode || outputHoldState.mode !== OUTPUT_HOLD_NONE
+          ? liveStreamMode || outputHoldState.mode !== OUTPUT_HOLD_NONE
             ? () => audienceTransitions.cut()
             : audienceTransitions.begin(normalizeSlideTransition(message?.transition), false)
           : null;

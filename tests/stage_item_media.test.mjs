@@ -188,12 +188,13 @@ test("stage markup and styles provide thumbnail and audio panels", () => {
   assert.match(css, /\.stage-media__music-note[^}]*color: #33d17a/);
 });
 
-test("stage renderer only accepts file thumbnails and lazily renders PPTX", () => {
+test("stage renderer only accepts file thumbnails and reuses one parsed deck", () => {
   assert.match(renderer, /parsed\.protocol === "file:"/);
-  assert.match(renderer, /import\("\.\.\/\.\.\/\.\.\/node_modules\/@aiden0z\/pptx-renderer/);
-  assert.match(renderer, /api\.getNextPptx\(media\.deckKey\)/);
-  assert.match(renderer, /renderPptxSlideThumbnail\(\{/);
-  assert.match(renderer, /slideIndex,/);
+  assert.match(renderer, /new PptxPlayback\(viewport\)/);
+  assert.match(renderer, /viewer\.renderSlide\(slideIndex\)/);
+  assert.match(renderer, /pptxSlideBitmap\(\{/);
+  assert.doesNotMatch(renderer, /pptx-renderer/);
+  assert.match(renderer, /const key = `\$\{media\.deckKey\}:\$\{media\.revision \|\| ""\}`/);
   assert.match(renderer, /const media = content\.nextMedia \|\| null/);
   assert.match(renderer, /nextPptxRetryAt = Date\.now\(\) \+ 2000/);
   assert.match(renderer, /currentKind === "audio"/);
@@ -247,6 +248,9 @@ test("stage countdown ticks are finite and carry cue identity every time", () =>
   assert.match(operatorChrome, /!Number\.isFinite\(currentTime\)/);
 });
 
-test("media-library PowerPoint cards use the shared first-slide helper", () => {
-  assert.match(mediaLibrary, /renderPptxFirstSlideThumbnail\(\{/);
+test("media-library PowerPoint cards cache a single-slide bitmap", () => {
+  assert.match(mediaLibrary, /renderPptxSlidePng\(\{/);
+  assert.match(mediaLibrary, /URL\.createObjectURL\(new Blob\(\[png\.bytes\]/);
+  assert.match(mediaLibrary, /URL\.revokeObjectURL\(url\)/);
+  assert.doesNotMatch(mediaLibrary, /pptx-renderer|renderPptxFirstSlideThumbnail/);
 });

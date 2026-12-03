@@ -357,20 +357,22 @@ func hiddenName(name string) bool {
 	return strings.HasPrefix(name, ".") && name != "." && name != ".."
 }
 
+var mediaClasses = map[string]mediaClass{
+	"bmp": {"image", "image/bmp"}, "gif": {"image", "image/gif"}, "heic": {"image", "image/heic"},
+	"jpeg": {"image", "image/jpeg"}, "jpg": {"image", "image/jpeg"}, "png": {"image", "image/png"},
+	"svg": {"image", "image/svg+xml"}, "tif": {"image", "image/tiff"}, "tiff": {"image", "image/tiff"}, "webp": {"image", "image/webp"},
+	"avi": {"video", "video/x-msvideo"}, "m4v": {"video", "video/x-m4v"}, "mkv": {"video", "video/x-matroska"},
+	"mov": {"video", "video/quicktime"}, "mp4": {"video", "video/mp4"}, "mpeg": {"video", "video/mpeg"},
+	"mpg": {"video", "video/mpeg"}, "ogv": {"video", "video/ogg"}, "webm": {"video", "video/webm"}, "wmv": {"video", "video/x-ms-wmv"},
+	"aac": {"audio", "audio/aac"}, "flac": {"audio", "audio/flac"}, "m4a": {"audio", "audio/mp4"}, "mp3": {"audio", "audio/mpeg"},
+	"oga": {"audio", "audio/ogg"}, "ogg": {"audio", "audio/ogg"}, "opus": {"audio", "audio/opus"}, "wav": {"audio", "audio/wav"}, "wma": {"audio", "audio/x-ms-wma"},
+	"pptx": {"presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+	"ppt":  {"presentation", "application/vnd.ms-powerpoint"},
+}
+
 func classifyMedia(fileName string) (mediaClass, bool) {
 	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(fileName)), ".")
-	classes := map[string]mediaClass{
-		"bmp": {"image", "image/bmp"}, "gif": {"image", "image/gif"}, "heic": {"image", "image/heic"},
-		"jpeg": {"image", "image/jpeg"}, "jpg": {"image", "image/jpeg"}, "png": {"image", "image/png"},
-		"svg": {"image", "image/svg+xml"}, "tif": {"image", "image/tiff"}, "tiff": {"image", "image/tiff"}, "webp": {"image", "image/webp"},
-		"avi": {"video", "video/x-msvideo"}, "m4v": {"video", "video/x-m4v"}, "mkv": {"video", "video/x-matroska"},
-		"mov": {"video", "video/quicktime"}, "mp4": {"video", "video/mp4"}, "mpeg": {"video", "video/mpeg"},
-		"mpg": {"video", "video/mpeg"}, "ogv": {"video", "video/ogg"}, "webm": {"video", "video/webm"}, "wmv": {"video", "video/x-ms-wmv"},
-		"aac": {"audio", "audio/aac"}, "flac": {"audio", "audio/flac"}, "m4a": {"audio", "audio/mp4"}, "mp3": {"audio", "audio/mpeg"},
-		"oga": {"audio", "audio/ogg"}, "ogg": {"audio", "audio/ogg"}, "opus": {"audio", "audio/opus"}, "wav": {"audio", "audio/wav"}, "wma": {"audio", "audio/x-ms-wma"},
-		"pptx": {"presentation", "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
-	}
-	class, ok := classes[ext]
+	class, ok := mediaClasses[ext]
 	return class, ok
 }
 

@@ -4,7 +4,6 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { createSerializedAsyncQueue } from "../src/shared/async-operation-ownership.mjs";
-import { getPptxContainLayout } from "../src/shared/app-pptx-utils.mjs";
 
 const source = await readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8");
 
@@ -48,8 +47,6 @@ class Element {
 
 function harness() {
   const canvas = new Element();
-  const fonts = deferred();
-  const frames = [];
   const hooks = {};
   const calls = [];
   const paints = [];
@@ -65,9 +62,8 @@ function harness() {
     active = 0;
     maxActive = 0;
     destroyed = 0;
-    constructor(host, options) {
+    constructor(host) {
       this.host = host;
-      this.options = options;
       viewers.push(this);
     }
     paint(index) {
@@ -89,27 +85,18 @@ function harness() {
         this.active -= 1;
       }
     }
-    async open(buffer, options) {
-      this.file = buffer.file;
-      this.openOptions = options;
-      await this.operation("open", 0);
+    async open(buffer, index) {
+      this.file = (await buffer).file;
+      await this.operation("open", index);
     }
     async renderSlide(index) { await this.operation("render", index); }
-    async setFitMode(mode) {
-      assert.equal(mode, "none");
-      await this.operation("fit", this.index);
-    }
-    async setZoom(zoom) {
-      assert.equal(zoom, 100);
-      await this.operation("zoom", this.index);
-    }
     destroy() {
       this.destroyed += 1;
       this.host.replaceChildren();
     }
   }
   const context = vm.createContext({
-    createSerializedAsyncQueue, getPptxContainLayout, AbortController,
+    createSerializedAsyncQueue,
     HTMLElement: Element,
     window: {
       _pptxMediaViewer: null,
@@ -122,10 +109,8 @@ function harness() {
     document: {
       getElementById: (id) => id === "pptxCanvas" ? canvas : null,
       createElement: () => new Element(),
-      fonts: { ready: fonts.promise },
       body: { classList: { add() {} } },
     },
-    requestAnimationFrame: (callback) => frames.push(callback),
     ipcRenderer: {
       on(name, callback) { handlers.set(name, callback); },
       async invoke(channel, file) {
@@ -137,7 +122,7 @@ function harness() {
     },
     importPptxRenderer: async () => {
       await hooks.import?.();
-      return { PptxViewer: Viewer, RECOMMENDED_ZIP_LIMITS: { maxEntries: 1000 } };
+      return { PptxPlayback: Viewer };
     },
     mediaFile: "/deck-a.pptx", audiencePlaybackId: "play-a", audienceSessionId: "session-a",
     videoSourceGeneration: 7, slipstreamActivationGeneration: 0,
@@ -151,8 +136,6 @@ function harness() {
     argv: [], disableContentTransitions: false, waitForDomReady: async () => {},
     SLIPSTREAM_TARGET_TEXT: "text", SLIPSTREAM_TARGET_PPTX: "pptx",
     SLIPSTREAM_TARGET_IMAGE: "image", SLIPSTREAM_TARGET_VIDEO: "video",
-    getPptxPdfjsConfig: () => ({ workerSrc: "worker" }),
-    getPptxListRenderOptions: () => ({ windowed: true }),
     installICPHandlers() {}, teardownStreamingPlayers() {}, hideStreamStatus() {},
     teardownTextPresentation() {}, teardownImageElement() {},
     setProjectionVideoVisible() {}, setLoopEnabled() {}, tracePlayback() {},
@@ -161,23 +144,21 @@ function harness() {
   });
   context.window.api = { video: context.video };
   const names = [
-    "ensurePptxProcessEnv", "ownsPptxMediaLoad", "disposePptxMediaLoad", "teardownPptxViewer",
+    "ownsPptxMediaLoad", "disposePptxMediaLoad", "teardownPptxViewer",
     "activatePptxTarget", "loadPptxInMediaWindow", "showPptxSlideInMediaWindow",
-    "applyPptxTextInkGuard", "schedulePptxTextInkGuard", "fitPptxSlidesToMediaCanvas",
-    "applyPptxContainPolicyMedia", "installPptxIpcHandlers", "publishStageLocalMedia",
+    "installPptxIpcHandlers", "publishStageLocalMedia",
     "resolveSlipstreamTargetType", "applySlipstream", "applySlipstreamActivation",
     "setProjectionVideoSource", "teardownVideoElement", "loadMedia", "bootstrapMediaWindow",
   ];
   // Only replace the module import boundary; all async control flow, ownership,
-  // DOM fitting, publication and startup/slipstream wiring execute real source.
+  // slide publication and startup/slipstream wiring execute real source.
   const code = names.map(fn).join("\n");
-  const moduleImport = /import\("\.\.\/\.\.\/\.\.\/node_modules\/@aiden0z\/pptx-renderer\/dist\/aiden0z-pptx-renderer\.browser\.es\.js"\)/g;
+  const moduleImport = /import\("\.\.\/shared\/pptx-playback\.mjs"\)/g;
   assert.equal([...code.matchAll(moduleImport)].length, 1, "setup must share a single loader");
   vm.runInContext(code.replace(moduleImport, "importPptxRenderer()"), context);
   const publications = () => sends.filter(({ channel, payload }) =>
     channel === "stage-local-media" && payload.kind === "pptx").map(({ payload }) => payload);
   const phases = (viewer) => calls.filter((call) => call.viewer === viewer).map(({ phase, index }) => `${phase}:${index}`);
-  const resize = () => listeners.get("resize")?.forEach((callback) => callback());
   const drain = () => context.pptxMediaLoad.queue.run(() => {});
   const changeSource = (file = "/deck-b.pptx", playbackId = "play-b") => {
     context.mediaFile = file;
@@ -185,8 +166,8 @@ function harness() {
     context.videoSourceGeneration += 1;
   };
   return {
-    context, canvas, fonts, frames, hooks, calls, paints, sends, transitions,
-    viewers, handlers, listeners, publications, phases, resize, drain, changeSource,
+    context, canvas, hooks, calls, paints, sends, transitions,
+    viewers, handlers, listeners, publications, phases, drain, changeSource,
     load: (...args) => context.loadPptxInMediaWindow(...args),
     show: (...args) => context.showPptxSlideInMediaWindow(...args),
     async ready() {
@@ -221,103 +202,60 @@ test("rapid slides serialize actual paints, skip queued obsolete slides and publ
   assert.deepEqual(h.phases(viewer), ["render:1"]);
   gate.resolve();
   assert.deepEqual(await Promise.all([first, middle, latest]), [false, false, true]);
-  assert.deepEqual(h.phases(viewer), ["render:1", "render:3", "fit:3", "zoom:3"]);
-  assert.equal(viewer.maxActive, 1, "render and contain never overlap on a viewer");
+  assert.deepEqual(h.phases(viewer), ["render:1", "render:3"]);
+  assert.equal(viewer.maxActive, 1, "concurrent renders never overlap on a viewer");
   assert.equal(h.canvas.children[0].painted, 3);
   assert.equal(h.context.pptxCurrentSlide, 3);
   assert.deepEqual(h.publications().map((payload) => ({ ...payload })), [{
     kind: "pptx", url: "/deck-a.pptx", slideIndex: 3,
     playbackId: "play-a", audienceSessionId: "session-a", sourceGeneration: 7,
   }]);
-  assert.deepEqual(h.transitions, [{ element: h.canvas, transition: latestTransition }]);
-  assert.equal(viewer.host.firstElementChild.firstElementChild.style.transform, "scale(1.5)");
+  assert.deepEqual(h.transitions, [], "the presentation owns slide-to-slide transitions");
 });
 
-test("resize queues behind a pending slide and uses the requested rather than committed index", async () => {
+test(`a replacement deck completes while old render is pending; late painting stays detached`, async () => {
+  const h = harness();
+  const oldViewer = await h.ready();
+  const gate = hold(h, "render", (viewer) => viewer === oldViewer);
+  const old = h.show(1);
+  await gate.started;
+  const oldHost = oldViewer.host;
+  const paintsBeforeReplacement = h.paints.length;
+  h.changeSource();
+  assert.equal(await h.load(6), true, "different viewers must not share a blocking queue");
+  const replacement = h.viewers.at(-1);
+  assert.equal(oldHost.parentNode, null);
+  assert.equal(h.context.window._pptxMediaViewer, replacement);
+  gate.resolve();
+  assert.equal(await old, false);
+  assert.equal(h.canvas.children[0], replacement.host);
+  assert.equal(replacement.host.painted, 6);
+  assert.equal(h.context.pptxCurrentSlide, 6);
+  const latePaints = h.paints.slice(paintsBeforeReplacement).filter(({ viewer }) => viewer === oldViewer);
+  assert.ok(latePaints.length > 0, "the obsolete renderer really does finish painting");
+  assert.ok(latePaints.every(({ attached }) => !attached));
+  assert.deepEqual(h.publications().map((payload) => [payload.url, payload.playbackId, payload.slideIndex]), [
+    ["/deck-b.pptx", "play-b", 6],
+  ]);
+});
+
+test(`a non-PPTX slipstream invalidates old render before the replacement activation runs`, async () => {
   const h = harness();
   const viewer = await h.ready();
-  const gate = hold(h, "render", (_viewer, index) => index === 4);
-  const pending = h.show(4);
+  const gate = hold(h, "render");
+  const old = h.show(2);
   await gate.started;
-  h.resize();
-  const resized = h.drain();
-  assert.deepEqual(h.phases(viewer), ["render:4"]);
+  const next = h.context.applySlipstream({ isText: true, mediaFile: "", playbackId: "text-play" });
+  assert.equal(viewer.host.parentNode, h.canvas, "keep the outgoing deck until capture");
+  await next;
+  assert.equal(viewer.host.parentNode, null);
+  assert.equal(h.context.window._pptxMediaViewer, null);
   gate.resolve();
-  assert.equal(await pending, false);
-  await resized;
-  assert.deepEqual(h.phases(viewer), ["render:4", "render:4", "fit:4", "zoom:4"]);
-  assert.equal(viewer.maxActive, 1);
-  assert.equal(h.canvas.children[0].painted, 4);
-  assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [4]);
+  assert.equal(await old, false);
+  assert.equal(h.context.isPptx, false);
+  assert.equal(h.context.pptxCurrentSlide, 0);
+  assert.deepEqual(h.publications(), []);
 });
-
-for (const phase of ["fit", "zoom"]) {
-  test(`a newer slide during ${phase} cannot be painted over by old contain work`, async () => {
-    const h = harness();
-    const viewer = await h.ready();
-    const gate = hold(h, phase, (_viewer, index) => index === 1);
-    const old = h.show(1);
-    await gate.started;
-    const latest = h.show(5);
-    const before = h.phases(viewer).slice();
-    assert.equal(before.at(-1), `${phase}:1`);
-    gate.resolve();
-    assert.equal(await old, false);
-    assert.equal(await latest, true);
-    assert.equal(h.canvas.children[0].painted, 5);
-    assert.equal(viewer.maxActive, 1);
-    assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [5]);
-    assert.equal(h.transitions.length, 1);
-    if (phase === "fit") assert.ok(!h.phases(viewer).includes("zoom:1"));
-  });
-}
-
-for (const phase of ["render", "fit", "zoom"]) {
-  test(`a replacement deck completes while old ${phase} is pending; late painting stays detached`, async () => {
-    const h = harness();
-    const oldViewer = await h.ready();
-    const gate = hold(h, phase, (viewer) => viewer === oldViewer);
-    const old = h.show(1);
-    await gate.started;
-    const oldHost = oldViewer.host;
-    const paintsBeforeReplacement = h.paints.length;
-    h.changeSource();
-    assert.equal(await h.load(6), true, "different viewers must not share a blocking queue");
-    const replacement = h.viewers.at(-1);
-    assert.equal(oldHost.parentNode, null);
-    assert.equal(h.context.window._pptxMediaViewer, replacement);
-    gate.resolve();
-    assert.equal(await old, false);
-    assert.equal(h.canvas.children[0], replacement.host);
-    assert.equal(replacement.host.painted, 6);
-    assert.equal(h.context.pptxCurrentSlide, 6);
-    const latePaints = h.paints.slice(paintsBeforeReplacement).filter(({ viewer }) => viewer === oldViewer);
-    assert.ok(latePaints.length > 0, "the obsolete renderer really does finish painting");
-    assert.ok(latePaints.every(({ attached }) => !attached));
-    assert.deepEqual(h.publications().map((payload) => [payload.url, payload.playbackId, payload.slideIndex]), [
-      ["/deck-b.pptx", "play-b", 6],
-    ]);
-  });
-}
-
-for (const phase of ["render", "fit", "zoom"]) {
-  test(`a non-PPTX slipstream invalidates old ${phase} before the replacement activation runs`, async () => {
-    const h = harness();
-    const viewer = await h.ready();
-    const gate = hold(h, phase);
-    const old = h.show(2);
-    await gate.started;
-    const next = h.context.applySlipstream({ isText: true, mediaFile: "", playbackId: "text-play" });
-    assert.equal(viewer.host.parentNode, null, "invalidate synchronously at request submission");
-    assert.equal(h.context.window._pptxMediaViewer, null);
-    await next;
-    gate.resolve();
-    assert.equal(await old, false);
-    assert.equal(h.context.isPptx, false);
-    assert.equal(h.context.pptxCurrentSlide, 0);
-    assert.deepEqual(h.publications(), []);
-  });
-}
 
 for (const [label, invalidate] of [
   ["file", (h) => { h.context.mediaFile = "/different.pptx"; }],
@@ -328,7 +266,7 @@ for (const [label, invalidate] of [
   ["content type", (h) => { h.context.isPptx = false; }],
   ["load generation", (h) => { h.context.pptxMediaGeneration += 1; }],
 ]) {
-  test(`ownership rechecks ${label} after render, before contain or publication`, async () => {
+  test(`ownership rechecks ${label} after render, before publication`, async () => {
     const h = harness();
     const viewer = await h.ready();
     const gate = hold(h, "render");
@@ -359,7 +297,7 @@ test("supersession during import does not read the old file or open an obsolete 
   assert.equal(h.context.window._pptxMediaViewer, h.viewers[0]);
 });
 
-test("file reads use the captured path and an obsolete read cannot construct a viewer", async () => {
+test("file reads overlap viewer startup and a superseded read cannot publish", async () => {
   const h = harness();
   const started = deferred();
   const gate = deferred();
@@ -374,8 +312,9 @@ test("file reads use the captured path and an obsolete read cannot construct a v
   assert.equal(await h.load(3), true);
   gate.resolve({ file: "/deck-a.pptx" });
   assert.equal(await old, false);
-  assert.equal(h.viewers.length, 1);
-  assert.equal(h.viewers[0].file, "/deck-b.pptx");
+  assert.equal(h.viewers.length, 2);
+  assert.ok(h.viewers[0].destroyed);
+  assert.equal(h.viewers[1].file, "/deck-b.pptx");
   assert.deepEqual(h.publications().map((payload) => payload.url), ["/deck-b.pptx"]);
 });
 
@@ -388,7 +327,6 @@ for (const reject of [false, true]) {
     const oldViewer = h.viewers[0];
     assert.equal(await h.load(5), true, "new load generation invalidates even identical file/playback");
     const replacement = h.viewers[1];
-    assert.equal(oldViewer.openOptions.signal.aborted, true);
     if (reject) gate.reject(new Error("obsolete open failed"));
     else gate.resolve();
     assert.equal(await old, false);
@@ -411,10 +349,9 @@ test("navigation while open is pending supersedes the configured initial slide",
   h.handlers.get("pptx-goto-slide")(null, { slideIndex: 6, playbackId: "play-a", filePath: "/deck-a.pptx", transition });
   h.handlers.get("pptx-goto-slide")(null, { slideIndex: 2, playbackId: "wrong" });
   h.handlers.get("pptx-goto-slide")(null, { slideIndex: 3, filePath: "/wrong.pptx" });
-  h.resize();
   gate.resolve();
   assert.equal(await pending, true);
-  assert.deepEqual(h.phases(h.viewers[0]), ["open:0", "render:6", "fit:6", "zoom:6"]);
+  assert.deepEqual(h.phases(h.viewers[0]), ["open:1", "render:6"]);
   assert.equal(h.context.pptxCurrentSlide, 6);
   assert.equal(h.transitions[0].transition, transition);
   assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [6]);
@@ -428,7 +365,6 @@ test("a queued non-PPTX take invalidates an in-flight PPTX activation without st
   const viewer = h.viewers[0];
   const next = h.context.applySlipstream({ isText: true, mediaFile: "", playbackId: "new" });
   assert.equal(viewer.host.parentNode, null);
-  assert.equal(viewer.openOptions.signal.aborted, true);
   gate.resolve();
   await Promise.all([old, next]);
   assert.equal(h.context.audiencePlaybackId, "new");
@@ -437,7 +373,7 @@ test("a queued non-PPTX take invalidates an in-flight PPTX activation without st
   assert.deepEqual(h.publications(), []);
 });
 
-for (const phase of ["import", "read", "open", "render", "fit", "zoom"]) {
+for (const phase of ["import", "read", "open", "render"]) {
   test(`an active ${phase} failure cleans up initialization and permits a fresh load`, async () => {
     const h = harness();
     h.hooks[phase] = async () => { throw new Error(`${phase} failed`); };
@@ -455,24 +391,22 @@ for (const phase of ["import", "read", "open", "render", "fit", "zoom"]) {
   });
 }
 
-for (const phase of ["render", "fit", "zoom"]) {
-  test(`a slide ${phase} rejection does not publish an unpainted slide or poison the render queue`, async () => {
-    const h = harness();
-    const viewer = await h.ready();
-    const gate = hold(h, phase, (_viewer, index) => index === 1);
-    const pending = h.show(1);
-    await gate.started;
-    gate.reject(new Error(`${phase} failed`));
-    await assert.rejects(pending, new RegExp(`${phase} failed`));
-    assert.equal(h.context.pptxCurrentSlide, 0);
-    assert.deepEqual(h.publications(), []);
-    assert.deepEqual(h.transitions, []);
-    assert.equal(await h.show(2), true);
-    assert.equal(h.context.window._pptxMediaViewer, viewer);
-    assert.equal(h.context.pptxCurrentSlide, 2);
-    assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [2]);
-  });
-}
+test(`a slide render rejection does not publish an unpainted slide or poison the render queue`, async () => {
+  const h = harness();
+  const viewer = await h.ready();
+  const gate = hold(h, "render", (_viewer, index) => index === 1);
+  const pending = h.show(1);
+  await gate.started;
+  gate.reject(new Error(`render failed`));
+  await assert.rejects(pending, /render failed/);
+  assert.equal(h.context.pptxCurrentSlide, 0);
+  assert.deepEqual(h.publications(), []);
+  assert.deepEqual(h.transitions, []);
+  assert.equal(await h.show(2), true);
+  assert.equal(h.context.window._pptxMediaViewer, viewer);
+  assert.equal(h.context.pptxCurrentSlide, 2);
+  assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [2]);
+});
 
 test("a stale render rejection allows an already queued newer slide to finish", async () => {
   const h = harness();
@@ -487,32 +421,15 @@ test("a stale render rejection allows an already queued newer slide to finish", 
   assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [2]);
 });
 
-test("deferred font/layout ink guards cannot mutate a superseded deck", async () => {
-  const h = harness();
-  const viewer = await h.ready();
-  const oldHost = viewer.host;
-  h.changeSource();
-  await h.load(2);
-  const before = oldHost.queries;
-  h.fonts.resolve();
-  await h.fonts.promise;
-  while (h.frames.length) h.frames.shift()();
-  assert.equal(oldHost.queries, before);
-  assert.ok(h.canvas.children[0].queries > 0);
-});
-
-test("startup and PPTX slipstream share guarded setup and one resize listener", async () => {
+test("startup and PPTX slipstream share guarded setup", async () => {
   const h = harness();
   h.context.pptxStartSlide = 2;
   await h.context.loadMedia();
   assert.equal(h.context.pptxCurrentSlide, 2);
-  assert.equal(h.listeners.get("resize").length, 1);
   const initial = h.viewers[0];
   await h.context.applySlipstream({ isPptx: true, mediaFile: "/deck-b.pptx", playbackId: "play-b", pptxStartSlide: 5 });
   assert.ok(initial.destroyed >= 1);
   assert.equal(h.context.pptxCurrentSlide, 5);
-  assert.equal(h.listeners.get("resize").length, 1);
-  h.resize();
   await h.drain();
   assert.equal(h.canvas.children[0].painted, 5);
   assert.equal(h.viewers[1].maxActive, 1);
@@ -521,8 +438,6 @@ test("startup and PPTX slipstream share guarded setup and one resize listener", 
   fromText.context.isPptx = false;
   fromText.context.isText = true;
   await fromText.context.applySlipstream({ isPptx: true, mediaFile: "/first.pptx", playbackId: "first", pptxStartSlide: 3 });
-  assert.equal(fromText.listeners.get("resize").length, 1, "also bind when startup was not PPTX");
-  fromText.resize();
   await fromText.drain();
   assert.equal(fromText.canvas.children[0].painted, 3);
 });

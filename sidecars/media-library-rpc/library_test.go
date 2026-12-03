@@ -14,6 +14,15 @@ import (
 	"time"
 )
 
+func TestClassifyPowerPointFormats(t *testing.T) {
+	for _, name := range []string{"deck.pptx", "legacy.PPT"} {
+		class, ok := classifyMedia(name)
+		if !ok || class.Kind != "presentation" {
+			t.Fatalf("%s: class=%#v supported=%v", name, class, ok)
+		}
+	}
+}
+
 func writePNG(t *testing.T, filePath string) {
 	t.Helper()
 	file, err := os.Create(filePath)

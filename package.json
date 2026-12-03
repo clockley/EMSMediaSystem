@@ -37,7 +37,9 @@
     "electron-builder": "26.18.1",
     "esbuild": "^0.28.2",
     "html-minifier-terser": "^7.2.0",
-    "terser": "^5.51.4"
+    "pptx-vanilla-viewer": "4.6.1",
+    "terser": "^5.51.4",
+    "yjs": "13.6.33"
   },
   "dependencies": {
     "@aiden0z/pptx-renderer": "^1.4.0",
@@ -104,6 +106,11 @@
       "allowToChangeInstallationDirectory": true
     },
     "extraResources": [
+      {
+        "from": "node_modules/pptx-vanilla-viewer",
+        "to": "licenses/pptx-vanilla-viewer",
+        "filter": ["LICENSE", "NOTICE"]
+      },
       {
         "from": "models",
         "to": "models",

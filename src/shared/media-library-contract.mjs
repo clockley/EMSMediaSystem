@@ -38,7 +38,7 @@ const EXTENSIONS_BY_KIND = Object.freeze({
   image: new Set(["bmp", "gif", "heic", "jpeg", "jpg", "png", "svg", "tif", "tiff", "webp"]),
   video: new Set(["avi", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "ogv", "webm", "wmv"]),
   audio: new Set(["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "wma"]),
-  presentation: new Set(["pptx"]),
+  presentation: new Set(["pptx", "ppt"]),
 });
 
 const MIME_BY_EXTENSION = Object.freeze({
@@ -50,6 +50,7 @@ const MIME_BY_EXTENSION = Object.freeze({
   aac: "audio/aac", flac: "audio/flac", m4a: "audio/mp4", mp3: "audio/mpeg",
   oga: "audio/ogg", ogg: "audio/ogg", opus: "audio/opus", wav: "audio/wav",
   wma: "audio/x-ms-wma",
+  ppt: "application/vnd.ms-powerpoint",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 });
 

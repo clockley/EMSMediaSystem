@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+
+const source = await readFile(new URL("../src/control-window/app-preview-controller.mjs", import.meta.url), "utf8");
+function fn(name) {
+  const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+  assert.ok(match, name);
+  return match[0];
+}
+
+function harness() {
+  const requests = [];
+  const paints = [];
+  const viewport = { clientWidth: 240, querySelector: () => null, replaceChildren() {} };
+  const button = { isConnected: true, dataset: { slideIndex: "0" }, querySelector: () => viewport };
+  const context = vm.createContext({
+    pptxPlayback: { frame: { isConnected: true } }, pptxPreviewBytes: new Uint8Array([1]),
+    pptxPreviewEpoch: 1, pptxFilePath: "/deck.pptx", pptxThumbnailRenderToken: 1,
+    pptxThumbnailRequests: new Map(), pptxThumbnailHandleOwners: new Map(), pptxThumbnailHandles: new Map(),
+    pptxPreviewRequestToken: 1, pptxCurrentSlide: 0, pptxSlideNavigationPromise: null,
+    pptxSlideNavigationTarget: null, pptxSlideCount: 1,
+    document: { createElement: () => ({ decode: async () => {} }) },
+    pptxSlideBitmap(options) {
+      const deferred = Promise.withResolvers();
+      requests.push({ ...deferred, options });
+      return deferred.promise;
+    },
+    paintPptxThumbnail(_viewport, _button, index) { paints.push(index); },
+    console,
+    clampPptxSlideIndex: n => n,
+    isCurrentPptxPreviewRequest: token => context.pptxPreviewRequestToken === token,
+    updatePptxNavigatorSelection() {}, isActiveMediaWindow: () => false,
+    isQueueItemPptx: () => true, normalizeMediaPathForCompare: value => value,
+    isSavedPptxSlideIndex: value => Number.isInteger(value) && value >= 0,
+  });
+  vm.runInContext(["renderPptxThumbnail", "unmountPptxThumbnail", "jumpToPptxSlide", "pptxStartSlideForItem"].map(fn).join("\n"), context);
+  return { context, button, requests, paints, render: () => context.renderPptxThumbnail(0, button) };
+}
+
+test("observer and layout refresh deduplicate the same pending rail thumbnail", async () => {
+  const h = harness();
+  const first = h.render();
+  const duplicate = h.render();
+  assert.equal(h.requests.length, 1);
+  h.requests[0].resolve({ url: "blob:slide", width: 160, height: 90 });
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(h.paints, [0]);
+  assert.equal(h.context.pptxThumbnailRequests.size, 0);
+});
+
+test("leaving the visible rail cancels pending publication, even before a handle exists", async () => {
+  const h = harness();
+  const pending = h.render();
+  h.context.unmountPptxThumbnail(0, h.button);
+  assert.equal(h.requests[0].options.isCurrent(), false);
+  h.requests[0].resolve({ url: "blob:late", width: 160, height: 90 });
+  await pending;
+  assert.deepEqual(h.paints, []);
+});
+
+test("a stale thumbnail finally cannot erase a replacement request for the same button", async () => {
+  const h = harness();
+  const old = h.render();
+  h.context.unmountPptxThumbnail(0, h.button);
+  const replacement = h.render();
+  assert.equal(h.requests.length, 2);
+  h.requests[0].resolve({ url: "blob:old" });
+  await old;
+  assert.equal(h.context.pptxThumbnailRequests.size, 1);
+  h.requests[1].resolve({ url: "blob:new" });
+  await replacement;
+  assert.deepEqual(h.paints, [0]);
+});
+
+test("queued navigation cannot jump a replacement deck or save stale state", async () => {
+  const h = harness();
+  const gate = Promise.withResolvers();
+  const renders = [];
+  h.context.showPptxSlide = index => { renders.push(index); return gate.promise; };
+  h.context.rememberPptxSlide = () => assert.fail("stale slide was saved");
+  const old = h.context.jumpToPptxSlide(1);
+  const queued = h.context.jumpToPptxSlide(2);
+  h.context.pptxPlayback = { frame: { isConnected: true } };
+  h.context.pptxPreviewRequestToken++;
+  gate.resolve(true);
+  await Promise.all([old, queued]);
+  assert.deepEqual(renders, [1]);
+});
+
+test("saved initial slide of an unopened deck is not bounded by the previous deck", () => {
+  const h = harness();
+  assert.equal(h.context.pptxStartSlideForItem({ path: "/new-deck.ppt", pptxSlideIndex: 7 }), 7);
+});

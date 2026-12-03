@@ -37,7 +37,7 @@ const STAGE_MEDIA_KIND_SET = new Set(STAGE_MEDIA_KINDS);
 const STAGE_MEDIA_NAME_MAX = 300;
 const STAGE_MEDIA_REVISION_MAX = 160;
 const STAGE_PPTX_SLIDE_MAX = 9999;
-const PPTX_PATH_RE = /\.pptx$/i;
+const PPTX_PATH_RE = /\.pptx?$/i;
 
 export function isStageThumbnailUrl(value) {
   return typeof value === "string" && /^file:\/\//i.test(value);

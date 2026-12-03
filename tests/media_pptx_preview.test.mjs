@@ -46,12 +46,15 @@ test("scheduled PowerPoint preview shows every slide in a selectable navigator",
   assert.doesNotMatch(navigator, /slides-page-list__label|Slide \$\{i \+ 1\}/);
   assert.match(navigator, /jumpToPptxSlide\(i\)/);
   assert.match(navigator, /IntersectionObserver/);
-  assert.match(source, /renderSlideToContainer\(index, stage, 1\)/);
-  assert.match(source, /layoutPptxSlideStage\(stage, slideEl, viewport/);
+  assert.match(source, /pptxSlideBitmap\(\{/);
+  assert.match(source, /await image\.decode\(\)/);
+  assert.doesNotMatch(source, /document\.adoptNode/);
+  assert.match(source, /pptxThumbnailRequests\.has\(button\)/);
+  assert.match(source, /handle\?\.dispose\?\.\(\)/);
+  assert.match(source, /new PptxPlayback\(/);
+  assert.doesNotMatch(source, /pptx-renderer|new PptxViewer\(/);
   assert.match(layout, /applyPptxThumbnailAspectRatio/);
-  assert.match(source, /matchContainerAspectRatio:\s*true/);
   assert.match(source, /relayoutVisiblePptxThumbnails\(\)/);
-  assert.doesNotMatch(source, /renderThumbnailToContainer\(index, viewport/);
   assert.match(css, /#pptxPreviewContainer\s*\{[^}]*--pptx-sidebar-width:\s*320px/s);
   assert.doesNotMatch(css, /#pptxSlideNavigator\s*\{[^}]*width:\s*112px/s);
   assert.match(renderer, /const PPTX_SIDEBAR_DEFAULT_WIDTH = 320/);
@@ -59,27 +62,26 @@ test("scheduled PowerPoint preview shows every slide in a selectable navigator",
   assert.match(renderer, /const PPTX_SIDEBAR_MAX_WIDTH = 560/);
 });
 
-test("scheduled PowerPoint preview releases external renderer handles", async () => {
+test("scheduled PowerPoint preview releases the one deck and drops its bytes", async () => {
   const source = await readFile(
     new URL("../src/control-window/app-preview-controller.mjs", import.meta.url),
     "utf8",
   );
-  const cleanup = functionSource(source, "disposePptxRenderResources", "createPptxViewerHost");
+  const cleanup = functionSource(source, "disposePptxRenderResources", "ensurePptxPreviewShell");
+  const invalidateThumbnails = cleanup.indexOf("disposePptxThumbnails()");
   const cleanupSlide = cleanup.indexOf("disposePptxPreviewSlide()");
-  const cleanupThumbnails = cleanup.indexOf("disposePptxThumbnails()");
-  const destroyViewer = cleanup.indexOf("viewer?.destroy?.()");
-  assert.ok(cleanupSlide >= 0 && cleanupSlide < destroyViewer);
-  assert.ok(cleanupThumbnails >= 0 && cleanupThumbnails < destroyViewer);
+  const dropBytes = cleanup.indexOf("pptxPreviewBytes = null");
+  assert.ok(invalidateThumbnails >= 0 && invalidateThumbnails < cleanupSlide);
+  assert.ok(cleanupSlide >= 0 && cleanupSlide < dropBytes);
   assert.match(source, /pptxThumbnailHandleOwners\.get\(index\) !== button/);
   assert.match(source, /renderToken !== pptxThumbnailRenderToken/);
-  assert.match(source, /renderToken !== pptxSlideRenderToken/);
+  assert.match(source, /pptxPlayback.renderSlide\(slideIndex\)/);
   assert.match(source, /document\.getElementById\("pptxMainSlidePane"\)\?\.replaceChildren\(\)/);
-  assert.match(source, /const viewerHost = createPptxViewerHost\(\)/);
-  assert.match(source, /disposePptxViewerHost\(viewerHost\)/);
-  assert.match(source, /openedViewer = new PptxViewer\(viewerHost, viewerOptions\)/);
+  assert.match(source, /playback\.destroy\(\)/);
+  assert.doesNotMatch(source, /new PptxViewer\(/);
   assert.match(cleanup, /pptxOpenAbortController\?\.abort/);
 
-  const layoutRefresh = functionSource(source, "schedulePptxLayoutRefresh", "layoutPptxSlideStage");
+  const layoutRefresh = functionSource(source, "schedulePptxLayoutRefresh", "applyPptxThumbnailAspectRatio");
   assert.match(layoutRefresh, /schedulePptxLiveRelayout\(\)/);
   assert.doesNotMatch(layoutRefresh, /showPptxSlide|buildPptxNavigator/);
 });
@@ -87,17 +89,14 @@ test("scheduled PowerPoint preview releases external renderer handles", async ()
 test("Media presentation details render PPTX slides without a thumbnail strip", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const loader = source.slice(source.indexOf("async function loadPresentationPreview("), source.indexOf("\nfunction showDetails("));
-  const cleanup = functionSource(source, "disposePresentationPreview", "fitPresentationSlide");
-  assert.match(loader, /PptxViewer/);
+  const cleanup = functionSource(source, "disposePresentationPreview", "updatePresentationControls");
+  assert.match(loader, /new PptxPlayback/);
   assert.match(loader, /renderPresentationSlide/);
   assert.match(loader, /Previous slide/);
   assert.match(loader, /Next slide/);
   assert.doesNotMatch(loader, /thumbnail/i);
-  assert.ok(cleanup.indexOf("handle?.dispose?.()") < cleanup.indexOf("presentationViewer?.destroy?.()"));
-  assert.match(cleanup, /presentation-viewport/);
-  assert.match(source, /slideRenderToken !== presentationSlideRenderToken/);
-  assert.match(loader, /openingViewer = new PptxViewer\(viewerHost, viewerOptions\)/);
-  assert.match(cleanup, /presentationOpenAbortController\?\.abort/);
+  assert.match(cleanup, /presentationViewer\?\.destroy/);
+  assert.match(loader, /token !== presentationPreviewToken/);
 });
 
 test("PowerPoint contain layout respects both output dimensions", () => {
@@ -112,60 +111,4 @@ test("PowerPoint contain layout respects both output dimensions", () => {
     displayHeight: 576,
   });
   assert.equal(getPptxContainLayout(1280, 720, 0, 1080), null);
-});
-
-test("audience PowerPoint output applies app-owned contain fitting", async () => {
-  const source = await readFile(
-    new URL("../src/media-window/media.mjs", import.meta.url),
-    "utf8",
-  );
-  const fit = functionSource(
-    source,
-    "fitPptxSlidesToMediaCanvas",
-    "applyPptxContainPolicyMedia",
-  );
-  const policy = functionSource(
-    source,
-    "applyPptxContainPolicyMedia",
-    "installPptxIpcHandlers",
-  );
-  assert.match(fit, /getPptxContainLayout\(/);
-  assert.match(fit, /pptxCanvas\?\.clientWidth/);
-  assert.match(fit, /pptxCanvas\?\.clientHeight/);
-  assert.match(fit, /slide\.style\.flex = "0 0 auto"/);
-  assert.match(fit, /slide\.style\.transform = `scale\(\$\{layout\.scale\}\)`/);
-  assert.match(policy, /viewer\.setFitMode\("none"\)/);
-  assert.match(policy, /fitPptxSlidesToMediaCanvas/);
-  assert.doesNotMatch(source, /fitMode:\s*"contain"/);
-});
-
-test("audience PowerPoint output protects Windows glyph ink from clipping", async () => {
-  const source = await readFile(
-    new URL("../src/media-window/media.mjs", import.meta.url),
-    "utf8",
-  );
-  const guard = functionSource(
-    source,
-    "applyPptxTextInkGuard",
-    "schedulePptxTextInkGuard",
-  );
-  const schedule = functionSource(
-    source,
-    "schedulePptxTextInkGuard",
-    "fitPptxSlidesToMediaCanvas",
-  );
-  const show = functionSource(
-    source,
-    "showPptxSlideInMediaWindow",
-    "applyPptxTextInkGuard",
-  );
-
-  assert.match(guard, /textBox\.style\.flexDirection === "column"/);
-  assert.match(guard, /textBox\.style\.overflowClipMargin = "8px"/);
-  assert.match(guard, /emsPptxTextInkGuard/);
-  assert.match(schedule, /document\.fonts\?\.ready/);
-  assert.match(schedule, /if \(owns\(\)\) applyPptxTextInkGuard\(pptxCanvas\)/);
-  assert.match(schedule, /if \(owns\(\)\) requestAnimationFrame\(apply\)/);
-  assert.match(show, /const ownsSlide = \(\) => ownsPptxMediaLoad\(load\) && load\.slideRevision === revision/);
-  assert.match(show, /schedulePptxTextInkGuard\(pptxCanvas, ownsSlide\)/);
 });

@@ -39,7 +39,7 @@ const LEGACY_SLIDE_URI_PREFIX = "slide://";
 const IMAGE_EXT = new Set([".bmp", ".gif", ".jpg", ".jpeg", ".png", ".webp", ".svg", ".ico"]);
 const VIDEO_EXT = new Set([".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv"]);
 const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma"]);
-const PRESENTATION_EXT = new Set([".pptx"]);
+const PRESENTATION_EXT = new Set([".pptx", ".ppt"]);
 const SCRIPTURE_FONT_FAMILY = "'CMG Sans'";
 const SCRIPTURE_BODY_FONT_SIZE = 66;
 const SCRIPTURE_MIN_BODY_FONT_SIZE = 38;
@@ -1900,7 +1900,7 @@ async function saveEmprojSnapshotUnlocked(
       originalPath: fallback.originalPath || normalizedPath,
       originalName: fallback.originalName || basenameAny(normalizedPath),
       mimeType: kind === "presentation"
-        ? (ext === ".pptx" ? "application/vnd.openxmlformats-officedocument.presentationml.presentation" : "application/pdf")
+        ? (ext === ".ppt" ? "application/vnd.ms-powerpoint" : "application/vnd.openxmlformats-officedocument.presentationml.presentation")
         : undefined,
       sizeBytes: info?.size ?? fallback.sizeBytes,
       modifiedTime,

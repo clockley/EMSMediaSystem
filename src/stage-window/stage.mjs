@@ -4,10 +4,8 @@ import {
   outputAcknowledgement,
 } from "../shared/output-compositor.min.mjs";
 import { resolveAlertTokens } from "../shared/alert-tokens.min.mjs";
-import {
-  ensurePptxProcessEnv,
-  renderPptxSlideThumbnail,
-} from "../shared/app-pptx-thumbnail.min.mjs";
+import { PptxPlayback } from "../shared/pptx-playback.min.mjs";
+import { pptxSlideBitmap } from "../shared/pptx-bitmap-cache.min.mjs";
 import { LocalVideoRelay } from "../shared/local-video-relay.min.mjs";
 import { createStageVideoSync } from "../shared/stage-video-sync.min.mjs";
 import { createNativeSlideRenderer } from "../shared/native-slide-renderer.min.mjs";
@@ -26,15 +24,18 @@ let localPlayback = null;
 let currentVideoActive = false;
 let currentPptxToken = 0;
 let currentPptxKey = "";
-let currentPptxCleanup = null;
+let currentPptxRetryAt = 0;
+let currentPptxDeck = null;
 const stageVideoSync = createStageVideoSync({ video: document.getElementById("stageAudiencePreview") });
 const stageNativeSlides = createNativeSlideRenderer({ viewport: document.getElementById("stageCurrentNative") });
 let currentNativeActive = false;
 let nextPptxToken = 0;
 let nextPptxRenderKey = "";
 let nextPptxRetryAt = 0;
-let nextPptxCleanup = null;
-let pptxRendererModulePromise = null;
+let nextPptxReady = false;
+let nextBytesRelease = null;
+let nextBytesKey = "";
+const deckByteLoads = new Map();
 
 function setText(id, value) {
   const element = document.getElementById(id);
@@ -59,23 +60,72 @@ function renderOverlay(id, titleId, textId, payload) {
   setText(textId, resolveAlertTokens(payload?.message, payload?.tokenDefinitions, Date.now()));
 }
 
-function clearNextPptx() {
+function clearNextBytes() {
+  const release = nextBytesRelease;
+  nextBytesRelease = null;
+  nextBytesKey = "";
+  try { release?.(); } catch {}
+}
+
+function clearNextPptx({ keepBytes = false } = {}) {
   nextPptxToken += 1;
   nextPptxRenderKey = "";
   nextPptxRetryAt = 0;
-  const cleanup = nextPptxCleanup;
-  nextPptxCleanup = null;
-  try {
-    cleanup?.();
-  } catch {}
+  nextPptxReady = false;
+  if (!keepBytes) clearNextBytes();
 }
 
-function loadPptxRendererModule() {
-  pptxRendererModulePromise ||= import("../../../node_modules/@aiden0z/pptx-renderer/dist/aiden0z-pptx-renderer.browser.es.js").catch(() => {
-    pptxRendererModulePromise = null;
-    return null;
-  });
-  return pptxRendererModulePromise;
+// One ArrayBuffer per deck while the current card, the next card, or both
+// still need it. Slide changes reuse that buffer instead of reading again.
+function retainDeckBytes(deckKey) {
+  let entry = deckByteLoads.get(deckKey);
+  if (!entry) {
+    const promise = Promise.resolve().then(() => api.getNextPptx(deckKey)).then((bytes) => {
+      if (!bytes) throw new Error("Presentation could not be read");
+      return bytes;
+    });
+    entry = { promise, users: 0 };
+    promise.catch(() => {
+      if (deckByteLoads.get(deckKey) === entry) deckByteLoads.delete(deckKey);
+    });
+    deckByteLoads.set(deckKey, entry);
+  }
+  entry.users += 1;
+  let released = false;
+  return {
+    promise: entry.promise,
+    release() {
+      if (released) return;
+      released = true;
+      entry.users -= 1;
+      if (entry.users <= 0 && deckByteLoads.get(deckKey) === entry) deckByteLoads.delete(deckKey);
+    },
+  };
+}
+
+function useNextBytes(deckKey) {
+  const existing = deckByteLoads.get(deckKey);
+  if (nextBytesKey === deckKey && nextBytesRelease && existing) return existing.promise;
+  clearNextBytes();
+  const retained = retainDeckBytes(deckKey);
+  nextBytesKey = deckKey;
+  nextBytesRelease = retained.release;
+  return retained.promise;
+}
+
+function paintStageBitmap(viewport, url) {
+  if (!viewport) return;
+  viewport.dataset.bitmap = url;
+  if (typeof document.createElement !== "function") return;
+  let image = viewport.querySelector?.("img");
+  if (!image) {
+    image = document.createElement("img");
+    image.alt = "";
+    image.className = "stage-card__pptx-slide";
+    if (typeof viewport.replaceChildren === "function") viewport.replaceChildren(image);
+    else viewport.appendChild?.(image);
+  }
+  if (image.getAttribute?.("src") !== url) image.src = url;
 }
 
 function renderNextMedia(content = {}) {
@@ -133,16 +183,17 @@ function renderNextMedia(content = {}) {
     const renderKey = `${media.deckKey}:${slideIndex}:${media.revision || ""}`;
     if (
       nextPptxRenderKey === renderKey &&
-      (nextPptxCleanup || Date.now() < nextPptxRetryAt)
+      (nextPptxReady || Date.now() < nextPptxRetryAt)
     ) {
       if (card?.dataset) card.dataset.nextMedia = "pptx";
       if (container) container.hidden = false;
       if (pptxViewport) pptxViewport.hidden = false;
       return;
     }
-    clearNextPptx();
+    const keepBytes = nextBytesKey === media.deckKey && Boolean(nextBytesRelease);
+    clearNextPptx({ keepBytes });
     nextPptxRenderKey = renderKey;
-    const token = ++nextPptxToken;
+    const token = nextPptxToken;
     if (card?.dataset) card.dataset.nextMedia = "pptx";
     if (container) container.hidden = false;
     if (image) {
@@ -151,41 +202,42 @@ function renderNextMedia(content = {}) {
     }
     if (audioNote) audioNote.hidden = true;
     if (pptxViewport) {
-      pptxViewport.innerHTML = "";
+      delete pptxViewport.dataset.bitmap;
+      pptxViewport.querySelector?.("img")?.remove();
       pptxViewport.hidden = false;
     }
+    const cssWidth = Math.max(220, Math.round((pptxViewport?.clientWidth || 320) / 16) * 16);
+    const bitmapKey = `${media.deckKey}:${media.revision || ""}:${slideIndex}:${cssWidth}`;
     void (async () => {
-      ensurePptxProcessEnv();
-      const [renderer, arrayBuffer] = await Promise.all([
-        loadPptxRendererModule(),
-        api.getNextPptx(media.deckKey),
-      ]);
-      if (
-        stageDisposed ||
-        token !== nextPptxToken ||
-        !renderer ||
-        !arrayBuffer ||
-        !pptxViewport
-      ) {
-        if ((!arrayBuffer || !renderer) && token === nextPptxToken) nextPptxRetryAt = Date.now() + 2000;
+      const isCurrent = () => !stageDisposed && token === nextPptxToken;
+      let bytes = null;
+      try {
+        bytes = await useNextBytes(media.deckKey);
+      } catch {
+        bytes = null;
+      }
+      if (!isCurrent() || !bytes || !pptxViewport) {
+        if (isCurrent()) nextPptxRetryAt = Date.now() + 2000;
         return;
       }
-      const rendered = await renderPptxSlideThumbnail({
-        renderer,
-        arrayBuffer,
-        viewport: pptxViewport,
-        width: Math.max(220, Math.round(pptxViewport.clientWidth || 320)),
-        slideIndex,
-        hostClassName: "stage-card__pptx-renderer-host",
-        isCurrent: () => !stageDisposed && token === nextPptxToken,
-      });
-      if (!rendered || stageDisposed || token !== nextPptxToken) {
-        rendered?.dispose?.();
-        if (token === nextPptxToken) nextPptxRetryAt = Date.now() + 2000;
+      let entry = null;
+      try {
+        entry = await pptxSlideBitmap({
+          key: bitmapKey,
+          bytes,
+          slideIndex,
+          cssWidth,
+          isCurrent,
+        });
+      } catch {
+        entry = null;
+      }
+      if (!entry || !isCurrent()) {
+        if (isCurrent()) nextPptxRetryAt = Date.now() + 2000;
         return;
       }
-      rendered.element?.classList?.add("stage-card__pptx-slide");
-      nextPptxCleanup = rendered.dispose;
+      paintStageBitmap(pptxViewport, entry.url);
+      nextPptxReady = true;
     })().catch(() => {
       if (token === nextPptxToken) nextPptxRetryAt = Date.now() + 2000;
     });
@@ -370,8 +422,11 @@ function render() {
 function clearCurrentPptx() {
   currentPptxToken += 1;
   currentPptxKey = "";
-  currentPptxCleanup?.();
-  currentPptxCleanup = null;
+  currentPptxRetryAt = 0;
+  const deck = currentPptxDeck;
+  currentPptxDeck = null;
+  try { deck?.release?.(); } catch {}
+  try { deck?.viewer?.destroy(); } catch {}
 }
 
 function renderCurrentMedia(media, liveStream = null) {
@@ -385,7 +440,7 @@ function renderCurrentMedia(media, liveStream = null) {
       stageNativeSlides.clear();
       currentNativeActive = false;
     }
-    if (currentPptxKey) clearCurrentPptx();
+    clearCurrentPptx();
     if (currentVideoActive) {
       stageVideoSync.clear();
       currentVideoActive = false;
@@ -445,31 +500,49 @@ function renderCurrentMedia(media, liveStream = null) {
     currentVideoActive = false;
   }
   if (!isPptx) {
-    if (currentPptxKey) clearCurrentPptx();
+    if (currentPptxKey || currentPptxDeck) clearCurrentPptx();
   } else if (viewport) {
-    const key = `${media.deckKey}:${media.slideIndex}`;
-    if (key !== currentPptxKey) {
+    const key = `${media.deckKey}:${media.revision || ""}`;
+    const slideIndex = Number.isInteger(media.slideIndex) && media.slideIndex >= 0 ? media.slideIndex : 0;
+    if (currentPptxDeck && currentPptxKey === key) {
+      if (currentPptxDeck.slideIndex !== slideIndex) {
+        currentPptxDeck.slideIndex = slideIndex;
+        if (currentPptxDeck.ready) currentPptxDeck.viewer.renderSlide(slideIndex);
+      }
+    } else if (!(currentPptxKey === key && Date.now() < currentPptxRetryAt)) {
       clearCurrentPptx();
       currentPptxKey = key;
-      const token = ++currentPptxToken;
-      viewport.innerHTML = "";
+      const token = currentPptxToken;
+      const retained = retainDeckBytes(media.deckKey);
+      const deck = {
+        viewer: null, slideIndex, token, release: retained.release, ready: false,
+      };
+      currentPptxDeck = deck;
       void (async () => {
-        ensurePptxProcessEnv();
-        const [renderer, arrayBuffer] = await Promise.all([
-          loadPptxRendererModule(), api.getNextPptx(media.deckKey),
-        ]);
-        const isCurrent = () => !stageDisposed && token === currentPptxToken;
-        if (!isCurrent() || !renderer || !arrayBuffer) return;
-        const rendered = await renderPptxSlideThumbnail({
-          renderer, arrayBuffer, viewport,
-          width: Math.max(320, Math.round(viewport.clientWidth || 640)),
-          slideIndex: media.slideIndex || 0,
-          hostClassName: "stage-card__pptx-renderer-host", isCurrent,
-        });
-        if (!isCurrent()) return rendered?.dispose?.();
-        rendered?.element?.classList?.add("stage-card__pptx-slide");
-        currentPptxCleanup = rendered?.dispose || null;
-      })().catch((error) => console.warn("Stage slide could not be rendered:", error));
+        try {
+          const bytes = await retained.promise;
+          if (currentPptxDeck !== deck || stageDisposed) return;
+          const viewer = new PptxPlayback(viewport);
+          if (currentPptxDeck !== deck || stageDisposed) {
+            viewer.destroy();
+            return;
+          }
+          deck.viewer = viewer;
+          const indexAtOpen = deck.slideIndex;
+          await viewer.open(Promise.resolve(bytes), indexAtOpen);
+          if (currentPptxDeck !== deck || stageDisposed) return;
+          deck.ready = true;
+          if (deck.slideIndex !== indexAtOpen) viewer.renderSlide(deck.slideIndex);
+        } catch (error) {
+          if (currentPptxDeck !== deck || stageDisposed) return;
+          currentPptxDeck = null;
+          currentPptxRetryAt = Date.now() + 2000;
+          try { deck.viewer?.destroy(); } catch {}
+          try { deck.release?.(); } catch {}
+          deck.release = null;
+          console.warn("Stage slide could not be rendered:", error);
+        }
+      })();
     }
   }
   return isVideo || isImage || isPptx || isNative;

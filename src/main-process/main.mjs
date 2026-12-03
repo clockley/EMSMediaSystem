@@ -4021,6 +4021,7 @@ const ALLOWED_MEDIA_EXTENSIONS = [
   "bmp",
   "svg",
   "pptx",
+  "ppt",
 ];
 
 const ALLOWED_MEDIA_EXTENSION_SET = new Set(
@@ -4224,7 +4225,7 @@ async function handleShowMediaFilesDialog(event) {
     properties: ["openFile", "multiSelections"],
     filters: [
       { name: "Media", extensions: ALLOWED_MEDIA_EXTENSIONS },
-      { name: "PowerPoint Presentations", extensions: ["pptx"] },
+      { name: "PowerPoint Presentations", extensions: ["pptx", "ppt"] },
     ],
   });
   if (result.canceled || !result.filePaths?.length) {

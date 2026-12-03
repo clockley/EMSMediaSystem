@@ -462,7 +462,7 @@ test("reapplyOutputHoldIfActive during logo decode does not orphan take, and red
   assert.deepEqual(reveals, ["reveal"]);
 });
 
-test("queued slipstreams capture outgoing state at turn execution and preserve committed PPTX cut semantics", async () => {
+test("queued slipstreams capture outgoing state at turn execution and use the incoming item transition across PPTX boundaries", async () => {
   const imageGate = deferred();
   const pptxGate = deferred();
   const events = [];
@@ -538,7 +538,7 @@ test("queued slipstreams capture outgoing state at turn execution and preserve c
   }
 
   // Case 1: PPTX is committed on screen; S1 (Image) starts and is superseded by S2 (Text).
-  // S2 must still cut rather than shader-blending out of the uncommitted image / committed PPTX.
+  // S2 captures only once its turn starts.
   const fromPptx = makeSlipstreamContext(true);
   const s1 = fromPptx.applySlipstream({
     isImg: true,
@@ -553,13 +553,11 @@ test("queued slipstreams capture outgoing state at turn execution and preserve c
     playbackId: "p2",
     transition: { effect: "fade", durationMs: 350 },
   });
-  assert.ok(
-    !events.includes("begin:fade"),
-    "S2 must not begin a shader blend before its queued turn or out of committed PPTX",
-  );
+  assert.equal(events.filter(e => e === "begin:fade").length, 1);
   imageGate.resolve();
   await Promise.all([s1, s2]);
-  assert.ok(!events.includes("begin:fade"), "leaving committed PPTX must cut, not shader-blend");
+  assert.equal(events.filter(e => e === "begin:fade").length, 2);
+  assert.equal(events.filter(e => e === "reveal:fade").length, 1);
   assert.equal(fromPptx.window._emsCommittedIsPptx, false);
 
   // Case 2: Song is committed on screen; S1 (PPTX) is superseded mid-open by S2 (Song zoom).
@@ -570,8 +568,11 @@ test("queued slipstreams capture outgoing state at turn execution and preserve c
     isPptx: true,
     mediaFile: "/deck.pptx",
     playbackId: "p3",
+    transition: { effect: "wipe-left", durationMs: 500 },
   });
   await new Promise((r) => setImmediate(r));
+  assert.ok(events.includes("begin:wipe-left"));
+  assert.ok(!events.includes("reveal:wipe-left"));
   const p2 = fromText.applySlipstream({
     isText: true,
     mediaFile: "ems-song://2",
@@ -582,6 +583,14 @@ test("queued slipstreams capture outgoing state at turn execution and preserve c
   await Promise.all([p1, p2]);
   assert.ok(events.includes("begin:zoom"));
   assert.ok(events.includes("reveal:zoom"));
+  assert.ok(!events.includes("reveal:wipe-left"), "an obsolete deck must never be revealed");
+  events.length = 0;
+  await fromText.applySlipstream({
+    isPptx: true, mediaFile: "/deck.pptx", playbackId: "p5",
+    transition: { effect: "wipe-right", durationMs: 500 },
+  });
+  assert.ok(events.indexOf("begin:wipe-right") < events.indexOf("activate:pptx-start"));
+  assert.ok(events.indexOf("reveal:wipe-right") > events.indexOf("activate:pptx-start"));
 });
 
 test("waitForMediaElementVideoFrame waits for decoded frame data instead of resolving on loadedmetadata", async () => {

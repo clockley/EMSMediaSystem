@@ -19,56 +19,60 @@ test("Media cards use Adwaita hover and dropped-item highlighting", async () => 
   assert.match(css, /\.media-library__item\.is-drop-revealed\s*\{/);
 });
 
-test("Presentation cards lazily render their first PPTX slide", async () => {
+test("Presentation cards cache one bitmap of the first slide", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
-  const helper = await readFile(new URL("../src/shared/app-pptx-thumbnail.mjs", import.meta.url), "utf8");
-  const start = source.indexOf("async function renderPresentationCardThumbnail(");
+  const start = source.indexOf("function posterCacheKey(");
   const end = source.indexOf("\nfunction observeMediaThumbnail(", start);
   const renderer = source.slice(start, end);
-  assert.match(renderer, /renderPptxFirstSlideThumbnail\(\{/);
-  assert.match(helper, /PptxViewer\.open/);
-  assert.match(helper, /renderThumbnailToContainer\(requestedSlide,/);
+  assert.match(renderer, /renderPptxSlidePng\(\{/);
+  assert.match(renderer, /slideIndex: 0/);
+  assert.match(renderer, /URL\.revokeObjectURL\(url\)/);
+  assert.match(renderer, /rememberPosterUrl\(cacheKey, url\)/);
+  assert.doesNotMatch(renderer, /pptx-renderer|PptxViewer\.open/);
 });
 
-for (const outcome of ["retained", "disconnected", "commit-error"]) {
-  test(`presentation thumbnails dispose returned handles unless retained (${outcome})`, async () => {
-    const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
-    const code = source.match(/^async function renderPresentationCardThumbnail\([\s\S]*?^}/m)?.[0];
-    assert.ok(code);
-    let disposed = 0, removed = 0;
-    const thumbnail = {
-      isConnected: true, clientWidth: 240,
-      insertBefore() {},
-      querySelector() { return null; },
-    };
-    const handle = {
-      element: { classList: { add() { if (outcome === "commit-error") throw new Error("detached commit"); } } },
-      dispose() { disposed++; },
-    };
-    const context = vm.createContext({
-      ensurePptxProcessEnv() {},
-      importRenderer: async () => ({}),
-      bridge: { invoke: async () => new ArrayBuffer(8) },
-      document: { createElement: () => ({ remove() { removed++; } }) },
-      async renderPptxFirstSlideThumbnail({ isCurrent }) {
-        assert.equal(isCurrent(), true);
-        if (outcome === "disconnected") queueMicrotask(() => { thumbnail.isConnected = false; });
-        return handle;
+test("presentation card bitmaps are kept for a live card and revoked if it disconnects", async () => {
+  const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("function posterCacheKey(");
+  const end = source.indexOf("\nfunction observeMediaThumbnail(", start);
+  const code = source.slice(start, end);
+  const revoked = [];
+  let creatingFor = "";
+  const live = {
+    isConnected: true, clientWidth: 240, dataset: {},
+    querySelector() { return null; }, insertBefore() {},
+  };
+  const gone = {
+    isConnected: true, clientWidth: 240, dataset: {},
+    querySelector() { return null; }, insertBefore() {},
+  };
+  const context = vm.createContext({
+    posterCache: new Map(),
+    posterBlobUrls: new Set(),
+    URL: {
+      createObjectURL() {
+        if (String(creatingFor).startsWith("other:")) gone.isConnected = false;
+        return String(creatingFor).startsWith("other:") ? "blob:late" : "blob:kept";
       },
-    });
-    vm.runInContext(code.replace(/import\("[^"\n]+"\)/, "importRenderer()"), context);
-    const result = context.renderPresentationCardThumbnail({ thumbnail, item: { localPath: "/deck.pptx" } });
-    if (outcome === "commit-error") await assert.rejects(result, /detached commit/);
-    else await result;
-    assert.equal(disposed, outcome === "retained" ? 0 : 1);
-    assert.equal(removed, outcome === "retained" ? 0 : 1);
-    if (outcome === "retained") {
-      assert.equal(thumbnail._mediaLibraryPreviewCleanup, handle.dispose);
-      thumbnail._mediaLibraryPreviewCleanup();
-      assert.equal(disposed, 1);
-    }
+      revokeObjectURL(url) { revoked.push(url); },
+    },
+    bridge: { invoke: async () => new Uint8Array([1, 2, 3]).buffer },
+    document: { createElement: () => ({ src: "", addEventListener() {}, getAttribute: () => null }) },
+    renderPptxSlidePng: async ({ key }) => {
+      creatingFor = key;
+      return { bytes: new Uint8Array([9]), width: 100, height: 56 };
+    },
+    Blob,
   });
-}
+  vm.runInContext(`${code}\nthis.render = renderPresentationCardThumbnail;`, context);
+  await context.render({ thumbnail: live, item: { id: "deck", contentIdentity: "v1", localPath: "/deck.pptx" } });
+  assert.deepEqual(revoked, []);
+  assert.equal(context.posterCache.get("deck:v1"), "blob:kept");
+  await context.render({ thumbnail: gone, item: { id: "other", contentIdentity: "v2", localPath: "/other.pptx" } });
+  assert.deepEqual(revoked, ["blob:late"]);
+  assert.equal(context.posterCache.has("other:v2"), false);
+  assert.equal(context.posterCache.get("deck:v1"), "blob:kept");
+});
 
 test("external file drops reveal matching items under Added Files", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");

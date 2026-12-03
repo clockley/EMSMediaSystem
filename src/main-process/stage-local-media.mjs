@@ -43,7 +43,7 @@ export function sanitizeStageLocalMedia(input, resolveLocalPath) {
   }
   const localPath = raw ? resolveLocalPath(raw) : "";
   if (input.kind === "pptx") {
-    if (!localPath || !/\.pptx$/i.test(localPath)) return { media: empty, pptxPath: "" };
+    if (!localPath || !/\.pptx?$/i.test(localPath)) return { media: empty, pptxPath: "" };
     return {
       media: {
         ...identity, kind: "pptx", deckKey: stageDeckKey(localPath),
