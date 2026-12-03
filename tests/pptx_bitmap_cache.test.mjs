@@ -128,6 +128,7 @@ test("thumbnail startup sets src before insertion and shares its pending frame",
   const a = h.module.renderPptxSlidePng({ key: "a", bytes: new Uint8Array([1]) });
   const b = h.module.renderPptxSlidePng({ key: "b", bytes: new Uint8Array([2]) });
   assert.equal(h.appended, 1);
+  assert.equal(h.frames[0].src, "../shared/pptx-thumbnail.prod.html");
   assert.ok((await a).bytes.length);
   assert.ok((await b).bytes.length);
   assert.equal(h.frames[0].onload, null);

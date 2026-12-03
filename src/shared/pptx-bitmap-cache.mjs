@@ -69,7 +69,7 @@ function openBitmapFrame() {
   frame.onerror = () => fail(new Error("PowerPoint thumbnail frame failed"));
   // Setting src after insertion fires about:blank's load first in Electron,
   // permanently poisoning the old cached promise before the script loads.
-  frame.src = "../shared/pptx-playback.prod.html";
+  frame.src = "../shared/pptx-thumbnail.prod.html";
   try { document.body.appendChild(frame); } catch (error) { fail(error); }
   return promise;
 }

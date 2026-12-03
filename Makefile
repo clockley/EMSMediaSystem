@@ -828,7 +828,12 @@ endif
 		--drop:debugger \
 		--outfile="$@"
 
+# Audience playback does not rasterize slides. html2canvas and jsPDF stay in the
+# thumbnail frame, loaded only by the control and stage thumbnail iframe.
 $(DERIVED_DIR)/src/shared/pptx-playback-frame.min.js: src/shared/pptx-playback-frame.js yarn.lock Makefile
+	@$(ESBUILD) "$<" --bundle --platform=browser --format=iife --minify --external:ai --external:y-webrtc --external:y-websocket --external:html2canvas-pro --external:jspdf --outfile="$@"
+
+$(DERIVED_DIR)/src/shared/pptx-thumbnail-frame.min.js: src/shared/pptx-thumbnail-frame.js yarn.lock Makefile
 	@html2canvas="$$($(NODE) -e 'const path=require("path");const fs=require("fs");const real=fs.realpathSync("node_modules/pptx-vanilla-viewer");const resolved=require.resolve("html2canvas-pro",{paths:[path.dirname(real)]});process.stdout.write(resolved.replace(/\.cjs$$/,".esm.js"))')"; \
 	$(ESBUILD) "$<" --bundle --platform=browser --format=iife --minify --external:ai --external:y-webrtc --external:y-websocket "--alias:html2canvas-pro=$$html2canvas" --outfile="$@"
 
