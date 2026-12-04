@@ -58,38 +58,62 @@ export class PptxPlayback {
     }
   }
 
-  step(forward) {
-    const viewer = this.viewer;
-    const previous = viewer.getCurrentSlide();
-    if (forward) viewer.next();
-    else viewer.prev();
-    const index = viewer.getCurrentSlide();
-    if (index !== previous) {
-      // -1 denotes the fully built slide reached by stepping backward.
-      this.clickCount = forward ? 0 : -1;
-    } else if (viewer.store.get().endOfShow) {
-      viewer.goToSlide(index);
-    } else if (forward) {
-      this.clickCount++;
-    } else if (this.clickCount === -1) {
-      this.clickCount = 0;
-    }
-    return index;
+  navigate(task) {
+    const run = (this.navigation || Promise.resolve()).then(task, task);
+    this.navigation = run.then(() => {}, () => {});
+    return run;
   }
 
-  renderSlide(index, clicks = 0, live = false) {
-    const sameSlide = this.viewer.getCurrentSlide() === index;
-    if (sameSlide && this.clickCount === clicks) return;
-    if (live && sameSlide && this.clickCount >= 0 && clicks === this.clickCount + 1) {
-      this.viewer.next();
-      if (this.viewer.getCurrentSlide() === index && !this.viewer.store.get().endOfShow) {
-        this.clickCount = clicks;
-        return;
+  async step(forward) {
+    const viewer = this.viewer;
+    if (!viewer) return 0;
+    return this.navigate(async () => {
+      if (this.viewer !== viewer) return 0;
+      const previous = viewer.getCurrentSlide();
+      const leaving = forward
+        ? viewer.renderer.presentationPlayback.isComplete()
+        : true;
+      if (leaving && viewer.ensureDeckSlide) {
+        await viewer.ensureDeckSlide(forward ? previous + 1 : previous - 1);
       }
-    }
-    this.viewer.goToSlide(index);
-    if (sameSlide || clicks !== 0) this.frame.contentWindow.settlePptxBuild(this.viewer, clicks);
-    this.clickCount = clicks;
+      if (this.viewer !== viewer) return previous;
+      if (forward) viewer.next();
+      else viewer.prev();
+      const index = viewer.getCurrentSlide();
+      if (index !== previous) {
+        // -1 denotes the fully built slide reached by stepping backward.
+        this.clickCount = forward ? 0 : -1;
+      } else if (viewer.store.get().endOfShow) {
+        viewer.goToSlide(index);
+      } else if (forward) {
+        this.clickCount++;
+      } else if (this.clickCount === -1) {
+        this.clickCount = 0;
+      }
+      return index;
+    });
+  }
+
+  async renderSlide(index, clicks = 0, live = false) {
+    const viewer = this.viewer;
+    const frame = this.frame;
+    return this.navigate(async () => {
+      if (this.viewer !== viewer) return;
+      if (viewer.ensureDeckSlide) await viewer.ensureDeckSlide(index);
+      if (this.viewer !== viewer || !frame.isConnected) return;
+      const sameSlide = viewer.getCurrentSlide() === index;
+      if (sameSlide && this.clickCount === clicks) return;
+      if (live && sameSlide && this.clickCount >= 0 && clicks === this.clickCount + 1) {
+        viewer.next();
+        if (viewer.getCurrentSlide() === index && !viewer.store.get().endOfShow) {
+          this.clickCount = clicks;
+          return;
+        }
+      }
+      viewer.goToSlide(index);
+      if (sameSlide || clicks !== 0) frame.contentWindow.settlePptxBuild(viewer, clicks);
+      this.clickCount = clicks;
+    });
   }
 
   destroy() {

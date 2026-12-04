@@ -679,9 +679,12 @@ function schedulePptxThumbnailRefresh() {
   });
 }
 
-function stepPptxPreview(forward) {
-  if (!pptxPlayback?.viewer) return;
-  pptxCurrentSlide = pptxPlayback.step(forward);
+async function stepPptxPreview(forward) {
+  const playback = pptxPlayback;
+  if (!playback?.viewer) return;
+  const index = await playback.step(forward);
+  if (playback !== pptxPlayback) return;
+  pptxCurrentSlide = index;
   updatePptxNavigatorSelection();
   publishPptxPosition();
 }
@@ -773,9 +776,11 @@ function buildPptxNavigator() {
 }
 
 async function showPptxSlide(index, clickCount = 0) {
-  if (!pptxPlayback) return false;
+  const playback = pptxPlayback;
+  if (!playback) return false;
   const slideIndex = clampPptxSlideIndex(index);
-  pptxPlayback.renderSlide(slideIndex, clickCount);
+  await playback.renderSlide(slideIndex, clickCount);
+  if (playback !== pptxPlayback) return false;
   pptxCurrentSlide = slideIndex;
   updatePptxNavigatorSelection();
   return true;

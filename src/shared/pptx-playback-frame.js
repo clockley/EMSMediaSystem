@@ -1,8 +1,11 @@
 
 import { fetchPowerPointBytes } from "./ems-media-url.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
-
-import { PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
+// The same class the viewer bundles, so the load() patch below applies to loadFile.
+import { PptxHandler } from "../../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs";
+import { loadPresentation, revokeBlobUrls } from "ooxml-ui/pptx/dom";
+import { partitionTemplateElements, PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
+import { deckWithOpeningSlide, isPendingDeckSlide, remainingSlideOrder } from "./pptx-deck-slides.mjs";
 
 // The vanilla viewer creates its timeline synchronously when replaying a slide.
 // Seed that timeline in this isolated frame so the next live click continues
@@ -58,6 +61,41 @@ const VIEWER_OPTIONS = {
   autosave: false,
 };
 
+const LOAD_OPTIONS = { allowExternalImages: true };
+
+let loadChain = Promise.resolve();
+
+function loadSlides(indices, task) {
+  const run = loadChain.then(async () => {
+    const original = PptxHandler.prototype.load;
+    PptxHandler.prototype.load = function (data, options = {}) {
+      const result = original.call(this, data, indices ? { ...options, slideIndices: indices } : options);
+      return Promise.resolve(result).then((loaded) => {
+        this.emsTotalSlideCount = loaded?.totalSlideCount || loaded?.slides?.length || 0;
+        return loaded;
+      });
+    };
+    try {
+      return await task();
+    } finally {
+      PptxHandler.prototype.load = original;
+    }
+  });
+  loadChain = run.then(() => {}, () => {});
+  return run;
+}
+
+function mergeMedia(current, extra) {
+  const merged = new Map(current || []);
+  if (extra) for (const [key, value] of extra) merged.set(key, value);
+  return merged;
+}
+
+function releaseParsed(parsed) {
+  try { parsed?.handler?.dispose?.(); } catch {}
+  try { revokeBlobUrls(parsed?.blobUrls || []); } catch {}
+}
+
 function normalizeBuffer(bytes) {
   if (!ArrayBuffer.isView(bytes)) {
     return bytes;
@@ -92,15 +130,97 @@ window.openPptxPlayback = async function (source, index, signal) {
       : normalizeBuffer(source);
     const normalized = performance.now();
 
-    await viewer.loadFile(buffer);
+    await loadSlides([index], () => viewer.loadFile(buffer));
 
     const loaded = performance.now();
+    const total = viewer.getHandler()?.emsTotalSlideCount || viewer.getSlideCount();
 
-    if (!viewer.getSlideCount()) {
+    if (!total) {
       throw new Error("Presentation contains no slides");
     }
 
-    // initialSlide already selects the requested slide.
+    const retained = [];
+    let closed = false;
+    const waiters = new Map();
+    const originalDestroy = viewer.destroy.bind(viewer);
+    const finishWait = (deckIndex) => {
+      const pending = waiters.get(deckIndex);
+      if (!pending) return;
+      waiters.delete(deckIndex);
+      for (const resolve of pending) resolve();
+    };
+    viewer.ensureDeckSlide = (deckIndex) => {
+      if (closed) return Promise.resolve();
+      if (!Number.isInteger(deckIndex) || deckIndex < 0 || deckIndex >= total) return Promise.resolve();
+      const slide = viewer.store.get().slides[deckIndex];
+      if (!isPendingDeckSlide(slide)) return Promise.resolve();
+      return new Promise((resolve) => {
+        const pending = waiters.get(deckIndex) || [];
+        pending.push(resolve);
+        waiters.set(deckIndex, pending);
+      });
+    };
+    viewer.destroy = () => {
+      closed = true;
+      for (const deckIndex of [...waiters.keys()]) finishWait(deckIndex);
+      for (const parsed of retained) releaseParsed(parsed);
+      retained.length = 0;
+      originalDestroy();
+    };
+
+    if (total > viewer.getSlideCount()) {
+      const state = viewer.store.get();
+      viewer.store.set({
+        slides: deckWithOpeningSlide(total, index, state.slides[0]),
+        currentSlide: index,
+      });
+      const parsedRest = remainingSlideOrder(total, index);
+      const stopRest = () => {
+        closed = true;
+        for (const deckIndex of parsedRest) finishWait(deckIndex);
+      };
+      setTimeout(() => {
+        void (async () => {
+          for (const deckIndex of parsedRest) {
+            if (closed || signal?.aborted) {
+              stopRest();
+              return;
+            }
+            let parsed = null;
+            try {
+              parsed = await loadSlides([deckIndex], () => loadPresentation(buffer, LOAD_OPTIONS));
+              if (closed || signal?.aborted) {
+                stopRest();
+                return;
+              }
+              const part = partitionTemplateElements(parsed.slides || []);
+              if (!part.slides[0]) throw new Error("PowerPoint slide did not parse");
+              const latest = viewer.store.get();
+              const slides = latest.slides.slice();
+              slides[deckIndex] = part.slides[0];
+              viewer.store.set({
+                slides,
+                templateElementsBySlideId: {
+                  ...latest.templateElementsBySlideId,
+                  ...part.templateElementsBySlideId,
+                },
+                mediaDataUrls: mergeMedia(latest.mediaDataUrls, parsed.mediaDataUrls),
+              });
+              retained.push(parsed);
+              parsed = null;
+              if (!closed && viewer.store.get().currentSlide === deckIndex) viewer.goToSlide(deckIndex);
+            } catch (error) {
+              console.warn("PowerPoint slide could not be parsed:", error);
+            } finally {
+              if (parsed) releaseParsed(parsed);
+              finishWait(deckIndex);
+            }
+          }
+        })();
+      }, 0);
+    }
+
+    // initialSlide already selects the requested slide when the whole deck loaded at once.
 
     viewer.store.set({
       presentationProperties: {

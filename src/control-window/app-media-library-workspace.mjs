@@ -1089,10 +1089,13 @@ function updatePresentationControls(shell) {
   if (position) position.textContent = `Slide ${presentationSlideIndex + 1} of ${Math.max(1, presentationSlideCount)}`;
 }
 
-function stepPresentationPreview(shell, forward, token) {
-  if (!presentationViewer || token !== presentationPreviewToken || !shell.isConnected) return;
+async function stepPresentationPreview(shell, forward, token) {
+  const playback = presentationViewer;
+  if (!playback || token !== presentationPreviewToken || !shell.isConnected) return;
   if (!presentationSlideCount) return;
-  presentationSlideIndex = presentationViewer.step(forward);
+  const index = await playback.step(forward);
+  if (playback !== presentationViewer || token !== presentationPreviewToken || !shell.isConnected) return;
+  presentationSlideIndex = index;
   updatePresentationControls(shell);
 }
 

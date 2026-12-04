@@ -505,7 +505,7 @@ function renderCurrentMedia(media, liveStream = null) {
     if (currentPptxDeck && currentPptxKey === key) {
       if (currentPptxDeck.slideIndex !== slideIndex) {
         currentPptxDeck.slideIndex = slideIndex;
-        if (currentPptxDeck.ready) currentPptxDeck.viewer.renderSlide(slideIndex);
+        if (currentPptxDeck.ready) void currentPptxDeck.viewer.renderSlide(slideIndex);
       }
     } else if (!(currentPptxKey === key && Date.now() < currentPptxRetryAt)) {
       clearCurrentPptx();
@@ -530,7 +530,7 @@ function renderCurrentMedia(media, liveStream = null) {
           await viewer.open(Promise.resolve(bytes), indexAtOpen);
           if (currentPptxDeck !== deck || stageDisposed) return;
           deck.ready = true;
-          if (deck.slideIndex !== indexAtOpen) viewer.renderSlide(deck.slideIndex);
+          if (deck.slideIndex !== indexAtOpen) void viewer.renderSlide(deck.slideIndex);
         } catch (error) {
           if (currentPptxDeck !== deck || stageDisposed) return;
           currentPptxDeck = null;
