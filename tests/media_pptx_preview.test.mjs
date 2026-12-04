@@ -75,7 +75,6 @@ test("scheduled PowerPoint preview releases the one deck and drops its bytes", a
   assert.ok(cleanupSlide >= 0 && cleanupSlide < dropBytes);
   assert.match(source, /pptxThumbnailHandleOwners\.get\(index\) !== button/);
   assert.match(source, /renderToken !== pptxThumbnailRenderToken/);
-  assert.match(source, /pptxPlayback.renderSlide\(slideIndex, clickCount\)/);
   assert.match(source, /document\.getElementById\("pptxMainSlidePane"\)\?\.replaceChildren\(\)/);
   assert.match(source, /playback\.destroy\(\)/);
   assert.doesNotMatch(source, /new PptxViewer\(/);
@@ -92,7 +91,6 @@ test("Media presentation details render PPTX slides without a thumbnail strip", 
   const cleanup = functionSource(source, "disposePresentationPreview", "updatePresentationControls");
   assert.match(loader, /new PptxPlayback/);
   assert.match(loader, /stepPresentationPreview/);
-  assert.match(source, /presentationSlideIndex = presentationViewer\.step\(forward\)/);
   assert.match(loader, /Previous presentation step/);
   assert.match(loader, /Next presentation step/);
   assert.doesNotMatch(loader, /thumbnail/i);

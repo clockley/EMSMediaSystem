@@ -1479,7 +1479,13 @@ async function applySlipstreamActivation(data, activationGeneration) {
 }
 
 window.emsApplySlipstream = applySlipstream;
-window.emsGetPptxCurrentSlide = () => (isPptx ? pptxCurrentSlide : null);
+window.emsGetPptxCurrentSlide = (includeIdentity = false) => {
+  const load = pptxMediaLoad;
+  if (!ownsPptxMediaLoad(load) || !Number.isInteger(load.committedSlide)) return null;
+  return includeIdentity
+    ? { slideIndex: load.committedSlide, filePath: load.file, playbackId: load.playbackId }
+    : load.committedSlide;
+};
 window.emsSetLoopEnabled = (enabled) => {
   const looping = setLoopEnabled(enabled);
   // A clip that reached its natural end already hid this surface and reported
@@ -2472,6 +2478,7 @@ async function showPptxSlideInMediaWindow(index, transition = null, opening = fa
     if (!ownsSlide()) return false;
     load.host.style.visibility = "";
     pptxCurrentSlide = index;
+    load.committedSlide = index;
     if (opening) applySlideTransition(load.canvas, transition);
     publishStageLocalMedia("pptx", load.file, index);
     return true;

@@ -2551,11 +2551,12 @@ async function handleGetMediaPlaybackState() {
   };
 }
 
-async function handleGetPptxCurrentSlide() {
+async function handleGetPptxCurrentSlide(_event, includeIdentity = false) {
   if (mediaWindow && !mediaWindow.isDestroyed()) {
     const slide = await mediaWindow.webContents.executeJavaScript(
-      "typeof window.emsGetPptxCurrentSlide === 'function' ? window.emsGetPptxCurrentSlide() : null",
+      `window.emsGetPptxCurrentSlide?.(${includeIdentity === true}) ?? null`,
     );
+    if (includeIdentity === true) return Number.isInteger(slide?.slideIndex) ? slide : null;
     return typeof slide === "number" && Number.isFinite(slide) ? slide : null;
   }
   return null;

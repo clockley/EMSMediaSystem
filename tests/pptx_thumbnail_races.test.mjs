@@ -93,3 +93,47 @@ test("saved initial slide of an unopened deck is not bounded by the previous dec
   const h = harness();
   assert.equal(h.context.pptxStartSlideForItem({ path: "/new-deck.ppt", pptxSlideIndex: 7 }), 7);
 });
+test("rapid A, B, A thumbnail clicks publish the final A and coalesce consecutive duplicates", async () => {
+  const { context } = harness();
+  const gate = Promise.withResolvers();
+  const published = [];
+  context.showPptxSlide = async index => {
+    await gate.promise;
+    context.pptxCurrentSlide = index;
+    return true;
+  };
+  context.publishPptxPosition = () => published.push(context.pptxCurrentSlide);
+  const clicks = [1, 2, 1, 1].map(index => context.jumpToPptxSlide(index));
+  gate.resolve();
+  await Promise.all(clicks);
+  assert.deepEqual(published, [1, 2, 1]);
+});
+
+test("a tab restore cannot remember an audience reply for another deck or reopen a superseded preview", async () => {
+  const { context } = harness();
+  const reply = Promise.withResolvers();
+  const saved = [];
+  Object.assign(context, {
+    isActiveMediaWindow: () => true,
+    audiencePlaybackCoordinator: { activePlaybackId: () => "live" },
+    currentLiveQueueItem: () => ({ path: "/a.pptx" }),
+    activeResolvedMediaFile: "/staged-a.pptx",
+    currentPptxPreviewFilePath: () => "/a.pptx",
+    isNonPptxPreviewCueActive: () => false,
+    setSharedRendererState() {}, mediaPlayerInputState: {},
+    findQueueIndexByPath: () => -1, previewLoadToken: 0,
+    invoke: () => reply.promise,
+    rememberPptxSlide: (...args) => saved.push(args),
+  });
+  context.document.getElementById = () => null;
+  vm.runInContext([fn("getLivePptxSlideFromMediaWindow"), fn("restorePptxPreviewForMediaTab")].join("\n"), context);
+  const restore = context.restorePptxPreviewForMediaTab();
+  context.previewLoadToken++;
+  reply.resolve({ filePath: "/staged-a.pptx", playbackId: "live", slideIndex: 2 });
+  await restore;
+  assert.deepEqual(saved, []);
+  assert.equal(await context.getLivePptxSlideFromMediaWindow("/b.pptx"), undefined);
+  assert.deepEqual(saved, []);
+  assert.equal(await context.getLivePptxSlideFromMediaWindow("/a.pptx"), 2);
+  assert.deepEqual(saved, [["/a.pptx", 2]]);
+});

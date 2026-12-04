@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import * as deckSlides from "../src/shared/pptx-deck-slides.mjs";
 import test from "node:test";
 import { PptxPlayback } from "../src/shared/pptx-playback.mjs";
 
@@ -60,3 +63,33 @@ test("an active parse failure releases its frame without caller cleanup", () => 
   assert.ok(h.calls.includes("removed"));
   assert.equal(h.frame.onload, null);
 }));
+test("a failed background parse rejects early and late navigation while other slides remain available", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const state = { slides: [{ id: "opening" }] };
+  const viewer = {
+    store: { get: () => state, set: patch => Object.assign(state, patch) },
+    getSlideCount: () => state.slides.length, getHandler: () => ({ emsTotalSlideCount: 3 }),
+    async loadFile() {}, destroy() {},
+  };
+  const failed = Promise.withResolvers();
+  let parseCount = 0;
+  let startBackground;
+  const context = {
+    ...deckSlides, window: {}, document: { getElementById() {} }, performance,
+    createPptxViewer: () => viewer, PptxHandler: class {}, console: { warn() {} },
+    setTimeout: fn => { startBackground = fn; },
+    loadPresentation: () => ++parseCount === 1 ? failed.promise : { slides: [{ id: "third" }] },
+    partitionTemplateElements: slides => ({ slides }),
+  };
+  vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+  await context.window.openPptxPlayback(new ArrayBuffer(1), 0);
+  const early = assert.rejects(viewer.ensureDeckSlide(1), /bad slide/);
+  const third = viewer.ensureDeckSlide(2);
+  startBackground();
+  failed.reject(new Error("bad slide"));
+  await early;
+  await third;
+  await assert.rejects(viewer.ensureDeckSlide(1), /bad slide/);
+  assert.equal(state.slides[2].id, "third");
+  viewer.destroy();
+});

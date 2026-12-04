@@ -447,3 +447,37 @@ test("Media files can be added to the Schedule from a context menu", async () =>
   assert.match(css, /\.song-context-menu \{/);
   assert.match(css, /\.song-context-menu button:disabled/);
 });
+
+test("pagination belongs to the last committed first page", async () => {
+  const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
+  const code = source.slice(source.indexOf("async function runQuery("), source.indexOf("function maybeLoadMore("));
+  const requests = [];
+  const state = { sourceId: "all", parentId: "", kind: "", query: "", items: [], requestId: 0 };
+  const run = vm.runInNewContext(code + "\nrunQuery", {
+    state, pickerRequest: null, PAGE_SIZE: 1,
+    bridge: { invoke(channel, query) {
+      if (channel === "media-library:list-folders") return [];
+      const gate = Promise.withResolvers();
+      requests.push({ ...gate, query });
+      return gate.promise;
+    } },
+    renderItems() {}, renderFolders() {}, showMediaLibraryQueryError() {}, refreshOpenDetailsForAvailabilityChange() {},
+  });
+  const first = run();
+  requests[0].resolve({ items: ["old"], hasMore: true });
+  await first;
+  const oldAppend = run({ append: true });
+  state.kind = "presentation";
+  const filtered = run();
+  assert.equal(await run({ append: true }), false);
+  requests[2].resolve({ items: ["deck-a"], hasMore: true });
+  await filtered;
+  const next = run({ append: true });
+  requests[1].resolve({ items: ["obsolete"], hasMore: false });
+  assert.equal(await oldAppend, false);
+  assert.equal(await run({ append: true }), false);
+  assert.equal(requests[3].query.offset, 1);
+  requests[3].resolve({ items: ["deck-b"], hasMore: false });
+  await next;
+  assert.deepEqual(state.items, ["deck-a", "deck-b"]);
+});

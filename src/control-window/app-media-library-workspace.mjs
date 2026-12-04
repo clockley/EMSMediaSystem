@@ -54,6 +54,7 @@ const state = {
   highlightedIds: new Set(),
   requestId: 0,
   loadingMore: false,
+  committedQuery: null,
   restoringScroll: false,
 };
 
@@ -644,8 +645,11 @@ function showMediaLibraryQueryError(show) {
 }
 
 async function runQuery({ append = false } = {}) {
-  if (append && (!state.hasMore || state.loadingMore)) return false;
-  if (append) state.loadingMore = true;
+  const kinds = state.kind ? [state.kind] : (pickerRequest?.kinds || []);
+  const queryKey = JSON.stringify([state.sourceId, state.parentId, state.query, kinds]);
+  if (append && (!state.hasMore || state.loadingMore || state.committedQuery !== queryKey)) return false;
+  if (!append) state.committedQuery = null;
+  state.loadingMore = append;
   const requestId = ++state.requestId;
   const offset = append ? state.items.length : 0;
   try {
@@ -654,7 +658,7 @@ async function runQuery({ append = false } = {}) {
         sourceId: state.sourceId,
         parentId: state.parentId,
         query: state.query,
-        kinds: state.kind ? [state.kind] : (pickerRequest?.kinds || []),
+        kinds,
         sort: state.sourceId === "recent" ? "recent" : "name",
         offset,
         limit: PAGE_SIZE,
@@ -662,6 +666,7 @@ async function runQuery({ append = false } = {}) {
       bridge.invoke("media-library:list-folders", state.sourceId, state.parentId),
     ]);
     if (requestId !== state.requestId) return false;
+    state.committedQuery = queryKey;
     state.items = append ? state.items.concat(result.items) : result.items;
     state.total = result.total;
     state.hasMore = result.hasMore;
@@ -677,7 +682,7 @@ async function runQuery({ append = false } = {}) {
     showMediaLibraryQueryError(true);
     return false;
   } finally {
-    if (append) state.loadingMore = false;
+    if (requestId === state.requestId) state.loadingMore = false;
   }
 }
 
@@ -1093,7 +1098,13 @@ async function stepPresentationPreview(shell, forward, token) {
   const playback = presentationViewer;
   if (!playback || token !== presentationPreviewToken || !shell.isConnected) return;
   if (!presentationSlideCount) return;
-  const index = await playback.step(forward);
+  let index;
+  try {
+    index = await playback.step(forward);
+  } catch {
+    if (token === presentationPreviewToken && shell.isConnected) bridge.showToast("This slide could not be displayed.");
+    return;
+  }
   if (playback !== presentationViewer || token !== presentationPreviewToken || !shell.isConnected) return;
   presentationSlideIndex = index;
   updatePresentationControls(shell);

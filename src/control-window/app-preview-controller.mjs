@@ -46,6 +46,7 @@ import {
   nextPlayableQueueItemStageText,
   normalizeMediaPathForCompare,
   pptxRegex,
+  previewLoadToken,
   queueItemStageLabel,
   refreshStageNotesForLiveItem,
   resolveQueuePresentationVideo,
@@ -55,6 +56,7 @@ import {
   sendCachedStageContent,
   setPreviewStackSurface,
   setSharedRendererState,
+  showGnomeToast,
   slideTransitionPayloadForQueueItem,
   stageContentCache,
   stageNextContentForItem,
@@ -273,6 +275,8 @@ function bindPptxSidebarResize(container) {
 }
 
 function nextPptxPreviewRequestToken() {
+  pptxSlideNavigationPromise = null;
+  pptxSlideNavigationTarget = null;
   pptxPreviewRequestToken += 1;
   return pptxPreviewRequestToken;
 }
@@ -682,7 +686,13 @@ function schedulePptxThumbnailRefresh() {
 async function stepPptxPreview(forward) {
   const playback = pptxPlayback;
   if (!playback?.viewer) return;
-  const index = await playback.step(forward);
+  let index;
+  try {
+    index = await playback.step(forward);
+  } catch (error) {
+    if (playback === pptxPlayback) showGnomeToast("This slide could not be displayed.");
+    return;
+  }
   if (playback !== pptxPlayback) return;
   pptxCurrentSlide = index;
   updatePptxNavigatorSelection();
@@ -885,24 +895,20 @@ async function jumpToPptxSlide(index) {
   if (!stillThisDeck()) return;
   const slideIndex = clampPptxSlideIndex(index);
 
-  // A browser double-click dispatches two click events. Avoid rendering the
-  // same slide twice: overlapping renderer calls dispose and recreate the
-  // visible stage, which can expose a blank frame in both preview and output.
-  if (pptxSlideNavigationPromise) {
-    if (pptxSlideNavigationTarget === slideIndex) {
-      await pptxSlideNavigationPromise;
-      return;
-    }
-    await pptxSlideNavigationPromise;
-    if (!stillThisDeck()) return;
-    return jumpToPptxSlide(slideIndex);
+  if (pptxSlideNavigationPromise && pptxSlideNavigationTarget === slideIndex) {
+    return pptxSlideNavigationPromise;
   }
-  pptxSlideNavigationTarget = slideIndex;
-  const navigation = (async () => {
+  const render = async () => {
+    if (!stillThisDeck()) return;
     const didRender = await showPptxSlide(slideIndex);
-    if (!didRender || !stillThisDeck()) return;
-    publishPptxPosition();
-  })();
+    if (didRender && stillThisDeck()) publishPptxPosition();
+  };
+  // Compare duplicates against the last requested slide, including queued jumps.
+  const previous = pptxSlideNavigationPromise;
+  pptxSlideNavigationTarget = slideIndex;
+  const navigation = (previous ? previous.then(render) : render()).catch(() => {
+    if (stillThisDeck()) showGnomeToast("This slide could not be displayed.");
+  });
   pptxSlideNavigationPromise = navigation;
   try {
     await navigation;
@@ -993,8 +999,19 @@ function savedPptxSlideForPath(filePath) {
 async function getLivePptxSlideFromMediaWindow(filePath) {
   if (!isActiveMediaWindow()) return undefined;
   try {
-    const slide = await invoke("get-pptx-current-slide");
-    if (!isSavedPptxSlideIndex(slide)) return undefined;
+    const requestToken = pptxPreviewRequestToken;
+    const selection = previewLoadToken;
+    const playbackId = audiencePlaybackCoordinator.activePlaybackId();
+    const liveItem = currentLiveQueueItem();
+    const expectedPath = activeResolvedMediaFile && isQueueItemPptx(liveItem) &&
+      normalizeMediaPathForCompare(liveItem.path) === normalizeMediaPathForCompare(filePath)
+      ? activeResolvedMediaFile : filePath;
+    const position = await invoke("get-pptx-current-slide", true);
+    if (!position || !isCurrentPptxPreviewRequest(requestToken) || selection !== previewLoadToken ||
+        playbackId !== audiencePlaybackCoordinator.activePlaybackId() || position.playbackId !== playbackId ||
+        normalizeMediaPathForCompare(position.filePath) !== normalizeMediaPathForCompare(expectedPath) ||
+        !isSavedPptxSlideIndex(position.slideIndex)) return undefined;
+    const slide = position.slideIndex;
     rememberPptxSlide(filePath, slide);
     return slide;
   } catch (err) {
@@ -1029,8 +1046,11 @@ async function restorePptxPreviewForMediaTab() {
   if (queueIndex >= 0) updateQueueFileLabel(mediaQueue[queueIndex].name);
 
   const container = document.getElementById("pptxPreviewContainer");
+  const requestToken = pptxPreviewRequestToken;
+  const selection = previewLoadToken;
   const liveSlide = await getLivePptxSlideFromMediaWindow(pptxPath);
-  if (isNonPptxPreviewCueActive()) return;
+  if (!isCurrentPptxPreviewRequest(requestToken) || selection !== previewLoadToken ||
+      currentPptxPreviewFilePath() !== pptxPath || isNonPptxPreviewCueActive()) return;
   const savedSlide = isSavedPptxSlideIndex(liveSlide)
     ? liveSlide
     : savedPptxSlideForPath(pptxPath);

@@ -142,23 +142,23 @@ window.openPptxPlayback = async function (source, index, signal) {
     const retained = [];
     let closed = false;
     const waiters = new Map();
+    const slideFailures = new Map();
     const originalDestroy = viewer.destroy.bind(viewer);
     const finishWait = (deckIndex) => {
       const pending = waiters.get(deckIndex);
       if (!pending) return;
       waiters.delete(deckIndex);
-      for (const resolve of pending) resolve();
+      if (slideFailures.has(deckIndex)) pending.reject(slideFailures.get(deckIndex));
+      else pending.resolve();
     };
     viewer.ensureDeckSlide = (deckIndex) => {
       if (closed) return Promise.resolve();
       if (!Number.isInteger(deckIndex) || deckIndex < 0 || deckIndex >= total) return Promise.resolve();
+      if (slideFailures.has(deckIndex)) return Promise.reject(slideFailures.get(deckIndex));
       const slide = viewer.store.get().slides[deckIndex];
       if (!isPendingDeckSlide(slide)) return Promise.resolve();
-      return new Promise((resolve) => {
-        const pending = waiters.get(deckIndex) || [];
-        pending.push(resolve);
-        waiters.set(deckIndex, pending);
-      });
+      if (!waiters.has(deckIndex)) waiters.set(deckIndex, Promise.withResolvers());
+      return waiters.get(deckIndex).promise;
     };
     viewer.destroy = () => {
       closed = true;
@@ -210,6 +210,7 @@ window.openPptxPlayback = async function (source, index, signal) {
               parsed = null;
               if (!closed && viewer.store.get().currentSlide === deckIndex) viewer.goToSlide(deckIndex);
             } catch (error) {
+              slideFailures.set(deckIndex, error);
               console.warn("PowerPoint slide could not be parsed:", error);
             } finally {
               if (parsed) releaseParsed(parsed);
