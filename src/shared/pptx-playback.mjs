@@ -14,10 +14,10 @@ export class PptxPlayback {
     this.abort = new AbortController();
   }
 
-  async open(bytes, index = 0) {
+  async open(source, index = 0) {
     // A read may already be in flight when the owner cancels this instance.
     // Observe it even if the abort check below exits before frame startup.
-    const contentPromise = Promise.resolve(bytes);
+    const contentPromise = Promise.resolve(source);
     contentPromise.catch(() => {});
     const frame = this.frame;
     const { signal } = this.abort;
@@ -36,7 +36,7 @@ export class PptxPlayback {
       // Reading a large deck and compiling the viewer in its frame can overlap.
       const [, content] = await Promise.race([Promise.all([loaded, contentPromise]), cancelled.promise]);
       signal.throwIfAborted();
-      const opening = frame.contentWindow.openPptxPlayback(content, index).then(viewer => {
+      const opening = frame.contentWindow.openPptxPlayback(content, index, signal).then(viewer => {
         if (signal.aborted) {
           viewer.destroy();
           signal.throwIfAborted();

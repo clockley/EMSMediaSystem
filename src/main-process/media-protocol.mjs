@@ -16,7 +16,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 /**
- * `ems-media://` protocol: range-capable streaming of local MP4-family video
+ * `ems-media://` protocol: range-capable streaming of local PowerPoint files and MP4-family video
  * with an optional virtual `stss` overlay (see mp4-sync-fix.mjs).
  *
  * The handler streams the ORIGINAL file and replaces only the bytes of the
@@ -32,6 +32,7 @@ import { analyzeMp4SyncSamples, fileIdentityMatches } from "./mp4-sync-fix.mjs";
 import {
   EMS_MEDIA_SCHEME,
   EMS_MEDIA_VIDEO_EXTENSION_RE,
+  isEmsMediaEligiblePath,
   parseEmsMediaUrl,
   registeredMediaIdToEmsMediaUrl,
 } from "../shared/ems-media-url.mjs";
@@ -44,7 +45,7 @@ export { EMS_MEDIA_SCHEME };
  * - corsEnabled + supportFetchAPI: lets elements with `crossorigin` (Web Audio,
  *   captureStream, canvas readback) load the clip CORS-approved.
  * - bypassCSP: page CSPs list file:/self/* but not custom schemes; the scheme
- *   only ever serves vetted local video, so it does not need CSP gating.
+ *   only ever serves registered media files, so it does not need CSP gating.
  */
 export const EMS_MEDIA_SCHEME_PRIVILEGES = Object.freeze({
   standard: true,
@@ -83,7 +84,7 @@ export function createEmsMediaPathRegistry({
   const registerPath = (candidate) => {
     if (typeof candidate !== "string" || candidate.length === 0) return "";
     const filePath = nativePathFromEmsMediaPath(candidate, platform);
-    if (!filePath || !EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath)) return "";
+    if (!filePath || !isEmsMediaEligiblePath(filePath)) return "";
     let mediaId = pathToId.get(filePath);
     if (!mediaId) {
       do {
@@ -149,6 +150,8 @@ export function overlayPatch(chunk, chunkStart, chunkLength, patchOffset, patch)
 }
 
 export function emsMediaContentType(filePath) {
+  if (/\.pptx$/i.test(filePath)) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  if (/\.ppt$/i.test(filePath)) return "application/vnd.ms-powerpoint";
   return /\.mov$/i.test(filePath) ? "video/quicktime" : "video/mp4";
 }
 
@@ -301,7 +304,7 @@ export function createEmsMediaProtocolHandler({
     if (!isAllowedRequestOrigin(origin)) return textResponse(403, "Forbidden");
     const registeredPath = typeof pathForMediaId === "function" ? pathForMediaId(parsed.mediaId) : "";
     const filePath = nativePathFromEmsMediaPath(registeredPath, platform);
-    if (!filePath || !EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath)) return textResponse(404, "Not found");
+    if (!filePath || !isEmsMediaEligiblePath(filePath)) return textResponse(404, "Not found");
 
     let info;
     try {
@@ -311,9 +314,9 @@ export function createEmsMediaProtocolHandler({
     }
     if (!info.isFile()) return textResponse(404, "Not found");
 
-    const analysis = await analyze(filePath, info, {
+    const analysis = EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath) ? await analyze(filePath, info, {
       onError: (error) => logger?.warn?.(`ems-media: could not analyse ${filePath}; serving it unmodified:`, error?.message || error),
-    });
+    }) : null;
     const patch = analysis && fileIdentityMatches(info, analysis) ? analysis : null;
     if (patch && !reportedRepairs.has(filePath)) {
       reportedRepairs.add(filePath);

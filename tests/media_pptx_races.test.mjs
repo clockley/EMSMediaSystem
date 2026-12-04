@@ -85,8 +85,11 @@ function harness() {
         this.active -= 1;
       }
     }
-    async open(buffer, index) {
-      this.file = (await buffer).file;
+    async open(source, index) {
+      const file = new URL(await source).pathname;
+      calls.push({ phase: "read", file });
+      await hooks.read?.(file);
+      this.file = file;
       await this.operation("open", index);
     }
     async renderSlide(index) { await this.operation("render", index); }
@@ -114,9 +117,8 @@ function harness() {
     ipcRenderer: {
       on(name, callback) { handlers.set(name, callback); },
       async invoke(channel, file) {
-        assert.equal(channel, "read-file-as-arraybuffer");
-        calls.push({ phase: "read", file });
-        return await hooks.read?.(file) ?? { file };
+        assert.equal(channel, "powerpoint-url");
+        return `ems-media://test${file}`;
       },
       send: (channel, payload) => sends.push({ channel, payload }),
     },

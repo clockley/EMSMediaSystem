@@ -16,7 +16,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 /**
- * `ems-media://` URLs for local MP4-family video.
+ * `ems-media://` URLs for local MP4-family video and PowerPoint presentations.
  *
  * Local MP4/M4V/MOV clips are served by the main process (see
  * main-process/media-protocol.mjs) so it can transparently repair the
@@ -38,6 +38,8 @@ export const EMS_MEDIA_URL_PREFIX = `${EMS_MEDIA_SCHEME}://`;
 /** Containers whose `stss` sync table can be repaired (ISO BMFF / QuickTime). */
 export const EMS_MEDIA_VIDEO_EXTENSION_RE = /\.(mp4|m4v|mov)$/i;
 
+export const EMS_MEDIA_POWERPOINT_EXTENSION_RE = /\.pptx?$/i;
+
 // The token is the URL host of a standard scheme, so it must start with a
 // letter: an all-digit host would be canonicalized as an IPv4 address.
 const ACCESS_TOKEN_RE = /^[a-z][a-z0-9]{15,127}$/;
@@ -51,11 +53,20 @@ export function isEmsMediaUrl(value) {
   return typeof value === "string" && value.slice(0, EMS_MEDIA_URL_PREFIX.length).toLowerCase() === EMS_MEDIA_URL_PREFIX;
 }
 
-/** True for native local paths (not URLs) of video files the scheme serves. */
+/** True for native local paths (not URLs) of files the scheme serves. */
 export function isEmsMediaEligiblePath(filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) return false;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(filePath)) return false; // already a URL
-  return EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath);
+  return EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath) || EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath);
+}
+
+/** Read a registered presentation in the renderer that owns the viewer. */
+export async function fetchPowerPointBytes(urlPromise, signal) {
+  const url = await urlPromise;
+  if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
+  const response = await fetch(url, { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(`Presentation could not be read (HTTP ${response.status})`);
+  return response.arrayBuffer();
 }
 
 /** Convert a local file:// URL to its native-looking path without Node APIs. */

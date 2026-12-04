@@ -404,7 +404,7 @@ const localPathByEmsMediaUrl = new Map();
 const emsMediaUrlByLocalPath = new Map();
 
 /**
- * Enable `ems-media://` URLs for local MP4/M4V/MOV video in this renderer.
+ * Enable `ems-media://` URLs for local MP4/M4V/MOV video and PowerPoint files in this renderer.
  * `registerPath` must synchronously return the opaque URL registered by the
  * main process. Pass null to disable.
  */

@@ -11,6 +11,7 @@ the Free Software Foundation, either version 3 of the License, or
  * PPTX preview, slide navigation, and PowerPoint thumbnail chrome.
  */
 
+import { fetchPowerPointBytes } from "../shared/ems-media-url.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { pptxSlideBitmap } from "../shared/pptx-bitmap-cache.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
@@ -352,7 +353,7 @@ async function loadPptxPreview(filePath, opts = {}) {
   }
   let checkedBytes;
   if (opts.resolvedPath && hasLoadedPptxPreview(filePath)) {
-    checkedBytes = await invoke("read-file-as-arraybuffer", opts.resolvedPath);
+    checkedBytes = await fetchPowerPointBytes(invoke("powerpoint-url", opts.resolvedPath));
     if (!isCurrentPptxPreviewRequest(requestToken)) return;
     if (sameDeckBytes(pptxPreviewBytes, checkedBytes)) {
       container.style.display = "flex";
@@ -377,12 +378,12 @@ async function loadPptxPreview(filePath, opts = {}) {
   const playback = new PptxPlayback(document.getElementById("pptxMainSlidePane"));
   openAbortController.signal.addEventListener("abort", () => playback.destroy(), { once: true });
   // Compile the viewer and read the deck concurrently. Check ownership before
-  // issuing IPC so an obsolete source-resolution result cannot start a read.
+  // registering the deck so an obsolete source-resolution result cannot start a read.
   const bytesPromise = (async () => {
     if (checkedBytes) return checkedBytes;
     const readPayload = opts.resolvedPath || await mediaReadPayloadForPath(filePath);
     openAbortController.signal.throwIfAborted();
-    return invoke("read-file-as-arraybuffer", readPayload);
+    return fetchPowerPointBytes(invoke("powerpoint-url", readPayload), openAbortController.signal);
   })();
   let arrayBuffer;
   try {

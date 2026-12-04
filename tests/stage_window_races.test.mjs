@@ -69,7 +69,6 @@ function harness() {
     stageNextPptxKey: "",
     stageLocalMedia: null,
     stageCurrentPptxPath: "",
-    stagePptxBytesCache: new Map(),
     alertState: { live: null },
     derivedSrcDir: "/derived/src",
     STAGE_DISPLAY_KEY: "stageDisplay",
@@ -90,10 +89,12 @@ function harness() {
     publishStageAudienceSource() {},
     settingsEntered: deferred(),
     settingsRequests: [],
-    reads: [],
-    async readFile(localPath) {
-      s.reads.push(localPath);
-      return Buffer.from("saved PowerPoint bytes");
+    registrations: [],
+    emsMediaPathRegistry: {
+      registerPath(localPath) {
+        s.registrations.push(localPath);
+        return "ems-media://test/registered/deck.pptx";
+      },
     },
   };
   s.sanitizeStageContentPayload = (...args) => {
@@ -278,15 +279,14 @@ test("recreation preserves an already-sanitized Next PPTX deck key and private p
     assert.equal(s.stageNextPptxKey, deckKey);
     assert.equal(s.sanitizeCalls, 1);
     assert.equal(JSON.stringify(restored).includes(localPath), false);
-    s.stagePptxBytesCache.clear();
     const event = { sender: s.stageWindow.webContents };
     assert.equal(await s.handleStageNextPptx(event, "unlisted-deck"), null);
-    const bytes = await s.handleStageNextPptx(event, deckKey);
-    assert.equal(Buffer.from(bytes).toString(), "saved PowerPoint bytes");
-    assert.equal(s.reads.at(-1), localPath);
+    const url = await s.handleStageNextPptx(event, deckKey);
+    assert.equal(url, "ems-media://test/registered/deck.pptx");
+    assert.equal(s.registrations.at(-1), localPath);
     s.stageWindow.destroy();
   }
-  assert.equal(s.reads.length, 2);
+  assert.equal(s.registrations.length, 2);
 });
 
 for (const layer of ["content", "widgets", "alert", "privateMessage"]) {

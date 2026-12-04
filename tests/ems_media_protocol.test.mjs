@@ -93,6 +93,26 @@ test("path registry returns stable opaque URLs and rejects unsupported paths", (
   assert.equal(mediaRegistry.registerPath("relative.mp4"), "");
 });
 
+test("PowerPoint decks stream their original bytes and skip MP4 analysis", async () => {
+  const bytes = Buffer.from([0x50, 0x4b, 0, 0xff, 0x80]);
+  const handle = protocolHandler({ analyze: () => assert.fail("PowerPoint passed to MP4 analysis") });
+  for (const [ext, mime] of [
+    ["PPTX", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+    ["ppt", "application/vnd.ms-powerpoint"],
+  ]) {
+    const file = path.join(tmpDir, `Service #1.${ext}`);
+    await writeFile(file, bytes);
+    const url = registeredUrl(file);
+    const response = await handle(request(url));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Content-Type"), mime);
+    assert.deepEqual(await bodyBytes(response), bytes);
+    const partial = await handle(request(url, { headers: { range: "bytes=1-3" } }));
+    assert.equal(partial.status, 206);
+    assert.deepEqual(await bodyBytes(partial), bytes.subarray(1, 4));
+  }
+});
+
 test("scheme privileges allow streaming + CORS and are registered once", () => {
   assert.equal(EMS_MEDIA_SCHEME_PRIVILEGES.stream, true);
   assert.equal(EMS_MEDIA_SCHEME_PRIVILEGES.corsEnabled, true);

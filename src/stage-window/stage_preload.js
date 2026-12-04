@@ -41,7 +41,7 @@ contextBridge.exposeInMainWorld("stageOutput", Object.freeze({
     ipcRenderer.on("stage-local-playback", listener);
     return () => ipcRenderer.removeListener("stage-local-playback", listener);
   },
-  getNextPptx(deckKey) {
+  getNextPptxUrl(deckKey) {
     return ipcRenderer.invoke("stage-next-pptx", deckKey);
   },
   acknowledge(acknowledgement) {

@@ -51,7 +51,10 @@ if (process.type === "renderer") {
   const fs = require("node:fs/promises");
   const os = require("node:os");
   const { zipSync, strToU8 } = require("fflate");
-  const { app, BrowserWindow, ipcMain } = require("electron");
+  const { app, BrowserWindow, ipcMain, protocol, session } = require("electron");
+  const { registerEmsMediaSchemePrivileges, createEmsMediaPathRegistry, createEmsMediaProtocolHandler, installEmsMediaProtocol } =
+    require("../../src/main-process/media-protocol.mjs");
+  registerEmsMediaSchemePrivileges(protocol);
   const root = path.resolve(__dirname, "../..");
   const productionPage = path.join(root, "derived/src/media-window/media.prod.html");
   const errors = [];
@@ -210,10 +213,13 @@ if (process.type === "renderer") {
     const bundle = await fs.readFile(path.join(root, "derived/src/media-window/media.min.mjs"), "utf8");
     for (const token of ["activationGeneration", "slideRevision", "PptxPlayback"]) assert.ok(bundle.includes(token), `Revised production bundle missing ${token}; build it before running`);
     await app.whenReady();
-    ipcMain.handle("read-file-as-arraybuffer", async (_event, filename) => {
+    const registry = createEmsMediaPathRegistry();
+    await installEmsMediaProtocol(session.defaultSession, createEmsMediaProtocolHandler({
+      accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
+    }));
+    ipcMain.handle("powerpoint-url", async (_event, filename) => {
       assert.ok([deckA, deckB].includes(filename), `Unexpected file request: ${filename}`);
-      const buffer = await fs.readFile(filename);
-      return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+      return registry.registerPath(filename);
     });
     const setViewport = (width, height) => win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
       width, height, deviceScaleFactor: 1, mobile: false,

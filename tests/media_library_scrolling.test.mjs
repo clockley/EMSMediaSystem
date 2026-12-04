@@ -56,7 +56,14 @@ test("presentation card bitmaps are kept for a live card and revoked if it disco
       },
       revokeObjectURL(url) { revoked.push(url); },
     },
-    bridge: { invoke: async () => new Uint8Array([1, 2, 3]).buffer },
+    bridge: { invoke: async (channel) => {
+      assert.equal(channel, "powerpoint-url");
+      return "ems-media://test/registered/deck.pptx";
+    } },
+    fetchPowerPointBytes: async (url) => {
+      assert.equal(await url, "ems-media://test/registered/deck.pptx");
+      return new Uint8Array([1, 2, 3]).buffer;
+    },
     document: { createElement: () => ({ src: "", addEventListener() {}, getAttribute: () => null }) },
     renderPptxSlidePng: async ({ key }) => {
       creatingFor = key;

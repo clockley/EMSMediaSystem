@@ -1,3 +1,4 @@
+import { fetchPowerPointBytes } from "../shared/ems-media-url.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { pptxBitmapKey, renderPptxSlidePng } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
@@ -185,7 +186,7 @@ async function renderPresentationCardThumbnail({ thumbnail, item }) {
   const stillThisCard = () => thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
   let bytes = null;
   try {
-    bytes = await bridge.invoke("read-file-as-arraybuffer", item.localPath);
+    bytes = await fetchPowerPointBytes(bridge.invoke("powerpoint-url", item.localPath));
   } catch {
     return;
   }
@@ -1122,7 +1123,7 @@ async function loadPresentationPreview(item, preview) {
   try {
     const viewer = new PptxPlayback(shell.querySelector(".media-library__presentation-viewport"));
     presentationViewer = viewer;
-    await viewer.open(bridge.invoke("read-file-as-arraybuffer", item.localPath));
+    await viewer.open(bridge.invoke("powerpoint-url", item.localPath));
     if (token !== presentationPreviewToken || !shell.isConnected) return;
     presentationSlideCount = viewer.slideCount;
     updatePresentationControls(shell);

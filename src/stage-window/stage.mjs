@@ -3,6 +3,7 @@ import {
   createCompositorState,
   outputAcknowledgement,
 } from "../shared/output-compositor.min.mjs";
+import { fetchPowerPointBytes } from "../shared/ems-media-url.min.mjs";
 import { resolveAlertTokens } from "../shared/alert-tokens.min.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.min.mjs";
 import { pptxSlideBitmap } from "../shared/pptx-bitmap-cache.min.mjs";
@@ -80,10 +81,7 @@ function clearNextPptx({ keepBytes = false } = {}) {
 function retainDeckBytes(deckKey) {
   let entry = deckByteLoads.get(deckKey);
   if (!entry) {
-    const promise = Promise.resolve().then(() => api.getNextPptx(deckKey)).then((bytes) => {
-      if (!bytes) throw new Error("Presentation could not be read");
-      return bytes;
-    });
+    const promise = fetchPowerPointBytes(api.getNextPptxUrl(deckKey));
     entry = { promise, users: 0 };
     promise.catch(() => {
       if (deckByteLoads.get(deckKey) === entry) deckByteLoads.delete(deckKey);

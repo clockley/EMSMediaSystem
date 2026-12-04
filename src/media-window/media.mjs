@@ -1121,7 +1121,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
     if (!ownsPptxMediaLoad(load)) return false;
     const viewer = new PptxPlayback(host);
     load.viewer = viewer;
-    await viewer.open(ipcRenderer.invoke("read-file-as-arraybuffer", load.file), load.slideIndex);
+    await viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     if (!ownsPptxMediaLoad(load)) return false;
     window._pptxMediaViewer = viewer;
     load.ready = true;

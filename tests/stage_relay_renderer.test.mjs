@@ -82,7 +82,7 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
   }
   const api = {
     sessionId: "stage", getLocalMedia: () => snapshot,
-    getNextPptx(deckKey) { deckRequests.push(deckKey); return getNextPptx(deckKey); },
+    getNextPptxUrl(deckKey) { deckRequests.push(deckKey); return `ems-media://test/${deckKey}`; },
     acknowledge(value) { acknowledgements.push(value); }, ready() { ready++; },
   };
   for (const [method, key] of [["onCommand", "command"], ["onLocalMedia", "media"], ["onLocalPlayback", "playback"]]) {
@@ -102,6 +102,7 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
       native.viewports.push(viewport);
       return native;
     },
+    fetchPowerPointBytes: (url) => Promise.resolve(getNextPptx(new URL(url).pathname.slice(1))),
     PptxPlayback,
     pptxSlideBitmap(options) { renders.push(options); return renderPptx(options); },
   });

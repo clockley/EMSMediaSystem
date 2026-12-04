@@ -42,10 +42,12 @@ test("access token validation keeps tokens usable as URL hosts", () => {
   assert.equal(isValidEmsMediaAccessToken(undefined), false);
 });
 
-test("eligible paths are local MP4-family files, not URLs", () => {
+test("eligible paths include local MP4-family files and PowerPoint decks", () => {
   assert.ok(isEmsMediaEligiblePath("/home/me/a.mp4"));
   assert.ok(isEmsMediaEligiblePath("C:\\clips\\A.MOV"));
   assert.ok(isEmsMediaEligiblePath("/x/y.m4v"));
+  assert.ok(isEmsMediaEligiblePath("/x/y.PPTX"));
+  assert.ok(isEmsMediaEligiblePath("/x/y.ppt"));
   assert.equal(isEmsMediaEligiblePath("/x/y.webm"), false);
   assert.equal(isEmsMediaEligiblePath("/x/y.mp3"), false);
   assert.equal(isEmsMediaEligiblePath("file:///x/y.mp4"), false);

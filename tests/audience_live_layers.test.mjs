@@ -281,4 +281,11 @@ test("confidence monitor uses an EMS-owned always-on-top popout", async () => {
   assert.match(main, /frameName !== "ems-confidence-monitor"/);
   assert.match(main, /title: "EMS Confidence Monitor"/);
   assert.match(main, /alwaysOnTop: true/);
+  const handler = main.slice(
+    main.indexOf('frameName !== "ems-confidence-monitor"'),
+    main.indexOf('win.webContents.on("will-navigate"'),
+  );
+  assert.match(handler, /transparent:\s*false/);
+  assert.match(handler, /sandbox:\s*false/);
+  assert.match(handler, /autoplayPolicy:\s*"no-user-gesture-required"/);
 });

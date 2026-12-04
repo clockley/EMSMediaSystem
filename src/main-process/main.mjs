@@ -122,7 +122,7 @@ import {
   installEmsMediaProtocol,
   registerEmsMediaSchemePrivileges,
 } from "./media-protocol.min.mjs";
-import { isEmsMediaUrl } from "../shared/ems-media-url.min.mjs";
+import { EMS_MEDIA_POWERPOINT_EXTENSION_RE, isEmsMediaUrl } from "../shared/ems-media-url.min.mjs";
 import { configureConfidenceCaptureRuntime } from "./confidence-capture-runtime.min.mjs";
 import { installSystemAppearance } from "./system-appearance.min.mjs";
 const nativeConfidenceCaptureEnabled = configureConfidenceCaptureRuntime({
@@ -414,7 +414,6 @@ let stageLocalMedia = null;
 let stageLocalMediaRevision = 0;
 let stageCurrentPptxPath = "";
 let stageLocalPlayback = null;
-const stagePptxBytesCache = new Map();
 const STAGE_IMAGE_THUMBNAIL_CACHE_LIMIT = 200;
 let stageAudienceRelaySession = null;
 let stageAudiencePeerSession = null;
@@ -657,7 +656,18 @@ function createWindow() {
         minHeight: 270,
         alwaysOnTop: true,
         autoHideMenuBar: true,
+        // A sandboxed child of the transparent control window is created, but
+        // window.open returns null. The popout then stays an empty black
+        // window because the opener never attaches the preview.
+        transparent: false,
         backgroundColor: "#000000",
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+          backgroundThrottling: false,
+          autoplayPolicy: "no-user-gesture-required",
+        },
       },
     };
   });
@@ -2273,18 +2283,7 @@ async function handleStageNextPptx(event, deckKey) {
     ? stageCurrentPptxPath
     : deckKey === stageNextPptxKey ? stageNextPptxPath : "";
   if (!deckKey || !pptxPath) return null;
-  const cached = stagePptxBytesCache.get(deckKey);
-  if (cached) return cached;
-  try {
-    const buf = await readFile(pptxPath);
-    const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-    stagePptxBytesCache.clear();
-    stagePptxBytesCache.set(deckKey, arrayBuffer);
-    return arrayBuffer;
-  } catch (error) {
-    console.warn("Could not read stage PowerPoint preview:", error);
-    return null;
-  }
+  return emsMediaPathRegistry.registerPath(pptxPath) || null;
 }
 
 async function pruneStageThumbnailCache(outputDir, keepPath) {
@@ -5104,14 +5103,13 @@ function handleFilterMediaDropPaths(_, paths) {
   return out;
 }
 
-async function handleReadFileAsArrayBuffer(_, filePath) {
-  const resolvedPath =
-    filePath && typeof filePath === "object"
-      ? await resolveStagedMediaPath(filePath)
-      : localFileSystemPathFromMediaPath(filePath);
-  const buf = await readFile(resolvedPath);
-  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) return buf.buffer;
-  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+async function handlePowerPointUrl(event, source) {
+  if (![win, mediaWindow, lowerThirdWindow].some((window) => window && event.sender === window.webContents)) {
+    throw new Error("Unrecognized PowerPoint requester");
+  }
+  const filePath = await resolveStagedMediaPath(source);
+  if (!EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath)) throw new Error("Invalid PowerPoint path");
+  return emsMediaPathRegistry.registerPath(filePath);
 }
 
 function localFileSystemPathFromMediaPath(filePath) {
@@ -6703,7 +6701,7 @@ function setIPC() {
   ipcMain.handle("remember-media-folder", handleRememberMediaFolder);
   ipcMain.handle("remember-last-bible-version", handleRememberLastBibleVersion);
   ipcMain.handle("filter-media-drop-paths", handleFilterMediaDropPaths);
-  ipcMain.handle("read-file-as-arraybuffer", handleReadFileAsArrayBuffer);
+  ipcMain.handle("powerpoint-url", handlePowerPointUrl);
   ipcMain.handle("check-media-paths-exist", handleCheckMediaPathsExist);
   ipcMain.handle("compute-media-baselines", handleComputeMediaBaselines);
   ipcMain.handle("preflight-check-media", handlePreflightCheckMedia);

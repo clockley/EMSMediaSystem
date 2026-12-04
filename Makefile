@@ -830,7 +830,7 @@ endif
 
 # Keep optional viewer features out of the audience window's startup imports.
 PPTX_VIEWER_FLAGS = --bundle --platform=browser --minify --external:ai --external:y-webrtc --external:y-websocket --external:html2canvas-pro --external:jspdf
-$(DERIVED_DIR)/src/shared/pptx-playback-frame.min.js: src/shared/pptx-playback-frame.js yarn.lock Makefile
+$(DERIVED_DIR)/src/shared/pptx-playback-frame.min.js: src/shared/pptx-playback-frame.js src/shared/ems-media-url.mjs yarn.lock Makefile
 	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-playback-chunks/[name]-[hash]
 
 $(DERIVED_DIR)/src/shared/pptx-thumbnail-frame.min.js: src/shared/pptx-thumbnail-frame.js yarn.lock Makefile
