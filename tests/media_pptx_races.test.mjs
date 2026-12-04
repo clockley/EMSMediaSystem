@@ -460,6 +460,41 @@ test("non-PPTX initial loading invalidates an open before it can commit", async 
   assert.deepEqual(h.publications(), []);
 });
 
+test("startup opens the deck during compositor setup and waits for both before publication", async () => {
+  const h = harness();
+  const compositor = deferred();
+  h.context.createAudienceTransitions = () => compositor.promise;
+  const open = hold(h, "open");
+  const startup = h.context.bootstrapMediaWindow();
+  await open.started;
+  open.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.publications(), []);
+  assert.ok(!h.context.window._pptxMediaViewer);
+  assert.ok(!h.sends.some(({ channel }) => channel === "audience-output-ready"));
+  compositor.resolve(null);
+  await startup;
+  assert.equal(h.context.window._pptxMediaViewer, h.viewers[0]);
+  assert.equal(h.sends.filter(({ channel }) => channel === "audience-output-ready").length, 1);
+});
+
+test("compositor failure disposes a pending deck even when its open finishes late", async () => {
+  const h = harness();
+  const compositor = deferred();
+  h.context.createAudienceTransitions = () => compositor.promise;
+  const open = hold(h, "open");
+  const startup = h.context.bootstrapMediaWindow();
+  await open.started;
+  compositor.reject(new Error("compositor failed"));
+  await assert.rejects(startup, /compositor failed/);
+  open.resolve();
+  await new Promise(setImmediate);
+  assert.equal(h.viewers[0].host.parentNode, null);
+  assert.ok(!h.context.window._pptxMediaViewer);
+  assert.deepEqual(h.publications(), []);
+  assert.ok(!h.sends.some(({ channel }) => channel === "audience-output-ready"));
+});
+
 test("an obsolete startup PPTX cannot acknowledge a new non-PPTX playback as ready", async () => {
   const h = harness();
   const gate = hold(h, "open");

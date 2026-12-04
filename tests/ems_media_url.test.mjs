@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   EMS_MEDIA_URL_PREFIX,
+  fetchPowerPointBytes,
   installEmsMediaCrossOriginPolicy,
   isEmsMediaEligiblePath,
   isEmsMediaUrl,
@@ -192,4 +193,27 @@ test("ems-media sources load in CORS mode; other sources keep their mode", () =>
   owned.src = emsUrl;
   owned.src = "file:///x.mp4";
   assert.equal(owned.getAttribute("crossorigin"), "use-credentials");
+});
+
+test("large PPTX byte reads preserve content and reject incorrect response lengths", async (t) => {
+  const size = 4 * 1024 * 1024;
+  const bytes = new Uint8Array(size + 1);
+  bytes[3] = 17;
+  bytes[size] = 253;
+  const url = registerPath("/home/a.pptx");
+  const fetchResponse = t.mock.method(globalThis, "fetch");
+  for (const declared of [size + 1, size, size + 2]) {
+    const body = new ReadableStream({
+      type: "bytes",
+      start(controller) {
+        controller.enqueue(bytes.slice());
+        controller.close();
+      },
+    });
+    fetchResponse.mock.mockImplementation(() => new Response(body, { headers: { "Content-Length": declared } }));
+    const read = fetchPowerPointBytes(url);
+    if (declared === size + 1) assert.deepEqual(new Uint8Array(await read), bytes);
+    else await assert.rejects(read, declared === size ? /exceeded/ : /ended before/);
+    assert.equal(body.locked, false);
+  }
 });

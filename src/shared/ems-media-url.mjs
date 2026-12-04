@@ -66,7 +66,38 @@ export async function fetchPowerPointBytes(urlPromise, signal) {
   if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
   const response = await fetch(url, { signal, cache: "no-store" });
   if (!response.ok) throw new Error(`Presentation could not be read (HTTP ${response.status})`);
-  return response.arrayBuffer();
+  const size = Number(response.headers.get("content-length"));
+  if (!Number.isSafeInteger(size) || size < 4 * 1024 * 1024 || !response.body) {
+    return response.arrayBuffer();
+  }
+  let reader;
+  try {
+    reader = response.body.getReader({ mode: "byob" });
+  } catch (error) {
+    // Some fetch implementations expose a default stream instead of a byte stream.
+    if (error instanceof TypeError) return response.arrayBuffer();
+    throw error;
+  }
+  try {
+    let buffer = new ArrayBuffer(size);
+    let offset = 0;
+    while (offset < size) {
+      const length = Math.min(4 * 1024 * 1024, size - offset);
+      const { value, done } = await reader.read(new Uint8Array(buffer, offset, length));
+      if (done) throw new Error("Presentation ended before its declared length");
+      // A BYOB read transfers the buffer; continue with the returned owner.
+      buffer = value.buffer;
+      offset += value.byteLength;
+    }
+    const end = await reader.read(new Uint8Array(1));
+    if (!end.done) throw new Error("Presentation exceeded its declared length");
+    return buffer;
+  } catch (error) {
+    await reader.cancel(error).catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /** Convert a local file:// URL to its native-looking path without Node APIs. */

@@ -1132,13 +1132,16 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0) {
   };
   pptxMediaLoad = load;
   try {
-    const { PptxPlayback } = await import("../shared/pptx-playback.mjs");
+    const openViewer = async () => {
+      const { PptxPlayback } = await import("../shared/pptx-playback.mjs");
+      if (!ownsPptxMediaLoad(load)) return;
+      load.viewer = new PptxPlayback(host);
+      await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
+    };
+    // The host stays hidden until both the deck and the compositor are ready.
+    await Promise.all([openViewer(), window._emsAudienceTransitionsInit]);
     if (!ownsPptxMediaLoad(load)) return false;
-    const viewer = new PptxPlayback(host);
-    load.viewer = viewer;
-    await viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
-    if (!ownsPptxMediaLoad(load)) return false;
-    window._pptxMediaViewer = viewer;
+    window._pptxMediaViewer = load.viewer;
     load.ready = true;
     // Navigation received during import/read/open supersedes the start slide.
     await showPptxSlideInMediaWindow(load.slideIndex, load.transition, true, load.clicks, false);
@@ -4342,21 +4345,27 @@ async function bootstrapMediaWindow() {
   const playbackId = audiencePlaybackId;
   const activationGeneration = slipstreamActivationGeneration;
   if (disableContentTransitions) document.body.classList.add("disable-content-transitions");
+  let loaded;
   if (!isLowerThirdOutput && !disableContentTransitions && !liveStreamMode) {
     const initPromise = createAudienceTransitions(error =>
       reportProjectionError("WebGL audience rendering interrupted", error),
-    );
-    window._emsAudienceTransitionsInit = initPromise;
-    try {
-      audienceTransitions = await initPromise;
-    } finally {
+    ).then(renderer => {
+      audienceTransitions = renderer;
+      return renderer;
+    }).finally(() => {
       if (window._emsAudienceTransitionsInit === initPromise) {
         window._emsAudienceTransitionsInit = null;
       }
+    });
+    window._emsAudienceTransitionsInit = initPromise;
+    if (isPptx && !logoHoldOnly && !isImg && !isText) {
+      [loaded] = await Promise.all([loadMedia(), initPromise]);
+    } else {
+      await initPromise;
     }
   }
   if (activationGeneration !== slipstreamActivationGeneration) return;
-  const loaded = await loadMedia();
+  if (loaded === undefined) loaded = await loadMedia();
   // A cancelled startup PPTX load must not acknowledge whichever source took
   // its place while import/read/open/render was pending.
   if (loaded === false || playbackId !== audiencePlaybackId ||
