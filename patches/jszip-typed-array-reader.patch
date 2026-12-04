@@ -22,10 +22,47 @@ diff --git a/lib/reader/ArrayReader.js b/lib/reader/ArrayReader.js
      for(var i = 0; i < this.data.length; i++) {
          data[i] = data[i] & 0xFF;
      }
+diff --git a/lib/object.js b/lib/object.js
+--- a/lib/object.js
++++ b/lib/object.js
+@@ -217,6 +217,13 @@
+      * @return  {JSZip|Object|Array} this JSZip object (when adding a file),
+      * a file (when searching by string) or an array of files (when searching by regex).
+      */
++    // Create metadata for an indexed archive. The caller fills compressedContent before reading.
++    rangeFile: function(part) {
++        var methods = require("./compressions");
++        var data = new CompressedObject(part.compressed, part.size, part.crc,
++            part.method === 0 ? methods.STORE : methods.DEFLATE, null);
++        this.file(part.name, data, { dir: part.name.endsWith("/"), createFolders: false });
++    },
+     file: function(name, data, o) {
+         if (arguments.length === 1) {
+             if (isRegExp(name)) {
 diff --git a/dist/jszip.js b/dist/jszip.js
 --- a/dist/jszip.js
 +++ b/dist/jszip.js
-@@ -1740,6 +1740,8 @@
+@@ -1555,6 +1555,13 @@
+      * @return  {JSZip|Object|Array} this JSZip object (when adding a file),
+      * a file (when searching by string) or an array of files (when searching by regex).
+      */
++    // Create metadata for an indexed archive. The caller fills compressedContent before reading.
++    rangeFile: function(part) {
++        var methods = require("./compressions");
++        var data = new CompressedObject(part.compressed, part.size, part.crc,
++            part.method === 0 ? methods.STORE : methods.DEFLATE, null);
++        this.file(part.name, data, { dir: part.name.endsWith("/"), createFolders: false });
++    },
+     file: function(name, data, o) {
+         if (arguments.length === 1) {
+             if (isRegExp(name)) {
+@@ -1724,4 +1731,4 @@
+-},{"./compressedObject":2,"./defaults":5,"./generate":9,"./nodejs/NodejsStreamInputAdapter":12,"./nodejsUtils":14,"./stream/GenericWorker":28,"./stream/StreamHelper":29,"./utf8":31,"./utils":32,"./zipObject":35}],16:[function(require,module,exports){
++},{"./compressedObject":2,"./compressions":3,"./defaults":5,"./generate":9,"./nodejs/NodejsStreamInputAdapter":12,"./nodejsUtils":14,"./stream/GenericWorker":28,"./stream/StreamHelper":29,"./utf8":31,"./utils":32,"./zipObject":35}],16:[function(require,module,exports){
+ "use strict";
+ /*
+  * This file is used by module bundlers (browserify/webpack/etc) when
+@@ -1740,6 +1747,8 @@
  
  function ArrayReader(data) {
      DataReader.call(this, data);

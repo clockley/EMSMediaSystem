@@ -97,10 +97,13 @@ if (process.type === "renderer") {
       "ppt/theme/theme1.xml": "theme",
     };
     parts["[Content_Types].xml"] = xml(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${Object.entries(types).map(([name, type]) => `<Override PartName="/${name}" ContentType="application/vnd.openxmlformats-officedocument.${type}+xml"/>`).join("")}</Types>`);
-    return zipSync(Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, strToU8(text)])));
+    const files = Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, strToU8(text)]));
+    // Keep the opening slide outside the initial ZIP tail, with unreferenced media between them.
+    files["ppt/media/unused.bin"] = [new Uint8Array(256 * 1024), { level: 0 }];
+    return zipSync(files);
   }
 
-  async function rendererSmoke({ deckA, deckB, builds }) {
+  async function rendererSmoke({ deckA, deckB, builds, legacy }) {
     const results = [];
     const failures = [];
     const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -145,6 +148,7 @@ if (process.type === "renderer") {
     const viewer = await bounds("boot", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
     await new Promise(resolve => setTimeout(resolve, 250));
     check(viewer.viewer.getCurrentSlide() === 0, "Deck advanced without an operator command");
+    check(viewer.viewer.store.get().slides[1]?.id === "ems-pending-1", "Unrequested slide was parsed");
     goto(1, "pptx-smoke-boot", deckA);
     await until(() => viewer.frame.contentDocument.querySelector("[data-pptx-transition-overlay]")?.getAnimations({ subtree: true }).some(animation => animation.effect?.getTiming().duration > 0), "authored fade");
     await bounds("advance", 1, "pptx-smoke-boot", "EMS Smoke A slide 2");
@@ -194,6 +198,11 @@ if (process.type === "renderer") {
     await showBuild(0, 0, 0);
     await showBuild(0, -1, 2);
     results.push("late audience, live reveal, duplicate, thumbnail reset, fully built landing");
+    await window.emsApplySlipstream({ isPptx: true, mediaFile: legacy, playbackId: "legacy-ppt" });
+    check(window._pptxMediaViewer.slideCount > 1, "Legacy PPT loaded through the audience renderer");
+    goto(1, "legacy-ppt", legacy);
+    await until(() => latest(1, "legacy-ppt"), "legacy PPT navigation");
+    results.push("legacy PPT open and navigate");
     check(messages().every((m) => !["audience-output-failed", "media-window-error"].includes(m.channel)), "Audience reported an output failure");
     return { results, failures, stagePublications: publications(), ready };
   }
@@ -224,6 +233,7 @@ if (process.type === "renderer") {
       console.error("PPTX_SMOKE_FAIL overall 90s deadline exceeded");
       cleanup().finally(() => app.exit(1));
     }, 90000);
+    const legacy = path.join(root, "tests/fixtures/impress/builds.ppt");
     const builds = path.join(root, "tests/fixtures/impress/builds.pptx");
     const deckA = path.join(temporaryDirectory, "wide deck A.pptx");
     const deckB = path.join(temporaryDirectory, "standard deck B.pptx");
@@ -236,7 +246,7 @@ if (process.type === "renderer") {
       accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
     }));
     ipcMain.handle("powerpoint-url", async (_event, filename) => {
-      assert.ok([deckA, deckB, builds].includes(filename), `Unexpected file request: ${filename}`);
+      assert.ok([deckA, deckB, builds, legacy].includes(filename), `Unexpected file request: ${filename}`);
       return registry.registerPath(filename);
     });
     const setViewport = (width, height) => win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
@@ -276,7 +286,7 @@ if (process.type === "renderer") {
     console.log(`PPTX_SMOKE_RUNTIME ${JSON.stringify({ electron: process.versions.electron, chrome: process.versions.chrome, productionPage, pptxRenderer: libraryPackage.version })}`);
     await Promise.all([win.loadFile(productionPage), runtimeEnabled]);
     await setViewport(1100, 800);
-    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB, builds })})`, true);
+    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB, builds, legacy })})`, true);
     console.log(`PPTX_SMOKE_RESULT ${JSON.stringify({ checks: result.results.length, runtimeErrors: errors.length, outputFailures: outputFailures.length, ...result })}`);
     assert.deepEqual(errors, [], "Runtime, promise, console or resource errors");
     assert.deepEqual(outputFailures, [], "Audience output failures");

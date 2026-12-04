@@ -66,14 +66,14 @@ const LOAD_OPTIONS = { allowExternalImages: true };
 
 let loadChain = Promise.resolve();
 
-function loadSlides(indices, task) {
+function loadSlides(indices, task, rangeArchive) {
   const run = loadChain.then(async () => {
     const original = PptxHandler.prototype.load;
     PptxHandler.prototype.load = function (data, options = {}) {
       // The frame stays hidden during load. A progressive preview would build
       // another slide surface before the presenting surface can be shown.
       const result = original.call(this, data, {
-        ...options, onSlideLoaded: undefined, slideIndices: indices, readSelectedEntry,
+        ...options, onSlideLoaded: undefined, slideIndices: indices, readSelectedEntry, rangeArchive,
       });
       return Promise.resolve(result).then((loaded) => {
         this.emsTotalSlideCount = loaded?.totalSlideCount || loaded?.slides?.length || 0;
@@ -160,13 +160,16 @@ window.openPptxPlayback = async function (source, index, signal) {
     const bytes = await source;
     signal?.throwIfAborted();
     const received = performance.now();
-    const buffer = normalizeBuffer(bytes);
+    const archive = typeof bytes?.read === "function" ? bytes : null;
+    // The viewer sniffs a binary signature before handing the indexed archive to its handler.
+    const buffer = archive ? Uint8Array.of(80, 75, 3, 4).buffer : normalizeBuffer(bytes);
     const normalized = performance.now();
 
     await loadSlides([index], () => {
       signal?.throwIfAborted();
       return viewer.loadFile(buffer);
-    });
+    }, archive);
+    archive?.check();
     signal?.throwIfAborted();
 
     const loaded = performance.now();
@@ -179,6 +182,7 @@ window.openPptxPlayback = async function (source, index, signal) {
     const retained = [];
     let closed = false;
     const navigationRequested = Promise.withResolvers();
+    let demand;
     const waiters = new Map();
     const slideFailures = new Map();
     const originalDestroy = viewer.destroy.bind(viewer);
@@ -196,12 +200,14 @@ window.openPptxPlayback = async function (source, index, signal) {
       const slide = viewer.store.get().slides[deckIndex];
       if (!isPendingDeckSlide(slide)) return Promise.resolve();
       navigationRequested.resolve();
+      demand?.resolve();
       if (!waiters.has(deckIndex)) waiters.set(deckIndex, Promise.withResolvers());
       return waiters.get(deckIndex).promise;
     };
     viewer.destroy = () => {
       closed = true;
       navigationRequested.resolve();
+      demand?.resolve();
       for (const deckIndex of [...waiters.keys()]) finishWait(deckIndex);
       for (const parsed of retained) releaseParsed(parsed);
       retained.length = 0;
@@ -225,9 +231,14 @@ window.openPptxPlayback = async function (source, index, signal) {
       setTimeout(() => {
         void (async () => {
           if (closed || signal?.aborted) return stopRest();
-          await waitForOpeningPaint(navigationRequested.promise);
+          if (!archive) await waitForOpeningPaint(navigationRequested.promise);
           const remaining = new Set(remainingSlideOrder(total, index));
           while (remaining.size) {
+            if (archive && !waiters.size && !closed) {
+              demand = Promise.withResolvers();
+              await demand.promise;
+              demand = null;
+            }
             if (closed || signal?.aborted) {
               stopRest();
               return;
@@ -237,7 +248,8 @@ window.openPptxPlayback = async function (source, index, signal) {
             remaining.delete(deckIndex);
             let parsed = null;
             try {
-              parsed = await loadSlides([deckIndex], () => loadPresentation(buffer, LOAD_OPTIONS));
+              parsed = await loadSlides([deckIndex], () => loadPresentation(buffer, LOAD_OPTIONS), archive);
+              archive?.check();
               if (closed || signal?.aborted) {
                 stopRest();
                 return;
@@ -285,7 +297,7 @@ window.openPptxPlayback = async function (source, index, signal) {
       detail: {
         slideIndex: index,
         slideCount: viewer.getSlideCount(),
-        inputBytes: buffer.byteLength,
+        inputBytes: archive?.byteLength ?? buffer.byteLength,
         initializationMs: initialized - started,
         waitForBytesMs: received - initialized,
         normalizationMs: normalized - received,

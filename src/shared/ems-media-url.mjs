@@ -61,11 +61,15 @@ export function isEmsMediaEligiblePath(filePath) {
 }
 
 /** Read a registered presentation in the renderer that owns the viewer. */
-export async function fetchPowerPointBytes(urlPromise, signal) {
+export async function fetchPowerPointBytes(urlPromise, signal, expectedVersion) {
   const url = await urlPromise;
   if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
   const response = await fetch(url, { signal, cache: "no-store" });
   if (!response.ok) throw new Error(`Presentation could not be read (HTTP ${response.status})`);
+  if (expectedVersion && response.headers.get("etag") !== expectedVersion) {
+    await response.body?.cancel();
+    throw new Error("Presentation changed during playback");
+  }
   const size = Number(response.headers.get("content-length"));
   if (!Number.isSafeInteger(size) || size < 4 * 1024 * 1024 || !response.body) {
     return response.arrayBuffer();

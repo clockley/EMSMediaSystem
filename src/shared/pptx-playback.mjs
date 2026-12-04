@@ -1,4 +1,4 @@
-import { fetchPowerPointBytes } from "./ems-media-url.mjs";
+import { openPowerPointSource } from "./pptx-range-reader.mjs";
 
 // A frame keeps the presentation inside its EMS pane, including in windowed
 // output. Its removal also cancels deck timers and releases its document.
@@ -23,7 +23,7 @@ export class PptxPlayback {
     const { signal } = this.abort;
     const contentPromise = Promise.resolve(source).then(content => {
       signal.throwIfAborted();
-      return typeof content === "string" ? fetchPowerPointBytes(content, signal) : content;
+      return typeof content === "string" ? openPowerPointSource(content, signal) : content;
     });
     contentPromise.catch(() => {});
     const frame = this.frame;

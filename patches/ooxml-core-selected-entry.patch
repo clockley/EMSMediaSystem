@@ -1,24 +1,75 @@
 diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 --- a/dist/chunk-AQ7I5F55.mjs
 +++ b/dist/chunk-AQ7I5F55.mjs
-@@ -81276,6 +81276,7 @@
+@@ -81276,6 +81276,8 @@
      }
      const maxBytes = limits.maxUncompressedBytes;
      this.zip = await openZip(data, {
 +      readSelectedEntry: options2.readSelectedEntry,
++      rangeArchive: options2.rangeArchive,
        label: "PPTX",
        maxInputBytes: Number.POSITIVE_INFINITY,
        maxEntries: limits.maxEntries,
+@@ -81287,7 +81289,7 @@
+         return new Error(`Invalid PPTX package: ${message}`, { cause });
+       }
+     });
+-    this.zipSaveSnapshot = snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
++    this.zipSaveSnapshot = options2.rangeArchive ? null : snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
+       label: "PPTX",
+       maxInputBytes: Number.POSITIVE_INFINITY,
+       maxEntries: limits.maxEntries,
+@@ -83687,7 +83689,7 @@
+    * ```
+    */
+   async load(data, options2 = {}) {
+-    assertPptxInputWithinLimits(data.byteLength, resolvePptxLoadLimits(options2));
++    assertPptxInputWithinLimits(options2.rangeArchive?.byteLength ?? data.byteLength, resolvePptxLoadLimits(options2));
+     const detection = detectFileFormat(data);
+     if (detection.format === "ole") {
+       let ole;
+@@ -84004,7 +84006,7 @@
+    */
+   async load(data, options2 = {}) {
+     const limits = resolvePptxLoadLimits(options2);
+-    assertPptxInputWithinLimits(data.byteLength, limits);
++    assertPptxInputWithinLimits(options2.rangeArchive?.byteLength ?? data.byteLength, limits);
+     const jsonText = decodePptxJsonText(data);
+     if (jsonText !== null) {
+       return this.importJson(jsonText, options2, limits);
 diff --git a/dist/chunk-OTX4B5OB.mjs b/dist/chunk-OTX4B5OB.mjs
 --- a/dist/chunk-OTX4B5OB.mjs
 +++ b/dist/chunk-OTX4B5OB.mjs
-@@ -251,7 +251,8 @@
+@@ -250,8 +250,14 @@
+     if (entry.dir) continue;
      const inflateOriginal = entry.async.bind(entry);
      entry.async = async (type, onUpdate) => {
++      if (limits.rangeArchive && entry._data?.compressedContent === null) {
++        const bytes = await limits.rangeArchive.read(entry.name);
++        entry._data.compressedContent = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++      }
        const previous = produced.get(entry.name) ?? 0;
 -      const { bytes, owned } = await inflateEntryResolved(entry, total - previous, r);
 +      const selected = limits.readSelectedEntry?.(entry, total - previous, r);
 +      const { bytes, owned } = selected ?? await inflateEntryResolved(entry, total - previous, r);
-       if (bytes.byteLength > previous) {
-         total += bytes.byteLength - previous;
++      const accounted = produced.get(entry.name) ?? 0;
+-      if (bytes.byteLength > previous) {
+-        total += bytes.byteLength - previous;
++      if (bytes.byteLength > accounted) {
++        total += bytes.byteLength - accounted;
          produced.set(entry.name, bytes.byteLength);
+@@ -284,6 +290,14 @@
+       "maxInputBytes",
+       bytes.byteLength
+     );
++  if (limits.rangeArchive) {
++    const parts = limits.rangeArchive.parts;
++    if (parts.size > r.maxEntries) throw r.fail("Too many PowerPoint ZIP entries", r.maxEntries, "maxEntries", parts.size);
++    if (findCollidingName([...parts.keys()], false) !== void 0) throw r.fail("Duplicate PowerPoint ZIP entry", 0, "partName");
++    const zip = new JSZip();
++    for (const part of parts.values()) zip.rangeFile(part);
++    return guardZip(zip, limits);
++  }
+   let zip;
+   try {
+     zip = await JSZip.loadAsync(bytes);

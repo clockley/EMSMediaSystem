@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { zipSync, strToU8 } from "fflate";
+import { openPowerPointSource } from "../src/shared/pptx-range-reader.mjs";
+import { parseByteRange } from "../src/main-process/media-protocol.mjs";
+
+const url = "ems-media://test/deck.pptx";
+function serve(t, file) {
+  const state = { version: '"first"', requests: [] };
+  t.mock.method(globalThis, "fetch", (_url, { headers, signal }) => {
+    signal?.throwIfAborted();
+    const span = parseByteRange(headers?.Range, file.length);
+    state.requests.push(span);
+    const partial = span.kind === "partial";
+    const response = new Response(partial ? file.slice(span.start, span.end + 1) : file, {
+      status: partial ? 206 : 200,
+      headers: { ETag: state.version, "Content-Range": `bytes ${span.start}-${span.end}/${file.length}` },
+    });
+    return state.hold?.(span, response) ?? response;
+  });
+  return state;
+}
+
+function sample() {
+  return zipSync({
+    "selected.xml": [strToU8("selected"), { level: 0, extra: { 0x5455: Uint8Array.of(1, 2, 3) } }],
+    "other.xml": [strToU8("other"), { level: 0 }],
+    "unused.bin": [new Uint8Array(512 * 1024), { level: 0 }],
+  });
+}
+
+test("index and selected ranges stay bounded and concurrent readers share the fetched part", async t => {
+  const file = sample();
+  const server = serve(t, file);
+  const source = await openPowerPointSource(url);
+  assert.equal(server.requests.length, 1);
+  const first = source.read("selected.xml");
+  assert.equal(source.read("selected.xml"), first);
+  assert.equal(new TextDecoder().decode(await first), "selected");
+  const other = source.parts.get("other.xml");
+  assert.ok(server.requests.every(({ start, end }) => end < other.offset || start > other.end));
+  assert.ok(server.requests.reduce((total, span) => total + span.end - span.start + 1, 0) < 66000);
+});
+
+test("replacement of the file fails the session, including later cached requests", async t => {
+  const server = serve(t, sample());
+  const source = await openPowerPointSource(url);
+  await source.read("selected.xml");
+  server.version = '"replacement"';
+  await assert.rejects(source.read("other.xml"), /changed/);
+  assert.throws(() => source.check(), /changed/);
+  assert.throws(() => source.read("selected.xml"), /changed/);
+});
+
+test("teardown prevents further reads and legacy data keeps its complete binary representation", async t => {
+  const server = serve(t, sample());
+  const controller = new AbortController();
+  const source = await openPowerPointSource(url, controller.signal);
+  controller.abort();
+  assert.throws(() => source.read("selected.xml"), { name: "AbortError" });
+  assert.equal(server.requests.length, 1);
+  const legacy = new Uint8Array(100000).fill(7);
+  t.mock.restoreAll();
+  const fallback = serve(t, legacy);
+  assert.deepEqual(new Uint8Array(await openPowerPointSource(url)), legacy);
+  assert.deepEqual(fallback.requests.map(request => request.kind), ["partial", "full"]);
+});
+
+test("rejects local headers that disagree with the directory before exposing a member", async t => {
+  const bytes = sample();
+  bytes[30] ^= 1;
+  serve(t, bytes);
+  const source = await openPowerPointSource(url);
+  await assert.rejects(source.read("selected.xml"), /headers disagree/);
+});
+
+test("the range-backed parser enforces archive limits even for unread entries", async t => {
+  const { PptxHandler } = await import("../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs");
+  const file = sample();
+  const server = serve(t, file);
+  const rangeArchive = await openPowerPointSource(url);
+  const handler = new PptxHandler();
+  try {
+    await assert.rejects(handler.load(Uint8Array.of(80, 75, 3, 4).buffer, {
+      rangeArchive, limits: { maxUncompressedBytes: 100000 },
+    }), /exceeds/i);
+    assert.equal(server.requests.length, 1);
+  } finally {
+    handler.dispose();
+  }
+});
+
+test("legacy .PPT gets one complete binary read even with query and fragment", async t => {
+  const file = await readFile(new URL("./fixtures/impress/builds.ppt", import.meta.url));
+  const server = serve(t, file);
+  const bytes = await openPowerPointSource("ems-media://test/Slide%20Deck.PPT?v=2#preview");
+  assert.deepEqual(Buffer.from(bytes), file);
+  assert.deepEqual(server.requests.map(request => request.kind), ["full"]);
+});
+
+for (const event of ["replacement", "teardown"]) {
+  test(`an in-flight range finishing after ${event} cannot return stale data`, async t => {
+    const server = serve(t, sample());
+    const controller = new AbortController();
+    const source = await openPowerPointSource(url, controller.signal);
+    const gate = Promise.withResolvers();
+    server.hold = (_span, response) => gate.promise.then(() => response);
+    const pending = source.read("other.xml");
+    server.hold = null;
+    const expected = event === "replacement" ? /changed/ : { name: "AbortError" };
+    if (event === "replacement") {
+      server.version = '"replacement"';
+      await assert.rejects(source.read("selected.xml"), expected);
+    } else {
+      controller.abort();
+    }
+    gate.resolve();
+    await assert.rejects(pending, expected);
+  });
+}
+
+test("concurrent inflation of one member charges its bytes once", async t => {
+  const { openZip } = await import("../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/chunk-OTX4B5OB.mjs");
+  const file = sample();
+  serve(t, file);
+  const rangeArchive = await openPowerPointSource(url);
+  const limit = [...rangeArchive.parts.values()].reduce((sum, part) => sum + part.size, 0);
+  const zip = await openZip(new Uint8Array(), { rangeArchive, maxTotalBytes: limit });
+  const selected = zip.file("selected.xml");
+  assert.deepEqual(await Promise.all([selected.async("string"), selected.async("string")]), ["selected", "selected"]);
+  assert.equal(await zip.file("other.xml").async("string"), "other");
+  assert.equal((await zip.file("unused.bin").async("uint8array")).length, 512 * 1024);
+});

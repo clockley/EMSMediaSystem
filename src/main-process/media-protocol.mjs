@@ -368,14 +368,18 @@ export function createEmsMediaProtocolHandler({
 
     const size = info.size;
     const range = parseByteRange(request.headers.get("range"), size);
+    const isPowerPoint = EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath);
+    const version = isPowerPoint
+      ? [size, info.mtimeMs, info.ctimeMs, info.dev, info.ino].join("-")
+      : `${size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}`;
     const headers = {
       "Content-Type": emsMediaContentType(filePath),
       "Accept-Ranges": "bytes",
       "Cache-Control": "no-cache",
-      ETag: `"${size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}-${patch ? "p" : "o"}"`,
+      ETag: `"${version}-${patch ? "p" : "o"}"`,
       "Last-Modified": new Date(info.mtimeMs).toUTCString(),
       "Access-Control-Allow-Origin": origin || "*",
-      "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",
+      "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range, ETag",
       "Cross-Origin-Resource-Policy": "cross-origin",
       Vary: "Origin",
     };
@@ -390,7 +394,7 @@ export function createEmsMediaProtocolHandler({
     if (method === "HEAD" || size === 0) {
       return new Response(null, { status, headers });
     }
-    const fullDeck = range.kind === "full" && EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath);
+    const fullDeck = range.kind === "full" && isPowerPoint;
     if (fullDeck && size <= EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES) {
       const bytes = await readWholeFile(filePath, info);
       return new Response(bytes, { status, headers });
@@ -404,7 +408,7 @@ export function createEmsMediaProtocolHandler({
       expectedCtimeMs: info.ctimeMs,
       expectedIno: info.ino,
       expectedDev: info.dev,
-      verifyFinalRead: fullDeck,
+      verifyFinalRead: isPowerPoint,
       patchOffset: patch?.stssOffset ?? 0,
       patch: patch?.patchBytes ?? null,
       chunkBytes: emsMediaRangeChunkBytes(filePath),
