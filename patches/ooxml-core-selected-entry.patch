@@ -78,3 +78,141 @@ diff --git a/dist/chunk-OTX4B5OB.mjs b/dist/chunk-OTX4B5OB.mjs
    let zip;
    try {
      zip = await JSZip.loadAsync(bytes);
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -13664,23 +13664,26 @@
+    */
+   async loadSlides(params) {
+     const { onSlideLoaded } = params;
+-    const sldIds = slideIdEntries(params.presentationData);
++    const sldIds = params.slideIndex?.ids ?? slideIdEntries(params.presentationData);
+     if (sldIds.length === 0) {
+       params.setOrderedSlidePaths([]);
+       return [];
+     }
+-    const relsMap = await loadPresentationSlideRels(params);
+-    const orderedSlidePaths = [];
+-    for (const sldId of sldIds) {
+-      const sRId = String(sldId["@_r:id"] || "").trim();
+-      const sTarget = relsMap.get(sRId);
+-      if (!sTarget) {
+-        continue;
+-      }
+-      const sPath = sTarget.startsWith("/") ? sTarget.substring(1) : `ppt/${sTarget}`;
+-      orderedSlidePaths.push(sPath);
+-    }
+-    params.setOrderedSlidePaths(orderedSlidePaths);
++    const relsMap = params.slideIndex?.rels ?? await loadPresentationSlideRels(params);
++    if (!params.slideIndex) {
++      const orderedSlidePaths = [];
++      for (const sldId of sldIds) {
++        const sRId = String(sldId["@_r:id"] || "").trim();
++        const sTarget = relsMap.get(sRId);
++        if (!sTarget) {
++          continue;
++        }
++        const sPath = sTarget.startsWith("/") ? sTarget.substring(1) : `ppt/${sTarget}`;
++        orderedSlidePaths.push(sPath);
++      }
++      params.setOrderedSlidePaths(orderedSlidePaths);
++      params.rememberSlideIndex?.({ ids: sldIds, rels: relsMap });
++    }
+     const slides = [];
+     for (const index of params.slidePositions ?? sldIds.keys()) {
+       const slide = await this.loadSingleSlide(params, at(sldIds, index), index, relsMap);
+@@ -75382,7 +75385,13 @@
+       } catch {
+       }
+     }
+-    this.applyMasterThemeState(this.findMasterPathForLayoutBase(layoutPath));
++    const masterPath = this.findMasterPathForLayoutBase(layoutPath);
++    const knownMasters = this.additionalSlideSession?.masters;
++    if (masterPath && knownMasters && !knownMasters.has(masterPath)) {
++      await this.enrichSlideMastersWithTxStyles([{ path: masterPath }]);
++      knownMasters.add(masterPath);
++    }
++    this.applyMasterThemeState(masterPath);
+   }
+   /**
+    * Point colour/font/format resolution at one master's theme, or back at
+@@ -81263,6 +81272,7 @@
+     return bytes[0] === 80 && bytes[1] === 75 && (bytes[2] === 3 && bytes[3] === 4 || bytes[2] === 5 && bytes[3] === 6 || bytes[2] === 7 && bytes[3] === 8);
+   }
+   async initializeLoadSession(data, options2) {
++    this.additionalSlideSession = void 0;
+     const limits = resolvePptxLoadLimits(options2);
+     this.eagerDecodeImages = options2.eagerDecodeImages ?? false;
+     this.eagerDecodeEmbeddedFonts = options2.eagerDecodeEmbeddedFonts === true;
+@@ -81643,13 +81653,36 @@
+       getImageData: (imagePath) => this.getImageData(imagePath)
+     });
+   }
+-  async loadSlidesForPresentation(sectionBySlideId, onSlideLoaded) {
++  async loadAdditionalSlides(indices) {
++    const session = this.additionalSlideSession;
++    if (!session || !this.zip) throw new Error("Open a selected-slide presentation first");
++    if (session.busy) throw new Error("An additional slide load is already in progress");
++    const positions = selectSlidePositions(indices, session.count);
++    assertPptxSlideCountWithinLimits(positions.length, this.loadLimits);
++    const reader = this.beginPartReads();
++    session.busy = true;
++    try {
++      if (session.strictRelationships) reader.useStrictRelationships();
++      const slides = await this.loadSlidesForPresentation(session.sections, void 0, positions);
++      return this.attachSlideWarnings(slides);
++    } finally {
++      this.applyMasterThemeState(void 0);
++      this.currentSlideClrMapOverride = null;
++      this.endPartReads(reader);
++      session.busy = false;
++    }
++  }
++  async loadSlidesForPresentation(sectionBySlideId, onSlideLoaded, positions = this.selectedSlidePositions) {
+     if (!this.presentationData) {
+       return [];
+     }
+     return this.slideLoaderService.loadSlides({
+       onSlideLoaded,
+-      slidePositions: this.selectedSlidePositions,
++      slidePositions: positions,
++      slideIndex: this.additionalSlideSession?.index,
++      rememberSlideIndex: index => {
++        if (this.additionalSlideSession) this.additionalSlideSession.index = index;
++      },
+       presentationData: this.presentationData,
+       parser: this.parser,
+       zip: this.zip,
+@@ -81932,6 +81965,7 @@
+     this.commentAuthorMap.clear();
+     this.commentAuthorDetails.clear();
+     this.vbaRelatedParts.clear();
++    this.additionalSlideSession = void 0;
+     this.presentationData = null;
+     this.thumbnailData = null;
+     this.vbaProjectBin = null;
+@@ -81974,6 +82008,14 @@
+     const slideMasters = await this.parseSlideMasters(await this.selectedTemplateParts());
+     await this.enrichSlideMastersWithTxStyles(slideMasters);
+     const { width, height, sectionBySlideId } = presentationState;
++    if (this.selectedSlidePositions) {
++      this.additionalSlideSession = {
++        sections: sectionBySlideId,
++        count: presentationState.slideCount,
++        masters: new Set(slideMasters.map(master => master.path)),
++        strictRelationships: this.loadPartReader.strictRelationships
++      };
++    }
+     const theme = onSlideLoaded ? this.buildThemeObject() : void 0;
+     const slides = await this.loadSlidesForPresentation(
+       sectionBySlideId,
+@@ -83351,6 +83351,9 @@
+   dispose() {
+     this.runtime.dispose();
+   }
++  loadAdditionalSlides(indices) {
++    return this.runtime.loadAdditionalSlides(indices);
++  }
+   /**
+    * Return any compatibility warnings detected during the most recent load.
+    *

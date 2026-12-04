@@ -3458,7 +3458,7 @@ __metadata:
 
 "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::locator=emsmediasystem%40workspace%3A.":
   version: 2.9.2
-  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=2005d5&locator=emsmediasystem%40workspace%3A."
+  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=6db7c2&locator=emsmediasystem%40workspace%3A."
   dependencies:
     "@xmldom/xmldom": "npm:^0.9.12"
     emf-converter: "npm:^5.0.4"
@@ -3491,7 +3491,7 @@ __metadata:
       optional: true
   bin:
     pptx: dist/pptx/cli/index.mjs
-  checksum: 10c0/674a0496c09eaa3258b06b56d40ed718e24019aa466aa9d07761dcc532935666e0e62ee4600b76a4627a43204f2810301eda09d0459810773095334e171c6bee
+  checksum: 10c0/5f34ea0ce63a71b2e43bdf0e7afe82cc633dec6292a44ef0989b28179bcb7ba8bb032fd6514a493f644fb1a9e51eeeb61a27b395f52899d0aac6518603a67d03
   languageName: node
   linkType: hard
 
@@ -3537,7 +3537,7 @@ __metadata:
 
 "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::locator=emsmediasystem%40workspace%3A.":
   version: 2.9.1
-  resolution: "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::version=2.9.1&hash=7f2477&locator=emsmediasystem%40workspace%3A."
+  resolution: "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::version=2.9.1&hash=b12a67&locator=emsmediasystem%40workspace%3A."
   dependencies:
     dompurify: "npm:^3.5.0"
     emf-converter: "npm:5.0.2"
@@ -3571,7 +3571,7 @@ __metadata:
       optional: true
     vue:
       optional: true
-  checksum: 10c0/dc3694f578a3ade3947e399dabb88708fb6b6888296babced61a3fe792907a5444cbe018c2ca4fb266afa8847d950b3ac2174cdc5c2ce5fc3cba56d48637aa5f
+  checksum: 10c0/c528dad190284a4126e4f81184ff7315861fa9c3384569bcfb5626e6d454124fc6711acff2d581c25a85ed069f4ea8bb68f1784f1ccc9d3f54d7f833da1cd068
   languageName: node
   linkType: hard
 

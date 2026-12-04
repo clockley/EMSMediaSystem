@@ -175,25 +175,30 @@ test("one triggered reveal group gets a repeatable hide and authored click seque
 test("a failed background parse rejects early and late navigation while other slides remain available", async () => {
   const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
   const state = { slides: [{ id: "opening" }] };
-  const viewer = {
-    store: { get: () => state, set: patch => Object.assign(state, patch) },
-    getSlideCount: () => state.slides.length, getHandler: () => ({ emsTotalSlideCount: 4 }),
-    async loadFile() {}, destroy() {},
-  };
   const failed = Promise.withResolvers();
   const parsedOrder = [];
   class Handler {
-    load(_buffer, { slideIndices: [index] }) {
+    loadAdditionalSlides([index]) {
       parsedOrder.push(index);
-      return index === 1 ? failed.promise : { slides: [{ id: `slide-${index}` }] };
+      return index === 1 ? failed.promise : [{ id: `slide-${index}` }];
     }
   }
+  const handler = new Handler();
+  const viewer = {
+    store: { get: () => state, set: patch => Object.assign(state, patch) },
+    getSlideCount: () => state.slides.length, getHandler: () => handler,
+    async loadFile(opening) { opening.totalSlideCount = 4; }, destroy() {},
+  };
   let startBackground;
   const context = {
     ...deckSlides, readSelectedEntry, scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) }, window: {}, document: { getElementById: () => ({ querySelectorAll: () => [] }) }, performance,
-    createPptxViewer: () => viewer, PptxHandler: Handler, console: { warn() {} },
+    createPptxViewer: () => viewer, SelectedSlideSource: class {}, console: { warn() {} },
     setTimeout: fn => { startBackground = fn; },
-    loadPresentation: (buffer, options) => new Handler().load(buffer, options),
+    resolveSlideAssets: async (opened, slides) => {
+      assert.equal(opened, handler);
+      return { slides };
+    },
+    revokeBlobUrls() {},
     partitionTemplateElements: slides => ({ slides }),
   };
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
@@ -269,12 +274,11 @@ test("opening image preparation shares the viewer's read and skips decode after 
   });
   vm.runInContext(source.replace(/^import .*;$/gm, ""), context);
   const handler = { getImageData(name) { calls.push(name); return bytes.promise; } };
-  const onParsed = context.prepareOpeningSlideImages(handler, { check: () => signal.signal.throwIfAborted() }, () => calls.push("parsed"));
-  onParsed({ slides: [] });
+  context.prepareOpeningSlideImages(handler, { check: () => signal.signal.throwIfAborted() }, { slides: [] });
   const normal = handler.getImageData(path);
   signal.abort();
   bytes.resolve("blob:opening-image");
   assert.equal(await normal, "blob:opening-image");
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, ["parsed", path]);
+  assert.deepEqual(calls, [path]);
 });

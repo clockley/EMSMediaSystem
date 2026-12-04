@@ -32,3 +32,59 @@ diff --git a/dist/pptx/chunk-T45LMDYP.cjs b/dist/pptx/chunk-T45LMDYP.cjs
        }
        const prevStep = seqGroup.length > 0 ? seqGroup[seqGroup.length - 1] : void 0;
        let delayMs;
+diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
+--- a/dist/pptx/dom/index.mjs
++++ b/dist/pptx/dom/index.mjs
+@@ -177,24 +177,35 @@
+     }
+   }
+ }
++export class SelectedSlideSource {
++  constructor(buffer, loadOptions, onSlidesParsed) {
++    this.buffer = buffer;
++    this.loadOptions = loadOptions;
++    this.onSlidesParsed = onSlidesParsed;
++  }
++}
+ async function loadPresentation(buffer, options) {
++  const selected = buffer instanceof SelectedSlideSource ? buffer : undefined;
+   const handler = new PptxHandler();
+   const blobUrls = [];
+-  const onSlideLoaded = options?.onSlideLoaded;
++  const onSlideLoaded = selected ? undefined : options?.onSlideLoaded;
+   let earlyMedia;
+   try {
+-    const parsed = await handler.load(buffer, {
++    const parsed = await handler.load(selected ? selected.buffer : buffer, {
++      ...selected?.loadOptions,
+       allowExternalImages: options?.allowExternalImages,
+       maxUncompressedBytes: options?.maxUncompressedBytes,
+       limits: options?.limits,
+       onSlidesParsed: (progress) => {
+         options?.onSlidesParsed?.(progress);
++        selected?.onSlidesParsed?.(handler, progress);
+         const urls = resolveMediaUrls(handler, progress.slides, blobUrls);
+         void urls.catch(() => void 0);
+         earlyMedia = { slides: progress.slides, urls };
+       },
+       ...onSlideLoaded && { onSlideLoaded: (progress) => onSlideLoaded(handler, progress) }
+     });
++    if (selected) selected.totalSlideCount = parsed.totalSlideCount ?? parsed.slides.length;
+     const getImageData = (path) => handler.getImageData(path);
+     if (earlyMedia && earlyMedia.slides !== parsed.slides) {
+       await earlyMedia.urls.catch(() => void 0);
+@@ -263,6 +274,14 @@
+     throw error;
+   }
+ }
++export async function resolveSlideAssets(handler, parsed, blobUrls) {
++  const mediaDataUrls = await resolveMediaUrls(handler, parsed, blobUrls);
++  const getImageData = path => handler.getImageData(path);
++  const images = await resolveImageUrls(handler, parsed);
++  const cells = await resolveTableCellImageUrls(images, getImageData);
++  const slides = await resolveTextFillBlipUrls(cells, getImageData);
++  return { slides, mediaDataUrls };
++}
+ function revokeBlobUrls(urls) {
+   for (const url of urls) {
+     if (url.startsWith("blob:")) {
