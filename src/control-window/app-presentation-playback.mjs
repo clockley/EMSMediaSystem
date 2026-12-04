@@ -151,6 +151,8 @@ import {
   playingMediaAudioOnly,
   pptxRegex,
   pptxStartSlideForItem,
+  pptxPositionForItem,
+  sendPptxSlideToMediaWindow,
   prepareQueueItemUnderLogoHold,
   previewAudio,
   previewAudioCueIndex,
@@ -980,7 +982,7 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
     isAudienceLogoHoldActive() &&
     isActiveMediaWindow()
   ) {
-    await prepareQueueItemUnderLogoHold(index);
+    await prepareQueueItemUnderLogoHold(index, opts.pptxPosition);
     return;
   }
   if (!(await ensurePendingMediaUpdateApproved(index, requestedItem))) return;
@@ -1031,6 +1033,7 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
   if (isActiveMediaWindow()) {
     const switchedInPlace = await slipstreamQueueItemAtIndex(index, {
       startTime: safeStart,
+      pptxPosition: opts.pptxPosition,
       clearCue: true,
       clearOutputHold: opts.skipLogoHoldPrep === true || opts.clearOutputHold === true,
       transitionToken,
@@ -1060,6 +1063,7 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
   updateDynUI();
   const started = await playCurrentQueueItem({
     preservePreviewSeek: false,
+    pptxPosition: opts.pptxPosition,
     startTime: safeStart,
     transitionToken,
   });
@@ -1376,6 +1380,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   if (itemIsPptx) {
     await loadPptxPreview(item.path, {
       resolvedPath: resolvedItemPath,
+      pptxPosition: opts?.pptxPosition,
       startSlide: Number.isFinite(opts?.pptxStartSlide) ? opts.pptxStartSlide : undefined,
     });
     if (!previewRequestStillOwnsMainSurface()) return false;
@@ -1969,6 +1974,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     await loadQueueItemIntoControlWindow(nextItem, {
       preservePreviewSeek: false,
       startTime: requestedStart,
+      pptxPosition: opts.pptxPosition,
       presentationTakeover: true,
     });
     if (!audiencePlaybackCoordinator.owns(transitionToken)) return false;
@@ -2057,6 +2063,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
             transition: slipstreamTransition,
           }
         : null;
+    const pptxStart = isPptxFile && pptxPositionForItem(nextItem);
     const slipstreamData = isBibleItem
       ? {
           isText: true,
@@ -2079,7 +2086,8 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
           mediaFile: resolvedNextPath,
           isImg: isImgFile,
           isPptx: isPptxFile,
-          pptxStartSlide: isPptxFile ? pptxStartSlideForItem(nextItem) : 0,
+          pptxStartSlide: pptxStart?.slideIndex ?? 0,
+          pptxStartClicks: pptxStart?.clickCount ?? 0,
           transition: slipstreamTransition,
           loopFile: loopEnabledForQueueItem(nextItem),
           startVolume: video ? video.volume : 1,
@@ -2239,6 +2247,11 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
       });
     } else if (isSongItem) {
       await updateLowerThirdForSupportedScheduleItem(nextItem);
+    } else if (isPptxFile) {
+      await syncStageContentFromQueueItem(nextItem).catch(() => {});
+      if (!audiencePlaybackCoordinator.owns(transitionToken)) return false;
+      const position = pptxPositionForItem(nextItem);
+      sendPptxSlideToMediaWindow(position.slideIndex, slipstreamResult.playbackId, position.clickCount, false);
     } else {
       void syncStageContentFromQueueItem(nextItem).catch(() => {});
     }

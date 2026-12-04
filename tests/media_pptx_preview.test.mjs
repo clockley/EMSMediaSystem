@@ -75,7 +75,7 @@ test("scheduled PowerPoint preview releases the one deck and drops its bytes", a
   assert.ok(cleanupSlide >= 0 && cleanupSlide < dropBytes);
   assert.match(source, /pptxThumbnailHandleOwners\.get\(index\) !== button/);
   assert.match(source, /renderToken !== pptxThumbnailRenderToken/);
-  assert.match(source, /pptxPlayback.renderSlide\(slideIndex\)/);
+  assert.match(source, /pptxPlayback.renderSlide\(slideIndex, clickCount\)/);
   assert.match(source, /document\.getElementById\("pptxMainSlidePane"\)\?\.replaceChildren\(\)/);
   assert.match(source, /playback\.destroy\(\)/);
   assert.doesNotMatch(source, /new PptxViewer\(/);
@@ -91,9 +91,10 @@ test("Media presentation details render PPTX slides without a thumbnail strip", 
   const loader = source.slice(source.indexOf("async function loadPresentationPreview("), source.indexOf("\nfunction showDetails("));
   const cleanup = functionSource(source, "disposePresentationPreview", "updatePresentationControls");
   assert.match(loader, /new PptxPlayback/);
-  assert.match(loader, /renderPresentationSlide/);
-  assert.match(loader, /Previous slide/);
-  assert.match(loader, /Next slide/);
+  assert.match(loader, /stepPresentationPreview/);
+  assert.match(source, /presentationSlideIndex = presentationViewer\.step\(forward\)/);
+  assert.match(loader, /Previous presentation step/);
+  assert.match(loader, /Next presentation step/);
   assert.doesNotMatch(loader, /thumbnail/i);
   assert.match(cleanup, /presentationViewer\?\.destroy/);
   assert.match(loader, /token !== presentationPreviewToken/);

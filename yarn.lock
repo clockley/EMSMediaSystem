@@ -1885,6 +1885,7 @@ __metadata:
     fflate: "npm:^0.8.3"
     hls.js: "npm:v1.7.3"
     html-minifier-terser: "npm:^7.2.0"
+    ooxml-ui: "npm:^2.9.1"
     pdfjs-dist: "npm:6.4.299"
     pptx-vanilla-viewer: "npm:4.6.1"
     terser: "npm:^5.51.4"

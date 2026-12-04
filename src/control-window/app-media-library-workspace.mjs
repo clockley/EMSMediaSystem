@@ -6,7 +6,6 @@ import {
   bindTransportTimeDisplay,
   paintTransportTimeDisplay,
 } from "../shared/app-controls-utils.mjs";
-import { clampPptxSlideIndex } from "../shared/app-pptx-utils.mjs";
 
 const LIBRARY_PREVIEW_PLAY_ICON = `<path d="M8 5v14l11-7z"/>`;
 const LIBRARY_PREVIEW_PAUSE_ICON = `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
@@ -36,6 +35,7 @@ const runtimeMetadata = new Map();
 const runtimeMetadataJobs = new Map();
 let presentationPreviewToken = 0;
 let presentationViewer = null;
+let presentationPreviewPath = null;
 let presentationSlideIndex = 0;
 let presentationSlideCount = 0;
 let scrollRestoreToken = 0;
@@ -1074,6 +1074,7 @@ function disposePresentationPreview() {
   presentationPreviewToken += 1;
   presentationViewer?.destroy();
   presentationViewer = null;
+  presentationPreviewPath = null;
   presentationSlideIndex = 0;
   presentationSlideCount = 0;
 }
@@ -1082,16 +1083,16 @@ function updatePresentationControls(shell) {
   const previous = shell.querySelector("[data-presentation-step='previous']");
   const next = shell.querySelector("[data-presentation-step='next']");
   const position = shell.querySelector(".media-library__presentation-position");
-  if (previous) previous.disabled = presentationSlideIndex <= 0;
-  if (next) next.disabled = presentationSlideIndex >= presentationSlideCount - 1;
+  if (previous) previous.disabled = presentationSlideIndex === 0 && presentationViewer?.clickCount !== -1;
+  if (next) next.disabled = presentationSlideIndex >= presentationSlideCount - 1 &&
+    presentationViewer.viewer.renderer.presentationPlayback.isComplete();
   if (position) position.textContent = `Slide ${presentationSlideIndex + 1} of ${Math.max(1, presentationSlideCount)}`;
 }
 
-async function renderPresentationSlide(shell, requestedIndex, token) {
+function stepPresentationPreview(shell, forward, token) {
   if (!presentationViewer || token !== presentationPreviewToken || !shell.isConnected) return;
   if (!presentationSlideCount) return;
-  presentationSlideIndex = clampPptxSlideIndex(requestedIndex, presentationSlideCount);
-  presentationViewer.renderSlide(presentationSlideIndex);
+  presentationSlideIndex = presentationViewer.step(forward);
   updatePresentationControls(shell);
 }
 
@@ -1100,31 +1101,33 @@ async function loadPresentationPreview(item, preview) {
   const token = presentationPreviewToken;
   const shell = document.createElement("div");
   shell.className = "media-library__presentation-preview";
+  shell.tabIndex = 0;
   shell.innerHTML = `
     <div class="media-library__presentation-viewport" role="img" aria-label="PowerPoint slide preview">
       <span class="media-library__presentation-loading">Loading slides…</span>
     </div>
     <div class="media-library__presentation-controls" aria-label="Slide navigation">
-      <button type="button" data-presentation-step="previous" aria-label="Previous slide" title="Previous slide">‹</button>
+      <button type="button" data-presentation-step="previous" aria-label="Previous presentation step" title="Previous presentation step" disabled>‹</button>
       <span class="media-library__presentation-position" aria-live="polite">Slide 1</span>
-      <button type="button" data-presentation-step="next" aria-label="Next slide" title="Next slide">›</button>
+      <button type="button" data-presentation-step="next" aria-label="Next presentation step" title="Next presentation step" disabled>›</button>
     </div>`;
   preview.replaceChildren(shell);
   shell.addEventListener("click", (event) => {
     const direction = event.target.closest("[data-presentation-step]")?.dataset.presentationStep;
-    if (direction === "previous") void renderPresentationSlide(shell, presentationSlideIndex - 1, token);
-    if (direction === "next") void renderPresentationSlide(shell, presentationSlideIndex + 1, token);
+    if (direction) stepPresentationPreview(shell, direction === "next", token);
   });
   shell.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    void renderPresentationSlide(shell, presentationSlideIndex + (event.key === "ArrowLeft" ? -1 : 1), token);
+    event.stopPropagation();
+    stepPresentationPreview(shell, event.key === "ArrowRight", token);
   });
   try {
     const viewer = new PptxPlayback(shell.querySelector(".media-library__presentation-viewport"));
     presentationViewer = viewer;
     await viewer.open(bridge.invoke("powerpoint-url", item.localPath));
     if (token !== presentationPreviewToken || !shell.isConnected) return;
+    presentationPreviewPath = item.localPath;
     presentationSlideCount = viewer.slideCount;
     updatePresentationControls(shell);
   } catch (error) {
@@ -1404,12 +1407,15 @@ async function showItemNow(item = selectedItem()) {
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
   try {
-    await bridge.showNow?.(item.localPath);
+    const pptxPosition = item.localPath === presentationPreviewPath
+      ? { filePath: item.localPath, slideIndex: presentationSlideIndex, clickCount: presentationViewer.clickCount }
+      : undefined;
+    await bridge.showNow?.(item.localPath, pptxPosition);
     await bridge.invoke("media-library:record-activity", {
       itemId: item.id,
       actionKind: "applied",
     });
-    if (state.selectedId === item.id) showDetails(item);
+    if (state.selectedId === item.id && !element("mediaLibraryWorkspace").hidden) showDetails(item);
   } catch (error) {
     console.error("Failed to show Media item:", error);
     bridge.showToast("This media item could not be shown");

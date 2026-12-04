@@ -136,7 +136,7 @@ import {
   playbackTraceEnabled,
   playingMediaAudioOnly,
   pptxRegex,
-  pptxStartSlideForItem,
+  pptxPositionForItem,
   prePathname,
   presentationStartInProgress,
   presentationStartTimeForQueueItem,
@@ -2300,9 +2300,8 @@ async function createMediaWindow(options) {
     showGnomeToast("Could not load the scheduled song");
     return false;
   }
-  const pptxStartSlide = isPptxFile
-    ? pptxStartSlideForItem({ path: mediaFile, type: "pptx" })
-    : 0;
+  const pptxItem = { path: mediaFile, type: "pptx" };
+  const pptxStart = isPptxFile && pptxPositionForItem(pptxItem);
 
   // Audio-only files always play in the local preview, never in the
   // dedicated fullscreen media window (queue mode included). This keeps the
@@ -2370,7 +2369,8 @@ async function createMediaWindow(options) {
         isImgFile ? "__isImg" : "",
         isPptxFile ? "__isPptx" : "",
         isTextItem ? "__isText" : "",
-        isPptxFile ? `__pptxSlide=${pptxStartSlide}` : "",
+        isPptxFile ? `__pptxClicks=${pptxStart.clickCount}` : "",
+        isPptxFile ? `__pptxSlide=${pptxStart.slideIndex}` : "",
         `__autoplay=${autoPlayEnabled}`,
         seekOnly ? "__seek-only" : "",
         playbackTraceEnabled ? "__debug-playback" : "",
@@ -2579,12 +2579,8 @@ async function createMediaWindow(options) {
   commitMediaWindowOutputState();
   syncAudienceOutputHoldAfterPresentationStart();
   if (isPptxFile) {
-    setTimeout(() => {
-      if (!audiencePlaybackCoordinator.matchesActivePlayback({ playbackId })) {
-        return;
-      }
-      sendPptxSlideToMediaWindow(pptxStartSlide, playbackId);
-    }, 800);
+    const position = pptxPositionForItem(pptxItem);
+    sendPptxSlideToMediaWindow(position.slideIndex, playbackId, position.clickCount, false);
   }
 
   if (pidController) {

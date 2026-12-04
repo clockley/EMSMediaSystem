@@ -107,6 +107,7 @@ var isImg = false;
 var isPptx = false;
 var isLowerThirdOutput = false;
 var pptxStartSlide = 0;
+var pptxStartClicks = 0;
 var pptxCurrentSlide = 0;
 var autoPlay = false;
 var seekOnly = false;
@@ -529,6 +530,8 @@ do {
     isImg = true;
   } else if (argv[i] === "__isPptx") {
     isPptx = true;
+  } else if (argv[i].startsWith("__pptxClicks=")) {
+    pptxStartClicks = Number(argv[i].slice("__pptxClicks=".length));
   } else if (argv[i].startsWith("__pptxSlide=")) {
     pptxStartSlide = parseInt(argv[i].substring(12), 10) || 0;
   } else if (argv[i] === "__live-stream=true") {
@@ -1089,10 +1092,10 @@ function activateTextTarget(data, takingItem = false) {
 }
 
 async function activatePptxTarget(data) {
-  return loadPptxInMediaWindow(data.pptxStartSlide || 0, data.transition);
+  return loadPptxInMediaWindow(data.pptxStartSlide || 0, data.transition, data.pptxStartClicks);
 }
 
-async function loadPptxInMediaWindow(index = 0, transition = null) {
+async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0) {
   teardownPptxViewer();
   if (!isPptx) return false;
   installPptxIpcHandlers();
@@ -1103,6 +1106,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
     width: "100%", height: "100%", display: "flex",
     alignItems: "center", justifyContent: "center", overflow: "hidden",
   });
+  host.style.visibility = "hidden";
   pptxCanvas.replaceChildren(host);
   pptxCanvas.style.display = "flex";
   const load = {
@@ -1113,7 +1117,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
     playbackId: audiencePlaybackId,
     canvas: pptxCanvas, host, viewer: null, ready: false,
     queue: createSerializedAsyncQueue(),
-    slideRevision: 0, slideIndex: index, transition,
+    slideRevision: 0, slideIndex: index, clicks, transition,
   };
   pptxMediaLoad = load;
   try {
@@ -1126,7 +1130,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null) {
     window._pptxMediaViewer = viewer;
     load.ready = true;
     // Navigation received during import/read/open supersedes the start slide.
-    await showPptxSlideInMediaWindow(load.slideIndex, load.transition, true);
+    await showPptxSlideInMediaWindow(load.slideIndex, load.transition, true, load.clicks, false);
     return ownsPptxMediaLoad(load);
   } catch (error) {
     if (!ownsPptxMediaLoad(load)) return false;
@@ -2442,13 +2446,15 @@ function installICPHandlers() {
   });
 }
 
-async function showPptxSlideInMediaWindow(index, transition = null, opening = false) {
+async function showPptxSlideInMediaWindow(index, transition = null, opening = false, clicks = 0, live = true) {
   const load = pptxMediaLoad;
   if (!ownsPptxMediaLoad(load) || !Number.isInteger(index) || index < 0) return false;
   if (load.ready && load.viewer.slideCount > 0) {
     index = Math.min(index, load.viewer.slideCount - 1);
   }
   load.slideIndex = index;
+  clicks = Number.isSafeInteger(clicks) && clicks >= -1 ? clicks : 0;
+  load.clicks = clicks;
   load.transition = transition;
   const revision = ++load.slideRevision;
   if (!load.ready) return false;
@@ -2457,12 +2463,14 @@ async function showPptxSlideInMediaWindow(index, transition = null, opening = fa
   return load.queue.run(async () => {
     if (!ownsSlide()) return false;
     try {
-      await viewer.renderSlide(index);
+      await viewer.renderSlide(index, clicks, live && load.positionApplied === true);
+      load.positionApplied = true;
     } catch (error) {
       if (!ownsSlide()) return false;
       throw error;
     }
     if (!ownsSlide()) return false;
+    load.host.style.visibility = "";
     pptxCurrentSlide = index;
     if (opening) applySlideTransition(load.canvas, transition);
     publishStageLocalMedia("pptx", load.file, index);
@@ -2480,7 +2488,7 @@ function installPptxIpcHandlers() {
       (!data?.playbackId || data.playbackId === audiencePlaybackId) &&
       (!data?.filePath || data.filePath === mediaFile)
     ) {
-      void showPptxSlideInMediaWindow(data.slideIndex, data.transition).catch(() => {});
+      void showPptxSlideInMediaWindow(data.slideIndex, data.transition, false, data.clickCount, data.live !== false).catch(() => {});
     }
   });
 }
@@ -4195,7 +4203,7 @@ async function loadMedia() {
       video.pause();
     } catch {}
     setProjectionVideoSource("");
-    return loadPptxInMediaWindow(pptxStartSlide);
+    return loadPptxInMediaWindow(pptxStartSlide, null, pptxStartClicks);
   }
 
   installICPHandlers();

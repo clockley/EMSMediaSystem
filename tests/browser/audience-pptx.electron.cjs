@@ -100,7 +100,7 @@ if (process.type === "renderer") {
     return zipSync(Object.fromEntries(Object.entries(parts).map(([name, text]) => [name, strToU8(text)])));
   }
 
-  async function rendererSmoke({ deckA, deckB }) {
+  async function rendererSmoke({ deckA, deckB, builds }) {
     const results = [];
     const failures = [];
     const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -177,6 +177,23 @@ if (process.type === "renderer") {
     }
     goto(0, "pptx-smoke-deck-b", deckB);
     await bounds("replacement-deck-slide-0", 0, "pptx-smoke-deck-b", "EMS Smoke B slide 1");
+    const buildId = "pptx-smoke-builds";
+    await window.emsApplySlipstream({ isPptx: true, mediaFile: builds, playbackId: buildId, pptxStartClicks: 1 });
+    const buildViewer = window._pptxMediaViewer;
+    const visibleShapes = () => [...buildViewer.viewer.renderer.presentationPlayback.elementStates.values()]
+      .filter(state => state.visible).length;
+    check(buildViewer.clickCount === 1 && visibleShapes() === 1, "late audience restored one shape");
+    async function showBuild(slideIndex, clickCount, expectedVisible) {
+      const previous = publications().length;
+      window.pptxSmoke.emit("pptx-goto-slide", { slideIndex, clickCount, playbackId: buildId, filePath: builds });
+      await until(() => publications().length > previous && latest(slideIndex, buildId), "build position");
+      check(buildViewer.clickCount === clickCount && visibleShapes() === expectedVisible, "visible build " + clickCount);
+    }
+    await showBuild(0, 2, 2);
+    await showBuild(0, 2, 2);
+    await showBuild(0, 0, 0);
+    await showBuild(0, -1, 2);
+    results.push("late audience, live reveal, duplicate, thumbnail reset, fully built landing");
     check(messages().every((m) => !["audience-output-failed", "media-window-error"].includes(m.channel)), "Audience reported an output failure");
     return { results, failures, stagePublications: publications(), ready };
   }
@@ -207,6 +224,7 @@ if (process.type === "renderer") {
       console.error("PPTX_SMOKE_FAIL overall 90s deadline exceeded");
       cleanup().finally(() => app.exit(1));
     }, 90000);
+    const builds = path.join(root, "tests/fixtures/impress/builds.pptx");
     const deckA = path.join(temporaryDirectory, "wide deck A.pptx");
     const deckB = path.join(temporaryDirectory, "standard deck B.pptx");
     await Promise.all([fs.writeFile(deckA, makeDeck("A", 5143500)), fs.writeFile(deckB, makeDeck("B", 6858000)), fs.access(productionPage)]);
@@ -218,7 +236,7 @@ if (process.type === "renderer") {
       accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
     }));
     ipcMain.handle("powerpoint-url", async (_event, filename) => {
-      assert.ok([deckA, deckB].includes(filename), `Unexpected file request: ${filename}`);
+      assert.ok([deckA, deckB, builds].includes(filename), `Unexpected file request: ${filename}`);
       return registry.registerPath(filename);
     });
     const setViewport = (width, height) => win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
@@ -258,7 +276,7 @@ if (process.type === "renderer") {
     console.log(`PPTX_SMOKE_RUNTIME ${JSON.stringify({ electron: process.versions.electron, chrome: process.versions.chrome, productionPage, pptxRenderer: libraryPackage.version })}`);
     await Promise.all([win.loadFile(productionPage), runtimeEnabled]);
     await setViewport(1100, 800);
-    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB })})`, true);
+    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB, builds })})`, true);
     console.log(`PPTX_SMOKE_RESULT ${JSON.stringify({ checks: result.results.length, runtimeErrors: errors.length, outputFailures: outputFailures.length, ...result })}`);
     assert.deepEqual(errors, [], "Runtime, promise, console or resource errors");
     assert.deepEqual(outputFailures, [], "Audience output failures");

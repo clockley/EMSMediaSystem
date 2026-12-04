@@ -3,6 +3,7 @@
 export class PptxPlayback {
   constructor(host) {
     this.host = host;
+    this.clickCount = 0;
     this.frame = document.createElement("iframe");
     this.frame.title = "PowerPoint slide";
     this.frame.tabIndex = -1;
@@ -57,8 +58,38 @@ export class PptxPlayback {
     }
   }
 
-  renderSlide(index) {
-    if (this.viewer.getCurrentSlide() !== index) this.viewer.goToSlide(index);
+  step(forward) {
+    const viewer = this.viewer;
+    const previous = viewer.getCurrentSlide();
+    if (forward) viewer.next();
+    else viewer.prev();
+    const index = viewer.getCurrentSlide();
+    if (index !== previous) {
+      // -1 denotes the fully built slide reached by stepping backward.
+      this.clickCount = forward ? 0 : -1;
+    } else if (viewer.store.get().endOfShow) {
+      viewer.goToSlide(index);
+    } else if (forward) {
+      this.clickCount++;
+    } else if (this.clickCount === -1) {
+      this.clickCount = 0;
+    }
+    return index;
+  }
+
+  renderSlide(index, clicks = 0, live = false) {
+    const sameSlide = this.viewer.getCurrentSlide() === index;
+    if (sameSlide && this.clickCount === clicks) return;
+    if (live && sameSlide && this.clickCount >= 0 && clicks === this.clickCount + 1) {
+      this.viewer.next();
+      if (this.viewer.getCurrentSlide() === index && !this.viewer.store.get().endOfShow) {
+        this.clickCount = clicks;
+        return;
+      }
+    }
+    this.viewer.goToSlide(index);
+    if (sameSlide || clicks !== 0) this.frame.contentWindow.settlePptxBuild(this.viewer, clicks);
+    this.clickCount = clicks;
   }
 
   destroy() {

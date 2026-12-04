@@ -38,6 +38,7 @@
     "electron-builder": "26.18.1",
     "esbuild": "^0.28.2",
     "html-minifier-terser": "^7.2.0",
+    "ooxml-ui": "^2.9.1",
     "pptx-vanilla-viewer": "4.6.1",
     "terser": "^5.51.4",
     "yjs": "13.6.33"

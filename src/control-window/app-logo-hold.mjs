@@ -212,7 +212,7 @@ async function resumeStagedPresentationAfterLogoHold() {
   updateDynUI();
 }
 
-async function prepareQueueItemUnderLogoHold(index) {
+async function prepareQueueItemUnderLogoHold(index, pptxPosition) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
   const stagingGeneration = outputHoldRecoveryGeneration;
@@ -250,6 +250,7 @@ async function prepareQueueItemUnderLogoHold(index) {
     startTime: queueItemCueStartTime(item),
     clearCue: false,
     underLogoHold: true,
+    pptxPosition,
     // Replacing the renderer suppresses its close notification, preserving the
     // compositor's logo hold while rebuilding the failed content underneath.
     recreateOnFailure: true,

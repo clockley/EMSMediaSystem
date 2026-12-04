@@ -130,7 +130,7 @@ function harness() {
     videoSourceGeneration: 7, slipstreamActivationGeneration: 0,
     slipstreamActivationQueue: createSerializedAsyncQueue(),
     pptxIpcHandlersInstalled: false, pptxMediaGeneration: 0, pptxMediaLoad: null,
-    pptxCurrentSlide: 0, pptxStartSlide: 0,
+    pptxCurrentSlide: 0, pptxStartSlide: 0, pptxStartClicks: 0,
     isPptx: true, isText: false, isImg: false, isLowerThirdOutput: false,
     logoHoldOnly: false, streamActsAsLiveEdge: false, liveStreamMode: false,
     projectionVideoSource: "", video: { pause() {}, removeAttribute() {}, load() {}, addEventListener() {} },

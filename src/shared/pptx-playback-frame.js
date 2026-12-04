@@ -1,6 +1,51 @@
-
 import { fetchPowerPointBytes } from "./ems-media-url.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
+import { PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
+
+// The vanilla viewer creates its timeline synchronously when replaying a slide.
+// Seed that timeline in this isolated frame so the next live click continues
+// from the restored build. Advancing the pure controller runs no media or timers.
+window.settlePptxBuild = function (viewer, clicks) {
+  const playback = viewer.renderer.presentationPlayback;
+  if (clicks === 0) {
+    playback.replayCurrentSlide(document);
+    return;
+  }
+  const fromSlide = PresentationAnimationController.fromSlide;
+  try {
+    PresentationAnimationController.fromSlide = (...args) => {
+      const timeline = fromSlide(...args);
+      if (clicks === -1) {
+        timeline.completeAll();
+        return timeline;
+      }
+      let states = timeline.computeStates();
+      let remaining = clicks;
+      let time = 0;
+      while (timeline.hasMoreSteps() && (remaining > 0 || timeline.shouldAutoAdvance())) {
+        if (!timeline.shouldAutoAdvance()) remaining--;
+        const group = timeline.advance(time);
+        if (!group) break;
+        time += Math.max(1, group.totalDurationMs + 1);
+        finishAnimationGroupSteps(group, update => { states = update(states); },
+          timeline.computeStates({ elapsedMs: time }));
+      }
+      // Only the initial snapshot is seeded. Subsequent clicks use the live timeline.
+      const computeStates = timeline.computeStates;
+      timeline.computeStates = function () {
+        this.computeStates = computeStates;
+        return states;
+      };
+      return timeline;
+    };
+    playback.replayCurrentSlide(document);
+    for (const animation of host.getAnimations({ subtree: true })) {
+      if (animation.effect?.getComputedTiming().endTime < Infinity) animation.finish();
+    }
+  } finally {
+    PresentationAnimationController.fromSlide = fromSlide;
+  }
+};
 
 const host = document.getElementById("slide");
 

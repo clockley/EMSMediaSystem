@@ -605,6 +605,7 @@ import {
   isPptxPreviewVisible,
   loadPptxPreview,
   pptxStartSlideForItem,
+  pptxPositionForItem,
   restoreNonPptxPreviewSurface,
   restorePptxPreviewForMediaTab,
   schedulePptxThumbnailRefresh,
@@ -987,7 +988,7 @@ function attachElectronBridge() {
       const index = findQueueIndexByPath(localPath);
       return index >= 0 && queueIndexIsLiveForDisplay(index);
     },
-    showNow: async (localPath) => {
+    showNow: async (localPath, pptxPosition) => {
       let index = findQueueIndexByPath(localPath);
       if (index < 0) {
         applyDroppedMediaPaths([localPath], { preserveWorkspace: true });
@@ -997,6 +998,7 @@ function attachElectronBridge() {
       await takeQueueItemLive(
         index,
         queueItemCueStartTime(mediaQueue[index]),
+        { pptxPosition },
       );
     },
     isLivePresentationActive: () =>
@@ -4422,6 +4424,7 @@ export {
   isPptxPreviewVisible,
   loadPptxPreview,
   pptxStartSlideForItem,
+  pptxPositionForItem,
   restoreNonPptxPreviewSurface,
   restorePptxPreviewForMediaTab,
   schedulePptxThumbnailRefresh,

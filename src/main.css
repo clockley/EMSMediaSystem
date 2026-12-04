@@ -2669,6 +2669,13 @@ body.is-pptx-sidebar-resizing .pptx-sidebar-resize-handle::before {
     max-height: none;
 }
 
+.pptx-slide-area {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+}
+
 #pptxMainSlidePane {
     min-width: 0;
     min-height: 0;
@@ -2688,7 +2695,7 @@ body.is-pptx-sidebar-resizing .pptx-sidebar-resize-handle::before {
     bottom: 22px;
     transform: translateX(-50%);
     display: grid;
-    grid-template-columns: 42px minmax(110px, auto) 42px;
+    grid-template-columns: auto auto auto;
     align-items: center;
     gap: 8px;
     padding: 7px;
@@ -2699,15 +2706,14 @@ body.is-pptx-sidebar-resizing .pptx-sidebar-resize-handle::before {
 }
 
 .pptx-slide-controls button {
-    width: 42px;
-    height: 34px;
-    padding: 0;
+    min-height: 34px;
+    padding: 4px 10px;
     border: 0;
     border-radius: 8px;
     background: color-mix(in srgb, #fff 9%, transparent);
     color: #fff;
-    font-size: 28px;
-    line-height: 1;
+    font-size: 14px;
+    line-height: 1.2;
 }
 
 .pptx-slide-controls button:hover:not(:disabled) { background: color-mix(in srgb, #fff 17%, transparent); }
