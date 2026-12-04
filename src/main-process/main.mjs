@@ -5110,6 +5110,7 @@ async function handleReadFileAsArrayBuffer(_, filePath) {
       ? await resolveStagedMediaPath(filePath)
       : localFileSystemPathFromMediaPath(filePath);
   const buf = await readFile(resolvedPath);
+  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) return buf.buffer;
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 

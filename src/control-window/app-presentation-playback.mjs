@@ -75,6 +75,7 @@ import {
   hideBiblePreview,
   hideBibleWorkspace,
   hideNetworkPreviewStatus,
+  hasLoadedPptxPreview,
   hidePptxPreviewIfNeeded,
   hideSlidesWorkspace,
   hideSongsWorkspace,
@@ -1335,7 +1336,9 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   // large media file. Clear the previous surface before that asynchronous
   // work begins so the blue queue selection never appears to refer to the
   // stale video, image, or poster that was loaded for the prior item.
-  restoreNonPptxPreviewSurface({ isImage: isImgFile });
+  if (!itemIsPptx || !hasLoadedPptxPreview(item.path)) {
+    restoreNonPptxPreviewSurface({ isImage: isImgFile });
+  }
   localVideo = video;
   stopNetworkPreviewRtcCapture();
   teardownNetworkPreviewStreamingPlayers();
@@ -1372,6 +1375,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
     opts?.skipNetworkPreviewLoad === true && itemIsNetworkVideo && !itemIsAudio;
   if (itemIsPptx) {
     await loadPptxPreview(item.path, {
+      resolvedPath: resolvedItemPath,
       startSlide: Number.isFinite(opts?.pptxStartSlide) ? opts.pptxStartSlide : undefined,
     });
     if (!previewRequestStillOwnsMainSurface()) return false;

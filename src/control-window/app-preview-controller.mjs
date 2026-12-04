@@ -309,6 +309,20 @@ function rememberPptxSlide(filePath, slideIndex) {
   return changed;
 }
 
+function hasLoadedPptxPreview(filePath) {
+  return Boolean(pptxPlayback?.frame.isConnected && pptxFilePath === filePath);
+}
+
+function sameDeckBytes(previous, current) {
+  if (!previous || previous.byteLength !== current.byteLength) return false;
+  const a = new Uint8Array(previous);
+  const b = new Uint8Array(current);
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 async function loadPptxPreview(filePath, opts = {}) {
   const requestToken = nextPptxPreviewRequestToken();
   const startSlide = resolvePptxPreviewStartSlide(filePath, opts);
@@ -336,6 +350,23 @@ async function loadPptxPreview(filePath, opts = {}) {
     const videoPreview = document.getElementById("preview");
     if (videoPreview) videoPreview.style.display = "none";
   }
+  let checkedBytes;
+  if (opts.resolvedPath && hasLoadedPptxPreview(filePath)) {
+    checkedBytes = await invoke("read-file-as-arraybuffer", opts.resolvedPath);
+    if (!isCurrentPptxPreviewRequest(requestToken)) return;
+    if (sameDeckBytes(pptxPreviewBytes, checkedBytes)) {
+      container.style.display = "flex";
+      setPreviewStackSurface(PREVIEW_SURFACE_PPTX);
+      const slide = clampPptxSlideIndex(startSlide);
+      if (slide !== pptxCurrentSlide) {
+        await showPptxSlide(slide);
+        if (!isCurrentPptxPreviewRequest(requestToken)) return;
+        if (rememberPptxSlide(filePath, slide)) scheduleAutosaveProjectState();
+      }
+      if (preserveLiveMedia) syncPreviewAudioTrackState();
+      return;
+    }
+  }
   disposePptxRenderResources();
   container.innerHTML = "";
   container.style.display = "flex";
@@ -348,7 +379,8 @@ async function loadPptxPreview(filePath, opts = {}) {
   // Compile the viewer and read the deck concurrently. Check ownership before
   // issuing IPC so an obsolete source-resolution result cannot start a read.
   const bytesPromise = (async () => {
-    const readPayload = await mediaReadPayloadForPath(filePath);
+    if (checkedBytes) return checkedBytes;
+    const readPayload = opts.resolvedPath || await mediaReadPayloadForPath(filePath);
     openAbortController.signal.throwIfAborted();
     return invoke("read-file-as-arraybuffer", readPayload);
   })();
@@ -1005,6 +1037,7 @@ export {
   disposePptxThumbnails,
   ensurePptxPreviewShell,
   getLivePptxSlideFromMediaWindow,
+  hasLoadedPptxPreview,
   hidePptxPreview,
   hidePptxPreviewIfNeeded,
   isCurrentPptxPreviewRequest,

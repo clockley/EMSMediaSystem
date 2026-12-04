@@ -9,7 +9,12 @@ window.openPptxPlayback = async function (bytes, index) {
     initialSlide: index, fitPadding: 0, autosave: false,
   });
   try {
-    await viewer.loadFile(new Uint8Array(bytes));
+    // IPC supplies an ArrayBuffer. Passing it directly avoids the viewer
+    // copying the entire archive while normalizing a Uint8Array source.
+    const buffer = ArrayBuffer.isView(bytes)
+      ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+      : bytes;
+    await viewer.loadFile(buffer);
     if (!viewer.getSlideCount()) throw new Error("Presentation contains no slides");
     viewer.goToSlide(index);
     // Enter the embedded show directly. EMS owns fullscreen and all slide
