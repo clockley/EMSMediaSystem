@@ -108,6 +108,7 @@ var isPptx = false;
 var isLowerThirdOutput = false;
 var pptxStartSlide = 0;
 var pptxStartClicks = 0;
+var hasPptxOpeningTriggers = false;
 var pptxCurrentSlide = 0;
 var autoPlay = false;
 var seekOnly = false;
@@ -533,6 +534,8 @@ do {
     isImg = true;
   } else if (argv[i] === "__isPptx") {
     isPptx = true;
+  } else if (argv[i] === "__pptxTriggers") {
+    hasPptxOpeningTriggers = true;
   } else if (argv[i].startsWith("__pptxClicks=")) {
     pptxStartClicks = Number(argv[i].slice("__pptxClicks=".length));
   } else if (argv[i].startsWith("__pptxSlide=")) {
@@ -1103,10 +1106,10 @@ function activateTextTarget(data, takingItem = false) {
 }
 
 async function activatePptxTarget(data) {
-  return loadPptxInMediaWindow(data.pptxStartSlide || 0, data.transition, data.pptxStartClicks);
+  return loadPptxInMediaWindow(data.pptxStartSlide || 0, data.transition, data.pptxStartClicks, data.pptxTriggers);
 }
 
-async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0) {
+async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, triggers = []) {
   teardownPptxViewer();
   if (!isPptx) return false;
   installPptxIpcHandlers();
@@ -1128,7 +1131,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0) {
     playbackId: audiencePlaybackId,
     canvas: pptxCanvas, host, viewer: null, ready: false,
     queue: createSerializedAsyncQueue(),
-    slideRevision: 0, slideIndex: index, clicks, transition,
+    slideRevision: 0, slideIndex: index, clicks, triggers, transition,
   };
   pptxMediaLoad = load;
   try {
@@ -1141,12 +1144,19 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0) {
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
     // The host stays hidden until both the deck and the compositor are ready.
-    await Promise.all([openViewer(), window._emsAudienceTransitionsInit]);
+    const [, , openingTriggers] = await Promise.all([openViewer(), window._emsAudienceTransitionsInit, triggers]);
+    if (!load.slideRevision) load.triggers = openingTriggers;
     if (!ownsPptxMediaLoad(load)) return false;
     window._pptxMediaViewer = load.viewer;
     load.ready = true;
     // Navigation received during import/read/open supersedes the start slide.
-    await showPptxSlideInMediaWindow(load.slideIndex, load.transition, true, load.clicks, false);
+    let render = showPptxSlideInMediaWindow(load.slideIndex, load.transition, load.clicks, false, load.triggers);
+    // A click may supersede the first render while it waits for a slide.
+    // Bootstrap must follow the replacement through its visible commit.
+    while (!await render) {
+      if (!ownsPptxMediaLoad(load) || !load.latestRender || render === load.latestRender) return false;
+      render = load.latestRender;
+    }
     return ownsPptxMediaLoad(load);
   } catch (error) {
     if (!ownsPptxMediaLoad(load)) return false;
@@ -2500,7 +2510,7 @@ function installICPHandlers() {
   });
 }
 
-async function showPptxSlideInMediaWindow(index, transition = null, opening = false, clicks = 0, live = true) {
+async function showPptxSlideInMediaWindow(index, transition = null, clicks = 0, live = true, triggers = []) {
   const load = pptxMediaLoad;
   if (!ownsPptxMediaLoad(load) || !Number.isInteger(index) || index < 0) return false;
   if (load.ready && load.viewer.slideCount > 0) {
@@ -2509,16 +2519,17 @@ async function showPptxSlideInMediaWindow(index, transition = null, opening = fa
   load.slideIndex = index;
   clicks = Number.isSafeInteger(clicks) && clicks >= -1 ? clicks : 0;
   load.clicks = clicks;
+  load.triggers = triggers;
   load.transition = transition;
   const revision = ++load.slideRevision;
   if (!load.ready) return false;
   const viewer = load.viewer;
   const ownsSlide = () => ownsPptxMediaLoad(load) && load.slideRevision === revision;
-  return load.queue.run(async () => {
+  load.latestRender = load.queue.run(async () => {
     if (!ownsSlide()) return false;
+    const opening = !Number.isInteger(load.committedSlide);
     try {
-      await viewer.renderSlide(index, clicks, live && load.positionApplied === true);
-      load.positionApplied = true;
+      await viewer.renderSlide(index, clicks, live && !opening, triggers);
     } catch (error) {
       if (!ownsSlide()) return false;
       throw error;
@@ -2531,6 +2542,7 @@ async function showPptxSlideInMediaWindow(index, transition = null, opening = fa
     publishStageLocalMedia("pptx", load.file, index);
     return true;
   });
+  return load.latestRender;
 }
 
 function installPptxIpcHandlers() {
@@ -2543,7 +2555,7 @@ function installPptxIpcHandlers() {
       (!data?.playbackId || data.playbackId === audiencePlaybackId) &&
       (!data?.filePath || data.filePath === mediaFile)
     ) {
-      void showPptxSlideInMediaWindow(data.slideIndex, data.transition, false, data.clickCount, data.live !== false).catch(() => {});
+      void showPptxSlideInMediaWindow(data.slideIndex, data.transition, data.clickCount, data.live !== false, data.triggers).catch(() => {});
     }
   });
 }
@@ -4258,7 +4270,8 @@ async function loadMedia() {
       video.pause();
     } catch {}
     setProjectionVideoSource("");
-    return loadPptxInMediaWindow(pptxStartSlide, null, pptxStartClicks);
+    const triggers = hasPptxOpeningTriggers ? ipcRenderer.invoke("pptx-opening-triggers") : [];
+    return loadPptxInMediaWindow(pptxStartSlide, null, pptxStartClicks, triggers);
   }
 
   installICPHandlers();

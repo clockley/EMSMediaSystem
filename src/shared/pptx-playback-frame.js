@@ -1,7 +1,7 @@
 import { readSelectedEntry } from "./pptx-selected-entry.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
 // The same class the viewer bundles, so the load() patch below applies to loadFile.
-import { PptxHandler } from "../../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs";
+import { PptxHandler } from "ooxml-core/pptx";
 import { loadPresentation, revokeBlobUrls } from "ooxml-ui/pptx/dom";
 import { collectImagePaths, partitionTemplateElements, PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
 import { deckWithOpeningSlide, isPendingDeckSlide, remainingSlideOrder } from "./pptx-deck-slides.mjs";
@@ -9,27 +9,35 @@ import { deckWithOpeningSlide, isPendingDeckSlide, remainingSlideOrder } from ".
 // The vanilla viewer creates its timeline synchronously when replaying a slide.
 // Seed that timeline in this isolated frame so the next live click continues
 // from the restored build. Advancing the pure controller runs no media or timers.
-window.settlePptxBuild = function (viewer, clicks) {
+window.settlePptxBuild = function (viewer, clicks, triggers = []) {
   const playback = viewer.renderer.presentationPlayback;
   const fromSlide = PresentationAnimationController.fromSlide;
   try {
     PresentationAnimationController.fromSlide = (...args) => {
       const timeline = fromSlide(...args);
-      if (clicks === -1) {
-        timeline.completeAll();
-        return timeline;
-      }
+      if (clicks === -1) timeline.completeAll();
       let states = timeline.computeStates();
-      let remaining = clicks;
+      let count = 0;
       let time = 0;
-      while (timeline.hasMoreSteps() && (remaining > 0 || (clicks > 0 && timeline.shouldAutoAdvance()))) {
-        if (!timeline.shouldAutoAdvance()) remaining--;
-        const group = timeline.advance(time);
-        if (!group) break;
+      const finish = group => {
         time += Math.max(1, group.totalDurationMs + 1);
         finishAnimationGroupSteps(group, update => { states = update(states); },
           timeline.computeStates({ elapsedMs: time }));
+      };
+      const seekMain = target => {
+        while (timeline.hasMoreSteps() && (count < target || (target > 0 && timeline.shouldAutoAdvance()))) {
+          if (!timeline.shouldAutoAdvance()) count++;
+          const group = timeline.advance(time);
+          if (!group) break;
+          finish(group);
+        }
+      };
+      for (const { after, shapeId } of triggers) {
+        seekMain(after);
+        const group = timeline.advanceInteractive(shapeId, time);
+        if (group) finish(group);
       }
+      seekMain(clicks);
       // Only the initial snapshot is seeded. Subsequent clicks use the live timeline.
       const computeStates = timeline.computeStates;
       timeline.computeStates = function () {
@@ -48,6 +56,48 @@ window.settlePptxBuild = function (viewer, clicks) {
 };
 
 const host = document.getElementById("slide");
+
+// Resolve against the slide in this frame so letterboxing and scaled shapes
+// use the same hit test as the presentation itself.
+window.pptxClickAt = function (x, y, viewer) {
+  const target = document.elementFromPoint(x, y);
+  if (!target?.closest("[data-pptx-presenting]")) return null;
+  const id = target.closest("[data-pptx-anim-trigger]")?.dataset.elementId;
+  const slide = viewer.store.get().slides[viewer.getCurrentSlide()];
+  const isClickTrigger = id && slide.nativeAnimations?.some(animation =>
+    animation.triggerShapeId === id && (animation.interactiveSequence || animation.trigger === "onShapeClick"));
+  return { shapeId: isClickTrigger ? id : undefined };
+};
+
+// The viewer owns animation timers, media and active groups. Observe its
+// synchronous advance so clicks that only finish an active animation or hit
+// an exhausted sequence don't add a step to the published position.
+function observePptxAdvance(method, run) {
+  const prototype = PresentationAnimationController.prototype;
+  const advance = prototype[method];
+  let accepted = false;
+  prototype[method] = function (...args) {
+    const group = advance.apply(this, args);
+    if (group?.steps.length) accepted = true;
+    return group;
+  };
+  try {
+    run();
+    return accepted;
+  } finally {
+    prototype[method] = advance;
+  }
+}
+
+window.advancePptxMain = viewer => observePptxAdvance("advance", () => viewer.next());
+
+window.playPptxTrigger = function (shapeId) {
+  const shape = host.querySelector(`[data-pptx-presenting] [data-element-id="${CSS.escape(shapeId)}"][data-pptx-anim-trigger]`);
+  if (!shape) return false;
+  return observePptxAdvance("advanceInteractive", () => {
+    shape.dispatchEvent(new Event("click", { bubbles: true }));
+  });
+};
 
 const VIEWER_OPTIONS = {
   readOnly: true,
@@ -94,6 +144,37 @@ function prepareOpeningSlideImages(handler, archive, onParsed) {
   };
 }
 
+// Toggle a trigger's single reveal group. PowerPoint can represent one
+// click with several entrances that run together or one after another.
+function addRevealToggleExits(slide) {
+  const sequences = Map.groupBy(
+    (slide.nativeAnimations ?? []).filter(effect =>
+      effect.triggerShapeId && (effect.interactiveSequence || effect.trigger === "onShapeClick")),
+    effect => effect.triggerShapeId,
+  );
+  for (const [triggerShapeId, effects] of sequences) {
+    const singleReveal = effects.every((effect, index) =>
+      effect.presetClass === "entr" && effect.targetId &&
+      (index === 0 || ["withPrevious", "afterPrevious"].includes(effect.startMode ?? effect.trigger)));
+    if (!singleReveal) continue;
+
+    for (const [index, entrance] of effects.entries()) {
+      slide.nativeAnimations.push({
+        targetId: entrance.targetId,
+        target: entrance.target,
+        triggerShapeId,
+        trigger: index === 0 ? "onShapeClick" : "withPrevious",
+        startMode: index === 0 ? "onClick" : "withPrevious",
+        interactiveSequence: true,
+        interactiveRestart: true,
+        presetClass: "exit",
+        presetId: 10, // Fade
+        durationMs: Math.min(entrance.durationMs ?? 200, 400),
+      });
+    }
+  }
+}
+
 function loadSlides(indices, task, rangeArchive, prepareImages = false) {
   const run = loadChain.then(async () => {
     const original = PptxHandler.prototype.load;
@@ -108,6 +189,7 @@ function loadSlides(indices, task, rangeArchive, prepareImages = false) {
       });
       return Promise.resolve(result).then((loaded) => {
         this.emsTotalSlideCount = loaded?.totalSlideCount || loaded?.slides?.length || 0;
+        for (const slide of loaded?.slides ?? []) addRevealToggleExits(slide);
         return loaded;
       });
     };

@@ -1,0 +1,34 @@
+diff --git a/dist/pptx/chunk-ZYHUY4PQ.mjs b/dist/pptx/chunk-ZYHUY4PQ.mjs
+--- a/dist/pptx/chunk-ZYHUY4PQ.mjs
++++ b/dist/pptx/chunk-ZYHUY4PQ.mjs
+@@ -21725,10 +21725,12 @@
+       if (presetClass === "entr" && elementId) {
+         entranceIds.add(elementId);
+       }
+-      const isNewGroup = seqGroup.length === 0;
++      const isNewGroup = anim.interactiveSequence && anim.startMode === "onClick";
+       if (isNewGroup && seqGroup.length > 0) {
+         seqGroups.push(finalizeClickGroup(seqGroup));
+         seqGroup = [];
++        subGroupIndex = void 0;
++        subGroupStartMs = 0;
+       }
+       const prevStep = seqGroup.length > 0 ? seqGroup[seqGroup.length - 1] : void 0;
+       let delayMs;
+diff --git a/dist/pptx/chunk-T45LMDYP.cjs b/dist/pptx/chunk-T45LMDYP.cjs
+--- a/dist/pptx/chunk-T45LMDYP.cjs
++++ b/dist/pptx/chunk-T45LMDYP.cjs
+@@ -21687,10 +21687,12 @@
+       if (presetClass === "entr" && elementId) {
+         entranceIds.add(elementId);
+       }
+-      const isNewGroup = seqGroup.length === 0;
++      const isNewGroup = anim.interactiveSequence && anim.startMode === "onClick";
+       if (isNewGroup && seqGroup.length > 0) {
+         seqGroups.push(finalizeClickGroup(seqGroup));
+         seqGroup = [];
++        subGroupIndex = void 0;
++        subGroupStartMs = 0;
+       }
+       const prevStep = seqGroup.length > 0 ? seqGroup[seqGroup.length - 1] : void 0;
+       let delayMs;

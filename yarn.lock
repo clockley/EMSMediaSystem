@@ -1885,6 +1885,7 @@ __metadata:
     fflate: "npm:^0.8.3"
     hls.js: "npm:v1.7.3"
     html-minifier-terser: "npm:^7.2.0"
+    ooxml-core: "npm:^2.9.2"
     ooxml-ui: "npm:^2.9.1"
     pdfjs-dist: "npm:6.4.299"
     pptx-vanilla-viewer: "npm:4.6.1"
@@ -3494,7 +3495,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ooxml-ui@npm:^2.9.1":
+"ooxml-ui@npm:2.9.1":
   version: 2.9.1
   resolution: "ooxml-ui@npm:2.9.1"
   dependencies:
@@ -3531,6 +3532,46 @@ __metadata:
     vue:
       optional: true
   checksum: 10c0/bd2304189e49569bc77fa13d603d65f1cf68e78249855ca10d0f827f570f9d91d32bfc328988d0d9a7272436be2606e44645af805cb63c871b834c473c056da5
+  languageName: node
+  linkType: hard
+
+"ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::locator=emsmediasystem%40workspace%3A.":
+  version: 2.9.1
+  resolution: "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::version=2.9.1&hash=7f2477&locator=emsmediasystem%40workspace%3A."
+  dependencies:
+    dompurify: "npm:^3.5.0"
+    emf-converter: "npm:5.0.2"
+    lit: "npm:^3.3.3"
+    ooxml-core: "npm:^2.9.2"
+    opentype.js: "npm:^2.0.0"
+    prosemirror-collab: "npm:^1.3.1"
+    prosemirror-commands: "npm:^1.7.2"
+    prosemirror-history: "npm:^1.5.2"
+    prosemirror-keymap: "npm:^1.2.3"
+    prosemirror-model: "npm:^1.25.13"
+    prosemirror-state: "npm:^1.4.4"
+    prosemirror-transform: "npm:^1.12.7"
+    prosemirror-view: "npm:~1.43.0"
+    yjs: "npm:^13.6.33"
+    zod: "npm:^4.6.7"
+  peerDependencies:
+    ai: ">=6.0.0 <8"
+    react: ">=18"
+    solid-js: ^1.9.0
+    three: ^0.187.0
+    vue: ^3.5.0
+  peerDependenciesMeta:
+    ai:
+      optional: true
+    react:
+      optional: true
+    solid-js:
+      optional: true
+    three:
+      optional: true
+    vue:
+      optional: true
+  checksum: 10c0/dc3694f578a3ade3947e399dabb88708fb6b6888296babced61a3fe792907a5444cbe018c2ca4fb266afa8847d950b3ac2174cdc5c2ce5fc3cba56d48637aa5f
   languageName: node
   linkType: hard
 

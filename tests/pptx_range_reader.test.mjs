@@ -76,7 +76,7 @@ test("rejects local headers that disagree with the directory before exposing a m
 });
 
 test("the range-backed parser enforces archive limits even for unread entries", async t => {
-  const { PptxHandler } = await import("../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs");
+  const { PptxHandler } = await import("ooxml-core/pptx");
   const file = sample();
   const server = serve(t, file);
   const rangeArchive = await openPowerPointSource(url);
@@ -121,7 +121,7 @@ for (const event of ["replacement", "teardown"]) {
 }
 
 test("concurrent inflation of one member charges its bytes once", async t => {
-  const { openZip } = await import("../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/chunk-OTX4B5OB.mjs");
+  const { openZip } = await import("../node_modules/ooxml-core/dist/chunk-OTX4B5OB.mjs");
   const file = sample();
   serve(t, file);
   const rangeArchive = await openPowerPointSource(url);

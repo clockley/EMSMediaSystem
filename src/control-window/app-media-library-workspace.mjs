@@ -14,7 +14,7 @@ const LIBRARY_PREVIEW_MUTE_ICON = `<path d="M1 5h3l3-3v12L4 11H1z"/><path d="M8 
 
 export const MEDIA_ITEM_DRAG_TYPE = "application/x-ems-media-library-item";
 let mediaLibraryDragItemId = "";
-let mediaLibraryDragConsumedClifck = false;
+let mediaLibraryDragConsumedClick = false;
 let libraryPreviewDragGhost = null;
 const PAGE_SIZE = 60;
 const MEDIA_LIBRARY_NARROW_MAX = 560;
@@ -1108,13 +1108,13 @@ function updatePresentationControls(shell) {
   if (position) position.textContent = `Slide ${presentationSlideIndex + 1} of ${Math.max(1, presentationSlideCount)}`;
 }
 
-async function stepPresentationPreview(shell, forward, token) {
+async function stepPresentationPreview(shell, forward, token, shapeId, sourceSlide) {
   const playback = presentationViewer;
   if (!playback || token !== presentationPreviewToken || !shell.isConnected) return;
   if (!presentationSlideCount) return;
   let index;
   try {
-    index = await playback.step(forward);
+    index = await playback.step(forward, shapeId, sourceSlide);
   } catch {
     if (token === presentationPreviewToken && shell.isConnected) bridge.showToast("This slide could not be displayed.");
     return;
@@ -1155,6 +1155,7 @@ async function loadPresentationPreview(item, preview) {
     presentationViewer = viewer;
     await viewer.open(bridge.invoke("powerpoint-url", item.localPath));
     if (token !== presentationPreviewToken || !shell.isConnected) return;
+    viewer.enablePreviewClicks((shapeId, slide) => stepPresentationPreview(shell, true, token, shapeId, slide));
     presentationPreviewPath = item.localPath;
     presentationSlideCount = viewer.slideCount;
     updatePresentationControls(shell);
@@ -1437,9 +1438,13 @@ async function showItemNow(item = selectedItem()) {
   button.disabled = true;
   button.setAttribute("aria-busy", "true");
   try {
-    const pptxPosition = item.localPath === presentationPreviewPath
-      ? { filePath: item.localPath, slideIndex: presentationSlideIndex, clickCount: presentationViewer.clickCount }
-      : undefined;
+    let pptxPosition;
+    if (item.localPath === presentationPreviewPath && presentationViewer) {
+      const playback = presentationViewer;
+      const position = await playback.snapshotPosition();
+      if (!position || playback !== presentationViewer) return;
+      pptxPosition = { filePath: item.localPath, ...position };
+    }
     await bridge.showNow?.(item.localPath, pptxPosition);
     await bridge.invoke("media-library:record-activity", {
       itemId: item.id,

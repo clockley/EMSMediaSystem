@@ -1650,7 +1650,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       }
     }
 
-    const { webPreferences: incomingPrefs = {}, ...restWindowOptions } = windowOptions || {};
+    const { webPreferences: incomingPrefs = {}, pptxTriggers, ...restWindowOptions } = windowOptions || {};
 
     audienceSessionId = randomUUID();
     audienceLayerCommands.clear();
@@ -1680,6 +1680,9 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
     };
 
     const createdMediaWindow = new BrowserWindow(finalWindowOptions);
+    if (pptxTriggers?.length) {
+      createdMediaWindow.webContents.ipc.handle("pptx-opening-triggers", () => pptxTriggers);
+    }
     const windowId = createdMediaWindow.id;
     const createdAsOverlayOnly = requestedOverlayOnly;
     let creationComplete = false;

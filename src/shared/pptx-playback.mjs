@@ -6,6 +6,7 @@ export class PptxPlayback {
   constructor(host, openingFrame) {
     this.host = host;
     this.clickCount = 0;
+    this.triggers = [];
     this.frame = openingFrame ?? document.createElement("iframe");
     this.frame.title = "PowerPoint slide";
     this.frame.tabIndex = -1;
@@ -77,12 +78,46 @@ export class PptxPlayback {
     return run;
   }
 
-  async step(forward) {
+  // Take Live reads one position after all previously requested clicks and
+  // navigation, even if the target slide is still being parsed.
+  snapshotPosition() {
+    return this.navigate(() => this.viewer && ({
+      slideIndex: this.viewer.getCurrentSlide(),
+      clickCount: this.clickCount,
+      triggers: this.triggers,
+    }));
+  }
+
+  enablePreviewClicks(onStep) {
+    const frame = this.frame;
+    // The parent owns pointer and keyboard input. Keep the slide document
+    // available for hit testing while pointer events pass through to the host.
+    frame.inert = false;
+    this.host.addEventListener("click", event => {
+      if (event.target !== this.host || !this.viewer) return;
+      const rect = frame.getBoundingClientRect();
+      const hit = frame.contentWindow.pptxClickAt(event.clientX - rect.left, event.clientY - rect.top, this.viewer);
+      if (!hit) return;
+      // Browse Media also expands the preview on click. A slide action owns
+      // this click so its trigger stays under the pointer for the next one.
+      event.stopPropagation();
+      onStep(hit.shapeId, this.viewer.getCurrentSlide());
+    }, { signal: this.abort.signal });
+  }
+
+  async step(forward, shapeId, sourceSlide) {
     const viewer = this.viewer;
     if (!viewer) return 0;
     return this.navigate(async () => {
       if (this.viewer !== viewer) return 0;
       const previous = viewer.getCurrentSlide();
+      if (sourceSlide !== undefined && sourceSlide !== previous) return previous;
+      if (shapeId) {
+        if (this.frame.contentWindow.playPptxTrigger(shapeId)) {
+          this.triggers = [...this.triggers, { after: this.clickCount, shapeId }];
+        }
+        return previous;
+      }
       const leaving = forward
         ? viewer.renderer.presentationPlayback.isComplete()
         : true;
@@ -90,24 +125,28 @@ export class PptxPlayback {
         await viewer.ensureDeckSlide(forward ? previous + 1 : previous - 1);
       }
       if (this.viewer !== viewer) return previous;
-      if (forward) viewer.next();
-      else viewer.prev();
+      if (forward && leaving && previous === this.slideCount - 1) return previous;
+      const advanced = forward && this.frame.contentWindow.advancePptxMain(viewer);
+      if (!forward) viewer.prev();
       const index = viewer.getCurrentSlide();
       if (index !== previous) {
         // -1 denotes the fully built slide reached by stepping backward.
+        this.triggers = [];
         this.clickCount = forward ? 0 : -1;
       } else if (viewer.store.get().endOfShow) {
         viewer.goToSlide(index);
-      } else if (forward) {
+        this.frame.contentWindow.settlePptxBuild(viewer, this.clickCount, this.triggers);
+      } else if (advanced) {
         this.clickCount++;
-      } else if (this.clickCount === -1) {
+      } else if (!forward && this.clickCount === -1) {
+        this.triggers = [];
         this.clickCount = 0;
       }
       return index;
     });
   }
 
-  async renderSlide(index, clicks = 0, live = false) {
+  async renderSlide(index, clicks = 0, live = false, triggers = []) {
     const viewer = this.viewer;
     const frame = this.frame;
     return this.navigate(async () => {
@@ -115,16 +154,28 @@ export class PptxPlayback {
       if (viewer.ensureDeckSlide) await viewer.ensureDeckSlide(index);
       if (this.viewer !== viewer || !frame.isConnected) return;
       const sameSlide = viewer.getCurrentSlide() === index;
-      if (sameSlide && this.clickCount === clicks) return;
-      if (live && sameSlide && this.clickCount >= 0 && clicks === this.clickCount + 1) {
-        viewer.next();
-        if (viewer.getCurrentSlide() === index && !viewer.store.get().endOfShow) {
+      const prefixMatches = sameSlide && this.triggers.length <= triggers.length &&
+        this.triggers.every((trigger, i) =>
+          trigger.after === triggers[i].after && trigger.shapeId === triggers[i].shapeId);
+      const sameTriggers = prefixMatches && this.triggers.length === triggers.length;
+      if (sameTriggers && this.clickCount === clicks) return;
+      const lastTrigger = triggers.at(-1);
+      const nextTrigger = prefixMatches && triggers.length === this.triggers.length + 1 &&
+        lastTrigger.after === clicks && this.clickCount === clicks;
+      if (live && nextTrigger && frame.contentWindow.playPptxTrigger(lastTrigger.shapeId)) {
+        this.triggers = triggers;
+        return;
+      }
+      if (live && sameTriggers && this.clickCount >= 0 && clicks === this.clickCount + 1) {
+        const advanced = frame.contentWindow.advancePptxMain(viewer);
+        if (advanced && viewer.getCurrentSlide() === index && !viewer.store.get().endOfShow) {
           this.clickCount = clicks;
           return;
         }
       }
       viewer.goToSlide(index);
-      if (sameSlide || clicks !== 0) frame.contentWindow.settlePptxBuild(viewer, clicks);
+      if (sameSlide || clicks !== 0 || triggers.length) frame.contentWindow.settlePptxBuild(viewer, clicks, triggers);
+      this.triggers = triggers;
       this.clickCount = clicks;
     });
   }

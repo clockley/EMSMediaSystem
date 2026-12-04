@@ -431,7 +431,7 @@ test("deferred audience commands are scoped to their playback identity", () => {
   );
 
   assert.match(createWindow, /matchesActivePlayback\(\{ playbackId \}\)/);
-  assert.match(createWindow, /sendPptxSlideToMediaWindow\(position.slideIndex, playbackId, position.clickCount, false\)/);
+  assert.match(createWindow, /sendPptxSlideToMediaWindow\(position.slideIndex, playbackId, position.clickCount, false, position.triggers\)/);
   assert.match(songSend, /expectedPlaybackId/);
   assert.match(songSend, /matchesActivePlayback/);
   assert.match(liveOutputs, /playbackId: String\(options\.expectedPlaybackId\)/);

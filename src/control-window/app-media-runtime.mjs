@@ -2301,7 +2301,8 @@ async function createMediaWindow(options) {
     return false;
   }
   const pptxItem = { path: mediaFile, type: "pptx" };
-  const pptxStart = isPptxFile && pptxPositionForItem(pptxItem);
+  const pptxStart = isPptxFile && await pptxPositionForItem(pptxItem);
+  if (isPptxFile && (!pptxStart || !transitionStillOwnsItem())) return false;
 
   // Audio-only files always play in the local preview, never in the
   // dedicated fullscreen media window (queue mode included). This keeps the
@@ -2369,6 +2370,7 @@ async function createMediaWindow(options) {
         isImgFile ? "__isImg" : "",
         isPptxFile ? "__isPptx" : "",
         isTextItem ? "__isText" : "",
+        pptxStart?.triggers?.length ? "__pptxTriggers" : "",
         isPptxFile ? `__pptxClicks=${pptxStart.clickCount}` : "",
         isPptxFile ? `__pptxSlide=${pptxStart.slideIndex}` : "",
         `__autoplay=${autoPlayEnabled}`,
@@ -2379,6 +2381,8 @@ async function createMediaWindow(options) {
       devTools: false,
     },
   };
+
+  if (pptxStart?.triggers?.length) windowOptions.pptxTriggers = pptxStart.triggers;
 
   const startupSyncNeeded =
     autoPlayEnabled && !liveStreamAtLiveEdge && !isTextItem && !isImgFile && !isPptxFile;
@@ -2579,8 +2583,9 @@ async function createMediaWindow(options) {
   commitMediaWindowOutputState();
   syncAudienceOutputHoldAfterPresentationStart();
   if (isPptxFile) {
-    const position = pptxPositionForItem(pptxItem);
-    sendPptxSlideToMediaWindow(position.slideIndex, playbackId, position.clickCount, false);
+    const position = await pptxPositionForItem(pptxItem);
+    if (!transitionStillOwnsItem() || !audiencePlaybackCoordinator.matchesActivePlayback({ playbackId })) return false;
+    if (position) sendPptxSlideToMediaWindow(position.slideIndex, playbackId, position.clickCount, false, position.triggers);
   }
 
   if (pidController) {

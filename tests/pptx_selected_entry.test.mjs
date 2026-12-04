@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import { deflateSync } from "fflate";
 import { readSelectedEntry } from "../src/shared/pptx-selected-entry.mjs";
-import { PptxHandler } from "../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs";
+import { PptxHandler } from "ooxml-core/pptx";
 
 const limits = {
   maxEntryBytes: 32 * 1024 * 1024,

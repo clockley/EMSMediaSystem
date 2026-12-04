@@ -2063,7 +2063,8 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
             transition: slipstreamTransition,
           }
         : null;
-    const pptxStart = isPptxFile && pptxPositionForItem(nextItem);
+    const pptxStart = isPptxFile && await pptxPositionForItem(nextItem);
+    if (isPptxFile && (!pptxStart || !audiencePlaybackCoordinator.owns(transitionToken))) return false;
     const slipstreamData = isBibleItem
       ? {
           isText: true,
@@ -2088,6 +2089,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
           isPptx: isPptxFile,
           pptxStartSlide: pptxStart?.slideIndex ?? 0,
           pptxStartClicks: pptxStart?.clickCount ?? 0,
+          pptxTriggers: pptxStart?.triggers,
           transition: slipstreamTransition,
           loopFile: loopEnabledForQueueItem(nextItem),
           startVolume: video ? video.volume : 1,
@@ -2250,8 +2252,9 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     } else if (isPptxFile) {
       await syncStageContentFromQueueItem(nextItem).catch(() => {});
       if (!audiencePlaybackCoordinator.owns(transitionToken)) return false;
-      const position = pptxPositionForItem(nextItem);
-      sendPptxSlideToMediaWindow(position.slideIndex, slipstreamResult.playbackId, position.clickCount, false);
+      const position = await pptxPositionForItem(nextItem);
+      if (!audiencePlaybackCoordinator.owns(transitionToken)) return false;
+      if (position) sendPptxSlideToMediaWindow(position.slideIndex, slipstreamResult.playbackId, position.clickCount, false, position.triggers);
     } else {
       void syncStageContentFromQueueItem(nextItem).catch(() => {});
     }

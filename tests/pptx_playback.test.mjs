@@ -27,6 +27,27 @@ async function withPlayback(run) {
   }
 }
 
+test("taking a position waits for navigation and drops a queued click on the old slide", () => withPlayback(async h => {
+  const loading = deferred();
+  let slide = 0;
+  h.playback.viewer = h.viewer;
+  h.playback.slideCount = 2;
+  Object.assign(h.viewer, {
+    getCurrentSlide: () => slide,
+    ensureDeckSlide: () => loading.promise,
+    renderer: { presentationPlayback: { isComplete: () => true } },
+  });
+  h.frame.contentWindow.advancePptxMain = () => { slide++; };
+  h.frame.contentWindow.playPptxTrigger = () => assert.fail("an old slide's trigger fired");
+  const next = h.playback.step(true);
+  const staleClick = h.playback.step(true, "question", 0);
+  const snapshot = h.playback.snapshotPosition();
+  assert.equal(slide, 0);
+  loading.resolve();
+  assert.deepEqual(await snapshot, { slideIndex: 1, clickCount: 0, triggers: [] });
+  assert.deepEqual(await Promise.all([next, staleClick]), [1, 1]);
+}));
+
 test("playback reads and frame startup overlap, and failed reads release the frame", () => withPlayback(async h => {
   const read = deferred();
   const opening = h.playback.open(read.promise);
@@ -117,6 +138,40 @@ test("an active parse failure releases its frame without caller cleanup", () => 
   assert.ok(h.calls.includes("removed"));
   assert.equal(h.frame.onload, null);
 }));
+test("one triggered reveal group gets a repeatable hide and authored click sequences stay intact", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const context = vm.createContext({ window: {}, document: { getElementById() {} } });
+  vm.runInContext(source.replace(/^import .*;$/gm, ""), context);
+  const reveal = { targetId: "answer", triggerShapeId: "question", trigger: "onShapeClick", presetClass: "entr" };
+  const authored = [
+    reveal,
+    { ...reveal, targetId: "caption", startMode: "withPrevious", trigger: "withPrevious", interactiveSequence: true },
+    { ...reveal, targetId: "picture", startMode: "afterPrevious", trigger: "afterPrevious", interactiveSequence: true },
+    { ...reveal, triggerShapeId: "other", targetId: "details" },
+    { ...reveal, triggerShapeId: "other", targetId: "more-details" },
+    { targetId: "bullet", trigger: "onClick", presetClass: "entr" },
+  ];
+  const slide = { nativeAnimations: [...authored] };
+  context.addRevealToggleExits(slide);
+  context.addRevealToggleExits(slide);
+  assert.equal(slide.nativeAnimations.length, authored.length + 3);
+  assert.deepEqual(slide.nativeAnimations.slice(0, authored.length), authored);
+  const exits = slide.nativeAnimations.slice(authored.length);
+  const [hide] = exits;
+  assert.deepEqual(exits.map(effect => effect.targetId), ["answer", "caption", "picture"]);
+  assert.deepEqual(exits.map(effect => effect.startMode), ["onClick", "withPrevious", "withPrevious"]);
+  const { PresentationAnimationController } = await import("ooxml-ui/pptx");
+  const timeline = PresentationAnimationController.fromSlide({ ...slide, elements: [] });
+  for (const [index, preset] of ["entr", "exit", "entr"].entries()) {
+    const group = timeline.advanceInteractive("question", index * 1000);
+    assert.deepEqual(group.steps.map(step => step.presetClass), [preset, preset, preset]);
+  }
+  assert.equal(hide.presetClass, "exit");
+  assert.equal(hide.triggerShapeId, "question");
+  assert.equal(hide.targetId, "answer");
+  assert.equal(hide.interactiveRestart, true);
+});
+
 test("a failed background parse rejects early and late navigation while other slides remain available", async () => {
   const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
   const state = { slides: [{ id: "opening" }] };

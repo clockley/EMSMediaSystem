@@ -365,7 +365,7 @@ async function loadPptxPreview(filePath, opts = {}) {
       setPreviewStackSurface(PREVIEW_SURFACE_PPTX);
       const slide = clampPptxSlideIndex(position?.slideIndex ?? opts.startSlide ?? pptxCurrentSlide);
       if (position || slide !== pptxCurrentSlide) {
-        await showPptxSlide(slide, position?.clickCount);
+        await showPptxSlide(slide, position?.clickCount, position?.triggers);
         if (!isCurrentPptxPreviewRequest(requestToken)) return;
         if (rememberPptxSlide(filePath, slide)) scheduleAutosaveProjectState();
       }
@@ -418,6 +418,7 @@ async function loadPptxPreview(filePath, opts = {}) {
   pptxPreviewEpoch += 1;
   pptxPreviewBytes = arrayBuffer;
   pptxPlayback = playback;
+  playback.enablePreviewClicks((shapeId, slide) => stepPptxPreview(true, shapeId, slide));
   pptxFilePath = filePath;
   pptxSlideCount = playback.slideCount;
   buildPptxNavigator();
@@ -430,7 +431,7 @@ async function loadPptxPreview(filePath, opts = {}) {
     });
   }
   const didRender = await showPptxSlide(
-    clampPptxSlideIndex(startSlide, pptxSlideCount), position?.clickCount,
+    clampPptxSlideIndex(startSlide, pptxSlideCount), position?.clickCount, position?.triggers,
   );
   if (!isCurrentPptxPreviewRequest(requestToken)) return;
   if (!didRender) return;
@@ -683,12 +684,12 @@ function schedulePptxThumbnailRefresh() {
   });
 }
 
-async function stepPptxPreview(forward) {
+async function stepPptxPreview(forward, shapeId, sourceSlide) {
   const playback = pptxPlayback;
   if (!playback?.viewer) return;
   let index;
   try {
-    index = await playback.step(forward);
+    index = await playback.step(forward, shapeId, sourceSlide);
   } catch (error) {
     if (playback === pptxPlayback) showGnomeToast("This slide could not be displayed.");
     return;
@@ -785,11 +786,11 @@ function buildPptxNavigator() {
   updatePptxNavigatorSelection();
 }
 
-async function showPptxSlide(index, clickCount = 0) {
+async function showPptxSlide(index, clickCount = 0, triggers = []) {
   const playback = pptxPlayback;
   if (!playback) return false;
   const slideIndex = clampPptxSlideIndex(index);
-  await playback.renderSlide(slideIndex, clickCount);
+  await playback.renderSlide(slideIndex, clickCount, false, triggers);
   if (playback !== pptxPlayback) return false;
   pptxCurrentSlide = slideIndex;
   updatePptxNavigatorSelection();
@@ -801,6 +802,7 @@ function sendPptxSlideToMediaWindow(
   playbackId = audiencePlaybackCoordinator.activePlaybackId(),
   clickCount = 0,
   live = true,
+  triggers = [],
 ) {
   const livePptxItem =
     isQueuePlaying &&
@@ -819,7 +821,7 @@ function sendPptxSlideToMediaWindow(
     return false;
   }
   send("pptx-goto-slide", {
-    slideIndex, clickCount, live,
+    slideIndex, clickCount, live, triggers,
     // The audience window owns the resolved/staged path, which may differ
     // from the project path used by the operator preview.
     filePath: activeResolvedMediaFile || livePptxPath,
@@ -877,15 +879,19 @@ function pptxStartSlideForItem(item) {
 function publishPptxPosition() {
   if (pptxFilePath && rememberPptxSlide(pptxFilePath, pptxCurrentSlide)) scheduleAutosaveProjectState();
   if (isActiveMediaWindow() && activeMediaWindowContentType === "pptx") {
-    sendPptxSlideToMediaWindow(pptxCurrentSlide, undefined, pptxPlayback.clickCount);
+    sendPptxSlideToMediaWindow(pptxCurrentSlide, undefined, pptxPlayback.clickCount, true, pptxPlayback.triggers);
   }
 }
 
-function pptxPositionForItem(item) {
-  const slideIndex = pptxStartSlideForItem(item);
+async function pptxPositionForItem(item) {
+  const playback = pptxPlayback;
   const sameDeck = pptxFilePath && item?.path &&
     normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(item.path);
-  return { slideIndex, clickCount: sameDeck ? pptxPlayback?.clickCount ?? 0 : 0 };
+  if (sameDeck && playback) {
+    const position = await playback.snapshotPosition();
+    return playback === pptxPlayback ? position : null;
+  }
+  return { slideIndex: pptxStartSlideForItem(item), clickCount: 0, triggers: [] };
 }
 
 async function jumpToPptxSlide(index) {

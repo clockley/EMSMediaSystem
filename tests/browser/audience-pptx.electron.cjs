@@ -103,7 +103,7 @@ if (process.type === "renderer") {
     return zipSync(files);
   }
 
-  async function rendererSmoke({ deckA, deckB, builds, legacy }) {
+  async function rendererSmoke({ deckA, deckB, builds, mixed, legacy }) {
     const results = [];
     const failures = [];
     const check = (condition, message) => { if (!condition) throw new Error(message); };
@@ -199,6 +199,58 @@ if (process.type === "renderer") {
     await showBuild(0, 0, 0);
     await showBuild(0, -1, 2);
     results.push("late audience, live reveal, duplicate, thumbnail reset, fully built landing");
+    // In the mixed fixture, a background click reveals the red shape. Clicking
+    // red alternately shows/hides blue. The second main build also shows blue.
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;inset:0;z-index:9999";
+    document.body.append(host);
+    const preview = new buildViewer.constructor(host);
+    await preview.open(window.electron.ipcRenderer.invoke("powerpoint-url", mixed));
+    let pendingStep;
+    preview.enablePreviewClicks((shapeId, slide) => { pendingStep = preview.step(true, shapeId, slide); });
+    const [red, blue] = preview.viewer.store.get().slides[0].elements;
+    const shape = (player, id) => player.frame.contentDocument.querySelector(`[data-pptx-presenting] [data-element-id="${id}"]`);
+    const visible = (player, id) => shape(player, id).style.visibility !== "hidden";
+    async function clickPreview(trigger) {
+      const surface = trigger ? shape(preview, red.id) : preview.frame.contentDocument.querySelector("[data-pptx-presenting]");
+      const rect = surface.getBoundingClientRect();
+      const frameRect = preview.frame.getBoundingClientRect();
+      const clientX = frameRect.left + rect.x + (trigger ? rect.width / 2 : 5);
+      const clientY = frameRect.top + rect.y + (trigger ? rect.height / 2 : 5);
+      pendingStep = null;
+      let reachedLibraryPreview = false;
+      const onLibraryClick = () => { reachedLibraryPreview = true; };
+      host.parentElement.addEventListener("click", onLibraryClick, { once: true });
+      document.elementFromPoint(clientX, clientY).dispatchEvent(new MouseEvent("click", { bubbles: true, clientX, clientY }));
+      host.parentElement.removeEventListener("click", onLibraryClick);
+      check(!reachedLibraryPreview, "a slide click must not also expand the library preview");
+      check(pendingStep, "operator slide received pointer input");
+      await pendingStep;
+    }
+    await clickPreview(false);
+    await until(() => visible(preview, red.id), "background revealed red");
+    await clickPreview(true);
+    await until(() => visible(preview, blue.id), "trigger revealed blue");
+    await clickPreview(true);
+    await until(() => !visible(preview, blue.id), "trigger hid blue");
+    check(preview.clickCount === 1 && preview.triggers.length === 2, "shape clicks consumed independently");
+    await clickPreview(false);
+    await until(() => visible(preview, blue.id), "subsequent main build revealed blue");
+    await window.emsApplySlipstream({ isPptx: true, mediaFile: mixed, playbackId: "mixed",
+      pptxStartClicks: preview.clickCount, pptxTriggers: preview.triggers });
+    const mixedAudience = window._pptxMediaViewer;
+    check(visible(mixedAudience, blue.id), "late start applied main and trigger effects in order");
+    for (const expected of [true, false]) {
+      await clickPreview(true);
+      const previous = publications().length;
+      window.pptxSmoke.emit("pptx-goto-slide", { playbackId: "mixed", slideIndex: 0,
+        clickCount: preview.clickCount, triggers: preview.triggers });
+      await until(() => publications().length > previous && visible(mixedAudience, blue.id) === expected, "live trigger after restore");
+      await until(() => visible(preview, blue.id) === expected, "matching preview");
+    }
+    preview.destroy();
+    host.remove();
+    results.push("mixed pointer builds, ordered late start and live restartable trigger");
     await window.emsApplySlipstream({ isPptx: true, mediaFile: legacy, playbackId: "legacy-ppt" });
     check(window._pptxMediaViewer.slideCount > 1, "Legacy PPT loaded through the audience renderer");
     goto(1, "legacy-ppt", legacy);
@@ -234,6 +286,7 @@ if (process.type === "renderer") {
       console.error("PPTX_SMOKE_FAIL overall 90s deadline exceeded");
       cleanup().finally(() => app.exit(1));
     }, 90000);
+    const mixed = path.join(root, "tests/fixtures/impress/mixed-builds.pptx");
     const legacy = path.join(root, "tests/fixtures/impress/builds.ppt");
     const builds = path.join(root, "tests/fixtures/impress/builds.pptx");
     const deckA = path.join(temporaryDirectory, "wide deck A.pptx");
@@ -247,7 +300,7 @@ if (process.type === "renderer") {
       accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
     }));
     ipcMain.handle("powerpoint-url", async (_event, filename) => {
-      assert.ok([deckA, deckB, builds, legacy].includes(filename), `Unexpected file request: ${filename}`);
+      assert.ok([deckA, deckB, builds, mixed, legacy].includes(filename), `Unexpected file request: ${filename}`);
       return registry.registerPath(filename);
     });
     const setViewport = (width, height) => win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
@@ -287,7 +340,7 @@ if (process.type === "renderer") {
     console.log(`PPTX_SMOKE_RUNTIME ${JSON.stringify({ electron: process.versions.electron, chrome: process.versions.chrome, productionPage, pptxRenderer: libraryPackage.version })}`);
     await Promise.all([win.loadFile(productionPage), runtimeEnabled]);
     await setViewport(1100, 800);
-    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB, builds, legacy })})`, true);
+    const result = await win.webContents.executeJavaScript(`(${rendererSmoke.toString()})(${JSON.stringify({ deckA, deckB, builds, mixed, legacy })})`, true);
     console.log(`PPTX_SMOKE_RESULT ${JSON.stringify({ checks: result.results.length, runtimeErrors: errors.length, outputFailures: outputFailures.length, ...result })}`);
     assert.deepEqual(errors, [], "Runtime, promise, console or resource errors");
     assert.deepEqual(outputFailures, [], "Audience output failures");

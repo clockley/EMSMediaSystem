@@ -93,7 +93,10 @@ function harness(openingFrame) {
       this.file = file;
       await this.operation("open", index);
     }
-    async renderSlide(index) { await this.operation("render", index); }
+    async renderSlide(index, clicks, live, triggers) {
+      await this.operation("render", index);
+      this.position = { index, clicks, live, triggers };
+    }
     destroy() {
       this.destroyed += 1;
       this.host.replaceChildren();
@@ -131,7 +134,7 @@ function harness(openingFrame) {
     videoSourceGeneration: 7, slipstreamActivationGeneration: 0,
     slipstreamActivationQueue: createSerializedAsyncQueue(),
     pptxIpcHandlersInstalled: false, pptxMediaGeneration: 0, pptxMediaLoad: null,
-    pptxCurrentSlide: 0, pptxStartSlide: 0, pptxStartClicks: 0,
+    pptxCurrentSlide: 0, pptxStartSlide: 0, pptxStartClicks: 0, hasPptxOpeningTriggers: false,
     isPptx: true, isText: false, isImg: false, isLowerThirdOutput: false,
     logoHoldOnly: false, streamActsAsLiveEdge: false, liveStreamMode: false,
     projectionVideoSource: "", video: { pause() {}, removeAttribute() {}, load() {}, addEventListener() {} },
@@ -426,6 +429,45 @@ test("a stale render rejection allows an already queued newer slide to finish", 
   assert.equal(await old, false);
   assert.equal(await latest, true);
   assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [2]);
+});
+
+test("a live position during startup supersedes the pending opening triggers before first paint", async () => {
+  const h = harness();
+  const opening = deferred();
+  h.context.hasPptxOpeningTriggers = true;
+  const invoke = h.context.ipcRenderer.invoke;
+  h.context.ipcRenderer.invoke = (channel, file) =>
+    channel === "pptx-opening-triggers" ? opening.promise : invoke(channel, file);
+  const gate = hold(h, "open");
+  const loading = h.context.loadMedia();
+  await gate.started;
+  const triggers = [{ after: 1, shapeId: "card3" }];
+  await h.show(2, null, 1, true, triggers);
+  gate.resolve();
+  opening.resolve([{ after: 0, shapeId: "card1" }]);
+  await loading;
+  assert.deepEqual(h.viewers[0].position, { index: 2, clicks: 1, live: false, triggers });
+  assert.deepEqual(h.publications().map(msg => msg.slideIndex), [2]);
+});
+
+test("a trigger received during the first render commits before audience-ready", async () => {
+  const h = harness();
+  const first = hold(h, "render");
+  const startup = h.context.bootstrapMediaWindow();
+  await first.started;
+  const latest = hold(h, "render");
+  const triggers = [{ after: 0, shapeId: "question" }];
+  const update = h.show(0, null, 0, true, triggers);
+  first.resolve();
+  await latest.started;
+  await new Promise(setImmediate);
+  const announcedEarly = h.sends.some(({ channel }) => channel === "audience-output-ready");
+  latest.resolve();
+  await Promise.all([startup, update]);
+  assert.equal(announcedEarly, false);
+  assert.deepEqual(h.viewers[0].position, { index: 0, clicks: 0, live: false, triggers });
+  assert.equal(h.publications().length, 1);
+  assert.equal(h.sends.filter(({ channel }) => channel === "audience-output-ready").length, 1);
 });
 
 test("startup and PPTX slipstream share guarded setup", async () => {
