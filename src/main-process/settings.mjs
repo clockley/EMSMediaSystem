@@ -22,6 +22,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+import writeFileAtomic from 'write-file-atomic';
 import { readFileSync, existsSync, mkdirSync, renameSync } from 'fs';
 
 // Memory cache
@@ -130,7 +131,7 @@ function loadSettings() {
     }
 }
 
-async function saveSettings(data) {
+function saveSettings(data) {
     if (cache.writeBlocked) {
         const detail = cache.loadError?.message ? `: ${cache.loadError.message}` : '';
         throw new Error(`Settings writes are disabled because the existing file could not be read safely${detail}`);
@@ -142,8 +143,7 @@ async function saveSettings(data) {
         mkdirSync(dirPath, { recursive: true });
     }
 
-    const writeFileAtomic = await import('write-file-atomic');
-    writeFileAtomic.default.sync(filePath, JSON.stringify(data));
+    writeFileAtomic.sync(filePath, JSON.stringify(data));
     cache.isDirty = false;
 }
 
@@ -215,7 +215,7 @@ function file() {
 
 async function flush() {
     if (cache.isDirty) {
-        await saveSettings(cache.data);
+        saveSettings(cache.data);
     }
 }
 

@@ -66,6 +66,7 @@ function pruneDiscardedPendingAssets(theme) {
 }
 
 function applyOpenContext(context = {}) {
+  applyRevision++;
   const contentKind = ["song", "scripture", "text"].includes(context?.contentKind)
     ? context.contentKind
     : "song";
@@ -305,9 +306,15 @@ function selectTheme(id, { discardCurrent = false } = {}) {
 
 async function reload(preferredId = selectedId, options = {}) {
   const revision = ++reloadRevision;
+  const editorRevision = applyRevision;
   const result = await api.list();
   if (revision !== reloadRevision) return false;
   records = result.themes; activeThemeId = result.activeThemeId;
+  if (editorRevision !== applyRevision && records.some(item => item.id === selectedId)) {
+    renderList();
+    updateDirtyState();
+    return false;
+  }
   const initialSelection = records.some(item => item.id === preferredId)
     ? preferredId
     : records.some(item => item.id === activeThemeId)
@@ -382,7 +389,7 @@ async function apply() {
     if (!stillOwnsApply()) return;
     if (activation.superseded) return;
     activeThemeId = activation.activeThemeId;
-    await reload(targetId);
+    if (!await reload(targetId)) return;
     setStatus(`Applied “${appliedName}”.`);
   }
   catch (error) {
@@ -400,7 +407,7 @@ async function duplicate() {
       await refreshRecordsPreservingEditor();
       return;
     }
-    await reload(result.theme.id);
+    if (!await reload(result.theme.id)) return;
     setStatus("Theme created. You can now edit the copy.");
   }
   catch (error) {
@@ -491,7 +498,7 @@ function wire() {
         await refreshRecordsPreservingEditor();
         return;
       }
-      await reload(result.theme.id);
+      if (!await reload(result.theme.id)) return;
       setStatus("Theme imported.");
     } catch (error) {
       if (revision === applyRevision && selectedId === targetId) {

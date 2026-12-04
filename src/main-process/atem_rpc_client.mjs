@@ -29,13 +29,14 @@ export class AtemRpcClient {
   }
 
   async ensureStarted() {
-    if (this.child && !this.child.killed) return;
     if (this.startPromise) return this.startPromise;
-    this.startPromise = this.start();
+    if (this.child && !this.child.killed) return;
+    const opening = this.start();
+    this.startPromise = opening;
     try {
       await this.startPromise;
     } finally {
-      this.startPromise = null;
+      if (this.startPromise === opening) this.startPromise = null;
     }
   }
 
@@ -58,10 +59,15 @@ export class AtemRpcClient {
         const message = String(chunk || "").trim();
         if (message) console.error(`[atem-rpc] ${message}`);
       });
-      child.once("spawn", resolve);
+      child.once("spawn", () => {
+        if (this.child === child) resolve();
+        else reject(new Error("ATEM sidecar stopped during startup"));
+      });
       child.once("error", (error) => {
-        if (this.child === child) this.child = null;
-        this.rejectAll(error);
+        if (this.child === child) {
+          this.child = null;
+          this.rejectAll(error);
+        }
         reject(error);
       });
       child.on("exit", (code, signal) => {
@@ -140,6 +146,7 @@ export class AtemRpcClient {
   }
 
   stop() {
+    this.startPromise = null;
     this.rejectAll(new Error("ATEM sidecar stopped"));
     if (this.child && !this.child.killed) this.child.kill();
     this.child = null;

@@ -302,7 +302,8 @@ test("a rejected obsolete slipstream is classified as superseded", async () => {
 test("a rejected media play is returned as an activation failure", async () => {
   const reported = [];
   const context = vm.createContext({
-    liveStreamMode: false,
+    liveStreamMode: false, explicitPauseRevision: 0,
+    slipstreamActivationGeneration: 0, videoSourceGeneration: 0,
     video: {
       play: async () => {
         throw new Error("decoder rejected playback");
@@ -314,6 +315,7 @@ test("a rejected media play is returned as an activation failure", async () => {
     markPlaybackStateStable() {},
     playbackStateUpdate() {},
   });
+  vm.runInContext(declaredFunction("currentVideoSourceOwner"), context);
   vm.runInContext(declaredFunction("playVideoWithStartupBuffer"), context);
 
   const started = await vm.runInContext(

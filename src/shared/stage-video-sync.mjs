@@ -32,6 +32,8 @@ export function createStageVideoSync({ video, PID = PIDController, now = () => D
     pendingPlay = token;
     function settled() {
       if (pendingPlay === token) pendingPlay = null;
+      // A live relay now owns this element after the local source was cleared.
+      if (video.srcObject) return;
       mute();
       // Some media implementations finish an old play after pause()/load().
       // Reconcile current intent, not the playing snapshot that started it.

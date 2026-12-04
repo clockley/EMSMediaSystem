@@ -102,6 +102,7 @@ let networkPreviewStatusState = "";
 
 let networkPreviewStatusShownAt = 0;
 
+let transportRevision = 0;
 let networkPreviewTransportState = {
   currentTime: 0,
   duration: 0,
@@ -318,7 +319,9 @@ async function enqueueNetworkScheduleItem(options) {
   }
 
   invalidateQueueUndoToastAfterMutation();
+  const queue = mediaQueue;
   const itemDetails = await resolveNetworkItemDetails(url, options?.name);
+  if (mediaQueue !== queue) return false;
   const entry = createNetworkQueueEntry({
     url,
     name: itemDetails.displayName,
@@ -523,6 +526,7 @@ function networkPreviewTransportSeekable() {
 }
 
 function resetNetworkPreviewTransportState(source = activeNetworkPreviewSource()) {
+  transportRevision++;
   const volume = Math.max(
     0,
     Math.min(
@@ -545,6 +549,7 @@ function resetNetworkPreviewTransportState(source = activeNetworkPreviewSource()
 }
 
 function updateNetworkPreviewTransportState(state = {}) {
+  transportRevision++;
   if (!state || typeof state !== "object") return;
   if (Number.isFinite(state.duration) && state.duration > 0) {
     networkPreviewTransportState.duration = state.duration;
@@ -575,13 +580,17 @@ function updateNetworkPreviewTransportState(state = {}) {
 
 async function refreshNetworkPreviewTransportState() {
   if (!networkPreviewUsesRendererCapture()) return null;
+  const revision = ++transportRevision;
+  const source = mediaFile || activeNetworkPreviewSource();
   try {
     const state = await invoke("get-media-playback-state");
+    if (revision !== transportRevision || !networkPreviewUsesRendererCapture() ||
+        source !== (mediaFile || activeNetworkPreviewSource())) return null;
     if (state && typeof state === "object") {
       updateNetworkPreviewTransportState({
         ...state,
         timestamp: Date.now(),
-        mediaFile: mediaFile || activeNetworkPreviewSource(),
+        mediaFile: source,
       });
       return state;
     }
@@ -598,6 +607,7 @@ function refreshNetworkPreviewTransportControls() {
 }
 
 function setNetworkPreviewTransportPaused(paused) {
+  transportRevision++;
   networkPreviewTransportState.currentTime = networkPreviewTransportCurrentTime();
   networkPreviewTransportState.updatedAt = Date.now();
   networkPreviewTransportState.paused = !!paused;
@@ -634,6 +644,7 @@ async function seekNetworkPreviewTransport(seekTime) {
 
 function setNetworkPreviewVolume(volume, muted = false) {
   const safe = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+  transportRevision++;
   networkPreviewTransportState.volume = safe;
   networkPreviewTransportState.muted = muted || safe === 0;
   setSharedRendererState({ streamVolume: safe });
@@ -1228,7 +1239,7 @@ async function playNetworkPreviewMirror(context = "") {
   if (!video || !networkPreviewUsesRendererCapture()) return false;
   setNetworkPreviewElementCaptureMuted();
   if (!networkPreviewMirrorStream) {
-    await startNetworkPreviewRtcCapture();
+    if (!await startNetworkPreviewRtcCapture() || !networkPreviewUsesRendererCapture()) return false;
   }
   const played = await playVideoSafely(video, context, { logFailure: false });
   syncNetworkPreviewMirrorCapture();
@@ -1325,6 +1336,7 @@ async function handleMediaPreviewRtcSignal(_event, message = {}) {
   try {
     if (message.type === "answer" && message.sdp) {
       await peer.setRemoteDescription({ type: "answer", sdp: message.sdp });
+      if (networkPreviewRtcPeer !== peer) return;
       const pending = networkPreviewRtcPendingCandidates;
       networkPreviewRtcPendingCandidates = [];
       for (const candidate of pending) {

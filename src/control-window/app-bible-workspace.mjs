@@ -5584,6 +5584,7 @@ function syncBibleStyleControlsFromState() {
 }
 
 function clearBibleSearchTimer() {
+  bibleSearchState.requestId++;
   if (!bibleSearchTimer) return;
   window.clearTimeout(bibleSearchTimer);
   bibleSearchTimer = null;

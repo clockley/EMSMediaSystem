@@ -658,3 +658,15 @@ test("stage requests a live audience RTC peer stream when available and replaces
   assert.deepEqual(relays[0].closed, [true]);
   unloadCallback?.();
 });
+test("stage updates reuse the pending next-slide render", async () => {
+  const gate = deferred();
+  const h = harness({ renderPptx: () => gate.promise });
+  await settle();
+  const nextMedia = pptx();
+  h.content({ nextMedia }); await settle();
+  h.content({ nextMedia, current: "Changed" }); await settle();
+  assert.equal(h.renders.length, 1);
+  gate.resolve({ url: "blob:next", width: 320, height: 180 });
+  await settle();
+  assert.equal(h.element("stageNextPptx").dataset.bitmap, "blob:next");
+});

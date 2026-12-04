@@ -27,6 +27,7 @@ export class MediaLibraryRpcClient {
     this.pending = new Map();
     this.startPromise = null;
     this.initialized = false;
+    this.initializing = null;
   }
 
   resourcesRoot() { return this.app?.isPackaged ? process.resourcesPath : this.devRoot; }
@@ -37,28 +38,44 @@ export class MediaLibraryRpcClient {
 
   async ready() {
     await this.ensureStarted();
+    if (this.initializing) return this.initializing;
     if (!this.initialized) {
+      const child = this.child;
       mkdirSync(this.thumbnailCachePath(), { recursive: true });
-      const result = await this.request("library.ready", [{
+      const opening = this.request("library.ready", [{
         databasePath: this.databasePath(),
         thumbnailCachePath: this.thumbnailCachePath(),
-      }]);
-      this.initialized = true;
-      return result;
+      }]).then(result => {
+        if (child !== this.child) throw new Error("Media Library sidecar stopped during startup");
+        this.initialized = true;
+        return result;
+      });
+      this.initializing = opening;
+      try {
+        return await opening;
+      } finally {
+        if (this.initializing === opening) this.initializing = null;
+      }
     }
     return this.request("library.snapshot", []);
   }
 
   async call(method, params = [], options) {
-    await this.ready();
+    const ready = this.ready();
+    const child = this.child;
+    await ready;
+    if (this.child !== child) throw new Error("Media Library sidecar restarted");
     return this.request(method, params, options?.timeoutMs);
   }
 
   async ensureStarted() {
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
     if (this.startPromise) return this.startPromise;
-    this.startPromise = this.start();
-    try { await this.startPromise; } finally { this.startPromise = null; }
+    if (this.child && !this.child.killed && this.child.exitCode === null) return;
+    const opening = this.start();
+    this.startPromise = opening;
+    try { await opening; } finally {
+      if (this.startPromise === opening) this.startPromise = null;
+    }
   }
 
   start() {
@@ -82,7 +99,10 @@ export class MediaLibraryRpcClient {
         if (this.child !== child) return;
         this.reset(new Error(stderr.trim() || `Media Library service exited with code ${code}`));
       });
-      child.once("spawn", resolve);
+      child.once("spawn", () => {
+        if (this.child === child) resolve();
+        else reject(new Error("Media Library sidecar stopped during startup"));
+      });
     });
   }
 
@@ -125,8 +145,10 @@ export class MediaLibraryRpcClient {
   }
 
   reset(error) {
+    this.startPromise = null;
     this.child = null;
     this.initialized = false;
+    this.initializing = null;
     for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(error); }
     this.pending.clear();
   }

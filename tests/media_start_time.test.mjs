@@ -84,6 +84,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     mediaFile: "",
     video,
     videoSourceGeneration: 0,
+    slipstreamActivationGeneration: 0, explicitPauseRevision: 0,
     audiencePlaybackId: "test-playback",
     audienceSessionId: "test-session",
     pptxMediaGeneration: 0,
@@ -131,7 +132,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
       "holdVideoStartTime",
       "applyVideoStartTime",
       "effectiveWindowStartTime",
-      "playVideoWithStartupBuffer",
+      "currentVideoSourceOwner", "playVideoWithStartupBuffer",
       "loadMedia",
     ].map(declaredFunction),
   ].join("\n"), context);
@@ -216,5 +217,22 @@ for (const timestamp of [[], ["__media-birth="], ["__media-birth=invalid"]]) {
     ]);
     assert.equal(result.birth, null);
     assert.deepEqual(result.starts, [42.125]);
+  });
+}
+
+for (const replacement of ["pause", "source"]) {
+  test(`pending stream playback respects a newer ${replacement}`, async () => {
+    const buffering = Promise.withResolvers();
+    const context = vm.createContext({
+      videoSourceGeneration: 1, slipstreamActivationGeneration: 0, explicitPauseRevision: 0,
+      liveStreamMode: true, waitForMediaStartBuffer: () => buffering.promise,
+      video: { play() { assert.fail("obsolete buffering resumed playback"); } },
+    });
+    vm.runInContext(["currentVideoSourceOwner", "playVideoWithStartupBuffer", "markNextPauseSyncExplicit"].map(declaredFunction).join("\n"), context);
+    const started = context.playVideoWithStartupBuffer();
+    if (replacement === "pause") context.markNextPauseSyncExplicit();
+    else context.videoSourceGeneration++;
+    buffering.resolve();
+    assert.equal(await started, null);
   });
 }

@@ -203,3 +203,18 @@ test("overlapping first saves and a retry after restart address the same deck", 
     assert.equal((await restarted.get(copy.id)).title, "Third (Copy)");
   });
 });
+
+test("folder reads wait for a failed write to roll back", async () => {
+  await withStore(async store => {
+    await store.createFolder("Existing");
+    const writing = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    store._persistFolders = () => { writing.resolve(); return finish.promise; };
+    const create = assert.rejects(store.createFolder("Uncommitted"), /disk full/);
+    await writing.promise;
+    const listing = store.listFolders();
+    finish.reject(new Error("disk full"));
+    await create;
+    assert.deepEqual((await listing).map(folder => folder.name), ["Existing"]);
+  });
+});

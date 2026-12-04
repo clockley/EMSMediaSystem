@@ -83,12 +83,12 @@ export class SlidesStore {
     this.root = path.join(userDataPath, "decks");
     this.foldersFile = path.join(this.root, ".folders.json");
     this._foldersCache = null;
-    this._mutationQueue = Promise.resolve();
+    this._operationQueue = Promise.resolve();
   }
 
-  _enqueueMutation(task) {
-    const run = this._mutationQueue.catch(() => {}).then(task);
-    this._mutationQueue = run.catch(() => {});
+  _enqueue(task) {
+    const run = this._operationQueue.catch(() => {}).then(task);
+    this._operationQueue = run.catch(() => {});
     return run;
   }
 
@@ -183,7 +183,11 @@ export class SlidesStore {
     );
   }
 
-  async list({ search = "", folderId = null } = {}) {
+  list(options) {
+    return this._enqueue(() => this._list(options));
+  }
+
+  async _list({ search = "", folderId = null } = {}) {
     const summaries = [];
     for (const { deck } of await this._deckRecords()) {
       const summary = summarizeDeck(deck);
@@ -205,7 +209,11 @@ export class SlidesStore {
     return filtered;
   }
 
-  async get(id) {
+  get(id) {
+    return this._enqueue(() => this._get(id));
+  }
+
+  async _get(id) {
     const record = await this._findDeckRecord(id);
     if (!record) return null;
     const { _draftId, ...deck } = record.deck;
@@ -253,11 +261,11 @@ export class SlidesStore {
   }
 
   save(deck) {
-    return this._enqueueMutation(() => this._save(deck));
+    return this._enqueue(() => this._save(deck));
   }
 
   delete(id) {
-    return this._enqueueMutation(() => this._delete(id));
+    return this._enqueue(() => this._delete(id));
   }
 
   async _delete(id) {
@@ -269,11 +277,11 @@ export class SlidesStore {
   }
 
   duplicate(id, { title = null } = {}) {
-    return this._enqueueMutation(() => this._duplicate(id, { title }));
+    return this._enqueue(() => this._duplicate(id, { title }));
   }
 
   async _duplicate(id, { title = null } = {}) {
-    const src = await this.get(id);
+    const src = await this._get(id);
     if (!src) return null;
     const copy = JSON.parse(JSON.stringify(src));
     delete copy.id;
@@ -282,15 +290,15 @@ export class SlidesStore {
     copy.createdAt = now;
     copy.updatedAt = now;
     const summary = await this._save(copy);
-    return this.get(summary.id);
+    return this._get(summary.id);
   }
 
-  async listFolders() {
-    return [...(await this._loadFolders())];
+  listFolders() {
+    return this._enqueue(async () => [...(await this._loadFolders())]);
   }
 
   createFolder(name) {
-    return this._enqueueMutation(() => this._createFolder(name));
+    return this._enqueue(() => this._createFolder(name));
   }
 
   async _createFolder(name) {
@@ -311,7 +319,7 @@ export class SlidesStore {
   }
 
   renameFolder(id, name) {
-    return this._enqueueMutation(() => this._renameFolder(id, name));
+    return this._enqueue(() => this._renameFolder(id, name));
   }
 
   async _renameFolder(id, name) {
@@ -334,7 +342,7 @@ export class SlidesStore {
   }
 
   deleteFolder(id) {
-    return this._enqueueMutation(() => this._deleteFolder(id));
+    return this._enqueue(() => this._deleteFolder(id));
   }
 
   async _deleteFolder(id) {
@@ -375,17 +383,21 @@ export class SlidesStore {
   }
 
   moveToFolder(deckId, folderId) {
-    return this._enqueueMutation(() => this._moveToFolder(deckId, folderId));
+    return this._enqueue(() => this._moveToFolder(deckId, folderId));
   }
 
   async _moveToFolder(deckId, folderId) {
-    const deck = await this.get(deckId);
+    const deck = await this._get(deckId);
     if (!deck) return null;
     deck.folderId = folderId || null;
     return this._save(deck);
   }
 
-  async stats() {
+  stats() {
+    return this._enqueue(() => this._stats());
+  }
+
+  async _stats() {
     await this._ensureDir();
     let total = 0;
     try {

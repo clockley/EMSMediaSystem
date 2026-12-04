@@ -197,3 +197,15 @@ test("Bible sidecar can restart after an executable spawn error", async t => {
 
   assert.equal(await client.ready(), true);
 });
+
+test("replacing settings during a flush preserves the replacement for the next flush", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-settings-flush-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  settings.init(root);
+  settings.setSync({ label: "before" });
+  const first = settings.flush();
+  settings.setSync({ label: "after" });
+  await first;
+  await settings.flush();
+  assert.deepEqual(JSON.parse(await readFile(path.join(root, "settings.json"), "utf8")), { label: "after" });
+});

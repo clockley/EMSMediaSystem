@@ -86,7 +86,10 @@ export class MediaHttpClient {
     const cacheKey = mediaUrlCacheKey(normalizedPath);
     const cached = this.urlCache.get(cacheKey);
     if (cached) return cached;
-    const result = await this.call("media.registerFile", [{ path: normalizedPath }]);
+    await this.ensureStarted();
+    const child = this.child;
+    const result = await this.request("media.registerFile", [{ path: normalizedPath }]);
+    if (this.child !== child) throw new Error("Media HTTP sidecar stopped during registration");
     if (!result?.url) {
       throw new Error("Media HTTP sidecar returned no URL");
     }
@@ -100,13 +103,14 @@ export class MediaHttpClient {
   }
 
   async ensureStarted() {
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
     if (this.startPromise) return this.startPromise;
-    this.startPromise = this.start();
+    if (this.child && !this.child.killed && this.child.exitCode === null) return;
+    const opening = this.start();
+    this.startPromise = opening;
     try {
-      await this.startPromise;
+      await opening;
     } finally {
-      this.startPromise = null;
+      if (this.startPromise === opening) this.startPromise = null;
     }
   }
 
@@ -150,7 +154,14 @@ export class MediaHttpClient {
       this.urlCache.clear();
     });
 
-    this.readyInfo = await this.request("media.ready");
+    try {
+      const info = await this.request("media.ready");
+      if (this.child !== child) throw new Error("Sidecar stopped during startup");
+      this.readyInfo = info;
+    } catch (error) {
+      if (this.child === child) this.stop();
+      throw error;
+    }
   }
 
   handleStdout(chunk) {
@@ -218,6 +229,7 @@ export class MediaHttpClient {
   }
 
   stop() {
+    this.startPromise = null;
     this.rejectAll(new Error("Media HTTP sidecar stopped"));
     if (this.child && !this.child.killed) {
       this.child.kill();

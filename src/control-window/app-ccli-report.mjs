@@ -116,9 +116,9 @@ export function installCcliReport(invoke) {
     exportButton.disabled = true;
     try {
       const saved = await invoke("song-projections:export", { from: from.value, to: to.value, rows });
-      if (saved) status.textContent = "Summary CSV saved for manual reporting.";
+      if (saved && generation === current) status.textContent = "Summary CSV saved for manual reporting.";
     } catch (error) {
-      status.textContent = error.message;
+      if (generation === current) status.textContent = error.message;
     } finally {
       if (generation === current) exportButton.disabled = !rows.some(row => row.included && hasCcliNumber(row));
     }

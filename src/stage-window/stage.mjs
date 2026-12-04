@@ -33,7 +33,6 @@ let currentNativeActive = false;
 let nextPptxToken = 0;
 let nextPptxRenderKey = "";
 let nextPptxRetryAt = 0;
-let nextPptxReady = false;
 let nextBytesRelease = null;
 let nextBytesKey = "";
 const deckByteLoads = new Map();
@@ -72,7 +71,6 @@ function clearNextPptx({ keepBytes = false } = {}) {
   nextPptxToken += 1;
   nextPptxRenderKey = "";
   nextPptxRetryAt = 0;
-  nextPptxReady = false;
   if (!keepBytes) clearNextBytes();
 }
 
@@ -181,7 +179,7 @@ function renderNextMedia(content = {}) {
     const renderKey = `${media.deckKey}:${slideIndex}:${media.revision || ""}`;
     if (
       nextPptxRenderKey === renderKey &&
-      (nextPptxReady || Date.now() < nextPptxRetryAt)
+      (nextPptxRetryAt === 0 || Date.now() < nextPptxRetryAt)
     ) {
       if (card?.dataset) card.dataset.nextMedia = "pptx";
       if (container) container.hidden = false;
@@ -235,7 +233,6 @@ function renderNextMedia(content = {}) {
         return;
       }
       paintStageBitmap(pptxViewport, entry.url);
-      nextPptxReady = true;
     })().catch(() => {
       if (token === nextPptxToken) nextPptxRetryAt = Date.now() + 2000;
     });

@@ -129,6 +129,19 @@ let currentProjectCreated = new Date().toISOString();
 // complete transaction prevents a newer read from replacing (and cleaning) the
 // pending snapshot while an older renderer application is still in progress.
 const projectOpenQueue = createSerializedAsyncQueue();
+let projectSessionRevision = 0;
+
+// Public save/export actions share the open transaction. Its preservation step
+// calls the underlying save directly while it already owns the queue.
+function forCurrentProject(action) {
+  return (...args) => {
+    const revision = projectSessionRevision;
+    return projectOpenQueue.run(() => {
+      if (revision !== projectSessionRevision) return false;
+      return action(...args);
+    });
+  };
+}
 
 // Autosave IPC writes must complete in submission order. Otherwise a slow,
 // older snapshot can finish after a newer note edit and overwrite it.
@@ -576,6 +589,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
 
     const nextProjectPath =
       typeof state.projectPath === "string" ? state.projectPath : currentProjectPath || "";
+    projectSessionRevision++;
     currentProjectPath = nextProjectPath;
     currentProjectGuid = projectGuidFromState(state) || generateProjectGuid();
     currentProjectCreated =
@@ -1208,6 +1222,12 @@ function firstDroppedProjectPath(dataTransfer) {
   return null;
 }
 
+const requestProjectSave = forCurrentProject(saveProject);
+const requestProjectSaveAs = forCurrentProject(saveProjectAsDialog);
+const requestStorageModeSave = forCurrentProject(saveCurrentProjectInStorageMode);
+const requestPortableExport = forCurrentProject(exportPortableProjectDialog);
+const restoreProjectOnStartup = () => projectOpenQueue.run(restoreAutosavedProjectState);
+
 export {
   AUTOSAVE_WRITE_DEBOUNCE_MS,
   PROJECT_GUID_RE,
@@ -1224,7 +1244,7 @@ export {
   currentProjectGuid,
   currentProjectPath,
   currentProjectStorageMode,
-  exportPortableProjectDialog,
+  requestPortableExport as exportPortableProjectDialog,
   firstDroppedProjectPath,
   flushAutosaveOnClose,
   liveSourceSnapshotFields,
@@ -1242,11 +1262,11 @@ export {
   queueItemPreflightCheckPayload,
   refreshBaselinesAfterSave,
   relinkMissingFilesDialog,
-  restoreAutosavedProjectState,
+  restoreProjectOnStartup as restoreAutosavedProjectState,
   restoredQueueMediaType,
-  saveCurrentProjectInStorageMode,
-  saveProject,
-  saveProjectAsDialog,
+  requestStorageModeSave as saveCurrentProjectInStorageMode,
+  requestProjectSave as saveProject,
+  requestProjectSaveAs as saveProjectAsDialog,
   scheduleAutosaveProjectState,
   stampBaselineForQueueItems,
   syncActiveProjectPathToMain,

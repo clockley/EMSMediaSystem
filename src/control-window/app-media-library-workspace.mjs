@@ -39,6 +39,9 @@ let presentationPreviewPath = null;
 let presentationSlideIndex = 0;
 let presentationSlideCount = 0;
 let scrollRestoreToken = 0;
+let snapshotRequest = 0;
+let previewDropRequest = 0;
+let refreshRequest = 0;
 const pendingPreviewActivityIds = new Set();
 const state = {
   snapshot: { revision: 0, sources: [], counts: {} },
@@ -633,8 +636,12 @@ function syncPathBarOverflow() {
 }
 
 async function refreshSnapshot() {
-  state.snapshot = await bridge.invoke("media-library:snapshot");
+  const request = ++snapshotRequest;
+  const snapshot = await bridge.invoke("media-library:snapshot");
+  if (request !== snapshotRequest) return false;
+  state.snapshot = snapshot;
   renderSources();
+  return true;
 }
 
 function showMediaLibraryQueryError(show) {
@@ -732,24 +739,31 @@ function restoreMediaScrollAnchorAfterLayout(anchor) {
 }
 
 async function refresh({ preserveScroll = true } = {}) {
+  const request = ++refreshRequest;
+  const view = state.requestId;
+  const scrollToken = scrollRestoreToken;
   const anchor = preserveScroll ? captureMediaScrollAnchor() : null;
   state.restoringScroll = Boolean(anchor);
   try {
-    await refreshSnapshot();
-    if (!await runQuery()) return;
+    if (!await refreshSnapshot() || state.requestId !== view) return;
+    if (!await runQuery() || request !== refreshRequest) return;
     while (anchor && state.hasMore && state.items.length < anchor.loadedCount) {
-      if (!await runQuery({ append: true })) break;
+      if (!await runQuery({ append: true }) || request !== refreshRequest) return;
     }
     if (anchor) {
+      const query = state.requestId;
       await new Promise((resolve) => requestAnimationFrame(resolve));
-      restoreMediaScrollAnchor(anchor);
+      if (query === state.requestId && request === refreshRequest && scrollToken === scrollRestoreToken) {
+        restoreMediaScrollAnchor(anchor);
+      }
     }
   } catch (err) {
+    if (request !== refreshRequest) return;
     console.error("Media library refresh failed:", err);
     showMediaLibraryQueryError(true);
     bridge.showToast("Media could not be loaded");
   } finally {
-    state.restoringScroll = false;
+    if (request === refreshRequest) state.restoringScroll = false;
   }
 }
 
@@ -1190,6 +1204,7 @@ function leaveInspect() {
 function showDetails(item, { focus = false, inspect = false } = {}) {
   if (!item) return;
   if (mediaLibraryDragItemId) return;
+  previewDropRequest++;
   if (item.localPath && bridge.revealSchedulePreviewForLibraryPath?.(item.localPath)) {
     state.selectedId = item.id;
     syncItemHighlights();
@@ -1240,6 +1255,7 @@ function showDetails(item, { focus = false, inspect = false } = {}) {
 }
 
 function closeDetails({ preserveScroll = true } = {}) {
+  previewDropRequest++;
   element("mediaLibraryWorkspace")?.classList.remove("is-inspecting");
   const scrollAnchor = preserveScroll ? captureMediaScrollAnchor(state.selectedId) : null;
   restoreMediaScrollAnchorAfterLayout(null);
@@ -1485,12 +1501,14 @@ async function revealAddedItems(added) {
   });
   element("mediaLibraryTitle").textContent = "Added Files";
   element("mediaLibraryWorkspace").classList.remove("is-browsing");
-  await refreshSnapshot();
-  await runQuery();
+  const view = state.requestId;
+  if (!await refreshSnapshot() || state.requestId !== view || !await runQuery()) return;
   while (state.hasMore && added.some((item) => !state.items.some((entry) => entry.id === item.id))) {
-    await runQuery({ append: true });
+    if (!await runQuery({ append: true })) return;
   }
+  const query = state.requestId;
   requestAnimationFrame(() => {
+    if (query !== state.requestId) return;
     const first = element("mediaLibraryItems")?.querySelector(".media-library__item.is-drop-revealed");
     first?.scrollIntoView?.({ block: "center", behavior: "smooth" });
     first?.focus?.({ preventScroll: true });
@@ -1501,10 +1519,12 @@ async function handlePreviewDrop(dataTransfer) {
   const file = Array.from(dataTransfer?.files || [])[0];
   const localPath = file ? bridge.getPathForFile(file) : "";
   if (!localPath) return;
+  const request = ++previewDropRequest;
   const activity = await bridge.invoke("media-library:record-activity", { localPath, actionKind: "previewed" });
+  if (request !== previewDropRequest) return;
   if (!activity?.itemId) { bridge.showToast("This file cannot be previewed"); return; }
   const item = await bridge.invoke("media-library:get-item", activity.itemId);
-  if (item) showDetails(item, { focus: true });
+  if (item && request === previewDropRequest) showDetails(item, { focus: true });
 }
 
 function bindEvents(workspace) {
@@ -1811,6 +1831,7 @@ export function showMediaLibraryWorkspace() {
 }
 
 export function hideMediaLibraryWorkspace() {
+  previewDropRequest++;
   const workspace = element("mediaLibraryWorkspace");
   if (!workspace) return;
   workspace.classList.remove("is-inspecting");

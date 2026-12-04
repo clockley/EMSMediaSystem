@@ -415,3 +415,14 @@ test('positions are clamped and a failed metadata seek is retried on canplay', (
   sync.receive(playback({ playing: false, currentTime: -10 }));
   assert.equal(video.currentTime, 0);
 });
+test('late local playback cannot pause a live relay attached to the stage element', async () => {
+  const { video, sync } = setup();
+  const pending = deferPlay(video);
+  sync.receive(playback());
+  sync.clear();
+  video.srcObject = { id: 'live relay' };
+  video.paused = false;
+  pending.resolve();
+  await flush();
+  assert.equal(video.paused, false);
+});

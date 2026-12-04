@@ -150,13 +150,14 @@ class MediaWatcherSidecarClient {
   }
 
   async ensureStarted() {
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
     if (this.startPromise) return this.startPromise;
-    this.startPromise = this.start();
+    if (this.child && !this.child.killed && this.child.exitCode === null) return;
+    const opening = this.start();
+    this.startPromise = opening;
     try {
-      await this.startPromise;
+      await opening;
     } finally {
-      this.startPromise = null;
+      if (this.startPromise === opening) this.startPromise = null;
     }
   }
 
@@ -197,7 +198,14 @@ class MediaWatcherSidecarClient {
       this.readyInfo = null;
     });
 
-    this.readyInfo = await this.request("watch.ready");
+    try {
+      const info = await this.request("watch.ready");
+      if (this.child !== child) throw new Error("Sidecar stopped during startup");
+      this.readyInfo = info;
+    } catch (error) {
+      if (this.child === child) this.stop();
+      throw error;
+    }
   }
 
   handleStdout(chunk) {
@@ -279,6 +287,7 @@ class MediaWatcherSidecarClient {
   }
 
   stop() {
+    this.startPromise = null;
     this.rejectAll(new Error("Media watcher sidecar stopped"));
     if (this.child && !this.child.killed) {
       this.child.kill();

@@ -366,3 +366,80 @@ test("media-playback-ended overlapping a failed slipstream still closes or advan
   assert.deepEqual(sent, [], "slipstream auto-advance succeeded without closing window");
   assert.equal(context.consumedMediaWindowEndEpoch, 4);
 });
+
+test("watcher ready waits for the first handshake even after the child is assigned", async () => {
+  const client = new MediaWatcher({}).sidecar;
+  const gate = Promise.withResolvers();
+  client.start = async () => {
+    client.child = { exitCode: null };
+    client.readyInfo = await gate.promise;
+  };
+  const first = client.ready();
+  const second = client.ready();
+  await new Promise(setImmediate);
+  gate.resolve({ version: 1 });
+  assert.deepEqual(await Promise.all([first, second]), [{ version: 1 }, { version: 1 }]);
+});
+
+test("a superseded RTC answer leaves the replacement peer's candidates queued", async () => {
+  const source = await readFile(new URL("../src/control-window/app-network-preview.mjs", import.meta.url), "utf8");
+  const code = source.match(/^async function handleMediaPreviewRtcSignal\([\s\S]*?^}/m)[0];
+  const gate = Promise.withResolvers();
+  const candidates = [];
+  const context = {
+    networkPreviewRtcSessionId: "old", networkPreviewRtcPendingCandidates: [],
+    networkPreviewRtcPeer: { setRemoteDescription: () => gate.promise, addIceCandidate: async c => candidates.push(c) },
+    console,
+  };
+  const handle = vm.runInNewContext(code + "\nhandleMediaPreviewRtcSignal", context);
+  const pending = handle(null, { type: "answer", sdp: "old answer", sessionId: "old" });
+  context.networkPreviewRtcSessionId = "new";
+  context.networkPreviewRtcPeer = {};
+  context.networkPreviewRtcPendingCandidates = ["new candidate"];
+  gate.resolve();
+  await pending;
+  assert.deepEqual(context.networkPreviewRtcPendingCandidates, ["new candidate"]);
+  assert.deepEqual(candidates, []);
+});
+
+test("queued project saves cannot overlap an open or target the incoming project", async () => {
+  const source = await readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
+  const { createSerializedAsyncQueue } = await import("../src/shared/async-operation-ownership.mjs");
+  const queue = createSerializedAsyncQueue();
+  const context = vm.createContext({ projectOpenQueue: queue, projectSessionRevision: 0 });
+  const code = source.match(/^function forCurrentProject\([\s\S]*?^}/m)[0];
+  vm.runInContext(code, context);
+  const gate = Promise.withResolvers();
+  const events = [];
+  const save = context.forCurrentProject(async label => {
+    events.push(label);
+    await gate.promise;
+    return true;
+  });
+  const original = save("outgoing");
+  const open = queue.run(() => { events.push("open"); context.projectSessionRevision++; });
+  const obsolete = save("obsolete");
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ["outgoing"]);
+  gate.resolve();
+  assert.equal(await original, true);
+  await open;
+  assert.equal(await obsolete, false);
+  assert.equal(await save("incoming"), true);
+  assert.deepEqual(events, ["outgoing", "open", "incoming"]);
+});
+
+test("a theme reload preserves edits made while the library list was pending", async () => {
+  const gate = Promise.withResolvers();
+  const context = {
+    api: { list: () => gate.promise }, selectedId: "new", applyRevision: 0, reloadRevision: 0,
+    records: [], activeThemeId: "", renderList() {}, updateDirtyState() {},
+    selectTheme() { assert.fail("stale reload replaced the edited selection"); },
+  };
+  const load = vm.runInNewContext(functionSource(themeManagerSource, "async function reload(", "async function refreshRecordsPreservingEditor(") + "\nreload", context);
+  const old = load("old", { discardCurrent: true });
+  context.applyRevision++;
+  gate.resolve({ themes: [{ id: "old" }, { id: "new" }], activeThemeId: "old" });
+  assert.equal(await old, false);
+  assert.equal(context.records.length, 2);
+});

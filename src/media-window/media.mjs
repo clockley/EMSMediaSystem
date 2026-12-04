@@ -369,7 +369,10 @@ function markPlaybackStateStable() {
   playbackSyncPhase = "stable";
 }
 
+let explicitPauseRevision = 0;
+
 function markNextPauseSyncExplicit() {
+  explicitPauseRevision++;
   explicitPauseSyncPending = true;
 }
 
@@ -705,17 +708,25 @@ function waitForMediaStartBuffer(
   });
 }
 
-async function playVideoWithStartupBuffer(errorContext = "Video playback did not start") {
+function currentVideoSourceOwner() {
+  const source = videoSourceGeneration;
+  const activation = slipstreamActivationGeneration;
+  return () => source === videoSourceGeneration && activation === slipstreamActivationGeneration;
+}
+
+async function playVideoWithStartupBuffer(errorContext = "Video playback did not start", isCurrent = currentVideoSourceOwner(), pauseRevision = explicitPauseRevision) {
   // Local media can begin decoding directly from disk. Waiting for an
   // arbitrary buffered range only delays its first painted frame, especially
   // on Windows. Keep the anti-stall runway exclusively for network streams.
   if (liveStreamMode) {
     await waitForMediaStartBuffer(video);
   }
+  if (!isCurrent() || pauseRevision !== explicitPauseRevision) return null;
   try {
     await video.play();
     return true;
   } catch (error) {
+    if (!isCurrent() || pauseRevision !== explicitPauseRevision) return null;
     if (typeof errorContext === "string" && errorContext.length > 0) {
       reportProjectionError(errorContext, error);
     }
@@ -1193,6 +1204,8 @@ async function activateVideoTarget(data) {
     video.volume = data.startVolume;
   }
   setProjectionVideoSource(mediaFile);
+  const isCurrent = currentVideoSourceOwner();
+  const pauseRevision = explicitPauseRevision;
   // The previous clip's natural end hid this element; a slipstreamed clip is
   // only ever seen again if the surface is explicitly restored here.
   setProjectionVideoVisible(true);
@@ -1208,6 +1221,7 @@ async function activateVideoTarget(data) {
   }
   if (data.underLogoHold) {
     await waitForMediaElementVideoFrame(video, 500);
+    if (!isCurrent()) return;
     try {
       video.pause();
     } catch {}
@@ -1215,8 +1229,8 @@ async function activateVideoTarget(data) {
     playbackStateUpdate();
     return;
   }
-  const started = await playVideoWithStartupBuffer("Projection video playback did not start");
-  if (!started) throw new Error("Projection video playback did not start");
+  const started = await playVideoWithStartupBuffer("Projection video playback did not start", isCurrent, pauseRevision);
+  if (started === false) throw new Error("Projection video playback did not start");
   await waitForMediaElementVideoFrame(video, 250);
 }
 
@@ -1241,7 +1255,9 @@ async function startLiveStreamPlayback(url) {
   try {
     video.pause();
   } catch {}
-  videoSourceGeneration += 1;
+  videoSourceGeneration++;
+  const isCurrent = currentVideoSourceOwner();
+  const pauseRevision = explicitPauseRevision;
   liveStreamMode = true;
 
   let ytResolved = null;
@@ -1249,9 +1265,17 @@ async function startLiveStreamPlayback(url) {
   if (matchYouTubeUrl(url)) {
     showStreamLoading("Resolving YouTube stream");
     ytResolved = await ipcRenderer.invoke("resolve-youtube-stream", url);
+    if (!isCurrent()) {
+      await ipcRenderer.invoke("cancel-youtube-resolution", { resolutionToken: ytResolved.resolutionToken });
+      return false;
+    }
     const committed = await ipcRenderer.invoke("commit-youtube-session-mode", {
       resolutionToken: ytResolved.resolutionToken,
     });
+    if (!isCurrent()) {
+      await ipcRenderer.invoke("cancel-youtube-resolution", { resolutionToken: ytResolved.resolutionToken });
+      return false;
+    }
     if (!committed) {
       throw new Error("YouTube stream resolution was superseded");
     }
@@ -1262,10 +1286,16 @@ async function startLiveStreamPlayback(url) {
     await ipcRenderer.invoke("reset-youtube-session-mode");
   }
 
+  if (!isCurrent()) return false;
   showStreamLoading("Connecting to live stream");
   if (ytResolved) {
     if (ytResolved.type === "hls") {
-      hlsInstance = await createStreamingHls();
+      const player = await createStreamingHls();
+      if (!isCurrent()) {
+        player.destroy();
+        return false;
+      }
+      hlsInstance = player;
       installLiveStreamStatusHandlers(video, hlsInstance);
       hlsInstance.loadSource(ytResolved.url);
     } else if (ytResolved.type === "progressive") {
@@ -1274,6 +1304,7 @@ async function startLiveStreamPlayback(url) {
     } else if (ytResolved.type === "dash") {
       installLiveStreamStatusHandlers(video);
       const { MediaPlayer } = await import("../../../node_modules/dashjs/dist/modern/esm/dash.all.min.js");
+      if (!isCurrent()) return false;
       dashPlayer = MediaPlayer().create();
       configureDashAggressiveBuffer(dashPlayer);
       dashManifestObjectUrl = URL.createObjectURL(
@@ -1282,12 +1313,18 @@ async function startLiveStreamPlayback(url) {
       dashPlayer.initialize(video, dashManifestObjectUrl, false);
     }
   } else if (isDirectHlsStream(url)) {
-    hlsInstance = await createStreamingHls();
+    const player = await createStreamingHls();
+    if (!isCurrent()) {
+      player.destroy();
+      return false;
+    }
+    hlsInstance = player;
     installLiveStreamStatusHandlers(video, hlsInstance);
     hlsInstance.loadSource(url);
   } else if (isDirectDashStream(url)) {
     installLiveStreamStatusHandlers(video);
     const { MediaPlayer } = await import("../../../node_modules/dashjs/dist/modern/esm/dash.all.min.js");
+    if (!isCurrent()) return false;
     dashPlayer = MediaPlayer().create();
     configureDashAggressiveBuffer(dashPlayer);
     dashPlayer.initialize(video, url, false);
@@ -1321,20 +1358,24 @@ async function startLiveStreamPlayback(url) {
   }
   if (!streamActsAsLiveEdge && Number.isFinite(strtTm) && strtTm > 0) {
     try {
-      await applyVideoStartTime(video, await effectiveWindowStartTime());
+      const startTime = await effectiveWindowStartTime();
+      if (!isCurrent()) return false;
+      await applyVideoStartTime(video, startTime);
     } catch (err) {
       console.error("Failed to apply network video start time:", err);
     }
   }
+  if (!isCurrent()) return false;
   // once:true so each stream load installs exactly one track-selection pass and
   // nothing accumulates on the persistent <video> element across slipstreams.
   video.addEventListener(
     "loadedmetadata",
-    () => selectPreferredNativeAudioTrack(video),
+    () => { if (isCurrent()) selectPreferredNativeAudioTrack(video); },
     { once: true },
   );
-  const started = await playVideoWithStartupBuffer("Live stream playback did not start");
-  if (!started) throw new Error("Live stream playback did not start");
+  const started = await playVideoWithStartupBuffer("Live stream playback did not start", isCurrent, pauseRevision);
+  if (!isCurrent()) return false;
+  if (started === false) throw new Error("Live stream playback did not start");
 }
 
 /**
@@ -1970,11 +2011,13 @@ async function startPreviewRtcPeer(message = {}) {
 
   try {
     await peer.setRemoteDescription({ type: "offer", sdp: message.sdp });
+    if (!ownsPreviewRtcSession()) return;
     const pending = previewRtcPendingCandidates;
     previewRtcPendingCandidates = [];
     for (const candidate of pending) {
       await peer.addIceCandidate(candidate);
     }
+    if (!ownsPreviewRtcSession()) return;
     const capturedStream = await captureMediaWindowVideoStreamWithRetries();
     if (!ownsPreviewRtcSession()) {
       stopPreviewCaptureRetryStream(capturedStream);
@@ -4233,8 +4276,7 @@ async function loadMedia() {
   // Live streams (HLS / DASH / progressive / YouTube) share the same setup as
   // slipstream transitions so the two code paths cannot drift apart.
   if (liveStreamMode) {
-    await startLiveStreamPlayback(mediaFile);
-    return;
+    return startLiveStreamPlayback(mediaFile);
   }
 
   if (autoPlay) {
@@ -4242,7 +4284,10 @@ async function loadMedia() {
   }
   setProjectionVideoSource(mediaFile);
 
-  let ts = await ipcRenderer.invoke("get-system-time");
+  const isCurrent = currentVideoSourceOwner();
+  const pauseRevision = explicitPauseRevision;
+  const ts = await ipcRenderer.invoke("get-system-time");
+  if (!isCurrent()) return false;
   if (strtTm != 0) {
     let t = seekOnly
       ? strtTm
@@ -4254,11 +4299,13 @@ async function loadMedia() {
     } catch {}
   }
 
+  if (!isCurrent()) return false;
   installVideoPlaybackWiring();
 
   if (autoPlay) {
-    const started = await playVideoWithStartupBuffer("Projection video playback did not start");
-    if (!started) throw new Error("Projection video playback did not start");
+    const started = await playVideoWithStartupBuffer("Projection video playback did not start", isCurrent, pauseRevision);
+    if (!isCurrent()) return false;
+    if (started === false) throw new Error("Projection video playback did not start");
   }
 }
 

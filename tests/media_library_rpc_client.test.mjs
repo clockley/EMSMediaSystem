@@ -39,3 +39,20 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient]) {
     assert.equal(await reply, title);
   });
 }
+
+test("overlapping library requests share initialization and discard a stopped child's ready reply", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "ems-rpc-ready-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const client = new MediaLibraryRpcClient({ app: { getPath: () => root }, devRoot: root });
+  client.child = { exitCode: null };
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  client.request = () => { calls++; return gate.promise; };
+  const first = client.ready(), second = client.ready();
+  await new Promise(setImmediate);
+  assert.equal(calls, 1);
+  client.reset(new Error("stopped"));
+  gate.resolve({ sources: [] });
+  await Promise.all([assert.rejects(first, /stopped/), assert.rejects(second, /stopped/)]);
+  assert.equal(client.initialized, false);
+});

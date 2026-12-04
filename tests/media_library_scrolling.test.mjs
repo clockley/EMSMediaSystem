@@ -481,3 +481,26 @@ test("pagination belongs to the last committed first page", async () => {
   await next;
   assert.deepEqual(state.items, ["deck-a", "deck-b"]);
 });
+
+test("a slower preview drop cannot reopen the previous item", async () => {
+  const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
+  const code = source.slice(source.indexOf("async function handlePreviewDrop("), source.indexOf("\nfunction bindEvents("));
+  const first = Promise.withResolvers();
+  const shown = [];
+  const drop = vm.runInNewContext(code + "\nhandlePreviewDrop", {
+    previewDropRequest: 0, showDetails: item => shown.push(item.id),
+    bridge: {
+      getPathForFile: file => file.name,
+      async invoke(channel, args) {
+        if (channel === "media-library:record-activity") return { itemId: args.localPath };
+        return args === "first" ? first.promise : { id: args };
+      },
+    },
+  });
+  const old = drop({ files: [{ name: "first" }] });
+  await new Promise(setImmediate);
+  await drop({ files: [{ name: "second" }] });
+  first.resolve({ id: "first" });
+  await old;
+  assert.deepEqual(shown, ["second"]);
+});

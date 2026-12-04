@@ -52,11 +52,11 @@ function requireInteger(value, name, min, max) {
 async function disconnect() {
   const current = atem;
   atem = null;
+  setConnection({ connected: false, connecting: false, host: null, product: null });
   if (current) {
     current.removeAllListeners();
     await current.disconnect().catch(() => {});
   }
-  setConnection({ connected: false, connecting: false, host: null, product: null });
   return { ...connection };
 }
 
@@ -78,8 +78,7 @@ async function connect(params) {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      void disconnect();
-      reject(rpcError(-32001, `Timed out connecting to ATEM at ${normalizedHost}`));
+      void disconnect().then(() => reject(rpcError(-32001, `Timed out connecting to ATEM at ${normalizedHost}`)), reject);
     }, CONNECT_TIMEOUT_MS);
 
     const fail = (error) => {
@@ -87,8 +86,7 @@ async function connect(params) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      void disconnect();
-      reject(rpcError(-32001, `Could not connect to ATEM at ${normalizedHost}`));
+      void disconnect().then(() => reject(rpcError(-32001, `Could not connect to ATEM at ${normalizedHost}`)), reject);
     };
 
     next.on("error", fail);
