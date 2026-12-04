@@ -45,7 +45,7 @@ class Element {
   querySelectorAll() { this.queries += 1; return []; }
 }
 
-function harness() {
+function harness(openingFrame) {
   const canvas = new Element();
   const hooks = {};
   const calls = [];
@@ -62,8 +62,9 @@ function harness() {
     active = 0;
     maxActive = 0;
     destroyed = 0;
-    constructor(host) {
+    constructor(host, frame) {
       this.host = host;
+      this.openingFrame = frame;
       viewers.push(this);
     }
     paint(index) {
@@ -110,7 +111,7 @@ function harness() {
       },
     },
     document: {
-      getElementById: (id) => id === "pptxCanvas" ? canvas : null,
+      getElementById: (id) => id === "pptxCanvas" ? canvas : openingFrame?.id === id ? openingFrame : null,
       createElement: () => new Element(),
       body: { classList: { add() {} } },
     },
@@ -284,8 +285,9 @@ for (const [label, invalidate] of [
   });
 }
 
-test("supersession during import does not read the old file or open an obsolete viewer", async () => {
-  const h = harness();
+test("only the current load can claim the opening frame when imports finish out of order", async () => {
+  const openingFrame = { id: "openingPptxFrame", removeAttribute(name) { delete this[name]; } };
+  const h = harness(openingFrame);
   const gate = hold(h, "import");
   const old = h.load(1);
   await gate.started;
@@ -297,6 +299,9 @@ test("supersession during import does not read the old file or open an obsolete 
   assert.deepEqual(h.calls.filter(({ phase }) => phase === "read").map(({ file }) => file), ["/deck-b.pptx"]);
   assert.equal(h.viewers.length, 1);
   assert.equal(h.context.window._pptxMediaViewer, h.viewers[0]);
+  assert.equal(h.viewers[0].openingFrame, openingFrame);
+  assert.equal(await h.load(4), true);
+  assert.equal(h.viewers[1].openingFrame, null);
 });
 
 test("file reads overlap viewer startup and a superseded read cannot publish", async () => {

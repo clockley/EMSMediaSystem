@@ -3,10 +3,10 @@ import { openPowerPointSource } from "./pptx-range-reader.mjs";
 // A frame keeps the presentation inside its EMS pane, including in windowed
 // output. Its removal also cancels deck timers and releases its document.
 export class PptxPlayback {
-  constructor(host) {
+  constructor(host, openingFrame) {
     this.host = host;
     this.clickCount = 0;
-    this.frame = document.createElement("iframe");
+    this.frame = openingFrame ?? document.createElement("iframe");
     this.frame.title = "PowerPoint slide";
     this.frame.tabIndex = -1;
     this.frame.inert = true;
@@ -33,12 +33,18 @@ export class PptxPlayback {
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       const loaded = new Promise((resolve, reject) => {
-        frame.onload = resolve;
-        frame.onerror = () => reject(new Error("Could not load PowerPoint viewer"));
+        frame.style.visibility = "hidden";
+        if (frame.pptxDocumentReady) {
+          this.host.moveBefore(frame, null);
+          frame.hidden = false;
+          resolve(frame.pptxDocumentReady);
+        } else {
+          frame.onload = resolve;
+          frame.onerror = () => reject(new Error("Could not load PowerPoint viewer"));
+          frame.src = "../shared/pptx-playback.prod.html";
+          this.host.replaceChildren(frame);
+        }
       });
-      frame.src = "../shared/pptx-playback.prod.html";
-      frame.style.visibility = "hidden";
-      this.host.replaceChildren(frame);
       // Construct the viewer as soon as the frame is ready. Only its parser
       // needs the bytes, which may still be in transit.
       const bytes = Promise.race([contentPromise, cancelled.promise]);

@@ -146,6 +146,7 @@ if (process.type === "renderer") {
     const ready = messages().find(m => m.channel === "audience-output-ready")?.payload;
     check(ready?.playbackId === "pptx-smoke-boot", JSON.stringify(messages()));
     const viewer = await bounds("boot", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
+    check(viewer.frame.pptxDocumentReady && !document.getElementById("openingPptxFrame"), "Startup claimed the prepared frame");
     await new Promise(resolve => setTimeout(resolve, 250));
     check(viewer.viewer.getCurrentSlide() === 0, "Deck advanced without an operator command");
     check(viewer.viewer.store.get().slides[1]?.id === "ems-pending-1", "Unrequested slide was parsed");

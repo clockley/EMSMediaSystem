@@ -1,7 +1,12 @@
 diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 --- a/dist/chunk-AQ7I5F55.mjs
 +++ b/dist/chunk-AQ7I5F55.mjs
-@@ -81276,6 +81276,8 @@
+@@ -37019,3 +37019,4 @@
+ function uint8ArrayToBase64(bytes) {
++  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+   let binary = "";
+   const chunkSize = 8192;
+@@ -81276,6 +81277,8 @@
      }
      const maxBytes = limits.maxUncompressedBytes;
      this.zip = await openZip(data, {
@@ -10,7 +15,7 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
        label: "PPTX",
        maxInputBytes: Number.POSITIVE_INFINITY,
        maxEntries: limits.maxEntries,
-@@ -81287,7 +81289,7 @@
+@@ -81287,7 +81290,7 @@
          return new Error(`Invalid PPTX package: ${message}`, { cause });
        }
      });
@@ -19,7 +24,7 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
        label: "PPTX",
        maxInputBytes: Number.POSITIVE_INFINITY,
        maxEntries: limits.maxEntries,
-@@ -83687,7 +83689,7 @@
+@@ -83687,7 +83690,7 @@
     * ```
     */
    async load(data, options2 = {}) {
@@ -28,7 +33,7 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
      const detection = detectFileFormat(data);
      if (detection.format === "ole") {
        let ole;
-@@ -84004,7 +84006,7 @@
+@@ -84004,7 +84007,7 @@
     */
    async load(data, options2 = {}) {
      const limits = resolvePptxLoadLimits(options2);

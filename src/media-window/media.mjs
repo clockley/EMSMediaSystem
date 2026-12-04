@@ -1135,7 +1135,9 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0) {
     const openViewer = async () => {
       const { PptxPlayback } = await import("../shared/pptx-playback.mjs");
       if (!ownsPptxMediaLoad(load)) return;
-      load.viewer = new PptxPlayback(host);
+      const openingFrame = document.getElementById("openingPptxFrame");
+      openingFrame?.removeAttribute("id");
+      load.viewer = new PptxPlayback(host, openingFrame);
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
     // The host stays hidden until both the deck and the compositor are ready.

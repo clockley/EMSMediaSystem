@@ -177,3 +177,49 @@ test("pending navigation releases opening-image preparation even if an image sta
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(frames, 0);
 });
+
+test("claiming an opening frame keeps its document and teardown cancels a late frame load", () => withPlayback(async h => {
+  const ready = deferred();
+  h.frame.pptxDocumentReady = ready.promise;
+  const host = { moveBefore(frame) { assert.equal(frame, h.frame); } };
+  const playback = new PptxPlayback(host, h.frame);
+  const opening = playback.open(new Uint8Array([1]));
+  assert.equal(h.frame.src, undefined, "claim does not navigate the frame a second time");
+  playback.destroy();
+  await assert.rejects(opening, { name: "AbortError" });
+  ready.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!h.calls.includes("open"));
+}));
+
+test("a failed prepared-frame move settles the open and observes cancellation", () => withPlayback(async h => {
+  h.frame.pptxDocumentReady = Promise.resolve();
+  const playback = new PptxPlayback({ moveBefore() { throw new Error("host detached"); } }, h.frame);
+  await assert.rejects(playback.open(deferred().promise), /host detached/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(playback.abort.signal.aborted);
+  assert.ok(!h.calls.includes("open"));
+}));
+
+test("opening image preparation shares the viewer's read and skips decode after cancellation", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const path = "ppt/media/image1.png";
+  const bytes = deferred();
+  const signal = new AbortController();
+  const calls = [];
+  const context = vm.createContext({
+    window: {}, document: { getElementById() {} },
+    collectImagePaths: () => ({ paths: [path, "https://example.com/image.png"] }),
+    Image: class { constructor() { calls.push("image"); } },
+  });
+  vm.runInContext(source.replace(/^import .*;$/gm, ""), context);
+  const handler = { getImageData(name) { calls.push(name); return bytes.promise; } };
+  const onParsed = context.prepareOpeningSlideImages(handler, { check: () => signal.signal.throwIfAborted() }, () => calls.push("parsed"));
+  onParsed({ slides: [] });
+  const normal = handler.getImageData(path);
+  signal.abort();
+  bytes.resolve("blob:opening-image");
+  assert.equal(await normal, "blob:opening-image");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["parsed", path]);
+});

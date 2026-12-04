@@ -777,6 +777,27 @@
 </head>
 
 <body>
+    <script>
+        // Start the opening PPTX document while the audience modules and compositor initialize.
+        if (window.electron.argv.includes("__isPptx") || window.electron.argv.includes("__logoHoldOnly=true")) {
+            const frame = document.createElement("iframe");
+            frame.id = "openingPptxFrame";
+            frame.hidden = true;
+            frame.inert = true;
+            frame.tabIndex = -1;
+            frame.allow = "fullscreen 'none'";
+            frame.pptxDocumentReady = new Promise((resolve, reject) => {
+                frame.onload = resolve;
+                frame.onerror = () => {
+                    frame.remove();
+                    reject(new Error("Could not load PowerPoint viewer"));
+                };
+            });
+            frame.pptxDocumentReady.catch(() => {});
+            frame.src = "../shared/pptx-playback.prod.html";
+            document.body.append(frame);
+        }
+    </script>
     <div id="audienceBackground" class="audience-plane">
         <div id="liveBackgroundLayer" hidden aria-hidden="true">
             <img id="liveBackgroundImage" hidden alt="" />

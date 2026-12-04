@@ -3,7 +3,7 @@ import { createPptxViewer } from "pptx-vanilla-viewer";
 // The same class the viewer bundles, so the load() patch below applies to loadFile.
 import { PptxHandler } from "../../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs";
 import { loadPresentation, revokeBlobUrls } from "ooxml-ui/pptx/dom";
-import { partitionTemplateElements, PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
+import { collectImagePaths, partitionTemplateElements, PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
 import { deckWithOpeningSlide, isPendingDeckSlide, remainingSlideOrder } from "./pptx-deck-slides.mjs";
 
 // The vanilla viewer creates its timeline synchronously when replaying a slide.
@@ -66,14 +66,45 @@ const LOAD_OPTIONS = { allowExternalImages: true };
 
 let loadChain = Promise.resolve();
 
-function loadSlides(indices, task, rangeArchive) {
+// Start decoding the selected slide's embedded raster images while the viewer
+// finishes building the slide. Its normal image resolver shares any pending read.
+function prepareOpeningSlideImages(handler, archive, onParsed) {
+  const getImage = handler.getImageData.bind(handler);
+  const pending = new Map();
+  handler.getImageData = path => {
+    if (!pending.has(path)) pending.set(path, getImage(path).finally(() => pending.delete(path)));
+    return pending.get(path);
+  };
+  return progress => {
+    onParsed?.(progress);
+    let started = 0;
+    for (const path of collectImagePaths(progress.slides).paths) {
+      if (!/^ppt\/media\/.*\.(?:png|jpe?g|webp)$/i.test(path)) continue;
+      // Leave the remaining pictures to the viewer on image-heavy slides.
+      if (started === 4) break;
+      started++;
+      void handler.getImageData(path).then(url => {
+        if (!url?.startsWith("blob:")) return;
+        archive.check();
+        const image = new Image();
+        image.src = url;
+        return image.decode();
+      }).catch(() => {});
+    }
+  };
+}
+
+function loadSlides(indices, task, rangeArchive, prepareImages = false) {
   const run = loadChain.then(async () => {
     const original = PptxHandler.prototype.load;
     PptxHandler.prototype.load = function (data, options = {}) {
       // The frame stays hidden during load. A progressive preview would build
       // another slide surface before the presenting surface can be shown.
+      const onSlidesParsed = prepareImages && rangeArchive
+        ? prepareOpeningSlideImages(this, rangeArchive, options.onSlidesParsed)
+        : options.onSlidesParsed;
       const result = original.call(this, data, {
-        ...options, onSlideLoaded: undefined, slideIndices: indices, readSelectedEntry, rangeArchive,
+        ...options, onSlideLoaded: undefined, onSlidesParsed, slideIndices: indices, readSelectedEntry, rangeArchive,
       });
       return Promise.resolve(result).then((loaded) => {
         this.emsTotalSlideCount = loaded?.totalSlideCount || loaded?.slides?.length || 0;
@@ -168,7 +199,7 @@ window.openPptxPlayback = async function (source, index, signal) {
     await loadSlides([index], () => {
       signal?.throwIfAborted();
       return viewer.loadFile(buffer);
-    }, archive);
+    }, archive, true);
     archive?.check();
     signal?.throwIfAborted();
 
