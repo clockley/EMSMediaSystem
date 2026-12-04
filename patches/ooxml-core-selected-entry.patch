@@ -1,0 +1,24 @@
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -81276,6 +81276,7 @@
+     }
+     const maxBytes = limits.maxUncompressedBytes;
+     this.zip = await openZip(data, {
++      readSelectedEntry: options2.readSelectedEntry,
+       label: "PPTX",
+       maxInputBytes: Number.POSITIVE_INFINITY,
+       maxEntries: limits.maxEntries,
+diff --git a/dist/chunk-OTX4B5OB.mjs b/dist/chunk-OTX4B5OB.mjs
+--- a/dist/chunk-OTX4B5OB.mjs
++++ b/dist/chunk-OTX4B5OB.mjs
+@@ -251,7 +251,8 @@
+     const inflateOriginal = entry.async.bind(entry);
+     entry.async = async (type, onUpdate) => {
+       const previous = produced.get(entry.name) ?? 0;
+-      const { bytes, owned } = await inflateEntryResolved(entry, total - previous, r);
++      const selected = limits.readSelectedEntry?.(entry, total - previous, r);
++      const { bytes, owned } = selected ?? await inflateEntryResolved(entry, total - previous, r);
+       if (bytes.byteLength > previous) {
+         total += bytes.byteLength - previous;
+         produced.set(entry.name, bytes.byteLength);

@@ -1,5 +1,4 @@
-
-import { fetchPowerPointBytes } from "./ems-media-url.mjs";
+import { readSelectedEntry } from "./pptx-selected-entry.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
 // The same class the viewer bundles, so the load() patch below applies to loadFile.
 import { PptxHandler } from "../../node_modules/.store/ooxml-ui-virtual-5aff7ee3c6/node_modules/ooxml-core/dist/pptx/index.mjs";
@@ -53,6 +52,8 @@ const host = document.getElementById("slide");
 const VIEWER_OPTIONS = {
   readOnly: true,
   showToolbar: false,
+  showFormatToolbar: false,
+  showInspector: false,
   showThumbnails: false,
   showCompatibilityToasts: false,
   googleFonts: false,
@@ -69,7 +70,11 @@ function loadSlides(indices, task) {
   const run = loadChain.then(async () => {
     const original = PptxHandler.prototype.load;
     PptxHandler.prototype.load = function (data, options = {}) {
-      const result = original.call(this, data, indices ? { ...options, slideIndices: indices } : options);
+      // The frame stays hidden during load. A progressive preview would build
+      // another slide surface before the presenting surface can be shown.
+      const result = original.call(this, data, {
+        ...options, onSlideLoaded: undefined, slideIndices: indices, readSelectedEntry,
+      });
       return Promise.resolve(result).then((loaded) => {
         this.emsTotalSlideCount = loaded?.totalSlideCount || loaded?.slides?.length || 0;
         return loaded;
@@ -114,6 +119,33 @@ function normalizeBuffer(bytes) {
   );
 }
 
+async function waitForOpeningPaint(requested) {
+  // Let the selected slide's images decode ahead of speculative parsing.
+  // A live navigation request (or teardown) releases this wait immediately.
+  const images = host.querySelectorAll(".pptxv-presenting img");
+  if (images.length) {
+    let deadline, frame, afterPaint;
+    let waiting = true;
+    const decoded = Promise.allSettled(Array.from(images, image => image.decode()));
+    try {
+      // Bound the delay for hidden frames and unresponsive images.
+      await Promise.race([
+        decoded.then(() => new Promise(resolve => {
+          if (!waiting) return resolve();
+          frame = requestAnimationFrame(() => { afterPaint = setTimeout(resolve, 0); });
+        })),
+        new Promise(resolve => { deadline = setTimeout(resolve, 250); }),
+        requested,
+      ]);
+    } finally {
+      waiting = false;
+      clearTimeout(deadline);
+      cancelAnimationFrame(frame);
+      clearTimeout(afterPaint);
+    }
+  }
+}
+
 window.openPptxPlayback = async function (source, index, signal) {
   const started = performance.now();
 
@@ -125,12 +157,17 @@ window.openPptxPlayback = async function (source, index, signal) {
   const initialized = performance.now();
 
   try {
-    const buffer = typeof source === "string"
-      ? await fetchPowerPointBytes(source, signal)
-      : normalizeBuffer(source);
+    const bytes = await source;
+    signal?.throwIfAborted();
+    const received = performance.now();
+    const buffer = normalizeBuffer(bytes);
     const normalized = performance.now();
 
-    await loadSlides([index], () => viewer.loadFile(buffer));
+    await loadSlides([index], () => {
+      signal?.throwIfAborted();
+      return viewer.loadFile(buffer);
+    });
+    signal?.throwIfAborted();
 
     const loaded = performance.now();
     const total = viewer.getHandler()?.emsTotalSlideCount || viewer.getSlideCount();
@@ -141,6 +178,7 @@ window.openPptxPlayback = async function (source, index, signal) {
 
     const retained = [];
     let closed = false;
+    const navigationRequested = Promise.withResolvers();
     const waiters = new Map();
     const slideFailures = new Map();
     const originalDestroy = viewer.destroy.bind(viewer);
@@ -157,35 +195,46 @@ window.openPptxPlayback = async function (source, index, signal) {
       if (slideFailures.has(deckIndex)) return Promise.reject(slideFailures.get(deckIndex));
       const slide = viewer.store.get().slides[deckIndex];
       if (!isPendingDeckSlide(slide)) return Promise.resolve();
+      navigationRequested.resolve();
       if (!waiters.has(deckIndex)) waiters.set(deckIndex, Promise.withResolvers());
       return waiters.get(deckIndex).promise;
     };
     viewer.destroy = () => {
       closed = true;
+      navigationRequested.resolve();
       for (const deckIndex of [...waiters.keys()]) finishWait(deckIndex);
       for (const parsed of retained) releaseParsed(parsed);
       retained.length = 0;
       originalDestroy();
     };
 
+    const state = viewer.store.get();
+    const presentation = {
+      presentationProperties: { ...state.presentationProperties, advanceMode: "manual" },
+      presenting: true,
+    };
     if (total > viewer.getSlideCount()) {
-      const state = viewer.store.get();
-      viewer.store.set({
+      Object.assign(presentation, {
         slides: deckWithOpeningSlide(total, index, state.slides[0]),
         currentSlide: index,
       });
-      const parsedRest = remainingSlideOrder(total, index);
       const stopRest = () => {
         closed = true;
-        for (const deckIndex of parsedRest) finishWait(deckIndex);
+        for (const deckIndex of waiters.keys()) finishWait(deckIndex);
       };
       setTimeout(() => {
         void (async () => {
-          for (const deckIndex of parsedRest) {
+          if (closed || signal?.aborted) return stopRest();
+          await waitForOpeningPaint(navigationRequested.promise);
+          const remaining = new Set(remainingSlideOrder(total, index));
+          while (remaining.size) {
             if (closed || signal?.aborted) {
               stopRest();
               return;
             }
+            // The active parse always finishes before choosing another slide.
+            const deckIndex = waiters.keys().next().value ?? remaining.values().next().value;
+            remaining.delete(deckIndex);
             let parsed = null;
             try {
               parsed = await loadSlides([deckIndex], () => loadPresentation(buffer, LOAD_OPTIONS));
@@ -216,20 +265,15 @@ window.openPptxPlayback = async function (source, index, signal) {
               if (parsed) releaseParsed(parsed);
               finishWait(deckIndex);
             }
+            // Fast entry reads may finish entirely within microtasks. Let input,
+            // paint and teardown run before choosing another background slide.
+            if (remaining.size && !closed) await scheduler.yield();
           }
         })();
       }, 0);
     }
 
-    // initialSlide already selects the requested slide when the whole deck loaded at once.
-
-    viewer.store.set({
-      presentationProperties: {
-        ...viewer.store.get().presentationProperties,
-        advanceMode: "manual",
-      },
-      presenting: true,
-    });
+    viewer.store.set(presentation);
 
     const presented = performance.now();
 
@@ -243,7 +287,8 @@ window.openPptxPlayback = async function (source, index, signal) {
         slideCount: viewer.getSlideCount(),
         inputBytes: buffer.byteLength,
         initializationMs: initialized - started,
-        normalizationMs: normalized - initialized,
+        waitForBytesMs: received - initialized,
+        normalizationMs: normalized - received,
         loadMs: loaded - normalized,
         presentationMs: presented - loaded,
         totalMs: presented - started,

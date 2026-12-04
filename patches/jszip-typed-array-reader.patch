@@ -1,0 +1,36 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -28,7 +28,7 @@
+   ],
+   "main": "./lib/index",
+   "browser": {
+-    "./lib/index": "./dist/jszip.min.js",
++    "./lib/index": "./dist/jszip.js",
+     "readable-stream": "./lib/readable-stream-browser.js"
+   },
+   "types": "./index.d.ts",
+diff --git a/lib/reader/ArrayReader.js b/lib/reader/ArrayReader.js
+--- a/lib/reader/ArrayReader.js
++++ b/lib/reader/ArrayReader.js
+@@ -4,6 +4,8 @@
+ 
+ function ArrayReader(data) {
+     DataReader.call(this, data);
++    // Typed array elements are already bytes.
++    if (typeof Uint8Array !== "undefined" && data instanceof Uint8Array) return;
+     for(var i = 0; i < this.data.length; i++) {
+         data[i] = data[i] & 0xFF;
+     }
+diff --git a/dist/jszip.js b/dist/jszip.js
+--- a/dist/jszip.js
++++ b/dist/jszip.js
+@@ -1740,6 +1740,8 @@
+ 
+ function ArrayReader(data) {
+     DataReader.call(this, data);
++    // Typed array elements are already bytes.
++    if (typeof Uint8Array !== "undefined" && data instanceof Uint8Array) return;
+     for(var i = 0; i < this.data.length; i++) {
+         data[i] = data[i] & 0xFF;
+     }

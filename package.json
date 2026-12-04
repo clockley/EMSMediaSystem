@@ -31,6 +31,10 @@
   },
   "author": "Christian Lockley",
   "license": "GPL-3.0-or-later",
+  "resolutions": {
+    "jszip@npm:^3.10.2": "patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch",
+    "ooxml-core@npm:^2.9.2": "patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch"
+  },
   "devDependencies": {
     "concurrently": "^10.1.0",
     "csso": "^5.0.5",

@@ -22,10 +22,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
  * The handler streams the ORIGINAL file and replaces only the bytes of the
  * video track's `stss` box with a same-length patch, so Chromium never seeks
  * to a non-IDR "keyframe". Files that need no repair are served unchanged
- * through the same Range implementation. A full PowerPoint GET is one read:
- * the deck consumer always takes the whole archive, so it does not use the
- * 256 KiB pull stream that exists for video range seeks. A ranged PowerPoint
- * read uses 4096 KiB chunks. Nothing is written to disk.
+ * through the same Range implementation. Large PowerPoint decks stream in
+ * 4 MiB chunks so disk reads overlap delivery to the playback frame.
  */
 
 import { open, stat as statPath } from "node:fs/promises";
@@ -62,7 +60,7 @@ export const EMS_MEDIA_SCHEME_PRIVILEGES = Object.freeze({
 
 export const EMS_MEDIA_STREAM_CHUNK_BYTES = 256 * 1024;
 
-/** Chunk size for a PowerPoint `Range` request. Full deck reads are not chunked. */
+/** Chunk size for PowerPoint reads, including large full-deck requests. */
 export const EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES = 4096 * 1024;
 
 /** Video ranges stay on the small pull. PowerPoint ranges use the larger chunk. */
@@ -208,6 +206,7 @@ export function createFileRangeStream({
   expectedIno,
   expectedDev,
   patchOffset = 0,
+  verifyFinalRead = false,
   patch = null,
   chunkBytes = EMS_MEDIA_STREAM_CHUNK_BYTES,
 }) {
@@ -239,11 +238,16 @@ export function createFileRangeStream({
   };
   return new ReadableStream({
     async start() {
-      fh = await open(filePath, "r");
-      const info = await fh.stat();
-      if (!identityMatches(info)) {
+      const handle = await open(filePath, "r");
+      if (closed) return handle.close();
+      fh = handle;
+      try {
+        if (!identityMatches(await handle.stat())) {
+          throw new Error(`ems-media: ${filePath} changed while it was being served`);
+        }
+      } catch (error) {
         await closeHandle();
-        throw new Error(`ems-media: ${filePath} changed while it was being served`);
+        throw error;
       }
     },
     async pull(controller) {
@@ -265,7 +269,7 @@ export function createFileRangeStream({
         // A chosen metadata patch must never be combined with bytes from an
         // in-place rewrite. Check the open file after every bounded read and
         // fail the response before enqueueing the changed chunk.
-        if (patch && !identityMatches(await fh.stat())) {
+        if ((patch || (verifyFinalRead && position + filled > end)) && !identityMatches(await fh.stat())) {
           throw new Error(`ems-media: ${filePath} changed while it was being served`);
         }
         overlayPatch(chunk, position, filled, patchOffset, patch);
@@ -386,7 +390,8 @@ export function createEmsMediaProtocolHandler({
     if (method === "HEAD" || size === 0) {
       return new Response(null, { status, headers });
     }
-    if (range.kind === "full" && EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath)) {
+    const fullDeck = range.kind === "full" && EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath);
+    if (fullDeck && size <= EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES) {
       const bytes = await readWholeFile(filePath, info);
       return new Response(bytes, { status, headers });
     }
@@ -399,6 +404,7 @@ export function createEmsMediaProtocolHandler({
       expectedCtimeMs: info.ctimeMs,
       expectedIno: info.ino,
       expectedDev: info.dev,
+      verifyFinalRead: fullDeck,
       patchOffset: patch?.stssOffset ?? 0,
       patch: patch?.patchBytes ?? null,
       chunkBytes: emsMediaRangeChunkBytes(filePath),

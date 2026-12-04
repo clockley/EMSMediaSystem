@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { readSelectedEntry } from "../src/shared/pptx-selected-entry.mjs";
 import * as deckSlides from "../src/shared/pptx-deck-slides.mjs";
 import test from "node:test";
 import { PptxPlayback } from "../src/shared/pptx-playback.mjs";
@@ -37,6 +38,59 @@ test("playback reads and frame startup overlap, and failed reads release the fra
   assert.equal(h.playback.viewer, null);
 }));
 
+test("a registered deck starts fetching before frame load and teardown cancels the read", t => withPlayback(async h => {
+  const started = deferred();
+  t.mock.method(globalThis, "fetch", (_url, { signal }) => {
+    started.resolve(signal);
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  h.playback.host.replaceChildren = () => {}; // Keep frame startup pending.
+  const opening = h.playback.open(Promise.resolve("ems-media://test/deck.pptx"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(globalThis.fetch.mock.callCount(), 1);
+  const signal = await started.promise;
+  assert.ok(!h.calls.includes("open"));
+  h.playback.destroy();
+  await assert.rejects(opening, { name: "AbortError" });
+  assert.equal(signal.aborted, true);
+  assert.ok(!h.calls.includes("open"));
+}));
+
+test("a ready frame constructs the viewer while its deck bytes are still pending", () => withPlayback(async h => {
+  const bytes = deferred();
+  const constructed = deferred();
+  const buffer = new ArrayBuffer(8);
+  h.frame.contentWindow.openPptxPlayback = async source => {
+    constructed.resolve();
+    assert.equal(await source, buffer);
+    return h.viewer;
+  };
+  const opening = h.playback.open(bytes.promise);
+  await constructed.promise;
+  assert.equal(h.frame.style.visibility, "hidden");
+  assert.equal(h.playback.viewer, undefined);
+  bytes.resolve(buffer);
+  await opening;
+  assert.equal(h.playback.viewer, h.viewer);
+}));
+
+test("teardown releases the frame's wait for an external read that never settles", () => withPlayback(async h => {
+  const constructed = deferred();
+  let read;
+  h.frame.contentWindow.openPptxPlayback = async source => {
+    read = source;
+    constructed.resolve();
+    await source;
+    return h.viewer;
+  };
+  const opening = h.playback.open(deferred().promise);
+  await constructed.promise;
+  h.playback.destroy();
+  await assert.rejects(opening, { name: "AbortError" });
+  await assert.rejects(read, { name: "AbortError" });
+  assert.equal(h.playback.viewer, null);
+}));
+
 test("aborting a playback releases a viewer that finishes parsing late", () => withPlayback(async h => {
   const opening = h.playback.open(new Uint8Array([1]));
   await new Promise(resolve => setImmediate(resolve));
@@ -68,28 +122,58 @@ test("a failed background parse rejects early and late navigation while other sl
   const state = { slides: [{ id: "opening" }] };
   const viewer = {
     store: { get: () => state, set: patch => Object.assign(state, patch) },
-    getSlideCount: () => state.slides.length, getHandler: () => ({ emsTotalSlideCount: 3 }),
+    getSlideCount: () => state.slides.length, getHandler: () => ({ emsTotalSlideCount: 4 }),
     async loadFile() {}, destroy() {},
   };
   const failed = Promise.withResolvers();
-  let parseCount = 0;
+  const parsedOrder = [];
+  class Handler {
+    load(_buffer, { slideIndices: [index] }) {
+      parsedOrder.push(index);
+      return index === 1 ? failed.promise : { slides: [{ id: `slide-${index}` }] };
+    }
+  }
   let startBackground;
   const context = {
-    ...deckSlides, window: {}, document: { getElementById() {} }, performance,
-    createPptxViewer: () => viewer, PptxHandler: class {}, console: { warn() {} },
+    ...deckSlides, readSelectedEntry, scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) }, window: {}, document: { getElementById: () => ({ querySelectorAll: () => [] }) }, performance,
+    createPptxViewer: () => viewer, PptxHandler: Handler, console: { warn() {} },
     setTimeout: fn => { startBackground = fn; },
-    loadPresentation: () => ++parseCount === 1 ? failed.promise : { slides: [{ id: "third" }] },
+    loadPresentation: (buffer, options) => new Handler().load(buffer, options),
     partitionTemplateElements: slides => ({ slides }),
   };
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   await context.window.openPptxPlayback(new ArrayBuffer(1), 0);
   const early = assert.rejects(viewer.ensureDeckSlide(1), /bad slide/);
-  const third = viewer.ensureDeckSlide(2);
   startBackground();
+  await new Promise(resolve => setImmediate(resolve));
+  const jump = viewer.ensureDeckSlide(3);
+  assert.equal(viewer.ensureDeckSlide(3), jump);
+  assert.deepEqual(parsedOrder, [1]);
   failed.reject(new Error("bad slide"));
   await early;
-  await third;
+  await jump;
+  await viewer.ensureDeckSlide(2);
   await assert.rejects(viewer.ensureDeckSlide(1), /bad slide/);
-  assert.equal(state.slides[2].id, "third");
+  assert.deepEqual(parsedOrder, [1, 3, 2]);
+  assert.equal(state.slides[3].id, "slide-3");
   viewer.destroy();
+});
+
+test("pending navigation releases opening-image preparation even if an image stalls", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const requested = deferred();
+  const image = deferred();
+  let frames = 0;
+  const context = vm.createContext({
+    window: {}, setTimeout, clearTimeout,
+    requestAnimationFrame() { frames++; }, cancelAnimationFrame() {},
+    document: { getElementById: () => ({ querySelectorAll: () => [{ decode: () => image.promise }] }) },
+  });
+  vm.runInContext(source.replace(/^import .*;$/gm, ""), context);
+  const waiting = context.waitForOpeningPaint(requested.promise);
+  requested.resolve();
+  await waiting;
+  image.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frames, 0);
 });

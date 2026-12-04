@@ -2873,6 +2873,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"jszip@npm:3.10.2":
+  version: 3.10.2
+  resolution: "jszip@npm:3.10.2"
+  dependencies:
+    lie: "npm:~3.3.0"
+    pako: "npm:~1.0.2"
+    readable-stream: "npm:~2.3.6"
+    setimmediate: "npm:^1.0.5"
+  checksum: 10c0/c51b1473062bb7ac81c0c76047d99a2b56a062f2427ac989e28b46b31ecab636a440f137d15ff6320a961b7e1048c802f0bed83a2e10ed0ba9c2cfd84e818bc6
+  languageName: node
+  linkType: hard
+
 "jszip@npm:^3.10.1":
   version: 3.10.1
   resolution: "jszip@npm:3.10.1"
@@ -2885,15 +2897,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"jszip@npm:^3.10.2":
+"jszip@patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch::locator=emsmediasystem%40workspace%3A.":
   version: 3.10.2
-  resolution: "jszip@npm:3.10.2"
+  resolution: "jszip@patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch::version=3.10.2&hash=147b54&locator=emsmediasystem%40workspace%3A."
   dependencies:
     lie: "npm:~3.3.0"
     pako: "npm:~1.0.2"
     readable-stream: "npm:~2.3.6"
     setimmediate: "npm:^1.0.5"
-  checksum: 10c0/c51b1473062bb7ac81c0c76047d99a2b56a062f2427ac989e28b46b31ecab636a440f137d15ff6320a961b7e1048c802f0bed83a2e10ed0ba9c2cfd84e818bc6
+  checksum: 10c0/1452b6ed513e3f2e4fd71ee2da2784b2e0a553c872bc4e6dc3916c9ea69e9be3dc5e76d42be5f336d54270631f4de7870b8aec5a7a34f437b11863e1064f5f5e
   languageName: node
   linkType: hard
 
@@ -3404,7 +3416,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ooxml-core@npm:^2.9.2":
+"ooxml-core@npm:2.9.2":
   version: 2.9.2
   resolution: "ooxml-core@npm:2.9.2"
   dependencies:
@@ -3440,6 +3452,45 @@ __metadata:
   bin:
     pptx: dist/pptx/cli/index.mjs
   checksum: 10c0/a5ea57c4f6fed7eb4138cb5367c7c539394362eb2f2ac670be4e786ef369a1687512638a29a36ea8387ad83bfdb0d920f9981275b06c8e197cdd429bb7791d5d
+  languageName: node
+  linkType: hard
+
+"ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::locator=emsmediasystem%40workspace%3A.":
+  version: 2.9.2
+  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=8ff7f3&locator=emsmediasystem%40workspace%3A."
+  dependencies:
+    "@xmldom/xmldom": "npm:^0.9.12"
+    emf-converter: "npm:^5.0.4"
+    fast-xml-parser: "npm:^5.12.1"
+    fflate: "npm:^0.8.3"
+    jpeg-js: "npm:0.4.4"
+    jszip: "npm:^3.10.2"
+    lib0: "npm:^0.2.120"
+    mtx-decompressor: "npm:^1.9.0"
+    prosemirror-collab: "npm:^1.3.1"
+    prosemirror-commands: "npm:^1.7.2"
+    prosemirror-history: "npm:^1.5.2"
+    prosemirror-keymap: "npm:^1.2.3"
+    prosemirror-model: "npm:^1.25.13"
+    prosemirror-state: "npm:^1.4.4"
+    prosemirror-transform: "npm:^1.12.7"
+    prosemirror-view: "npm:~1.43.0"
+    utif: "npm:3.1.0"
+    xpath: "npm:0.1.0"
+    y-prosemirror: "npm:^1.3.7"
+    y-protocols: "npm:^1.0.7"
+    yjs: "npm:^13.6.33"
+  peerDependencies:
+    "@napi-rs/canvas": ^1.0.9
+    node-forge: ^1.3.0
+  peerDependenciesMeta:
+    "@napi-rs/canvas":
+      optional: true
+    node-forge:
+      optional: true
+  bin:
+    pptx: dist/pptx/cli/index.mjs
+  checksum: 10c0/faf1857ef7be7d0fac2c0e0e40b815ad66a9d37c9cbdafb0ff94e34c50f0ef2de516d9efe1375efd13a04bdae539b8fd2d4ab8adc97061dcde4ac500dfc49c9b
   languageName: node
   linkType: hard
 

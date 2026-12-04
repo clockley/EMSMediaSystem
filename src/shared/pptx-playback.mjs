@@ -1,3 +1,5 @@
+import { fetchPowerPointBytes } from "./ems-media-url.mjs";
+
 // A frame keeps the presentation inside its EMS pane, including in windowed
 // output. Its removal also cancels deck timers and releases its document.
 export class PptxPlayback {
@@ -18,10 +20,13 @@ export class PptxPlayback {
   async open(source, index = 0) {
     // A read may already be in flight when the owner cancels this instance.
     // Observe it even if the abort check below exits before frame startup.
-    const contentPromise = Promise.resolve(source);
+    const { signal } = this.abort;
+    const contentPromise = Promise.resolve(source).then(content => {
+      signal.throwIfAborted();
+      return typeof content === "string" ? fetchPowerPointBytes(content, signal) : content;
+    });
     contentPromise.catch(() => {});
     const frame = this.frame;
-    const { signal } = this.abort;
     signal.throwIfAborted();
     const cancelled = Promise.withResolvers();
     const onAbort = () => cancelled.reject(signal.reason);
@@ -34,10 +39,12 @@ export class PptxPlayback {
       frame.src = "../shared/pptx-playback.prod.html";
       frame.style.visibility = "hidden";
       this.host.replaceChildren(frame);
-      // Reading a large deck and compiling the viewer in its frame can overlap.
-      const [, content] = await Promise.race([Promise.all([loaded, contentPromise]), cancelled.promise]);
-      signal.throwIfAborted();
-      const opening = frame.contentWindow.openPptxPlayback(content, index, signal).then(viewer => {
+      // Construct the viewer as soon as the frame is ready. Only its parser
+      // needs the bytes, which may still be in transit.
+      const bytes = Promise.race([contentPromise, cancelled.promise]);
+      const opening = loaded.then(async () => {
+        signal.throwIfAborted();
+        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal);
         if (signal.aborted) {
           viewer.destroy();
           signal.throwIfAborted();
@@ -46,7 +53,7 @@ export class PptxPlayback {
         this.slideCount = viewer.getSlideCount();
         frame.style.visibility = "";
       });
-      await Promise.race([opening, cancelled.promise]);
+      await Promise.race([Promise.all([opening, bytes]), cancelled.promise]);
     } catch (error) {
       // A failed open must release its frame even when the caller forgets to
       // destroy it; late parser completion is still guarded by the abort.

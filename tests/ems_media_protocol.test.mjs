@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -140,6 +140,26 @@ test("a full PowerPoint response is the whole deck, including past one stream ch
   assert.equal(partial.status, 206);
   assert.equal(partial.headers.get("content-length"), "100");
   assert.deepEqual(await bodyBytes(partial), bytes.subarray(EMS_MEDIA_STREAM_CHUNK_BYTES));
+});
+
+test("a streamed full PowerPoint read rejects a deck rewritten between chunks", async () => {
+  const size = 4 * EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES;
+  const file = path.join(tmpDir, "changing-deck.pptx");
+  await writeFile(file, Buffer.alloc(size, 17));
+  const response = await protocolHandler()(request(registeredUrl(file)));
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.equal(first.value.byteLength, EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES);
+  const rewrite = await open(file, "r+");
+  try {
+    await rewrite.write(Buffer.from([23]), 0, 1, size - 1);
+    await rewrite.utimes(new Date(0), new Date(0));
+  } finally {
+    await rewrite.close();
+  }
+  await assert.rejects(async () => {
+    while (!(await reader.read()).done) { /* drain to the identity check */ }
+  }, /changed while it was being served/);
 });
 
 test("readWholeFile refuses a file that no longer matches the stat it was opened for", async () => {
