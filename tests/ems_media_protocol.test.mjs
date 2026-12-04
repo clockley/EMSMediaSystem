@@ -5,7 +5,10 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES,
   EMS_MEDIA_SCHEME_PRIVILEGES,
+  EMS_MEDIA_STREAM_CHUNK_BYTES,
+  emsMediaRangeChunkBytes,
   createEmsMediaAccessToken,
   createEmsMediaPathRegistry,
   createEmsMediaProtocolHandler,
@@ -15,6 +18,7 @@ import {
   nativePathFromEmsMediaPath,
   overlayPatch,
   parseByteRange,
+  readWholeFile,
   registerEmsMediaSchemePrivileges,
 } from "../src/main-process/media-protocol.mjs";
 import { analyzeMp4SyncSamples, clearMp4SyncAnalysisCache } from "../src/main-process/mp4-sync-fix.mjs";
@@ -111,6 +115,39 @@ test("PowerPoint decks stream their original bytes and skip MP4 analysis", async
     assert.equal(partial.status, 206);
     assert.deepEqual(await bodyBytes(partial), bytes.subarray(1, 4));
   }
+});
+
+test("PowerPoint ranges are read 4096 KiB at a time", () => {
+  assert.equal(EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES, 4096 * 1024);
+  assert.equal(emsMediaRangeChunkBytes("/decks/Service.pptx"), EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES);
+  assert.equal(emsMediaRangeChunkBytes("/decks/Service.PPT"), EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES);
+  assert.equal(emsMediaRangeChunkBytes("/clips/sermon.mp4"), EMS_MEDIA_STREAM_CHUNK_BYTES);
+});
+
+test("a full PowerPoint response is the whole deck, including past one stream chunk", async () => {
+  const size = EMS_MEDIA_STREAM_CHUNK_BYTES + 100;
+  const bytes = Buffer.alloc(size);
+  for (let i = 0; i < size; i++) bytes[i] = i & 0xff;
+  const file = path.join(tmpDir, "large deck.pptx");
+  await writeFile(file, bytes);
+  const handle = protocolHandler({ analyze: () => assert.fail("PowerPoint passed to MP4 analysis") });
+  const url = registeredUrl(file);
+  const response = await handle(request(url));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-length"), String(size));
+  assert.deepEqual(await bodyBytes(response), bytes);
+  const partial = await handle(request(url, { headers: { range: `bytes=${EMS_MEDIA_STREAM_CHUNK_BYTES}-` } }));
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get("content-length"), "100");
+  assert.deepEqual(await bodyBytes(partial), bytes.subarray(EMS_MEDIA_STREAM_CHUNK_BYTES));
+});
+
+test("readWholeFile refuses a file that no longer matches the stat it was opened for", async () => {
+  const info = await stat(clipPath);
+  await assert.rejects(
+    readWholeFile(clipPath, { ...info, size: info.size + 1 }),
+    /changed while it was being served/,
+  );
 });
 
 test("scheme privileges allow streaming + CORS and are registered once", () => {

@@ -22,7 +22,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
  * The handler streams the ORIGINAL file and replaces only the bytes of the
  * video track's `stss` box with a same-length patch, so Chromium never seeks
  * to a non-IDR "keyframe". Files that need no repair are served unchanged
- * through the same Range implementation. Nothing is written to disk.
+ * through the same Range implementation. A full PowerPoint GET is one read:
+ * the deck consumer always takes the whole archive, so it does not use the
+ * 256 KiB pull stream that exists for video range seeks. A ranged PowerPoint
+ * read uses 4096 KiB chunks. Nothing is written to disk.
  */
 
 import { open, stat as statPath } from "node:fs/promises";
@@ -30,6 +33,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { analyzeMp4SyncSamples, fileIdentityMatches } from "./mp4-sync-fix.mjs";
 import {
+  EMS_MEDIA_POWERPOINT_EXTENSION_RE,
   EMS_MEDIA_SCHEME,
   EMS_MEDIA_VIDEO_EXTENSION_RE,
   isEmsMediaEligiblePath,
@@ -57,6 +61,16 @@ export const EMS_MEDIA_SCHEME_PRIVILEGES = Object.freeze({
 });
 
 export const EMS_MEDIA_STREAM_CHUNK_BYTES = 256 * 1024;
+
+/** Chunk size for a PowerPoint `Range` request. Full deck reads are not chunked. */
+export const EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES = 4096 * 1024;
+
+/** Video ranges stay on the small pull. PowerPoint ranges use the larger chunk. */
+export function emsMediaRangeChunkBytes(filePath) {
+  return EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath)
+    ? EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES
+    : EMS_MEDIA_STREAM_CHUNK_BYTES;
+}
 
 /** Must be called before `app.whenReady()`. */
 export function registerEmsMediaSchemePrivileges(protocol) {
@@ -146,6 +160,29 @@ export function overlayPatch(chunk, chunkStart, chunkLength, patchOffset, patch)
   const overlapEnd = Math.min(chunkStart + chunkLength, patchOffset + patch.length);
   if (overlapStart < overlapEnd) {
     patch.copy(chunk, overlapStart - chunkStart, overlapStart - patchOffset, overlapEnd - patchOffset);
+  }
+}
+
+/**
+ * Read all of `filePath` in one pass. `expected` is the stat captured before
+ * the response headers were chosen. The open handle is checked against it,
+ * and so is the handle after the read, so a rewrite is not returned as a 200.
+ */
+export async function readWholeFile(filePath, expected) {
+  const fh = await open(filePath, "r");
+  try {
+    const opened = await fh.stat();
+    if (!fileIdentityMatches(opened, expected)) {
+      throw new Error(`ems-media: ${filePath} changed while it was being served`);
+    }
+    const bytes = await fh.readFile();
+    const after = await fh.stat();
+    if (!fileIdentityMatches(after, expected) || bytes.length !== expected.size) {
+      throw new Error(`ems-media: ${filePath} changed while it was being served`);
+    }
+    return bytes;
+  } finally {
+    await fh.close();
   }
 }
 
@@ -349,6 +386,10 @@ export function createEmsMediaProtocolHandler({
     if (method === "HEAD" || size === 0) {
       return new Response(null, { status, headers });
     }
+    if (range.kind === "full" && EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath)) {
+      const bytes = await readWholeFile(filePath, info);
+      return new Response(bytes, { status, headers });
+    }
     const body = createFileRangeStream({
       filePath,
       start,
@@ -360,6 +401,7 @@ export function createEmsMediaProtocolHandler({
       expectedDev: info.dev,
       patchOffset: patch?.stssOffset ?? 0,
       patch: patch?.patchBytes ?? null,
+      chunkBytes: emsMediaRangeChunkBytes(filePath),
     });
     return new Response(body, { status, headers });
   };
