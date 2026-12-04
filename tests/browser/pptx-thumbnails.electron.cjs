@@ -9,27 +9,32 @@ const root = path.resolve(__dirname, "../..");
 let directory;
 let win;
 let watchdog;
+const bulkCount = process.argv.includes("--stress") ? 200 : 4;
 
 function colorCounts(image) {
   const pixels = image.toBitmap();
   let red = 0;
   let blue = 0;
+  let green = 0;
   for (let i = 0; i < pixels.length; i += 4) {
     const [b, g, r, a] = pixels.subarray(i, i + 4);
     if (a > 200 && r > 150 && r > g * 2 && r > b * 2) red++;
+    if (a > 200 && g > 100 && g > r * 1.5 && g > b * 1.5) green++;
     if (a > 200 && b > 150 && b > g * 2 && b > r * 2) blue++;
   }
-  return { red, blue, ...image.getSize() };
+  return { red, blue, green, ...image.getSize() };
 }
 
 async function main() {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), "ems-pptx-thumbnails-"));
   app.setPath("userData", path.join(directory, "profile"));
   app.commandLine.appendSwitch("disable-renderer-backgrounding");
+  app.on("window-all-closed", () => {}); // Preserve failures through async cleanup.
   await app.whenReady();
+  console.log("THUMBNAIL_RUNTIME", process.versions.electron, process.versions.chrome);
   win = new BrowserWindow({ show: false, width: 640, height: 480,
     webPreferences: { backgroundThrottling: false, contextIsolation: true, nodeIntegration: false } });
-  watchdog = setTimeout(() => { console.error("THUMBNAIL_SMOKE_FAIL timeout"); app.exit(1); }, 60000);
+  watchdog = setTimeout(() => { console.error("THUMBNAIL_SMOKE_FAIL timeout"); app.exit(1); }, 60000 + bulkCount * 1500);
   win.webContents.on("console-message", details => {
     if (details.level === "error" || details.level === 3) console.error(details.message);
   });
@@ -54,35 +59,74 @@ async function main() {
     const { renderPptxSlidePng, mountPptxSlideThumbnail } = await import('../../../src/shared/pptx-bitmap-cache.mjs');
     const png = await renderPptxSlidePng({ key: 'pixel-test', bytes, slideIndex: 0, cssWidth: 240 });
     const mounted = await mountPptxSlideThumbnail({ bytes, slideIndex: 0, cssWidth: 240 });
-    const rect = mounted.element.getBoundingClientRect();
-    const markup = mounted.element.outerHTML.slice(0, 2500);
-    const css = document.createElement('link');
-    css.rel = 'stylesheet'; css.href = '../../../src/main.css';
-    document.head.appendChild(css);
-    await new Promise((resolve, reject) => { css.onload = resolve; css.onerror = reject; });
-    const rail = document.createElement('div');
-    rail.style.cssText = 'position:fixed;left:0;top:0;width:240px;background:black';
-    rail.innerHTML = '<span class="pptx-thumbnail-frame song-slide-thumbnail-button__viewport"><span class="pptx-thumbnail-viewport slides-page-list__thumb song-slide-thumbnail-button__thumb"></span></span>';
-    const viewport = rail.querySelector('.pptx-thumbnail-viewport');
-    const url = URL.createObjectURL(new Blob([png.bytes], { type: 'image/png' }));
-    const image = document.createElement('img'); image.src = url; await image.decode();
-    paintPptxThumbnail(viewport, rail, 0, { ...png, url }, image);
-    mounted.dispose();
-    document.body.appendChild(rail);
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return { bytes: [...png.bytes], width: png.width, height: png.height,
-      rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, markup };
+    try {
+      const rect = mounted.element.getBoundingClientRect();
+      const markup = mounted.element.outerHTML.slice(0, 2500);
+      const css = document.createElement('link');
+      css.rel = 'stylesheet'; css.href = '../../../src/main.css';
+      document.head.appendChild(css);
+      await new Promise((resolve, reject) => { css.onload = resolve; css.onerror = reject; });
+      const rail = document.createElement('div');
+      rail.style.cssText = 'position:fixed;left:0;top:0;width:240px;background:black';
+      rail.innerHTML = '<span class="pptx-thumbnail-frame song-slide-thumbnail-button__viewport"><span class="pptx-thumbnail-viewport slides-page-list__thumb song-slide-thumbnail-button__thumb"></span></span>';
+      const viewport = rail.querySelector('.pptx-thumbnail-viewport');
+      const url = URL.createObjectURL(new Blob([png.bytes], { type: 'image/png' }));
+      const image = document.createElement('img'); image.src = url; await image.decode();
+      paintPptxThumbnail(viewport, rail, 0, { ...png, url }, image);
+      document.body.appendChild(rail);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { bytes: [...png.bytes], width: png.width, height: png.height,
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, markup };
+    } finally { mounted.dispose(); }
   })()`, true);
+  assert.deepEqual(result.bytes.slice(0, 8), [137, 80, 78, 71, 13, 10, 26, 10]);
   const image = nativeImage.createFromBuffer(Buffer.from(result.bytes));
   const colors = colorCounts(image);
   console.log("THUMBNAIL_SMOKE_PIXELS", JSON.stringify({ colors, rect: result.rect }));
-  const railColors = colorCounts(await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 135 }));
-  console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
-  assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
   assert.ok(colors.red > 100, `Red shape missing: ${JSON.stringify(colors)}`);
   assert.ok(colors.blue > 100, `Blue shape missing: ${JSON.stringify(colors)}`);
+  assert.ok(colors.green > 10, `Text missing: ${JSON.stringify(colors)}`);
   assert.equal(colors.width, 240);
   assert.ok(Math.abs(colors.height / colors.width - result.height / result.width) < 0.015);
+  const presentation = strFromU8(parts["ppt/presentation.xml"]);
+  for (const [cx, cy] of [[8000000, 6000000], [6000000, 8000000], [9000000, 3800000]]) {
+    console.log("THUMBNAIL_SIZE", cx, cy);
+    parts["ppt/presentation.xml"] = strToU8(presentation.replace(/<p:sldSz[^/]+\/>/,
+      `<p:sldSz cx="${cx}" cy="${cy}"/>`));
+    const png = await win.webContents.executeJavaScript(`(async () => {
+      const frame = document.querySelector('iframe').contentWindow;
+      const result = await frame.renderPptxSlideBitmap(new Uint8Array(${JSON.stringify([...zipSync(parts)])}), 0, 240, 18);
+      return [...result.bytes];
+    })()`);
+    assert.deepEqual(nativeImage.createFromBuffer(Buffer.from(png)).getSize(),
+      { width: 240, height: Math.round(240 * cy / cx) });
+  }
+
+  console.log("THUMBNAIL_QUEUE");
+  const recovery = await win.webContents.executeJavaScript(`(async () => {
+    const frame = document.querySelector('iframe').contentWindow;
+    const bytes = new Uint8Array(${JSON.stringify(bytes)});
+    const mounted = await frame.mountPptxSlideThumbnail(bytes, 0, 240, 18);
+    let started = false;
+    const stale = frame.mountPptxSlideThumbnail(bytes, 0, 240, 18, () => { started = true; return false; });
+    try {
+      await Promise.resolve();
+      if (started) throw new Error("Queue advanced while mount was live");
+    } finally { mounted.dispose(); }
+    if (await stale !== null) throw new Error("Stale mount retained");
+    const suppressPaint = event => event.stopImmediatePropagation();
+    frame.document.addEventListener('paint', suppressPaint, true);
+    let timeoutMessage;
+    try { await frame.renderPptxSlideBitmap(bytes, 0, 240, 18); }
+    catch (error) { timeoutMessage = error.message; }
+    finally { frame.document.removeEventListener('paint', suppressPaint, true); }
+    let parseFailed = false;
+    try { await frame.renderPptxSlideBitmap(new Uint8Array([0]), 0, 240, 18); }
+    catch { parseFailed = true; }
+    await Promise.all(Array.from({length: ${bulkCount}}, () => frame.renderPptxSlideBitmap(bytes, 0, 240, 18)));
+    return { timeoutMessage, parseFailed, children: frame.document.body.childElementCount };
+  })()`);
+  assert.deepEqual(recovery, { timeoutMessage: "PowerPoint thumbnail paint timed out", parseFailed: true, children: 0 });
   const legacy = [...await fs.readFile(path.join(root, "tests/fixtures/impress/builds.ppt"))];
   const binary = await win.webContents.executeJavaScript(`(async () => {
     const bytes = new Uint8Array(${JSON.stringify(legacy)});
@@ -103,6 +147,9 @@ async function main() {
   assert.equal(binary.start, 2);
   assert.equal(binary.current, 1);
   console.log("THUMBNAIL_SMOKE_LEGACY", JSON.stringify({ ...binaryColors, slides: binary.slides }));
+  const railColors = colorCounts(await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 135 }, { stayHidden: true }));
+  console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
+  assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
   console.log("THUMBNAIL_SMOKE_PASS");
 }
 

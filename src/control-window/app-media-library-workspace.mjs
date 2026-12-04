@@ -1,5 +1,5 @@
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
-import { renderPptxSlidePng } from "../shared/pptx-bitmap-cache.mjs";
+import { pptxBitmapKey, renderPptxSlidePng } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
 import {
   bindTransportTimeDisplay,
@@ -14,7 +14,7 @@ const LIBRARY_PREVIEW_MUTE_ICON = `<path d="M1 5h3l3-3v12L4 11H1z"/><path d="M8 
 
 export const MEDIA_ITEM_DRAG_TYPE = "application/x-ems-media-library-item";
 let mediaLibraryDragItemId = "";
-let mediaLibraryDragConsumedClick = false;
+let mediaLibraryDragConsumedClifck = false;
 let libraryPreviewDragGhost = null;
 const PAGE_SIZE = 60;
 const MEDIA_LIBRARY_NARROW_MAX = 560;
@@ -120,8 +120,10 @@ function pumpPosterQueue() {
   }
 }
 
-function posterCacheKey(item) {
-  return `${item.id}:${item.contentIdentity}`;
+function posterCacheKey(item, thumbnail) {
+  const identity = `${item.id}:${item.contentIdentity}`;
+  if (item.kind !== "presentation") return identity;
+  return pptxBitmapKey(identity, 0, Math.max(180, Math.round(thumbnail.clientWidth || 240)));
 }
 
 function rememberPosterUrl(key, url) {
@@ -170,7 +172,7 @@ function paintLibraryPoster(thumbnail, url) {
 
 async function renderPresentationCardThumbnail({ thumbnail, item }) {
   if (!thumbnail?.isConnected || !item?.localPath) return;
-  const cacheKey = posterCacheKey(item);
+  const cacheKey = posterCacheKey(item, thumbnail);
   thumbnail.dataset.posterKey = cacheKey;
   const cached = posterCache.get(cacheKey);
   if (cached) {
@@ -191,7 +193,7 @@ async function renderPresentationCardThumbnail({ thumbnail, item }) {
   let png = null;
   try {
     png = await renderPptxSlidePng({
-      key: `${cacheKey}:${cssWidth}`,
+      key: `${item.id}:${item.contentIdentity}`,
       bytes,
       slideIndex: 0,
       cssWidth,
@@ -215,14 +217,15 @@ async function renderPresentationCardThumbnail({ thumbnail, item }) {
 }
 
 function observeMediaThumbnail(thumbnail, item) {
-  const cached = posterCache.get(`${item.id}:${item.contentIdentity}`);
+  const key = posterCacheKey(item, thumbnail);
+  const cached = posterCache.get(key);
   if (cached) {
     const image = document.createElement("img");
     image.alt = "";
     image.loading = "lazy";
     image.src = cached;
     image.addEventListener("error", () => {
-      forgetPosterUrl(`${item.id}:${item.contentIdentity}`);
+      forgetPosterUrl(key);
       image.remove();
       thumbnail.insertAdjacentHTML("afterbegin", kindIcon(item.kind));
     }, { once: true });

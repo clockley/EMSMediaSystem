@@ -2163,13 +2163,13 @@ async function handleCreateStageWindow(_event, displayIndex) {
     const created = new BrowserWindow({
       ...fullscreenWindowBoundsForDisplay(targetSelection.display),
       backgroundColor: "#08090b",
-      backgroundThrottling: false,
       fullscreen: true,
       frame: false,
       skipTaskbar: true,
       alwaysOnTop: true,
       icon: `${derivedSrcDir}/icon.png`,
       webPreferences: {
+        backgroundThrottling: false,
         contextIsolation: true,
         sandbox: true,
         preload: path.join(derivedSrcDir, "stage-window", "stage_preload.min.js"),

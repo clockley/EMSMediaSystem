@@ -10,6 +10,7 @@
     "test:go": "make -j test-go",
     "test:slides": "node --test tests/resolved_*.test.mjs tests/song_slide_order.test.mjs tests/video_poster.test.mjs",
     "test:slides:browser": "electron --headless --no-sandbox tests/browser/resolved-measurement.electron.cjs",
+    "test:pptx-thumbnails:electron": "electron --headless --no-sandbox tests/browser/pptx-thumbnails.electron.cjs",
     "test:media-protocol:electron": "electron --headless --no-sandbox tests/browser/ems-media-protocol.electron.cjs",
     "start-paid": "yarn build:dev-paid && node build-scripts/launch-electron.mjs",
     "build:dev": "make -j dev",

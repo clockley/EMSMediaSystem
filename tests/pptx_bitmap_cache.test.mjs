@@ -40,9 +40,11 @@ test("one slide bitmap is shared, then revoked when the cache closes or evicts i
   const kept = await second;
   assert.equal(kept.url, "blob:0:7");
   assert.equal(cache.size, 1);
-  const again = await cache.bitmap({ key: "deck:0", bytes: new Uint8Array([1]), isCurrent: () => true });
+  const again = await cache.bitmap({ key: "deck:0", cssWidth: 200, bytes: new Uint8Array([1]), isCurrent: () => true });
   assert.equal(again, kept);
   assert.equal(renders, 1);
+  await cache.bitmap({ key: "deck:0", bytes: new Uint8Array([1]), cssWidth: 320 });
+  assert.equal(renders, 2);
   const evicting = createPptxBitmapCache({
     limit: 1,
     render(request) {

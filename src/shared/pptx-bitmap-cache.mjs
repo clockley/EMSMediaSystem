@@ -4,8 +4,9 @@
 
 const URL_CACHE_LIMIT = 80;
 const pngInflight = new Map();
-let framePromise = null;
-let frameHandle = null;
+// Each document owns a viewer instance and serialization queue. A mounted
+// preview can hold its lease indefinitely while the bitmap frame keeps working.
+const frames = new Map();
 let closed = false;
 let pagehideBound = false;
 let urlCache = null;
@@ -15,6 +16,10 @@ export function thumbnailPpi(cssWidth, devicePixelRatio = globalThis.devicePixel
   const ratio = Math.min(Math.max(Number(devicePixelRatio) || 1, 1), 2);
   // Widescreen slides are 13.333 inches wide. A 320px card at 2x is about 48ppi.
   return Math.max(12, Math.min(96, Math.round(width * ratio / 13.333)));
+}
+
+export function pptxBitmapKey(identity, slideIndex, cssWidth) {
+  return JSON.stringify(["native-png-v1", identity, slideIndex, cssWidth, thumbnailPpi(cssWidth)]);
 }
 
 function bindPagehide() {
@@ -29,17 +34,18 @@ function revokeUrl(url) {
   try { URL.revokeObjectURL(url); } catch {}
 }
 
-function openBitmapFrame() {
-  if (framePromise) return framePromise;
+function openThumbnailFrame(operation) {
+  const existing = frames.get(operation);
+  if (existing) return existing.promise;
   const { promise, resolve, reject } = Promise.withResolvers();
   // Store ownership BEFORE DOM insertion: a frame can fire load synchronously.
-  framePromise = promise;
   const frame = document.createElement("iframe");
   frame.title = "";
   frame.tabIndex = -1;
   frame.setAttribute("aria-hidden", "true");
-  // Keep layout available, without placing the thumbnail workspace on screen.
-  frame.style.cssText = "position:fixed;left:-10000px;top:0;width:640px;height:480px;border:0;pointer-events:none";
+  // Chromium culls paint records in an offscreen iframe. Clip its composited
+  // output while keeping the rendering document inside the viewport.
+  frame.style.cssText = "position:fixed;left:0;top:0;clip-path:inset(50%);width:640px;height:480px;border:0;pointer-events:none";
   const cleanup = () => {
     clearTimeout(timer);
     frame.onload = frame.onerror = null;
@@ -47,23 +53,35 @@ function openBitmapFrame() {
   const fail = (error) => {
     cleanup();
     try { frame.remove(); } catch {}
-    if (frameHandle?.frame === frame) frameHandle = null;
-    if (framePromise === promise) framePromise = null;
+    if (frames.get(operation) === handle) frames.delete(operation);
     reject(error);
   };
   const timer = setTimeout(() => fail(new Error("PowerPoint thumbnail frame timed out")), 15000);
-  const handle = { frame, cancel: () => fail(new Error("PowerPoint thumbnails are closed")) };
-  frameHandle = handle;
+  const handle = { promise, cancel: () => fail(new Error("PowerPoint thumbnails are closed")) };
+  frames.set(operation, handle);
   frame.onload = () => {
-    const render = frame.contentWindow?.renderPptxSlideBitmap;
+    const render = frame.contentWindow?.[operation];
     if (typeof render !== "function") {
       fail(new Error("PowerPoint thumbnail renderer did not load"));
       return;
     }
     cleanup();
-    handle.render = render;
-    handle.mount = frame.contentWindow.mountPptxSlideThumbnail;
-    handle.cancel = () => { cleanup(); frame.remove(); };
+    // Destroying the iframe also destroys its paint timers and mount leases.
+    // Settle parent-realm callers even if their frame promise can no longer run.
+    const active = new Set();
+    function track(operation) {
+      return (...args) => new Promise((resolve, reject) => {
+        active.add(reject);
+        Promise.resolve().then(() => operation(...args)).then(resolve, reject)
+          .finally(() => active.delete(reject));
+      });
+    }
+    handle.render = track(render);
+    handle.cancel = () => {
+      for (const reject of active) reject(new Error("PowerPoint thumbnails are closed"));
+      active.clear();
+      frame.remove();
+    };
     resolve(handle);
   };
   frame.onerror = () => fail(new Error("PowerPoint thumbnail frame failed"));
@@ -77,10 +95,9 @@ function openBitmapFrame() {
 export function mountPptxSlideThumbnail({ bytes, slideIndex = 0, cssWidth = 240, isCurrent = () => true }) {
   bindPagehide();
   if (closed) return Promise.reject(new Error("PowerPoint thumbnails are closed"));
-  return openBitmapFrame().then((frame) => {
+  return openThumbnailFrame("mountPptxSlideThumbnail").then((frame) => {
     if (closed || !isCurrent()) return null;
-    if (typeof frame.mount !== "function") throw new Error("PowerPoint thumbnail renderer did not load");
-    return frame.mount(bytes, slideIndex, cssWidth, thumbnailPpi(cssWidth), isCurrent);
+    return frame.render(bytes, slideIndex, cssWidth, thumbnailPpi(cssWidth), isCurrent);
   });
 }
 
@@ -88,10 +105,11 @@ export function renderPptxSlidePng({ key, bytes, slideIndex = 0, cssWidth = 240 
   bindPagehide();
   if (closed) return Promise.reject(new Error("PowerPoint thumbnails are closed"));
   if (!key) return Promise.reject(new TypeError("A thumbnail cache key is required"));
+  key = pptxBitmapKey(key, slideIndex, cssWidth);
   let pending = pngInflight.get(key);
   if (!pending) {
     const ppi = thumbnailPpi(cssWidth);
-    pending = openBitmapFrame()
+    pending = openThumbnailFrame("renderPptxSlideBitmap")
       .then((frame) => {
         if (closed) throw new Error("PowerPoint thumbnails are closed");
         return frame.render(bytes, slideIndex, cssWidth, ppi);
@@ -126,8 +144,9 @@ export function createPptxBitmapCache({
   let cacheClosed = false;
   return {
     get size() { return urls.size; },
-    async bitmap({ key, bytes, slideIndex = 0, cssWidth = 240, isCurrent = () => true }) {
-      if (cacheClosed || !key) return null;
+    async bitmap({ key: identity, bytes, slideIndex = 0, cssWidth = 240, isCurrent = () => true }) {
+      if (cacheClosed || !identity || !isCurrent()) return null;
+      const key = pptxBitmapKey(identity, slideIndex, cssWidth);
       const cached = urls.get(key);
       if (cached) {
         touchEntry(urls, key, cached, limit, revoke);
@@ -135,7 +154,7 @@ export function createPptxBitmapCache({
       }
       let pending = inflight.get(key);
       if (!pending) {
-        pending = Promise.resolve(render({ key, bytes, slideIndex, cssWidth })).finally(() => {
+        pending = Promise.resolve(render({ key: identity, bytes, slideIndex, cssWidth })).finally(() => {
           if (inflight.get(key) === pending) inflight.delete(key);
         });
         inflight.set(key, pending);
@@ -184,8 +203,8 @@ export function releasePptxBitmaps() {
   pngInflight.clear();
   try { urlCache?.close(); } catch {}
   urlCache = null;
-  const handle = frameHandle;
-  frameHandle = null;
-  framePromise = null;
-  try { handle?.cancel?.(); } catch {}
+  for (const handle of frames.values()) {
+    try { handle.cancel(); } catch {}
+  }
+  frames.clear();
 }
