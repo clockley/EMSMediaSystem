@@ -8,10 +8,15 @@ import {
 
 const WORKER_COUNT = 4;
 // Throttle only on measured audience frame pressure, not playback state.
-const NORMAL_LIMIT = WORKER_COUNT;
+const NORMAL_LIMIT = 8; // bounded in-flight preparation + raster jobs
 const PRESSURE_LIMIT = 1;
 const MAX_PARSER_WORKERS = 4;
 let activeLimit = NORMAL_LIMIT;
+let activeJobs = 0;
+const rasterPending = [];
+const bitmapRequests = new Map();
+const deckHandles = new Map();
+let nextDeckId = 0, nextHandleId = 0;
 let parserPool = null;
 const PAINT_TIMEOUT_MS = 5000;
 const RESOURCE_TIMEOUT_MS = 15000;
@@ -53,6 +58,19 @@ const slots = [];
 const pending = [];
 let nextId = 0;
 let closed = false;
+const shutdown = new AbortController();
+const mountedReleases = new Set();
+const outstanding = new Set();
+const deckDisposals = new Set();
+const abortReason = signal => signal?.reason ?? new DOMException("Cancelled", "AbortError");
+function check(signal) { if (signal?.aborted) throw abortReason(signal); }
+function track(promise) {
+  outstanding.add(promise);
+  promise.then(() => outstanding.delete(promise), () => outstanding.delete(promise));
+  return promise;
+}
+function combined(signal) { return signal ? AbortSignal.any([shutdown.signal, signal]) : shutdown.signal; }
+
 
 function createWorker(slot) {
   const worker = new Worker(workerUrl, { name: `ems-pptx-raster-${slot.index}` });
@@ -61,9 +79,9 @@ function createWorker(slot) {
     if (slot.worker !== worker || slot.request?.id !== data.id) return;
     const request = slot.request;
     slot.request = null;
-    clearTimeout(request.timer);
+    clearTimeout(request.timer); request.detach?.();
     if (data.error) request.reject(new Error(data.error));
-    else request.resolve(data);
+    else request.resolve({...data, worker: slot.index});
   };
   const fail = error => {
     if (slot.worker !== worker) return;
@@ -72,7 +90,7 @@ function createWorker(slot) {
     worker.terminate();
     slot.worker = null;
     if (request) {
-      clearTimeout(request.timer);
+      clearTimeout(request.timer); request.detach?.();
       request.reject(error);
     }
   };
@@ -81,7 +99,7 @@ function createWorker(slot) {
   return worker;
 }
 
-function rasterize(slot, canvas, snapshot, width, height) {
+function rasterize(slot, canvas, snapshot, width, height, signal) {
   return new Promise((resolve, reject) => {
     const id = ++nextId;
     if (closed) { snapshot.close?.(); reject(new Error("Thumbnail worker pool closed")); return; }
@@ -90,16 +108,27 @@ function rasterize(slot, canvas, snapshot, width, height) {
       worker = slot.worker || createWorker(slot);
       const timer = setTimeout(() => {
         if (slot.request?.id !== id) return;
+        slot.request.detach?.();
         slot.request = null;
         worker.terminate();
         slot.worker = null;
         reject(new Error("Thumbnail worker timed out"));
       }, WORKER_TIMEOUT_MS);
-      slot.request = { id, resolve, reject, timer };
+      const abort = () => {
+        if (slot.request?.id !== id) return;
+        slot.request = null;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        worker.terminate(); slot.worker = null;
+        reject(abortReason(signal));
+      };
+      const detach = () => signal?.removeEventListener("abort", abort);
+      slot.request = { id, resolve, reject, timer, detach };
+      signal?.addEventListener("abort", abort, {once:true});
       worker.postMessage({ id, canvas, snapshot, width, height,
         mimeType: MIME_TYPE, quality: QUALITY }, [canvas, snapshot]);
     } catch (error) {
-      clearTimeout(slot.request?.timer);
+      clearTimeout(slot.request?.timer); slot.request?.detach?.();
       slot.request = null;
       snapshot.close?.();
       reject(error);
@@ -107,29 +136,62 @@ function rasterize(slot, canvas, snapshot, width, height) {
   });
 }
 
-function pump() {
+function insertPriority(queue, job) {
+  const i = queue.findIndex(x => x.priority < job.priority);
+  if (i < 0) queue.push(job); else queue.splice(i, 0, job);
+}
+function pumpRaster() {
   if (closed) return;
-  let active = slots.filter(slot => slot.busy).length;
+  let active = slots.filter(s => s.busy).length;
   for (const slot of slots) {
-    if (active >= activeLimit) break;
-    if (slot.busy || !pending.length) continue;
-    active++;
-    const job = pending.shift();
-    slot.busy = true;
-    Promise.resolve().then(() => job.task(slot)).then(job.resolve, job.reject)
-      .finally(() => { slot.busy = false; pump(); });
+    if (active >= Math.min(WORKER_COUNT, activeLimit) || !rasterPending.length) break;
+    if (slot.busy) continue;
+    const job = rasterPending.shift();
+    if (job.request?.controller.signal.aborted) { job.snapshot.close?.(); job.reject(abortReason(job.request.controller.signal)); return pumpRaster(); }
+    slot.busy = true; active++;
+    rasterize(slot, job.canvas, job.snapshot, job.width, job.height, job.request?.controller.signal)
+      .then(job.resolve, job.reject)
+      .finally(() => { slot.busy = false; pumpRaster(); });
   }
 }
-
-function enqueue(task, priority = 0) {
-  if (closed) return Promise.reject(new Error("Thumbnail worker pool closed"));
+function enqueueRaster(canvas, snapshot, width, height, request) {
+  if (closed || request?.controller.signal.aborted) { snapshot.close?.(); return Promise.reject(abortReason(request?.controller.signal ?? shutdown.signal)); }
   return new Promise((resolve, reject) => {
-    const job = { task, resolve, reject, priority };
-    const position = pending.findIndex(item => item.priority < priority);
-    if (position < 0) pending.push(job);
-    else pending.splice(position, 0, job);
-    pump();
+    insertPriority(rasterPending, {canvas, snapshot, width, height, request,
+      resolve, reject, priority: request?.priority ?? 0});
+    pumpRaster();
   });
+}
+function pump() {
+  if (closed) return;
+  while (activeJobs < activeLimit && pending.length) {
+    const job = pending.shift(); job.detach?.(); activeJobs++;
+    Promise.resolve().then(job.task).then(
+      value => { activeJobs--; pump(); job.resolve(value); },
+      error => { activeJobs--; pump(); job.reject(error); });
+  }
+}
+function enqueue(task, priority = 0, request = null, signal) {
+  if (closed) return Promise.reject(new Error("Pool closed"));
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(abortReason(signal)); return; }
+    const job = {task, priority, request, resolve, reject};
+    const abort = () => {
+      const i = pending.indexOf(job);
+      if (i >= 0) { pending.splice(i,1); job.detach?.(); reject(abortReason(signal)); }
+    };
+    job.detach = () => signal?.removeEventListener("abort",abort);
+    signal?.addEventListener("abort",abort,{once:true});
+    insertPriority(pending, job); pump();
+  });
+}
+function promote(request, priority) {
+  if (request.priority >= priority) return;
+  request.priority = priority;
+  for (const queue of [pending, rasterPending]) {
+    const i = queue.findIndex(j => j.request === request);
+    if (i >= 0) { const [job] = queue.splice(i, 1); job.priority = priority; insertPriority(queue, job); }
+  }
 }
 
 for (let index = 0; index < WORKER_COUNT; index++) {
@@ -154,39 +216,52 @@ const viewerStyle = document.createElement("style");
 viewerStyle.textContent = getViewerCss();
 document.head.appendChild(viewerStyle);
 
-async function waitForResources(root) {
-  root.getBoundingClientRect();
-  const pending = [document.fonts.ready];
-  for (const image of root.querySelectorAll("img")) pending.push(image.decode().catch(() => {}));
-  let timer;
-  try {
-    await Promise.race([
-      Promise.all(pending),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("PowerPoint thumbnail resources timed out")), RESOURCE_TIMEOUT_MS);
-      }),
-    ]);
-  } finally { clearTimeout(timer); }
-}
-
-function captureOnPaint(canvas, drawable) {
+function waitBounded(promise, signal, ms, message) {
   return new Promise((resolve, reject) => {
-    let settled = false;
+    let done = false;
+    let timer;
+    const finish = (error, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error); else resolve(value);
+    };
+    const abort = () => finish(abortReason(signal));
+    // Always observe the underlying operation, even when already cancelled.
+    Promise.resolve(promise).then(v => finish(null, v), e => finish(e));
+    if (signal?.aborted) { abort(); return; }
+    signal?.addEventListener("abort", abort, {once:true});
+    if (Number.isFinite(ms)) timer = setTimeout(() => finish(new Error(message)), ms);
+  });
+}
+async function waitForResources(root, signal) {
+  check(signal);
+  root.getBoundingClientRect();
+  const resources = [document.fonts.ready];
+  for (const image of root.querySelectorAll("img")) resources.push(image.decode().catch(() => {}));
+  await waitBounded(Promise.all(resources), signal, RESOURCE_TIMEOUT_MS, "PowerPoint thumbnail resources timed out");
+}
+function captureOnPaint(canvas, drawable, signal) {
+  return new Promise((resolve, reject) => {
+    let settled = false, timer;
     function finish(error, result) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       canvas.removeEventListener("paint", paint);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error); else resolve(result);
     }
+    function abort() { finish(abortReason(signal)); }
     function paint() {
       const paintStarted = performance.now();
-      try {
-        const snapshot = canvas.captureElementImage(drawable);
-        finish(null, { snapshot, paintStarted });
-      } catch (error) { finish(error); }
+      try { check(signal); finish(null, {snapshot: canvas.captureElementImage(drawable), paintStarted}); }
+      catch (error) { finish(error); }
     }
-    const timer = setTimeout(() => finish(new Error("PowerPoint thumbnail paint timed out")), PAINT_TIMEOUT_MS);
+    if (signal?.aborted) { abort(); return; }
+    timer = setTimeout(() => finish(new Error("PowerPoint thumbnail paint timed out")), PAINT_TIMEOUT_MS);
+    signal?.addEventListener("abort", abort, {once:true});
     canvas.addEventListener("paint", paint);
     try { canvas.requestPaint(); } catch (error) { finish(error); }
   });
@@ -281,23 +356,22 @@ class ParserPool {
       slot.worker?.terminate();
     }
     URL.revokeObjectURL(this.url);
+    this.slots.length = 0;
   }
 }
 
 // Call once before submitting jobs. Module URL must be a bundled/served module,
 // not a bare npm specifier. hydrate must preserve all original thumbnail fields.
 window.configurePptxParserWorkers = function (adapterUrl, hydrate) {
-  if (closed || parserPool || reuseDecks || slots.some(s => s.busy) || pending.length)
+  if (closed || parserPool || reuseDecks || activeJobs || pending.length)
     throw new Error("Configure parser workers before starting thumbnail jobs");
   if (typeof hydrate !== "function") throw new TypeError("Thumbnail hydration function required");
   parserPool = new ParserPool(new URL(adapterUrl, document.baseURI).href, hydrate);
 };
 
-// Reusable full-deck loading is opt-in because upstream loadPresentation does
+// Reusable full-deck loading is enabled by default; upstream loadPresentation does
 // not document the 12 PPI picture-resampling option of loadSlideThumbnail.
 // The output dimensions and WebP quality remain identical in both modes.
-const MAX_CACHED_DECKS = 2;
-const DECK_IDLE_MS = 60_000;
 const decks = new Set();
 let reuseDecks = true;
 let deckLoads = 0, deckHits = 0;
@@ -336,37 +410,31 @@ async function disposeDeck(deck) {
 
 function retireDeck(entry) {
   entry.retired = true;
-  clearTimeout(entry.timer);
   decks.delete(entry);
   if (entry.refs || entry.disposing) return;
   entry.disposing = true;
-  entry.promise.then(disposeDeck).catch(error => console.warn("[PPTX] Deck cleanup", error));
-}
-
-function trimDecks() {
-  const idle = [...decks].filter(e => e.refs === 0).sort((a,b) => a.lastUsed - b.lastUsed);
-  while (decks.size > MAX_CACHED_DECKS && idle.length) retireDeck(idle.shift());
+  const cleanup = entry.promise.then(disposeDeck).catch(error => console.warn("[PPTX] Deck cleanup", error));
+  entry.cleanup = cleanup;
+  deckDisposals.add(cleanup);
+  cleanup.then(() => deckDisposals.delete(cleanup));
 }
 
 function releaseDeck(entry) {
   entry.refs--;
   if (entry.refs !== 0) return;
   entry.lastUsed = performance.now();
-  if (entry.retired || closed) { retireDeck(entry); return; }
-  entry.timer = setTimeout(() => retireDeck(entry), DECK_IDLE_MS);
-  trimDecks();
+  retireDeck(entry);
 }
 
-async function acquireDeck(local, slideIndex) {
+function retainDeck(local) {
   if (closed) throw new Error("Thumbnail worker pool closed");
   let entry = [...decks].find(e => equalBytes(e.bytes, local));
   if (entry) {
     deckHits++;
-    clearTimeout(entry.timer);
   } else {
     // Snapshot once on a miss so caller mutations cannot poison the cache.
     const bytes = local.slice();
-    entry = { bytes, refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
+    entry = { id: ++nextDeckId, bytes, refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
     // Insert the pending promise synchronously: simultaneous slides share it.
     entry.promise = Promise.resolve().then(() => {
       deckLoads++;
@@ -376,7 +444,10 @@ async function acquireDeck(local, slideIndex) {
     entry.promise.catch(() => retireDeck(entry));
   }
   entry.refs++;
-  trimDecks();
+  return entry;
+}
+async function acquireDeck(entry, slideIndex) {
+  entry.refs++;
   try {
     const deck = await entry.promise;
     if (closed) throw new Error("Thumbnail worker pool closed");
@@ -398,16 +469,52 @@ async function acquireDeck(local, slideIndex) {
   }
 }
 
-// Enable before issuing thumbnail requests. The original loader remains the
-// default until fidelity, embedded fonts and cleanup are verified in Electron.
+// Explicit handles avoid scanning the presentation bytes on each request.
+window.openThumbnailDeck = function (bytes, {signal} = {}) {
+  return track(openThumbnailDeck(bytes, combined(signal)));
+};
+async function openThumbnailDeck(bytes, signal) {
+  check(signal);
+  if (closed || !reuseDecks) throw new Error("Deck reuse must be enabled");
+  const entry = retainDeck(bytesInThisRealm(bytes));
+  try {
+    const deck = await waitBounded(entry.promise, signal, Infinity);
+    check(signal);
+    if (closed || entry.retired) throw new Error("Deck closed");
+    const handle = `pptx-deck:${++nextHandleId}`;
+    deckHandles.set(handle, entry);
+    return {handle, slideCount: deck.slides.length};
+  } catch (error) { releaseDeck(entry); throw error; }
+}
+window.closeThumbnailDeck = function (handle) {
+  const entry = deckHandles.get(handle);
+  if (!entry) return false;
+  deckHandles.delete(handle); releaseDeck(entry); return true;
+};
+function retainSource(source) {
+  if (closed) throw new Error("Pool closed");
+  if (typeof source === "string") {
+    const entry = deckHandles.get(source);
+    if (!entry || entry.retired) throw new Error("Invalid deck handle");
+    entry.refs++;
+    return {entry, release: () => releaseDeck(entry)};
+  }
+  const local = bytesInThisRealm(source);
+  if (!reuseDecks) return {local, release() {}};
+  const entry = retainDeck(local);
+  return {entry, release: () => releaseDeck(entry)};
+}
+
+// Change mode only when idle and with no open deck handles.
 window.setPptxThumbnailDeckReuse = function (enabled = true) {
-  if (closed || slots.some(s => s.busy) || pending.length)
+  if (closed || activeJobs || pending.length || deckHandles.size)
     throw new Error("Change deck reuse mode before starting thumbnail jobs");
   if (enabled && parserPool) throw new Error("Deck reuse and parser adapter are mutually exclusive");
   reuseDecks = Boolean(enabled);
   if (!reuseDecks) for (const entry of [...decks]) retireDeck(entry);
 };
 window.clearPptxThumbnailDeckCache = function () {
+  for (const handle of [...deckHandles.keys()]) window.closeThumbnailDeck(handle);
   for (const entry of [...decks]) retireDeck(entry);
 };
 window.getPptxThumbnailDeckCacheStats = () => ({
@@ -415,22 +522,24 @@ window.getPptxThumbnailDeckCacheStats = () => ({
   cachedDecks: decks.size, activeLeases: [...decks].reduce((n,e) => n + e.refs, 0),
 });
 
-async function loadThumbnail(bytes, slideIndex) {
+async function loadThumbnail(source, slideIndex) {
   const options = {
     slideIndex: Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0,
     ppi: PPI, allowExternalImages: false,
   };
-  const local = bytesInThisRealm(bytes);
   const pool = parserPool;
-  if (reuseDecks) return acquireDeck(local, options.slideIndex);
+  if (source.entry) return acquireDeck(source.entry, options.slideIndex);
+  const local = source.local;
   if (!pool) return loadSlideThumbnail(local, options);
   const prepared = await pool.submit(local, options);
   if (closed) throw new Error("Thumbnail worker pool closed");
   return pool.hydrate(prepared, options);
 }
 
-async function paintSlideBitmap(bytes, slideIndex, cssWidth, queued, slot) {
+async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request) {
   const started = performance.now();
+  const signal = combined(request?.controller.signal);
+  check(signal);
   const canvas = document.createElement("canvas");
   canvas.setAttribute("content", "drawable");
   canvas.setAttribute("aria-hidden", "true");
@@ -442,7 +551,8 @@ async function paintSlideBitmap(bytes, slideIndex, cssWidth, queued, slot) {
   const width = Math.max(16, Math.min(240, Math.round(Number(cssWidth) || 128)));
   let loaded, box;
   try {
-    loaded = await loadThumbnail(bytes, slideIndex);
+    loaded = await loadThumbnail(source, slideIndex);
+    check(signal);
     const loadedAt = performance.now();
     const slideWidth = loaded.canvasSize?.width || width;
     const slideHeight = loaded.canvasSize?.height || Math.round(width * 9 / 16);
@@ -462,21 +572,22 @@ async function paintSlideBitmap(bytes, slideIndex, cssWidth, queued, slot) {
     const offscreen = canvas.transferControlToOffscreen();
     document.body.appendChild(canvas);
     const mounted = performance.now();
-    await waitForResources(drawable);
+    await waitForResources(drawable, signal);
     const rect = box.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) throw new Error("Slide thumbnail has no layout");
     const ready = performance.now();
-    const { snapshot, paintStarted } = await captureOnPaint(canvas, drawable);
+    const { snapshot, paintStarted } = await captureOnPaint(canvas, drawable, signal);
     const captured = performance.now();
     // Keep the source DOM/resources alive until the worker finishes.
-    const result = await rasterize(slot, offscreen, snapshot, width, height);
+    const result = await enqueueRaster(offscreen, snapshot, width, height, request);
+    check(signal);
     const encoded = performance.now();
     const output = new Uint8Array(result.buffer);
     const name = "ems.pptx.thumbnail";
     performance.clearMeasures(name);
     performance.measure(name, { start: queued, end: encoded, detail: {
-      slideIndex, width, height, ppi: PPI, outputBytes: output.byteLength,
-      worker: slot.index, activeLimit, deckReuse: reuseDecks, parserWorkersEnabled: Boolean(parserPool), queueMs: started - queued, loadMs: loadedAt - started,
+      slideIndex, width, height, ppi: source.entry ? null : PPI, outputBytes: output.byteLength,
+      worker: result.worker, activeLimit, deckReuse: Boolean(source.entry), parserWorkersEnabled: Boolean(parserPool), queueMs: started - queued, loadMs: loadedAt - started,
       mountMs: mounted - loadedAt, resourcesMs: ready - mounted,
       paintWaitMs: paintStarted - ready, captureMs: captured - paintStarted,
       drawMs: result.drawMs, encodeMs: result.encodeMs,
@@ -491,20 +602,24 @@ async function paintSlideBitmap(bytes, slideIndex, cssWidth, queued, slot) {
   }
 }
 
-async function mountSlideThumbnail(bytes, slideIndex, cssWidth) {
+async function mountSlideThumbnail(source, slideIndex, cssWidth, signal) {
+  check(signal);
   const width = Math.max(16, Math.min(640, Math.round(Number(cssWidth) || 240)));
-  const loaded = await loadThumbnail(bytes, slideIndex);
+  let loaded = await loadThumbnail(source, slideIndex);
   let host, box, released = false;
   const release = () => {
     if (released) return;
     released = true;
+    mountedReleases.delete(release);
+    signal?.removeEventListener("abort", release);
     try { if (box) disposePptxRenderStage(box); } catch (error) { console.warn(error); }
     box?.remove();
     host?.remove();
-    try { Promise.resolve(loaded.dispose()).catch(console.warn); } catch (error) { console.warn(error); }
-    box = host = null;
+    try { track(Promise.resolve(loaded.dispose()).catch(console.warn)); } catch (error) { console.warn(error); }
+    box = host = loaded = null;
   };
   try {
+    check(signal);
     host = document.createElement("div");
     host.setAttribute("aria-hidden", "true");
     host.classList.add("pptxv");
@@ -512,57 +627,120 @@ async function mountSlideThumbnail(bytes, slideIndex, cssWidth) {
     document.body.appendChild(host);
     box = renderSlideThumbnail(slideThumbnailOptions(loaded, width));
     host.appendChild(box);
-    await waitForResources(host);
+    await waitForResources(host, signal);
+    check(signal);
+    mountedReleases.add(release);
+    signal?.addEventListener("abort", release, {once:true});
     return { element: box, width: loaded.canvasSize?.width || width,
       height: loaded.canvasSize?.height || Math.round(width * 9 / 16),
       css: viewerStyle.textContent, dispose: release };
   } catch (error) { release(); throw error; }
 }
 
-window.renderPptxSlideBitmap = function (bytes, slideIndex, cssWidth) {
+// Deduplicate pending requests for the same deck, slide and output width.
+// Each subscriber receives its own bytes (safe for IPC transfer).
+function subscribe(request, signal) {
+  request.subscribers++;
+  return new Promise((resolve, reject) => {
+    let done = false;
+    function finish(error, value) {
+      if (done) return;
+      done = true; request.subscribers--;
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error); else resolve(value);
+    }
+    function abort() {
+      finish(signal.reason ?? new DOMException("Cancelled", "AbortError"));
+      if (!request.subscribers) {
+        request.controller.abort(abortReason(signal));
+        if (request.key && bitmapRequests.get(request.key) === request) bitmapRequests.delete(request.key);
+        const i = pending.findIndex(j => j.request === request);
+        if (i >= 0) pending.splice(i, 1)[0].reject(abortReason(signal));
+        const r = rasterPending.findIndex(j => j.request === request);
+        if (r >= 0) {
+          const [job] = rasterPending.splice(r,1);
+          job.snapshot.close?.(); job.reject(abortReason(signal));
+        }
+        pump(); pumpRaster();
+      }
+    }
+    request.promise.then(value => {
+      if (!done) finish(null, {...value, bytes: value.bytes.slice()});
+    }, error => finish(error));
+    if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, {once: true});
+  });
+}
+function requestBitmap(source, slideIndex, cssWidth, priority, signal) {
+  signal = combined(signal);
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  const retained = retainSource(source);
+  const index = Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0;
+  const width = Math.max(16, Math.min(240, Math.round(Number(cssWidth) || 128)));
+  const key = retained.entry ? `${retained.entry.id}:${index}:${width}:${QUALITY}` : null;
+  let request = key && bitmapRequests.get(key);
+  if (request) { retained.release(); promote(request, priority); return subscribe(request, signal); }
+  request = {key, priority, subscribers: 0, controller: new AbortController()};
   const queued = performance.now();
-  return enqueue(slot => paintSlideBitmap(bytes, slideIndex, cssWidth, queued, slot), 1);
+  request.promise = track(enqueue(() => paintSlideBitmap(retained, index, width, queued, request), priority, request)
+    .finally(() => {
+      retained.release();
+      if (key && bitmapRequests.get(key) === request) bitmapRequests.delete(key);
+    }));
+  if (key) bitmapRequests.set(key, request);
+  return subscribe(request, signal);
+}
+window.renderPptxSlideBitmap = async function (source, slideIndex, cssWidth, {signal} = {}) {
+  return requestBitmap(source, slideIndex, cssWidth, 1, signal);
 };
-
-// Submit the full deck when it opens, not when a slide enters the viewport.
-// Call onThumbnail for each completed bitmap; retain it in the caller's cache.
-// Visible slide indices are queued first. The caller owns cache invalidation.
-window.prefetchPptxSlideBitmaps = function (
-  bytes, slideCount, cssWidth = 128,
-  { visibleIndices = [], onThumbnail = () => {}, onError = () => {}, signal } = {}
+window.prefetchPptxSlideBitmaps = async function (
+  source, slideCount, cssWidth = 128,
+  {visibleIndices = [], cachedIndices = [], onThumbnail = () => {}, onError = () => {}, signal} = {}
 ) {
-  if (!Number.isSafeInteger(slideCount) || slideCount < 0)
-    throw new RangeError("Invalid slide count");
-  if (closed) return Promise.reject(new Error("Thumbnail worker pool closed"));
-  const visible = new Set(visibleIndices.filter(i => Number.isInteger(i) && i >= 0 && i < slideCount));
-  const order = [...visible];
-  for (let i = 0; i < slideCount; i++) if (!visible.has(i)) order.push(i);
-  const abortError = () => signal?.reason ?? new DOMException("Thumbnail prefetch cancelled", "AbortError");
-  return Promise.allSettled(order.map(slideIndex => {
-    const queued = performance.now();
-    return enqueue(async slot => {
-      if (signal?.aborted) throw abortError();
-      const thumbnail = await paintSlideBitmap(bytes, slideIndex, cssWidth, queued, slot);
-      if (signal?.aborted) throw abortError();
-      await onThumbnail(slideIndex, thumbnail);
-      // Avoid retaining every bitmap in the batch completion result.
-      return slideIndex;
-    }, visible.has(slideIndex) ? 1 : 0).catch(async error => {
-      if (!signal?.aborted) await onError(slideIndex, error);
-      throw error;
-    });
-  }));
+  if (!Number.isSafeInteger(slideCount) || slideCount < 0) throw new RangeError("Invalid slide count");
+  signal = combined(signal);
+  check(signal);
+  let temporaryHandle;
+  if (reuseDecks && typeof source !== "string") {
+    const opened = await window.openThumbnailDeck(source, {signal});
+    source = temporaryHandle = opened.handle;
+  }
+  try {
+    const cached = new Set(cachedIndices);
+    const visible = new Set(visibleIndices.filter(i => Number.isInteger(i) && i >= 0 && i < slideCount && !cached.has(i)));
+    const order = [...visible];
+    for (let i = 0; i < slideCount; i++) if (!visible.has(i) && !cached.has(i)) order.push(i);
+    const results = [];
+    // Bound completed images retained by slow host/IPC callbacks.
+    for (let start = 0; start < order.length; start += 16) {
+      check(signal);
+      results.push(...await Promise.allSettled(order.slice(start,start+16).map(async index => {
+      try {
+        const thumbnail = await requestBitmap(source, index, cssWidth, visible.has(index) ? 1 : 0, signal);
+        if (signal?.aborted) throw signal.reason ?? new DOMException("Cancelled", "AbortError");
+        // Callback runs after the rendering admission slot has been released.
+        await onThumbnail(index, thumbnail); return index;
+      } catch (error) { if (!signal?.aborted) await onError(index, error); throw error; }
+      })));
+    }
+    return results;
+  } finally { if (temporaryHandle) window.closeThumbnailDeck(temporaryHandle); }
 };
-
-window.mountPptxSlideThumbnail = function (bytes, slideIndex, cssWidth, isCurrent = () => true) {
-  return enqueue(async () => {
-    if (!isCurrent()) return null;
-    const mounted = await mountSlideThumbnail(bytes, slideIndex, cssWidth);
-    let retained = false;
-    try { retained = isCurrent(); return retained ? mounted : null; }
-    finally { if (!retained) mounted.dispose(); }
-  }, 2);
+window.mountPptxSlideThumbnail = function (source, slideIndex, cssWidth, isCurrent = () => true, {signal} = {}) {
+  return track(mountRequest(source, slideIndex, cssWidth, isCurrent, combined(signal)));
 };
+async function mountRequest(source, slideIndex, cssWidth, isCurrent, signal) {
+  check(signal);
+  const retainedSource = retainSource(source);
+  try {
+    return await enqueue(async () => {
+      if (signal.aborted || !isCurrent()) return null;
+      const mounted = await mountSlideThumbnail(retainedSource, slideIndex, cssWidth, signal);
+      let retained = false;
+      try { retained = !signal.aborted && isCurrent(); return retained ? mounted : null; }
+      finally { if (!retained) mounted.dispose(); }
+    }, 2, null, signal);
+  } finally { retainedSource.release(); }
+}
 
 // Optional measured frame pressure from the separate audience renderer.
 // Limits apply to new jobs; in-flight captures are allowed to finish.
@@ -571,6 +749,7 @@ let audienceFramePressure = false;
 function updateConcurrency() {
   activeLimit = audienceFramePressure ? PRESSURE_LIMIT : NORMAL_LIMIT;
   pump();
+  pumpRaster();
   parserPool?.pump();
 }
 // Call with actual audience renderer telemetry, not this thumbnail frame's FPS.
@@ -592,8 +771,8 @@ window.reportPptxThumbnailAudiencePressure = function (overBudget) {
   }
 };
 window.getPptxThumbnailConcurrency = () => ({
-  activeLimit, activeJobs: slots.filter(s => s.busy).length,
-  queuedJobs: pending.length, rasterWorkersBusy: slots.filter(s => s.request).length, audienceFramePressure,
+  activeLimit, activeJobs,
+  queuedJobs: pending.length, queuedCaptures: rasterPending.length, pendingBitmaps: bitmapRequests.size, openDeckHandles: deckHandles.size, rasterWorkersBusy: slots.filter(s => s.request).length, audienceFramePressure,
   parserWorkersEnabled: Boolean(parserPool),
 });
 
@@ -601,14 +780,17 @@ window.getPptxThumbnailConcurrency = () => ({
 window.disposePptxThumbnailWorkers = function () {
   if (closed) return;
   closed = true;
+  shutdown.abort(new DOMException("Thumbnail renderer closed", "AbortError"));
+  for (const release of [...mountedReleases]) release();
   clearTimeout(recoveryTimer);
   parserPool?.close();
   window.clearPptxThumbnailDeckCache();
   const error = new Error("Thumbnail worker pool closed");
-  for (const job of pending.splice(0)) job.reject(error);
+  for (const job of pending.splice(0)) { job.detach?.(); job.reject(error); }
+  for (const job of rasterPending.splice(0)) { job.snapshot.close?.(); job.reject(error); }
   for (const slot of slots) {
     if (slot.request) {
-      clearTimeout(slot.request.timer);
+      clearTimeout(slot.request.timer); slot.request.detach?.();
       slot.request.reject(error);
       slot.request = null;
     }
@@ -616,5 +798,38 @@ window.disposePptxThumbnailWorkers = function () {
     slot.worker = null;
   }
   URL.revokeObjectURL(workerUrl);
+  viewerStyle.remove();
+  window.removeEventListener("unload", onUnload);
 };
-window.addEventListener("unload", window.disposePptxThumbnailWorkers, { once: true });
+function onUnload() { window.disposePptxThumbnailWorkers(); }
+window.addEventListener("unload", onUnload, { once: true });
+// Await on graceful shutdown; for a stuck upstream parser destroy the dedicated renderer.
+window.drainPptxThumbnailWorkers = async function () {
+  window.disposePptxThumbnailWorkers();
+  while (outstanding.size || deckDisposals.size) {
+    await Promise.allSettled([...outstanding, ...deckDisposals]);
+  }
+};
+// Import-time thumbnail pass. No live playback viewer is created here.
+// Output is streamed to the host; this module does not persist thumbnails to disk.
+window.generatePptxThumbnailDeck = async function (bytes, {width = 128, signal, onMetadata = () => {}, onThumbnail = () => {}, onError = () => {}, visibleIndices = [], cachedIndices = []} = {}) {
+  signal = combined(signal);
+  check(signal);
+  const {handle, slideCount} = await window.openThumbnailDeck(bytes, {signal});
+  const entry = deckHandles.get(handle);
+  try {
+    check(signal);
+    if (!entry) throw new Error("Deck closed");
+    const deck = await entry.promise;
+    check(signal);
+    const metadata = {slideCount, width: deck.canvasSize?.width, height: deck.canvasSize?.height, thumbnailWidth: Math.max(16, Math.min(240, Math.round(Number(width) || 128))), picturePpi: null, quality: QUALITY};
+    await onMetadata(metadata);
+    check(signal);
+    const results = await window.prefetchPptxSlideBitmaps(handle, slideCount, width, {signal, onThumbnail, onError, visibleIndices, cachedIndices});
+    check(signal);
+    return {...metadata, results};
+  } finally {
+    window.closeThumbnailDeck(handle);
+    if (entry?.cleanup) await entry.cleanup;
+  }
+};

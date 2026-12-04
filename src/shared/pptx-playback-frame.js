@@ -1,5 +1,7 @@
+
 import { fetchPowerPointBytes } from "./ems-media-url.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
+
 import { PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
 
 // The vanilla viewer creates its timeline synchronously when replaying a slide.
@@ -7,10 +9,6 @@ import { PresentationAnimationController, finishAnimationGroupSteps } from "ooxm
 // from the restored build. Advancing the pure controller runs no media or timers.
 window.settlePptxBuild = function (viewer, clicks) {
   const playback = viewer.renderer.presentationPlayback;
-  if (clicks === 0) {
-    playback.replayCurrentSlide(document);
-    return;
-  }
   const fromSlide = PresentationAnimationController.fromSlide;
   try {
     PresentationAnimationController.fromSlide = (...args) => {
@@ -22,7 +20,7 @@ window.settlePptxBuild = function (viewer, clicks) {
       let states = timeline.computeStates();
       let remaining = clicks;
       let time = 0;
-      while (timeline.hasMoreSteps() && (remaining > 0 || timeline.shouldAutoAdvance())) {
+      while (timeline.hasMoreSteps() && (remaining > 0 || (clicks > 0 && timeline.shouldAutoAdvance()))) {
         if (!timeline.shouldAutoAdvance()) remaining--;
         const group = timeline.advance(time);
         if (!group) break;
