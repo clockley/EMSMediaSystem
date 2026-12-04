@@ -111,12 +111,19 @@
       {
         "from": "node_modules/pptx-vanilla-viewer",
         "to": "licenses/pptx-vanilla-viewer",
-        "filter": ["LICENSE", "NOTICE"]
+        "filter": [
+          "LICENSE",
+          "NOTICE"
+        ]
       },
       {
         "from": "models",
         "to": "models",
-        "filter": ["model_int8.onnx", "tokenizer.json", "LICENSE"]
+        "filter": [
+          "model_int8.onnx",
+          "tokenizer.json",
+          "LICENSE"
+        ]
       },
       {
         "from": "src/main.css",
@@ -125,7 +132,11 @@
       {
         "from": "sidecars/songs-rpc/helpers/paradox/vendor",
         "to": "licenses/ems-paradox",
-        "filter": ["COPYING", "UPSTREAM.txt", "paradoxds.pas"]
+        "filter": [
+          "COPYING",
+          "UPSTREAM.txt",
+          "paradoxds.pas"
+        ]
       },
       {
         "from": "derived/bin",
