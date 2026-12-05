@@ -30,7 +30,8 @@ window.settlePptxBuild = function (viewer, clicks, triggers = []) {
           finish(group);
         }
       };
-      for (const { after, shapeId } of triggers) {
+      for (const { after, shapeId, mediaAction } of triggers) {
+        if (mediaAction) continue;
         seekMain(after);
         const group = timeline.advanceInteractive(shapeId, time);
         if (group) finish(group);
@@ -64,7 +65,11 @@ window.pptxClickAt = function (x, y, viewer) {
   const slide = viewer.store.get().slides[viewer.getCurrentSlide()];
   const isClickTrigger = id && slide.nativeAnimations?.some(animation =>
     animation.triggerShapeId === id && (animation.interactiveSequence || animation.trigger === "onShapeClick"));
-  return { shapeId: isClickTrigger ? id : undefined };
+  if (isClickTrigger) return { shapeId: id };
+  const shape = target.closest("[data-element-id]");
+  const media = shape?.querySelector("video, audio");
+  if (media) return { shapeId: shape.dataset.elementId, mediaAction: media.paused ? "play" : "pause" };
+  return {};
 };
 
 // The viewer owns animation timers, media and active groups. Observe its
@@ -89,7 +94,16 @@ function observePptxAdvance(method, run) {
 
 window.advancePptxMain = viewer => observePptxAdvance("advance", () => viewer.next());
 
-window.playPptxTrigger = function (shapeId) {
+window.playPptxTrigger = function (shapeId, mediaAction) {
+  if (mediaAction) {
+    const shape = host.querySelector(`[data-pptx-presenting] [data-element-id="${CSS.escape(shapeId)}"]`);
+    const media = shape?.querySelector("video, audio");
+    if (!media) return false;
+    if (mediaAction === "pause") media.pause();
+    else if (mediaAction === "play") void media.play().catch(error => console.warn("PowerPoint media playback failed", error));
+    else return false;
+    return true;
+  }
   const shape = host.querySelector(`[data-pptx-presenting] [data-element-id="${CSS.escape(shapeId)}"][data-pptx-anim-trigger]`);
   if (!shape) return false;
   return observePptxAdvance("advanceInteractive", () => {
@@ -219,7 +233,17 @@ async function waitForOpeningPaint(requested) {
   }
 }
 
-window.openPptxPlayback = async function (source, index, signal) {
+window.openPptxPlayback = async function (source, index, signal, muteMedia) {
+  // The viewer also plays detached Audio objects (effects and transition sounds).
+  // Each playback owns this frame and its media prototype until teardown.
+  if (muteMedia) {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      this.muted = true;
+      return play.call(this);
+    };
+    document.addEventListener("play", event => { event.target.muted = true; }, true);
+  }
   const started = performance.now();
 
   let updateNeighbors;

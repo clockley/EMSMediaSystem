@@ -3,8 +3,9 @@ import { openPowerPointSource } from "./pptx-range-reader.mjs";
 // A frame keeps the presentation inside its EMS pane, including in windowed
 // output. Its removal also cancels deck timers and releases its document.
 export class PptxPlayback {
-  constructor(host, openingFrame) {
+  constructor(host, openingFrame, { audience = false } = {}) {
     this.host = host;
+    this.audience = audience;
     this.clickCount = 0;
     this.triggers = [];
     this.frame = openingFrame ?? document.createElement("iframe");
@@ -51,7 +52,7 @@ export class PptxPlayback {
       const bytes = Promise.race([contentPromise, cancelled.promise]);
       const opening = loaded.then(async () => {
         signal.throwIfAborted();
-        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal);
+        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal, !this.audience);
         if (signal.aborted) {
           viewer.destroy();
           signal.throwIfAborted();
@@ -101,11 +102,11 @@ export class PptxPlayback {
       // Browse Media also expands the preview on click. A slide action owns
       // this click so its trigger stays under the pointer for the next one.
       event.stopPropagation();
-      onStep(hit.shapeId, this.viewer.getCurrentSlide());
+      onStep(hit.shapeId, this.viewer.getCurrentSlide(), hit.mediaAction);
     }, { signal: this.abort.signal });
   }
 
-  async step(forward, shapeId, sourceSlide) {
+  async step(forward, shapeId, sourceSlide, mediaAction) {
     const viewer = this.viewer;
     if (!viewer) return 0;
     return this.navigate(async () => {
@@ -113,8 +114,10 @@ export class PptxPlayback {
       const previous = viewer.getCurrentSlide();
       if (sourceSlide !== undefined && sourceSlide !== previous) return previous;
       if (shapeId) {
-        if (this.frame.contentWindow.playPptxTrigger(shapeId)) {
-          this.triggers = [...this.triggers, { after: this.clickCount, shapeId }];
+        if (this.frame.contentWindow.playPptxTrigger(shapeId, mediaAction)) {
+          const trigger = { after: this.clickCount, shapeId };
+          if (mediaAction) trigger.mediaAction = mediaAction;
+          this.triggers = [...this.triggers, trigger];
         }
         return previous;
       }
@@ -162,13 +165,14 @@ export class PptxPlayback {
       const sameSlide = viewer.getCurrentSlide() === index;
       const prefixMatches = sameSlide && this.triggers.length <= triggers.length &&
         this.triggers.every((trigger, i) =>
-          trigger.after === triggers[i].after && trigger.shapeId === triggers[i].shapeId);
+          trigger.after === triggers[i].after && trigger.shapeId === triggers[i].shapeId &&
+          trigger.mediaAction === triggers[i].mediaAction);
       const sameTriggers = prefixMatches && this.triggers.length === triggers.length;
       if (sameTriggers && this.clickCount === clicks) return;
       const lastTrigger = triggers.at(-1);
       const nextTrigger = prefixMatches && triggers.length === this.triggers.length + 1 &&
         lastTrigger.after === clicks && this.clickCount === clicks;
-      if (live && nextTrigger && frame.contentWindow.playPptxTrigger(lastTrigger.shapeId)) {
+      if (live && nextTrigger && frame.contentWindow.playPptxTrigger(lastTrigger.shapeId, lastTrigger.mediaAction)) {
         this.triggers = triggers;
         return;
       }

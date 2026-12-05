@@ -418,7 +418,7 @@ async function loadPptxPreview(filePath, opts = {}) {
   pptxPreviewEpoch += 1;
   pptxPreviewBytes = arrayBuffer;
   pptxPlayback = playback;
-  playback.enablePreviewClicks((shapeId, slide) => stepPptxPreview(true, shapeId, slide));
+  playback.enablePreviewClicks((shapeId, slide, mediaAction) => stepPptxPreview(true, shapeId, slide, mediaAction));
   pptxFilePath = filePath;
   pptxSlideCount = playback.slideCount;
   buildPptxNavigator();
@@ -684,12 +684,12 @@ function schedulePptxThumbnailRefresh() {
   });
 }
 
-async function stepPptxPreview(forward, shapeId, sourceSlide) {
+async function stepPptxPreview(forward, shapeId, sourceSlide, mediaAction) {
   const playback = pptxPlayback;
   if (!playback?.viewer) return;
   let index;
   try {
-    index = await playback.step(forward, shapeId, sourceSlide);
+    index = await playback.step(forward, shapeId, sourceSlide, mediaAction);
   } catch (error) {
     if (playback === pptxPlayback) showGnomeToast("This slide could not be displayed.");
     return;

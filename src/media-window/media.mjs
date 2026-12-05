@@ -1140,7 +1140,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
       if (!ownsPptxMediaLoad(load)) return;
       const openingFrame = document.getElementById("openingPptxFrame");
       openingFrame?.removeAttribute("id");
-      load.viewer = new PptxPlayback(host, openingFrame);
+      load.viewer = new PptxPlayback(host, openingFrame, { audience: true });
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
     // The host stays hidden until both the deck and the compositor are ready.

@@ -1108,13 +1108,13 @@ function updatePresentationControls(shell) {
   if (position) position.textContent = `Slide ${presentationSlideIndex + 1} of ${Math.max(1, presentationSlideCount)}`;
 }
 
-async function stepPresentationPreview(shell, forward, token, shapeId, sourceSlide) {
+async function stepPresentationPreview(shell, forward, token, shapeId, sourceSlide, mediaAction) {
   const playback = presentationViewer;
   if (!playback || token !== presentationPreviewToken || !shell.isConnected) return;
   if (!presentationSlideCount) return;
   let index;
   try {
-    index = await playback.step(forward, shapeId, sourceSlide);
+    index = await playback.step(forward, shapeId, sourceSlide, mediaAction);
   } catch {
     if (token === presentationPreviewToken && shell.isConnected) bridge.showToast("This slide could not be displayed.");
     return;
@@ -1155,7 +1155,7 @@ async function loadPresentationPreview(item, preview) {
     presentationViewer = viewer;
     await viewer.open(bridge.invoke("powerpoint-url", item.localPath));
     if (token !== presentationPreviewToken || !shell.isConnected) return;
-    viewer.enablePreviewClicks((shapeId, slide) => stepPresentationPreview(shell, true, token, shapeId, slide));
+    viewer.enablePreviewClicks((shapeId, slide, mediaAction) => stepPresentationPreview(shell, true, token, shapeId, slide, mediaAction));
     presentationPreviewPath = item.localPath;
     presentationSlideCount = viewer.slideCount;
     updatePresentationControls(shell);
