@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { stageContentFromPresentation } from "../src/shared/stage-content.mjs";
-import { renderPptxSlideThumbnail } from "../src/shared/app-pptx-thumbnail.mjs";
 import {
   sanitizeStageContentPayload,
   stageDeckKey,
@@ -123,57 +122,6 @@ test("PowerPoint descriptors establish one opaque deck allow-list key", () => {
     },
   }, (value) => value);
   assert.equal(invalidSlide.payload.nextMedia.slideIndex, undefined);
-});
-
-test("shared PowerPoint thumbnail renderer uses the requested slide and disposes once", async () => {
-  const previousDocument = globalThis.document;
-  let requestedSlide = -1;
-  let handleDisposals = 0;
-  let viewerDisposals = 0;
-  let hostRemovals = 0;
-  const host = {
-    className: "",
-    setAttribute() {},
-    remove() { hostRemovals += 1; },
-  };
-  globalThis.document = {
-    createElement: () => host,
-    body: { appendChild() {} },
-  };
-  try {
-    const rendered = await renderPptxSlideThumbnail({
-      renderer: {
-        RECOMMENDED_ZIP_LIMITS: {},
-        PptxViewer: {
-          async open() {
-            return {
-              renderThumbnailToContainer(slideIndex) {
-                requestedSlide = slideIndex;
-                return {
-                  element: { querySelectorAll: () => [] },
-                  ready: Promise.resolve(),
-                  dispose() { handleDisposals += 1; },
-                };
-              },
-              destroy() { viewerDisposals += 1; },
-            };
-          },
-        },
-      },
-      arrayBuffer: new ArrayBuffer(8),
-      viewport: {},
-      slideIndex: 3,
-    });
-    assert.equal(requestedSlide, 3);
-    rendered.dispose();
-    rendered.dispose();
-    assert.equal(handleDisposals, 1);
-    assert.equal(viewerDisposals, 1);
-    assert.equal(hostRemovals, 1);
-  } finally {
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  }
 });
 
 test("stage markup and styles provide thumbnail and audio panels", () => {

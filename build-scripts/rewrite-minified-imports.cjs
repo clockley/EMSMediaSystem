@@ -9,8 +9,8 @@ const rewritten = source.replace(
   /((?:from\s*|import\s*\()\s*["'])(\.{1,2}\/[^"']+?)(\.m?js)(["'])/g,
   (match, prefix, modulePath, extension, quote) => {
     // Dependencies are shipped under their published filenames. Rewriting a
-    // node_modules import (for example pptx-renderer's browser bundle) points
-    // at a .min.js file that may not exist and breaks the dynamic import.
+    // node_modules import points at a .min.js file that may not exist and
+    // breaks the dynamic import.
     if (modulePath.endsWith(".min") || modulePath.split(/[\\/]/).includes("node_modules")) {
       return match;
     }

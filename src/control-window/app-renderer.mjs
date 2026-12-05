@@ -99,15 +99,8 @@ import {
 } from "../shared/app-controls-utils.mjs";
 import {
   clampPptxSlideIndex as clampPptxSlideIndexValue,
-  enforcePptxCoverFit,
   getElementContentSize,
-  getPptxListRenderOptions,
-  getPptxNaturalSlideSize,
-  getPptxPdfjsConfig,
-  getPptxRenderedSlideElement,
-  getPptxSlideElementFromHandle,
   isSavedPptxSlideIndex,
-  waitForNextFrame,
 } from "../shared/app-pptx-utils.mjs";
 import {
   PREVIEW_STASH_ID,
@@ -4437,13 +4430,7 @@ export {
   PREVIEW_SURFACE_LIVE,
   PREVIEW_SURFACE_PPTX,
   clearVideoPreviewCueOverlay,
-  enforcePptxCoverFit,
   findQueueIndexByPath,
-  getPptxListRenderOptions,
-  getPptxNaturalSlideSize,
-  getPptxPdfjsConfig,
-  getPptxRenderedSlideElement,
-  getPptxSlideElementFromHandle,
   isImg,
   isQueueItemPptx,
   isSavedPptxSlideIndex,
@@ -4464,7 +4451,6 @@ export {
   stopPreviewAudioCue,
   syncPreviewStackSurface,
   updateQueueFileLabel,
-  waitForNextFrame,
   NETWORK_PREVIEW_PREROLL_BUFFER_SECONDS,
   NETWORK_PREVIEW_PREROLL_TIMEOUT_MS,
   activeNetworkPreviewHidesScrubber,
