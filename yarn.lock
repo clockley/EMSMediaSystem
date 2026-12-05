@@ -2739,13 +2739,13 @@ __metadata:
 
 "jszip@patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch::locator=emsmediasystem%40workspace%3A.":
   version: 3.10.2
-  resolution: "jszip@patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch::version=3.10.2&hash=d6c311&locator=emsmediasystem%40workspace%3A."
+  resolution: "jszip@patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch::version=3.10.2&hash=fd732f&locator=emsmediasystem%40workspace%3A."
   dependencies:
     lie: "npm:~3.3.0"
     pako: "npm:~1.0.2"
     readable-stream: "npm:~2.3.6"
     setimmediate: "npm:^1.0.5"
-  checksum: 10c0/ef7a937e70cc98098e6085fb28fabcca0d3306d9f1aa3cfba71101868f3e0608a431b455b9320cdcb1f7379873a928646c4081b1d79ba7d13395efb5623f22a1
+  checksum: 10c0/ad07bb5e9c8ab054872762d2afa17f513cf813820d92468caf148dfff8b4a3d2e77bbd45303630b8e7deb8da557f710310d3409d24807616e1373add53695913
   languageName: node
   linkType: hard
 
@@ -3290,7 +3290,7 @@ __metadata:
 
 "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::locator=emsmediasystem%40workspace%3A.":
   version: 2.9.2
-  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=6db7c2&locator=emsmediasystem%40workspace%3A."
+  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=b30985&locator=emsmediasystem%40workspace%3A."
   dependencies:
     "@xmldom/xmldom": "npm:^0.9.12"
     emf-converter: "npm:^5.0.4"
@@ -3323,7 +3323,7 @@ __metadata:
       optional: true
   bin:
     pptx: dist/pptx/cli/index.mjs
-  checksum: 10c0/5f34ea0ce63a71b2e43bdf0e7afe82cc633dec6292a44ef0989b28179bcb7ba8bb032fd6514a493f644fb1a9e51eeeb61a27b395f52899d0aac6518603a67d03
+  checksum: 10c0/9d99ef99492e75c0b9ba3f9ebe9656fc646530cfab7c17fa7ab9a5643c7293260df630ccc94ee14f8aebbb75efe638d5e573e8863261f3552c3d4a269a659b4c
   languageName: node
   linkType: hard
 
@@ -3369,7 +3369,7 @@ __metadata:
 
 "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::locator=emsmediasystem%40workspace%3A.":
   version: 2.9.1
-  resolution: "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::version=2.9.1&hash=b12a67&locator=emsmediasystem%40workspace%3A."
+  resolution: "ooxml-ui@patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch::version=2.9.1&hash=21d67d&locator=emsmediasystem%40workspace%3A."
   dependencies:
     dompurify: "npm:^3.5.0"
     emf-converter: "npm:5.0.2"
@@ -3403,7 +3403,7 @@ __metadata:
       optional: true
     vue:
       optional: true
-  checksum: 10c0/c528dad190284a4126e4f81184ff7315861fa9c3384569bcfb5626e6d454124fc6711acff2d581c25a85ed069f4ea8bb68f1784f1ccc9d3f54d7f833da1cd068
+  checksum: 10c0/6a03a1964215c040e150ad285a925ebdb1324b5268b2353573b17c93aa731b389a6e1c1999f4b4bc8c3932a248eafd796ddb7fbd804addebf17331967e02088c
   languageName: node
   linkType: hard
 
@@ -3658,7 +3658,7 @@ __metadata:
 
 "pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch&./patches/pptx-vanilla-viewer-hidden-chrome.patch::locator=emsmediasystem%40workspace%3A.":
   version: 4.6.1
-  resolution: "pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch&./patches/pptx-vanilla-viewer-hidden-chrome.patch::version=4.6.1&hash=e3f7ab&locator=emsmediasystem%40workspace%3A."
+  resolution: "pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch&./patches/pptx-vanilla-viewer-hidden-chrome.patch::version=4.6.1&hash=85b176&locator=emsmediasystem%40workspace%3A."
   dependencies:
     dompurify: "npm:^3.5.0"
     fast-xml-parser: "npm:^5.12.1"
@@ -3687,7 +3687,7 @@ __metadata:
       optional: true
     yjs:
       optional: true
-  checksum: 10c0/980fb5d80063f2b091208b9c48a342c31d68cd2021986ae455f64f9a0a27490468d094fb533540e96df9c36db8059eccb95011facfa67ef3a43066d1b5c9c944
+  checksum: 10c0/4bb3e6a49ad0e1fbb7ad295912be384df96516d73c22980f60612c130b019741da2af185f1eb0f223cbe1dc00465d97ffb9a1258210befba756147bd5d5b1441
   languageName: node
   linkType: hard
 

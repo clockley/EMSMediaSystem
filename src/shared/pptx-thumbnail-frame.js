@@ -267,7 +267,7 @@ function captureOnPaint(canvas, drawable, signal) {
   });
 }
 
-function slideThumbnailOptions(loaded, width) {
+function slideThumbnailOptions(loaded, width, slideIndex) {
   const theme = loaded.theme || {};
   return {
     document, slide: loaded.slide, templateElements: loaded.templateElements,
@@ -277,7 +277,7 @@ function slideThumbnailOptions(loaded, width) {
     colorScheme: loaded.colorScheme ?? theme.colorScheme,
     fontScheme: loaded.fontScheme ?? theme.fontScheme,
     formatScheme: loaded.formatScheme ?? theme.formatScheme, tableStyleMap: loaded.tableStyleMap,
-    slides: loaded.slides,
+    slides: loaded.slides, slideIndex,
     linkedContent: false,
   };
 }
@@ -571,7 +571,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
     drawable.setAttribute("drawable", "");
     drawable.classList.add("pptxv");
     drawable.style.cssText = `position:relative;width:${width}px;height:${height}px;overflow:hidden;background:white`;
-    box = renderSlideThumbnail(slideThumbnailOptions(loaded, width));
+    box = renderSlideThumbnail(slideThumbnailOptions(loaded, width, slideIndex));
     drawable.appendChild(box);
     canvas.appendChild(drawable);
     // No main-thread getContext(): transfer must precede context creation.
@@ -631,7 +631,7 @@ async function mountSlideThumbnail(source, slideIndex, cssWidth, signal, ppi = P
     host.classList.add("pptxv");
     host.style.cssText = `position:fixed;left:0;top:0;width:${width}px;overflow:hidden;pointer-events:none`;
     document.body.appendChild(host);
-    box = renderSlideThumbnail(slideThumbnailOptions(loaded, width));
+    box = renderSlideThumbnail(slideThumbnailOptions(loaded, width, slideIndex));
     host.appendChild(box);
     await waitForResources(host, signal);
     check(signal);

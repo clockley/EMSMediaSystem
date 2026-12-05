@@ -312,7 +312,10 @@ window.openPptxPlayback = async function (source, index, signal, muteMedia) {
       navigationRequested.resolve();
       demand?.resolve();
       for (const deckIndex of [...waiters.keys()]) finishWait(deckIndex);
+      updateNeighbors = undefined;
+      slideFailures.clear();
       revokeBlobUrls(slideBlobUrls);
+      slideBlobUrls.length = 0;
       // The viewer owns the handler. Let an active read finish before it disposes it.
       if (!parsing) originalDestroy();
     };

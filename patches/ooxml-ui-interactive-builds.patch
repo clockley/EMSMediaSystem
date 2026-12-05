@@ -15,6 +15,205 @@ diff --git a/dist/pptx/chunk-ZYHUY4PQ.mjs b/dist/pptx/chunk-ZYHUY4PQ.mjs
        }
        const prevStep = seqGroup.length > 0 ? seqGroup[seqGroup.length - 1] : void 0;
        let delayMs;
+@@ -22964,12 +22966,17 @@
+ // src/pptx/render/presentation-animation-controller.ts
+ function buildSegmentCounts(slide, nativeAnims) {
+   const segmentCounts = /* @__PURE__ */ new Map();
++  const targets = new Set();
+   for (const anim of nativeAnims) {
+-    if ((effectiveTextBuildType(anim) || anim.textTarget) && anim.targetId) {
+-      const el = slide.elements.find((e) => e.id === anim.targetId);
+-      if (el && hasTextProperties(el) && el.textSegments && el.textSegments.length > 0) {
+-        segmentCounts.set(anim.targetId, countTextSegments(el.textSegments));
+-      }
++    if ((effectiveTextBuildType(anim) || anim.textTarget) && anim.targetId) targets.add(anim.targetId);
++  }
++  if (targets.size) {
++    for (const el of slide.elements) {
++      if (!targets.delete(el.id)) continue;
++      if (hasTextProperties(el) && el.textSegments?.length) {
++        segmentCounts.set(el.id, countTextSegments(el.textSegments));
++      }
++      if (!targets.size) break;
+     }
+   }
+   return segmentCounts;
+@@ -34202,7 +34209,14 @@
+       cursor = measure(text5);
+       return;
+     }
+-    const stop = stops.find((s) => s.position > cursor + EPS);
++    let lo = 0;
++    let hi = stops.length;
++    while (lo < hi) {
++      const mid = (lo + hi) >>> 1;
++      if (stops[mid].position > cursor + EPS) hi = mid;
++      else lo = mid + 1;
++    }
++    const stop = stops[lo];
+     const width = measure(text5);
+     let tabX;
+     let align;
+@@ -38456,33 +38470,57 @@
+   }
+   return spans;
+ }
+-function breakParagraph(paragraph2, spans, availableOf, wraps, measure) {
++function breakParagraph(paragraph, spans, availableOf, wraps, measure) {
+   const lines = [];
+   let first = 0;
++  let firstRun = 0;
++  let firstRunStart = 0;
+   while (first < spans.length) {
++    const lineStart = spans[first][0];
++    while (firstRun < paragraph.runs.length && firstRunStart + paragraph.runs[firstRun].text.length <= lineStart) {
++      firstRunStart += paragraph.runs[firstRun++].text.length;
++    }
++    let runIndex = firstRun;
++    let runStart = firstRunStart;
++    let completedWidth = 0;
++    // Keep complete runs. Measure partial runs as a whole to preserve shaping and kerning.
++    function widthTo(end) {
++      while (runIndex < paragraph.runs.length) {
++        const run = paragraph.runs[runIndex];
++        const runEnd = runStart + run.text.length;
++        const from = Math.max(lineStart, runStart);
++        const to = Math.min(end, runEnd);
++        let width = 0;
++        if (from < to) {
++          const text = run.text.slice(from - runStart, to - runStart);
++          const advance = measure(text, paragraph.fonts[runIndex] ?? "", run.style.fontKerning !== "none");
++          if (advance === void 0) return void 0;
++          const spacing = pxOf3(run.style.letterSpacing) ?? 0;
++          width = advance + (spacing ? spacing * [...text].length : 0);
++        }
++        if (end < runEnd) return completedWidth + width;
++        completedWidth += width;
++        runStart = runEnd;
++        runIndex++;
++        if (end === runEnd) break;
++      }
++      return completedWidth;
++    }
+     const available = availableOf(lines.length);
+-    let last = first;
+-    const start = spans[first]?.[0] ?? 0;
+-    const single = spanWidth(paragraph2, start, spans[first]?.[1] ?? 0, measure);
+-    if (single === void 0 || wraps && single > available - BREAK_MARGIN_PX) {
+-      return void 0;
+-    }
+-    while (last + 1 < spans.length) {
+-      const width = spanWidth(paragraph2, start, spans[last + 1]?.[1] ?? 0, measure);
+-      if (width === void 0) {
+-        return void 0;
+-      }
+-      if (!wraps || width <= available - BREAK_MARGIN_PX) {
+-        last += 1;
+-        continue;
+-      }
+-      if (width <= available + BREAK_MARGIN_PX) {
+-        return void 0;
+-      }
+-      break;
+-    }
+-    lines.push(Array.from({ length: last - first + 1 }, (_, k) => first + k));
+-    first = last + 1;
++    const line = [];
++    for (let word = first; word < spans.length; word++) {
++      const before = widthTo(spans[word][0]);
++      const through = widthTo(spans[word][1]);
++      if (through === void 0) return void 0;
++      if (wraps && through > available - BREAK_MARGIN_PX) {
++        if (!line.length || through <= available + BREAK_MARGIN_PX) return void 0;
++        break;
++      }
++      if (before === void 0) return void 0;
++      line.push({ word, before, through });
++    }
++    lines.push(line);
++    first += line.length;
+   }
+   return lines;
+ }
+@@ -38565,10 +38603,10 @@
+       return void 0;
+     }
+     for (const [lineIndex, indices] of (broken.length ? broken : [[]]).entries()) {
+-      const lineStart = spans[indices[0] ?? 0]?.[0] ?? 0;
+-      const lineEnd = spans[indices.at(-1) ?? 0]?.[1] ?? 0;
+-      const nextStart = spans[(indices.at(-1) ?? 0) + 1]?.[0] ?? paragraph2.text.length;
+-      const width = indices.length ? spanWidth(paragraph2, lineStart, lineEnd, measure) : 0;
++      const lineStart = spans[indices[0]?.word ?? 0]?.[0] ?? 0;
++      const lineEnd = spans[indices.at(-1)?.word ?? 0]?.[1] ?? 0;
++      const nextStart = spans[(indices.at(-1)?.word ?? 0) + 1]?.[0] ?? paragraph2.text.length;
++      const width = indices.at(-1)?.through ?? 0;
+       const { height, baseline } = lineMetrics(paragraph2, lineStart, nextStart, ink);
+       if (width === void 0 || !(height > 0)) {
+         return void 0;
+@@ -38580,14 +38618,13 @@
+       const spread = paragraph2.textAlign === "justify" && block.wraps && !last && gaps > 0;
+       const extra = spread ? Math.max(0, room - width) / gaps : 0;
+       const left = spread || frame.align === "left" ? origin : frame.align === "right" ? origin + room - width : origin + (room - width) / 2;
+-      for (const word of indices) {
+-        const [start, end] = spans[word] ?? [0, 0];
+-        const before = spanWidth(paragraph2, lineStart, start, measure);
+-        const through = spanWidth(paragraph2, lineStart, end, measure);
+-        if (before === void 0 || through === void 0) {
+-          return void 0;
+-        }
+-        const shift = spaces(paragraph2.text, lineStart, start) * extra;
++      let gapCount = 0;
++      let previousEnd = lineStart;
++      for (const { word, before, through } of indices) {
++        const [start, end] = spans[word];
++        gapCount += start - previousEnd;
++        previousEnd = end;
++        const shift = gapCount * extra;
+         const x0 = left + before + shift;
+         const glyphs = ink && baseline !== void 0 ? glyphInk2(paragraph2, start, end, x0, top + baseline, measure, ink) : void 0;
+         const box = glyphs && union(glyphs);
+@@ -73331,23 +73368,25 @@
+     return 0;
+   }
+   const activeAnimations = /* @__PURE__ */ new Set();
+-  const candidates = root.querySelectorAll(
+-    '[data-element-id], [data-anim-id], [data-pptx-animation-layer="background"]'
+-  );
+-  for (const element of candidates) {
+-    let animationElementId = element.dataset.animId ?? element.dataset.elementId;
++  function matches(element) {
++    if (!element?.dataset) return false;
++    let id = element.dataset.animId ?? element.dataset.elementId;
+     if (element.dataset.pptxAnimationLayer === "background") {
+-      const hostId = element.closest("[data-element-id]")?.dataset.elementId;
+-      animationElementId = hostId ? `${hostId}::pptx-bg` : void 0;
+-    }
+-    if (!animationElementId || !targetIds.has(animationElementId)) {
+-      continue;
+-    }
+-    if (typeof element.getAnimations !== "function") {
+-      continue;
+-    }
+-    for (const animation of element.getAnimations()) {
+-      activeAnimations.add(animation);
++      const host = element.closest("[data-element-id]")?.dataset.elementId;
++      id = host ? `${host}::pptx-bg` : void 0;
++    }
++    return id && targetIds.has(id);
++  }
++  if (typeof root.getAnimations === "function") {
++    for (const animation of root.getAnimations({ subtree: true })) {
++      const element = animation.effect?.target;
++      if (matches(element) && element !== root && root.contains(element)) activeAnimations.add(animation);
++    }
++  } else {
++    for (const element of root.querySelectorAll('[data-element-id], [data-anim-id], [data-pptx-animation-layer="background"]')) {
++      if (matches(element)) {
++        for (const animation of element.getAnimations?.() ?? []) activeAnimations.add(animation);
++      }
+     }
+   }
+   let finishedCount = 0;
 diff --git a/dist/pptx/chunk-T45LMDYP.cjs b/dist/pptx/chunk-T45LMDYP.cjs
 --- a/dist/pptx/chunk-T45LMDYP.cjs
 +++ b/dist/pptx/chunk-T45LMDYP.cjs
@@ -32,6 +231,205 @@ diff --git a/dist/pptx/chunk-T45LMDYP.cjs b/dist/pptx/chunk-T45LMDYP.cjs
        }
        const prevStep = seqGroup.length > 0 ? seqGroup[seqGroup.length - 1] : void 0;
        let delayMs;
+@@ -22926,12 +22928,17 @@
+ // src/pptx/render/presentation-animation-controller.ts
+ function buildSegmentCounts(slide, nativeAnims) {
+   const segmentCounts = /* @__PURE__ */ new Map();
++  const targets = new Set();
+   for (const anim of nativeAnims) {
+-    if ((effectiveTextBuildType(anim) || anim.textTarget) && anim.targetId) {
+-      const el = slide.elements.find((e) => e.id === anim.targetId);
+-      if (el && pptx.hasTextProperties(el) && el.textSegments && el.textSegments.length > 0) {
+-        segmentCounts.set(anim.targetId, countTextSegments(el.textSegments));
+-      }
++    if ((effectiveTextBuildType(anim) || anim.textTarget) && anim.targetId) targets.add(anim.targetId);
++  }
++  if (targets.size) {
++    for (const el of slide.elements) {
++      if (!targets.delete(el.id)) continue;
++      if (pptx.hasTextProperties(el) && el.textSegments?.length) {
++        segmentCounts.set(el.id, countTextSegments(el.textSegments));
++      }
++      if (!targets.size) break;
+     }
+   }
+   return segmentCounts;
+@@ -34164,7 +34171,14 @@
+       cursor = measure(text5);
+       return;
+     }
+-    const stop = stops.find((s) => s.position > cursor + EPS);
++    let lo = 0;
++    let hi = stops.length;
++    while (lo < hi) {
++      const mid = (lo + hi) >>> 1;
++      if (stops[mid].position > cursor + EPS) hi = mid;
++      else lo = mid + 1;
++    }
++    const stop = stops[lo];
+     const width = measure(text5);
+     let tabX;
+     let align;
+@@ -38418,33 +38432,57 @@
+   }
+   return spans;
+ }
+-function breakParagraph(paragraph2, spans, availableOf, wraps, measure) {
++function breakParagraph(paragraph, spans, availableOf, wraps, measure) {
+   const lines = [];
+   let first = 0;
++  let firstRun = 0;
++  let firstRunStart = 0;
+   while (first < spans.length) {
++    const lineStart = spans[first][0];
++    while (firstRun < paragraph.runs.length && firstRunStart + paragraph.runs[firstRun].text.length <= lineStart) {
++      firstRunStart += paragraph.runs[firstRun++].text.length;
++    }
++    let runIndex = firstRun;
++    let runStart = firstRunStart;
++    let completedWidth = 0;
++    // Keep complete runs. Measure partial runs as a whole to preserve shaping and kerning.
++    function widthTo(end) {
++      while (runIndex < paragraph.runs.length) {
++        const run = paragraph.runs[runIndex];
++        const runEnd = runStart + run.text.length;
++        const from = Math.max(lineStart, runStart);
++        const to = Math.min(end, runEnd);
++        let width = 0;
++        if (from < to) {
++          const text = run.text.slice(from - runStart, to - runStart);
++          const advance = measure(text, paragraph.fonts[runIndex] ?? "", run.style.fontKerning !== "none");
++          if (advance === void 0) return void 0;
++          const spacing = pxOf3(run.style.letterSpacing) ?? 0;
++          width = advance + (spacing ? spacing * [...text].length : 0);
++        }
++        if (end < runEnd) return completedWidth + width;
++        completedWidth += width;
++        runStart = runEnd;
++        runIndex++;
++        if (end === runEnd) break;
++      }
++      return completedWidth;
++    }
+     const available = availableOf(lines.length);
+-    let last = first;
+-    const start = spans[first]?.[0] ?? 0;
+-    const single = spanWidth(paragraph2, start, spans[first]?.[1] ?? 0, measure);
+-    if (single === void 0 || wraps && single > available - BREAK_MARGIN_PX) {
+-      return void 0;
+-    }
+-    while (last + 1 < spans.length) {
+-      const width = spanWidth(paragraph2, start, spans[last + 1]?.[1] ?? 0, measure);
+-      if (width === void 0) {
+-        return void 0;
+-      }
+-      if (!wraps || width <= available - BREAK_MARGIN_PX) {
+-        last += 1;
+-        continue;
+-      }
+-      if (width <= available + BREAK_MARGIN_PX) {
+-        return void 0;
+-      }
+-      break;
+-    }
+-    lines.push(Array.from({ length: last - first + 1 }, (_, k) => first + k));
+-    first = last + 1;
++    const line = [];
++    for (let word = first; word < spans.length; word++) {
++      const before = widthTo(spans[word][0]);
++      const through = widthTo(spans[word][1]);
++      if (through === void 0) return void 0;
++      if (wraps && through > available - BREAK_MARGIN_PX) {
++        if (!line.length || through <= available + BREAK_MARGIN_PX) return void 0;
++        break;
++      }
++      if (before === void 0) return void 0;
++      line.push({ word, before, through });
++    }
++    lines.push(line);
++    first += line.length;
+   }
+   return lines;
+ }
+@@ -38527,10 +38565,10 @@
+       return void 0;
+     }
+     for (const [lineIndex, indices] of (broken.length ? broken : [[]]).entries()) {
+-      const lineStart = spans[indices[0] ?? 0]?.[0] ?? 0;
+-      const lineEnd = spans[indices.at(-1) ?? 0]?.[1] ?? 0;
+-      const nextStart = spans[(indices.at(-1) ?? 0) + 1]?.[0] ?? paragraph2.text.length;
+-      const width = indices.length ? spanWidth(paragraph2, lineStart, lineEnd, measure) : 0;
++      const lineStart = spans[indices[0]?.word ?? 0]?.[0] ?? 0;
++      const lineEnd = spans[indices.at(-1)?.word ?? 0]?.[1] ?? 0;
++      const nextStart = spans[(indices.at(-1)?.word ?? 0) + 1]?.[0] ?? paragraph2.text.length;
++      const width = indices.at(-1)?.through ?? 0;
+       const { height, baseline } = lineMetrics(paragraph2, lineStart, nextStart, ink);
+       if (width === void 0 || !(height > 0)) {
+         return void 0;
+@@ -38542,14 +38580,13 @@
+       const spread = paragraph2.textAlign === "justify" && block.wraps && !last && gaps > 0;
+       const extra = spread ? Math.max(0, room - width) / gaps : 0;
+       const left = spread || frame.align === "left" ? origin : frame.align === "right" ? origin + room - width : origin + (room - width) / 2;
+-      for (const word of indices) {
+-        const [start, end] = spans[word] ?? [0, 0];
+-        const before = spanWidth(paragraph2, lineStart, start, measure);
+-        const through = spanWidth(paragraph2, lineStart, end, measure);
+-        if (before === void 0 || through === void 0) {
+-          return void 0;
+-        }
+-        const shift = spaces(paragraph2.text, lineStart, start) * extra;
++      let gapCount = 0;
++      let previousEnd = lineStart;
++      for (const { word, before, through } of indices) {
++        const [start, end] = spans[word];
++        gapCount += start - previousEnd;
++        previousEnd = end;
++        const shift = gapCount * extra;
+         const x0 = left + before + shift;
+         const glyphs = ink && baseline !== void 0 ? glyphInk2(paragraph2, start, end, x0, top + baseline, measure, ink) : void 0;
+         const box = glyphs && union(glyphs);
+@@ -73293,23 +73330,25 @@
+     return 0;
+   }
+   const activeAnimations = /* @__PURE__ */ new Set();
+-  const candidates = root.querySelectorAll(
+-    '[data-element-id], [data-anim-id], [data-pptx-animation-layer="background"]'
+-  );
+-  for (const element of candidates) {
+-    let animationElementId = element.dataset.animId ?? element.dataset.elementId;
++  function matches(element) {
++    if (!element?.dataset) return false;
++    let id = element.dataset.animId ?? element.dataset.elementId;
+     if (element.dataset.pptxAnimationLayer === "background") {
+-      const hostId = element.closest("[data-element-id]")?.dataset.elementId;
+-      animationElementId = hostId ? `${hostId}::pptx-bg` : void 0;
+-    }
+-    if (!animationElementId || !targetIds.has(animationElementId)) {
+-      continue;
+-    }
+-    if (typeof element.getAnimations !== "function") {
+-      continue;
+-    }
+-    for (const animation of element.getAnimations()) {
+-      activeAnimations.add(animation);
++      const host = element.closest("[data-element-id]")?.dataset.elementId;
++      id = host ? `${host}::pptx-bg` : void 0;
++    }
++    return id && targetIds.has(id);
++  }
++  if (typeof root.getAnimations === "function") {
++    for (const animation of root.getAnimations({ subtree: true })) {
++      const element = animation.effect?.target;
++      if (matches(element) && element !== root && root.contains(element)) activeAnimations.add(animation);
++    }
++  } else {
++    for (const element of root.querySelectorAll('[data-element-id], [data-anim-id], [data-pptx-animation-layer="background"]')) {
++      if (matches(element)) {
++        for (const animation of element.getAnimations?.() ?? []) activeAnimations.add(animation);
++      }
+     }
+   }
+   let finishedCount = 0;
 diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
 --- a/dist/pptx/dom/index.mjs
 +++ b/dist/pptx/dom/index.mjs
@@ -88,3 +486,168 @@ diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
  function revokeBlobUrls(urls) {
    for (const url of urls) {
      if (url.startsWith("blob:")) {
+diff --git a/dist/pptx/chunk-T45LMDYP.cjs b/dist/pptx/chunk-T45LMDYP.cjs
+index 4b06d8f..af9d471 100644
+--- a/dist/pptx/chunk-T45LMDYP.cjs
++++ b/dist/pptx/chunk-T45LMDYP.cjs
+@@ -68125,4 +68125,34 @@ function resolveShowSlideIndexes(slides, activeCustomShow, authoredRange) {
+ }
++var frozenShowPositions = new WeakMap();
++function indexedShow(order) {
++  let index = frozenShowPositions.get(order);
++  if (index) return index;
++  const positions = new Map();
++  const highs = [], lows = [];
++  for (let i = 0; i < order.length; i++) {
++    const value = order[i];
++    if (!positions.has(value)) positions.set(value, i);
++    if (!highs.length || value > highs[highs.length - 1]) highs.push(value);
++    const reverse = order[order.length - i - 1];
++    if (!lows.length || reverse < lows[lows.length - 1]) lows.push(reverse);
++  }
++  index = { positions, highs, lows };
++  frozenShowPositions.set(order, index);
++  return index;
++}
+ function showPosition(deckIndex, showIndexes) {
+-  return showIndexes.indexOf(deckIndex);
++  return Object.isFrozen(showIndexes) ? indexedShow(showIndexes).positions.get(deckIndex) ?? -1 : showIndexes.indexOf(deckIndex);
++}
++// Outside a custom show, upstream chooses the first greater or last smaller
++// deck index in show order. Only successive record highs (or reverse lows) can win.
++function outsideShowNeighbor(order, current, forward) {
++  const index = indexedShow(order);
++  const candidates = forward ? index.highs : index.lows;
++  let lo = 0, hi = candidates.length;
++  while (lo < hi) {
++    const mid = (lo + hi) >>> 1;
++    if (forward ? candidates[mid] > current : candidates[mid] < current) hi = mid;
++    else lo = mid + 1;
++  }
++  return candidates[lo];
+ }
+@@ -68139,2 +68169,3 @@ function nextShowSlideIndex(deckIndex, showIndexes, options) {
+   }
++  if (Object.isFrozen(showIndexes)) return outsideShowNeighbor(showIndexes, deckIndex, true) ?? (options?.loop ? showIndexes[0] : void 0);
+   for (const candidate of showIndexes) {
+@@ -68154,2 +68185,3 @@ function previousShowSlideIndex(deckIndex, showIndexes) {
+   }
++  if (Object.isFrozen(showIndexes)) return outsideShowNeighbor(showIndexes, deckIndex, false);
+   let previous;
+diff --git a/dist/pptx/chunk-ZYHUY4PQ.mjs b/dist/pptx/chunk-ZYHUY4PQ.mjs
+index bdce6b2..13281de 100644
+--- a/dist/pptx/chunk-ZYHUY4PQ.mjs
++++ b/dist/pptx/chunk-ZYHUY4PQ.mjs
+@@ -68163,4 +68163,34 @@ function resolveShowSlideIndexes(slides, activeCustomShow, authoredRange) {
+ }
++var frozenShowPositions = new WeakMap();
++function indexedShow(order) {
++  let index = frozenShowPositions.get(order);
++  if (index) return index;
++  const positions = new Map();
++  const highs = [], lows = [];
++  for (let i = 0; i < order.length; i++) {
++    const value = order[i];
++    if (!positions.has(value)) positions.set(value, i);
++    if (!highs.length || value > highs[highs.length - 1]) highs.push(value);
++    const reverse = order[order.length - i - 1];
++    if (!lows.length || reverse < lows[lows.length - 1]) lows.push(reverse);
++  }
++  index = { positions, highs, lows };
++  frozenShowPositions.set(order, index);
++  return index;
++}
+ function showPosition(deckIndex, showIndexes) {
+-  return showIndexes.indexOf(deckIndex);
++  return Object.isFrozen(showIndexes) ? indexedShow(showIndexes).positions.get(deckIndex) ?? -1 : showIndexes.indexOf(deckIndex);
++}
++// Outside a custom show, upstream chooses the first greater or last smaller
++// deck index in show order. Only successive record highs (or reverse lows) can win.
++function outsideShowNeighbor(order, current, forward) {
++  const index = indexedShow(order);
++  const candidates = forward ? index.highs : index.lows;
++  let lo = 0, hi = candidates.length;
++  while (lo < hi) {
++    const mid = (lo + hi) >>> 1;
++    if (forward ? candidates[mid] > current : candidates[mid] < current) hi = mid;
++    else lo = mid + 1;
++  }
++  return candidates[lo];
+ }
+@@ -68177,2 +68207,3 @@ function nextShowSlideIndex(deckIndex, showIndexes, options) {
+   }
++  if (Object.isFrozen(showIndexes)) return outsideShowNeighbor(showIndexes, deckIndex, true) ?? (options?.loop ? showIndexes[0] : void 0);
+   for (const candidate of showIndexes) {
+@@ -68192,2 +68223,3 @@ function previousShowSlideIndex(deckIndex, showIndexes) {
+   }
++  if (Object.isFrozen(showIndexes)) return outsideShowNeighbor(showIndexes, deckIndex, false);
+   let previous;
+diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
+index 9229be7..df050e9 100644
+--- a/dist/pptx/dom/index.mjs
++++ b/dist/pptx/dom/index.mjs
+@@ -151,2 +151,18 @@ function findRenderable(elements, id) {
+ }
++var renderablesByElements = new WeakMap();
++function findIndexedRenderable(elements, id) {
++  let byId = renderablesByElements.get(elements);
++  if (!byId) {
++    byId = new Map();
++    function visit(children) {
++      for (const [zIndex, element] of children.entries()) {
++        if (!byId.has(element.id)) byId.set(element.id, { element, zIndex });
++        if (element.type === "group") visit(element.children ?? []);
++      }
++    }
++    visit(elements);
++    renderablesByElements.set(elements, byId);
++  }
++  return byId.get(id);
++}
+ function findElementNode(root, id) {
+@@ -159,6 +175,6 @@ function findElementNode(root, id) {
+ }
+-function reRenderPresentationElements(context, stage, ids) {
++function reRenderPresentationElements(context, stage, ids, lookup) {
+   for (const id of ids) {
+-    const found = findRenderable(context.slide.elements, id);
+-    const old = findElementNode(stage, id);
++    const found = (lookup ? findIndexedRenderable : findRenderable)(context.slide.elements, id);
++    const old = lookup ? lookup(id) : findElementNode(stage, id);
+     if (!found || !old) {
+diff --git a/dist/pptx/chunk-DB3EEHTR.mjs b/dist/pptx/chunk-DB3EEHTR.mjs
+--- a/dist/pptx/chunk-DB3EEHTR.mjs
++++ b/dist/pptx/chunk-DB3EEHTR.mjs
+@@ -65,8 +65,8 @@
+
+ // src/pptx/loader/resolve-media-urls.ts
+-async function resolveMediaUrls(handler, slides, blobUrls) {
+-  const mediaElements = [];
+-  for (const slide of slides) {
+-    collectMediaElements(slide.elements, mediaElements);
++async function resolveMediaUrls(handler, slides, blobUrls, mediaElements) {
++  if (!mediaElements) {
++    mediaElements = [];
++    for (const slide of slides) collectMediaElements(slide.elements, mediaElements);
+   }
+   const urls = /* @__PURE__ */ new Map();
+diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
+--- a/dist/pptx/dom/index.mjs
++++ b/dist/pptx/dom/index.mjs
+@@ -1,2 +1,3 @@
++import { planSlideAssets } from 'ooxml-core/pptx/editor/loader/lazy-image-resolution';
+ export { buildSmartArtInsertPreview } from '../chunk-MEFXMWTY.mjs';
+ import { adoptChartPixelSubscription, disposeChartPixelSubscriptions } from '../chunk-YT7MO7WS.mjs';
+@@ -292,9 +293,7 @@
+ }
+ export async function resolveSlideAssets(handler, parsed, blobUrls) {
+-  const mediaDataUrls = await resolveMediaUrls(handler, parsed, blobUrls);
+-  const getImageData = path => handler.getImageData(path);
+-  const images = await resolveImageUrls(handler, parsed);
+-  const cells = await resolveTableCellImageUrls(images, getImageData);
+-  const slides = await resolveTextFillBlipUrls(cells, getImageData);
++  const plan = planSlideAssets(parsed);
++  const mediaDataUrls = await resolveMediaUrls(handler, parsed, blobUrls, plan.mediaElements);
++  const slides = await plan.resolveImages(path => handler.getImageData(path));
+   return { slides, mediaDataUrls };
+ }

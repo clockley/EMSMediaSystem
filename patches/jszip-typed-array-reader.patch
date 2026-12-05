@@ -14,7 +14,7 @@ diff --git a/lib/reader/ArrayReader.js b/lib/reader/ArrayReader.js
 --- a/lib/reader/ArrayReader.js
 +++ b/lib/reader/ArrayReader.js
 @@ -4,6 +4,8 @@
- 
+
  function ArrayReader(data) {
      DataReader.call(this, data);
 +    // Typed array elements are already bytes.
@@ -39,10 +39,29 @@ diff --git a/lib/object.js b/lib/object.js
      file: function(name, data, o) {
          if (arguments.length === 1) {
              if (isRegExp(name)) {
+diff --git a/lib/load.js b/lib/load.js
+--- a/lib/load.js
++++ b/lib/load.js
+@@ -59,6 +59,7 @@
+         }).then(function addFiles(results) {
+             var zipEntries = results.shift();
+             var files = zipEntries.files;
++            zip.loadedCentralEntryCount = files.length;
+             for (var i = 0; i < files.length; i++) {
+                 var input = files[i];
+
 diff --git a/dist/jszip.js b/dist/jszip.js
 --- a/dist/jszip.js
 +++ b/dist/jszip.js
-@@ -1555,6 +1555,13 @@
+@@ -1128,6 +1128,7 @@
+         }).then(function addFiles(results) {
+             var zipEntries = results.shift();
+             var files = zipEntries.files;
++            zip.loadedCentralEntryCount = files.length;
+             for (var i = 0; i < files.length; i++) {
+                 var input = files[i];
+
+@@ -1555,6 +1556,13 @@
       * @return  {JSZip|Object|Array} this JSZip object (when adding a file),
       * a file (when searching by string) or an array of files (when searching by regex).
       */
@@ -56,14 +75,17 @@ diff --git a/dist/jszip.js b/dist/jszip.js
      file: function(name, data, o) {
          if (arguments.length === 1) {
              if (isRegExp(name)) {
-@@ -1724,4 +1731,4 @@
+@@ -1721,7 +1729,7 @@
+ };
+ module.exports = out;
+
 -},{"./compressedObject":2,"./defaults":5,"./generate":9,"./nodejs/NodejsStreamInputAdapter":12,"./nodejsUtils":14,"./stream/GenericWorker":28,"./stream/StreamHelper":29,"./utf8":31,"./utils":32,"./zipObject":35}],16:[function(require,module,exports){
 +},{"./compressedObject":2,"./compressions":3,"./defaults":5,"./generate":9,"./nodejs/NodejsStreamInputAdapter":12,"./nodejsUtils":14,"./stream/GenericWorker":28,"./stream/StreamHelper":29,"./utf8":31,"./utils":32,"./zipObject":35}],16:[function(require,module,exports){
  "use strict";
  /*
   * This file is used by module bundlers (browserify/webpack/etc) when
-@@ -1740,6 +1747,8 @@
- 
+@@ -1740,6 +1748,8 @@
+
  function ArrayReader(data) {
      DataReader.call(this, data);
 +    // Typed array elements are already bytes.

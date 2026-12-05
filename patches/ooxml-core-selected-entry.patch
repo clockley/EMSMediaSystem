@@ -1,87 +1,110 @@
 diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 --- a/dist/chunk-AQ7I5F55.mjs
 +++ b/dist/chunk-AQ7I5F55.mjs
-@@ -37019,3 +37019,4 @@
- function uint8ArrayToBase64(bytes) {
-+  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
-   let binary = "";
-   const chunkSize = 8192;
-@@ -81276,6 +81277,8 @@
-     }
-     const maxBytes = limits.maxUncompressedBytes;
-     this.zip = await openZip(data, {
-+      readSelectedEntry: options2.readSelectedEntry,
-+      rangeArchive: options2.rangeArchive,
-       label: "PPTX",
-       maxInputBytes: Number.POSITIVE_INFINITY,
-       maxEntries: limits.maxEntries,
-@@ -81287,7 +81290,7 @@
-         return new Error(`Invalid PPTX package: ${message}`, { cause });
-       }
-     });
--    this.zipSaveSnapshot = snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
-+    this.zipSaveSnapshot = options2.rangeArchive ? null : snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
-       label: "PPTX",
-       maxInputBytes: Number.POSITIVE_INFINITY,
-       maxEntries: limits.maxEntries,
-@@ -83687,7 +83690,7 @@
-    * ```
+@@ -710,6 +710,9 @@
+    * Call after loading a file, passing `max(allExistingElementIds) + 1`
+    * so that newly created elements never collide with existing ones.
     */
-   async load(data, options2 = {}) {
--    assertPptxInputWithinLimits(data.byteLength, resolvePptxLoadLimits(options2));
-+    assertPptxInputWithinLimits(options2.rangeArchive?.byteLength ?? data.byteLength, resolvePptxLoadLimits(options2));
-     const detection = detectFileFormat(data);
-     if (detection.format === "ole") {
-       let ole;
-@@ -84004,7 +84007,7 @@
-    */
-   async load(data, options2 = {}) {
-     const limits = resolvePptxLoadLimits(options2);
--    assertPptxInputWithinLimits(data.byteLength, limits);
-+    assertPptxInputWithinLimits(options2.rangeArchive?.byteLength ?? data.byteLength, limits);
-     const jsonText = decodePptxJsonText(data);
-     if (jsonText !== null) {
-       return this.importJson(jsonText, options2, limits);
-diff --git a/dist/chunk-OTX4B5OB.mjs b/dist/chunk-OTX4B5OB.mjs
---- a/dist/chunk-OTX4B5OB.mjs
-+++ b/dist/chunk-OTX4B5OB.mjs
-@@ -250,8 +250,14 @@
-     if (entry.dir) continue;
-     const inflateOriginal = entry.async.bind(entry);
-     entry.async = async (type, onUpdate) => {
-+      if (limits.rangeArchive && entry._data?.compressedContent === null) {
-+        const bytes = await limits.rangeArchive.read(entry.name);
-+        entry._data.compressedContent = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-+      }
-       const previous = produced.get(entry.name) ?? 0;
--      const { bytes, owned } = await inflateEntryResolved(entry, total - previous, r);
-+      const selected = limits.readSelectedEntry?.(entry, total - previous, r);
-+      const { bytes, owned } = selected ?? await inflateEntryResolved(entry, total - previous, r);
-+      const accounted = produced.get(entry.name) ?? 0;
--      if (bytes.byteLength > previous) {
--        total += bytes.byteLength - previous;
-+      if (bytes.byteLength > accounted) {
-+        total += bytes.byteLength - accounted;
-         produced.set(entry.name, bytes.byteLength);
-@@ -284,6 +290,14 @@
-       "maxInputBytes",
-       bytes.byteLength
-     );
-+  if (limits.rangeArchive) {
-+    const parts = limits.rangeArchive.parts;
-+    if (parts.size > r.maxEntries) throw r.fail("Too many PowerPoint ZIP entries", r.maxEntries, "maxEntries", parts.size);
-+    if (findCollidingName([...parts.keys()], false) !== void 0) throw r.fail("Duplicate PowerPoint ZIP entry", 0, "partName");
-+    const zip = new JSZip();
-+    for (const part of parts.values()) zip.rangeFile(part);
-+    return guardZip(zip, limits);
++  raiseIdCounter(floor) {
++    this.nextId = Math.max(this.nextId, floor);
 +  }
-   let zip;
-   try {
-     zip = await JSZip.loadAsync(bytes);
-diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
---- a/dist/chunk-AQ7I5F55.mjs
-+++ b/dist/chunk-AQ7I5F55.mjs
-@@ -13664,23 +13664,26 @@
+   resetIdCounter(startFrom) {
+     this.nextId = startFrom;
+   }
+@@ -12132,12 +12135,32 @@
+   }
+   return { repeatCount, autoReverse };
+ }
+-function applyBuildList(timing, animations) {
++function indexAnimationsByTarget(animations) {
++  const buckets = new Map();
++  for (const anim of animations) {
++    const key = anim.targetId;
++    if (key === void 0) continue;
++    if (!buckets.has(key)) buckets.set(key, []);
++    buckets.get(key).push(anim);
++  }
++  return buckets;
++}
++function applyBuildList(timing, animations, byTarget) {
+   const bldLst = timing["p:bldLst"];
+   if (!bldLst) {
+     return;
+   }
+   const bldPEntries = ensureArray4(bldLst["p:bldP"]);
++  if (!bldPEntries.length) return;
++  const isGraphic = anim => anim.oleChartBuild !== void 0 || anim.graphicBuild !== void 0;
++  const grouped = new Map();
++  function addGroupMember(id, anim) {
++    if (!grouped.has(id)) grouped.set(id, new Set());
++    grouped.get(id).add(anim);
++  }
++  for (const anim of animations) {
++    if (isGraphic(anim) && anim.groupId !== void 0) addGroupMember(anim.groupId, anim);
++  }
+   for (const bldP of bldPEntries) {
+     const spid = bldP["@_spid"] !== void 0 ? String(bldP["@_spid"]) : void 0;
+     if (!spid) {
+@@ -12146,10 +12169,21 @@
+     const buildType = parseBuildType(bldP["@_build"]);
+     const groupId = bldP["@_grpId"] !== void 0 ? String(bldP["@_grpId"]) : void 0;
+     const bldLvl = bldP["@_bldLvl"] !== void 0 ? Number.parseInt(String(bldP["@_bldLvl"]), 10) : void 0;
+-    for (const anim of animations) {
+-      const matchesShape = anim.targetId === spid && (groupId === void 0 || anim.groupId === void 0 || anim.groupId === groupId);
+-      const matchesGrp = (anim.oleChartBuild !== void 0 || anim.graphicBuild !== void 0) && bldLvl !== void 0 && groupId !== void 0 && anim.groupId !== void 0 && anim.groupId === groupId;
+-      if (matchesShape) {
++    // Apply cross-shape group matches first. A same-target match always takes precedence.
++    if (groupId !== void 0 && bldLvl !== void 0 && !Number.isNaN(bldLvl)) {
++      for (const anim of grouped.get(groupId) ?? []) {
++        if (anim.targetId !== spid) {
++          anim.buildLevel = bldLvl;
++          anim.buildType ??= buildType;
++        }
++      }
++    }
++    for (const anim of byTarget.get(spid) ?? []) {
++      if (groupId === void 0 || anim.groupId === void 0 || anim.groupId === groupId) {
++        if (isGraphic(anim) && anim.groupId !== groupId) {
++          grouped.get(anim.groupId)?.delete(anim);
++          if (groupId !== void 0) addGroupMember(groupId, anim);
++        }
+         anim.buildType = buildType;
+         anim.groupId = groupId;
+         if (bldLvl !== void 0 && !Number.isNaN(bldLvl)) {
+@@ -12161,11 +12195,6 @@
+         const templates = extractBldPTemplates(bldP);
+         if (templates.length > 0) {
+           anim.buildTemplates = templates;
+-        }
+-      } else if (matchesGrp && bldLvl !== void 0 && !Number.isNaN(bldLvl)) {
+-        anim.buildLevel = bldLvl;
+-        if (anim.buildType === void 0) {
+-          anim.buildType = buildType;
+         }
+       }
+     }
+@@ -12630,13 +12659,13 @@
+   if (!isXmlObject3(childTnLst)) {
+     return [];
+   }
+-  const allEffects = indexEffectNodes(rawTiming);
+-  return ensureArray4(childTnLst["p:par"]).map((node, index) => {
+-    const effects = allEffects.filter(
+-      (ref) => ref.chain.some((link) => link.holder === childTnLst && link.node === node)
+-    );
+-    return { node, index, effects };
+-  });
++  const groups = ensureArray4(childTnLst["p:par"]).map((node, index) => ({ node, index, effects: [] }));
++  const byNode = new Map(groups.map(group => [group.node, group]));
++  for (const ref of indexEffectNodes(rawTiming)) {
++    const owner = ref.chain.find(link => link.holder === childTnLst);
++    byNode.get(owner?.node)?.effects.push(ref);
++  }
++  return groups;
+ }
+
+ // pptx/core/services/animation-timing-ownership.ts
+@@ -13664,23 +13693,26 @@
     */
    async loadSlides(params) {
      const { onSlideLoaded } = params;
@@ -121,7 +144,311 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
      const slides = [];
      for (const index of params.slidePositions ?? sldIds.keys()) {
        const slide = await this.loadSingleSlide(params, at(sldIds, index), index, relsMap);
-@@ -75382,7 +75385,13 @@
+@@ -13755,7 +13787,7 @@
+         restoreThemeOverrides.push(params.applyThemeOverrideState(slideThemeOverride));
+       }
+       const layoutElements = await params.getLayoutElements(path);
+-      const slideElements = await params.parseSlide(slideXmlObj, path);
++      const slideElements = await params.parseSlide(slideXmlObj, path, slideXmlStr);
+       const mediaTimingMap = params.extractMediaTimingMap(slideXmlObj, path);
+       await Promise.all([
+         mediaTimingMap.size > 0 ? params.enrichMediaElementsWithTiming(slideElements, mediaTimingMap) : Promise.resolve(),
+@@ -15602,34 +15634,30 @@
+       );
+       parseMediaAnimations(timing, animations);
+       const bldLst = timing["p:bldLst"];
++      if (!bldLst) return animations.length ? animations : void 0;
++      const byTarget = indexAnimationsByTarget(animations);
+       const oleChartBuilds = extractOleChartBuilds(bldLst);
+       for (const entry of oleChartBuilds) {
+-        for (const anim of animations) {
+-          if (anim.targetId === entry.spid) {
+-            anim.groupId = entry.grpId;
+-            anim.oleChartBuild = entry.bld;
+-          }
++        for (const anim of byTarget.get(entry.spid) ?? []) {
++          anim.groupId = entry.grpId;
++          anim.oleChartBuild = entry.bld;
+         }
+       }
+       const smartArtBuilds = extractSmartArtBuilds(bldLst);
+       for (const entry of smartArtBuilds) {
+-        for (const anim of animations) {
+-          if (anim.targetId === entry.spid) {
+-            anim.smartArtBuild = entry.bld;
+-          }
++        for (const anim of byTarget.get(entry.spid) ?? []) {
++          anim.smartArtBuild = entry.bld;
+         }
+       }
+       const graphicBuilds = extractGraphicBuilds(bldLst);
+       for (const entry of graphicBuilds) {
+-        for (const anim of animations) {
+-          if (anim.targetId === entry.shapeId) {
+-            anim.graphicBuildProperties = entry.build;
+-            anim.graphicBuild = entry.build.mode === "asOne" ? "asOne" : entry.build.build;
+-            anim.groupId ??= entry.groupId;
+-          }
++        for (const anim of byTarget.get(entry.shapeId) ?? []) {
++          anim.graphicBuildProperties = entry.build;
++          anim.graphicBuild = entry.build.mode === "asOne" ? "asOne" : entry.build.build;
++          anim.groupId ??= entry.groupId;
+         }
+       }
+-      applyBuildList(timing, animations);
++      applyBuildList(timing, animations, byTarget);
+       return animations.length > 0 ? animations : void 0;
+     } catch (error) {
+       console.warn("Failed to parse native animations:", error);
+@@ -35426,10 +35454,90 @@
+ }
+
+ // pptx/core/core/factories/PptxRuntimeDependencyFactory.ts
++var parsedShapeOrder = new WeakMap();
++var parsedSlideMaxId = new WeakMap();
++var shapeTreeWrappers = new Set(["p:grpSp", "mc:AlternateContent", "mc:Choice", "mc:Fallback"]);
++function recordSlideTag(state, tag, path, attrs) {
++  // Processing instructions are reported with their parent's matcher depth.
++  if (tag.startsWith("?")) return;
++  const depth = path.getDepth();
++  if (depth === 1 && (tag === "p:sld" || tag === "p:sldLayout" || tag === "p:sldMaster")) state.root = tag;
++  if (!state.root) return;
++  if (attrs?.["@_id"] !== void 0) {
++    const id = parseInt(attrs["@_id"], 10);
++    if (Number.isFinite(id) && id > state.maxId) state.maxId = id;
++  }
++  const stack = state.stack;
++  if (stack.length > depth) stack.length = depth;
++  if (depth === 3 && tag === "p:spTree" && path.toArray()[1] === "p:cSld") {
++    state.tree = stack[depth] = { children: [] };
++    return;
++  }
++  const parent = stack[depth - 1];
++  if (!parent || !SHAPE_TREE_ELEMENT_TAGS.has(tag) && !shapeTreeWrappers.has(tag)) return;
++  const entry = { tag };
++  parent.children.push(entry);
++  if (shapeTreeWrappers.has(tag)) {
++    entry.children = [];
++    stack[depth] = entry;
++  }
++}
++function bindShapeOrder(record, node) {
++  if (!node || typeof node !== "object") return;
++  const counts = new Map();
++  const order = [];
++  for (const child of record.children) {
++    const tag = child.tag;
++    const indexInType = counts.get(tag) ?? 0;
++    counts.set(tag, indexInType + 1);
++    const value = node[tag];
++    const raw = Array.isArray(value) ? value[indexInType] : value;
++    if (child.children) bindShapeOrder(child, raw);
++    if (tag === "mc:AlternateContent") {
++      order.push({ branch: raw });
++    } else if (SHAPE_TREE_ELEMENT_TAGS.has(tag)) {
++      order.push({ tag, indexInType });
++    }
++  }
++  if (!counts.has("mc:AlternateContent")) {
++    parsedShapeOrder.set(node, order);
++    return;
++  }
++  // unwrapAlternateContent appends selected children to each per-tag array.
++  // Their positions in those arrays differ from their positions in the drawing.
++  const merged = [];
++  for (const entry of order) {
++    if (!("branch" in entry)) {
++      merged.push(entry);
++      continue;
++    }
++    if (!entry.branch) continue;
++    // Use the selected source node, including its recorded nested choices.
++    // selectAlternateContentBranch returns a merged copy for nested wrappers.
++    const choice = ensureArray4(entry.branch["mc:Choice"]).find(node =>
++      !String(node?.["@_Requires"] ?? "").trim() || isAlternateContentChoiceSupported(node)
++    );
++    const branch = choice ?? entry.branch["mc:Fallback"];
++    if (!branch) continue;
++    const selected = parsedShapeOrder.get(branch);
++    if (!selected) return;
++    const offsets = new Map(counts);
++    for (const { tag, indexInType } of selected) {
++      counts.set(tag, (counts.get(tag) ?? 0) + 1);
++      merged.push({ tag, indexInType: (offsets.get(tag) ?? 0) + indexInType });
++    }
++  }
++  parsedShapeOrder.set(node, merged);
++}
+ var MAX_XML_NESTING_DEPTH = 256;
+ var PptxRuntimeDependencyFactory = class {
+   createParser() {
++    let state;
+     const parser = new XMLParser({
++      updateTag(tag, path, attrs) {
++        if (state) recordSlideTag(state, tag, path, attrs);
++        return tag;
++      },
+       jPath: false,
+       ignoreAttributes: false,
+       attributeNamePrefix: "@_",
+@@ -35516,7 +35624,16 @@
+     });
+     const parse = parser.parse.bind(parser);
+     parser.parse = ((xml, validationOption) => {
+-      const parsed = validationOption === void 0 ? parse(xml) : parse(xml, validationOption);
++      const previous = state;
++      state = { stack: [], maxId: 0 };
++      let parsed;
++      try {
++        parsed = validationOption === void 0 ? parse(xml) : parse(xml, validationOption);
++        if (state.tree) bindShapeOrder(state.tree, parsed[state.root]?.["p:cSld"]?.["p:spTree"]);
++        if (state.root === "p:sld") parsedSlideMaxId.set(parsed, state.maxId);
++      } finally {
++        state = previous;
++      }
+       if (typeof xml === "string" && xml.includes("custGeom")) {
+         annotateCustomGeometryCommandOrder(xml, parsed);
+       }
+@@ -37017,6 +37134,7 @@
+   return true;
+ }
+ function uint8ArrayToBase64(bytes) {
++  if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+   let binary = "";
+   const chunkSize = 8192;
+   for (let i = 0; i < bytes.length; i += chunkSize) {
+@@ -52120,6 +52238,7 @@
+     reader?.close();
+     if (reader && this.loadPartReader === reader) {
+       this.loadPartReader = void 0;
++      this.placeholderIndexes = new WeakMap();
+     }
+   }
+   /** The text of a package part, shared within a load. */
+@@ -70911,21 +71030,52 @@
+ var PptxHandlerRuntime59 = class extends PptxHandlerRuntime58 {
+   mergedPlaceholderContextCache = /* @__PURE__ */ new WeakMap();
+   mergedPlaceholderNodeCache = /* @__PURE__ */ new WeakMap();
+-  findPlaceholderInShapeTree(spTree, expected) {
+-    return this.scanPlaceholderBuckets(spTree, (info) => this.placeholderMatches(expected, info));
+-  }
+-  scanPlaceholderBuckets(spTree, matches) {
+-    if (!spTree) {
+-      return void 0;
+-    }
++  placeholderIndexes = new WeakMap();
++  placeholderIndex(spTree) {
++    if (!spTree || typeof spTree !== "object") return;
++    let index = this.placeholderIndexes.get(spTree);
++    if (index) return index;
++    index = { byIdx: new Map(), byType: new Map() };
++    let position = 0;
+     for (const { bucket, nvKey, contextKey } of PLACEHOLDER_BUCKETS) {
+       for (const node of this.ensureArray(spTree[bucket])) {
+-        if (matches(this.extractPlaceholderInfo(xmlPath(node, nvKey, "p:nvPr")))) {
+-          return { [contextKey]: node };
++        const context = { [contextKey]: node };
++        index.first ??= context;
++        const info = this.extractPlaceholderInfo(xmlPath(node, nvKey, "p:nvPr"));
++        if (!info) continue;
++        const idx = info.idx ?? "0";
++        let slot = index.byIdx.get(idx);
++        if (!slot) {
++          slot = { types: new Map() };
++          index.byIdx.set(idx, slot);
+         }
+-      }
+-    }
+-    return void 0;
++        const entry = { context, position: position++ };
++        if (!slot.types.has(info.type)) slot.types.set(info.type, entry);
++        if (!SPECIAL_PLACEHOLDER_TYPES.has(info.type)) slot.ordinary ??= entry;
++        if (!info.type && info.idx !== void 0) slot.explicitUntyped ??= entry;
++        if (!index.byType.has(info.type)) index.byType.set(info.type, context);
++      }
++    }
++    if (this.loadPartReader) this.placeholderIndexes.set(spTree, index);
++    return index;
++  }
++  findPlaceholderInShapeTree(spTree, expected) {
++    const index = this.placeholderIndex(spTree);
++    if (!expected) return index?.first;
++    const slot = index?.byIdx.get(expected.idx ?? "0");
++    if (!slot) return;
++    const type = expected.type;
++    if (!type) return slot.ordinary?.context;
++    // Preserve bucket order across an exact type, its allowed alias, and an explicitly indexed wildcard.
++    const alias = type === "ctrtitle" ? "title" : type === "subtitle" ? "body" : void 0;
++    const candidates = [slot.types.get(type)];
++    if (alias) candidates.push(slot.types.get(alias));
++    if (expected.idx !== void 0 && !SPECIAL_PLACEHOLDER_TYPES.has(type)) candidates.push(slot.explicitUntyped);
++    let first;
++    for (const entry of candidates) {
++      if (entry && (!first || entry.position < first.position)) first = entry;
++    }
++    return first?.context;
+   }
+   /**
+    * Find the header / footer / date / slide-number placeholder in `spTree` by
+@@ -70946,7 +71096,7 @@
+     if (!spTree || !isHeaderFooterPlaceholder(type)) {
+       return void 0;
+     }
+-    return this.scanPlaceholderBuckets(spTree, (info) => info?.type === type);
++    return this.placeholderIndex(spTree)?.byType.get(type);
+   }
+   /** The layout and master counterparts of a placeholder, unmerged. */
+   findPlaceholderContexts(slidePath, expected, layoutPath = this.resolveLayoutPathForSlide(slidePath)) {
+@@ -73874,6 +74024,8 @@
+    * Falls back to the default type-grouped order when `xmlStr` is unavailable.
+    */
+   extractSpTreeChildOrder(xmlStr, spTree, containerTag) {
++    const parsed = parsedShapeOrder.get(spTree);
++    if (parsed && !spTree["mc:AlternateContent"]) return parsed;
+     if (xmlStr) {
+       const result = this.scanDirectChildElements(xmlStr, containerTag);
+       if (result.length > 0) {
+@@ -74228,6 +74380,7 @@
+    */
+   unwrapAlternateContent(container) {
+     const blocks = unwrapAlternateContent(container);
++    if (blocks.length) this.placeholderIndexes.delete(container);
+     for (const block of blocks) {
+       for (const ref of block.childRefs) {
+         this.alternateContentBlockByRawXml.set(ref.node, block);
+@@ -74271,7 +74424,7 @@
+     const grpSpPr = group["p:grpSpPr"];
+     const transform = readGroupTransform(grpSpPr?.["a:xfrm"], _PptxHandlerRuntime.EMU_PER_PX);
+     this.unwrapAlternateContent(group);
+-    const childOrder = this.extractSpTreeChildOrder(
++    const childOrder = parsedShapeOrder.get(group) ?? this.extractSpTreeChildOrder(
+       resolveGroupXmlSlice(group, rawXmlStr),
+       group,
+       "p:grpSp"
+@@ -74537,16 +74690,17 @@
+     }
+     return { text, textStyle, textSegments };
+   }
+-  async parseSlide(slideXml2, slidePath) {
++  async parseSlide(slideXml2, slidePath, rawXmlStr) {
+     const spTree = slideXml2["p:sld"]?.["p:cSld"]?.["p:spTree"];
+     if (!spTree) {
+       return [];
+     }
+     this.unwrapAlternateContent(spTree);
+-    let rawXmlStr;
+-    try {
+-      rawXmlStr = await this.readPartText(slidePath);
+-    } catch {
++    if (rawXmlStr === void 0) {
++      try {
++        rawXmlStr = await this.readPartText(slidePath);
++      } catch {
++      }
+     }
+     const slidePrefix = slidePath ? `${partNameToken(slidePath)}-` : "";
+     return this.parseSpTreeChildren(
+@@ -75381,7 +75535,13 @@
        } catch {
        }
      }
@@ -136,7 +463,7 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
    }
    /**
     * Point colour/font/format resolution at one master's theme, or back at
-@@ -81263,6 +81272,7 @@
+@@ -81262,6 +81422,7 @@
      return bytes[0] === 80 && bytes[1] === 75 && (bytes[2] === 3 && bytes[3] === 4 || bytes[2] === 5 && bytes[3] === 6 || bytes[2] === 7 && bytes[3] === 8);
    }
    async initializeLoadSession(data, options2) {
@@ -144,7 +471,25 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
      const limits = resolvePptxLoadLimits(options2);
      this.eagerDecodeImages = options2.eagerDecodeImages ?? false;
      this.eagerDecodeEmbeddedFonts = options2.eagerDecodeEmbeddedFonts === true;
-@@ -81643,13 +81653,36 @@
+@@ -81276,6 +81437,8 @@
+     }
+     const maxBytes = limits.maxUncompressedBytes;
+     this.zip = await openZip(data, {
++      readSelectedEntry: options2.readSelectedEntry,
++      rangeArchive: options2.rangeArchive,
+       label: "PPTX",
+       maxInputBytes: Number.POSITIVE_INFINITY,
+       maxEntries: limits.maxEntries,
+@@ -81287,7 +81450,7 @@
+         return new Error(`Invalid PPTX package: ${message}`, { cause });
+       }
+     });
+-    this.zipSaveSnapshot = snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
++    this.zipSaveSnapshot = options2.rangeArchive ? null : snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
+       label: "PPTX",
+       maxInputBytes: Number.POSITIVE_INFINITY,
+       maxEntries: limits.maxEntries,
+@@ -81640,13 +81803,42 @@
        getImageData: (imagePath) => this.getImageData(imagePath)
      });
    }
@@ -153,6 +498,7 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 +    const session = this.additionalSlideSession;
 +    if (!session || !this.zip) throw new Error("Open a selected-slide presentation first");
 +    if (session.busy) throw new Error("An additional slide load is already in progress");
++    if (this.openingPresentation) throw new Error("The presentation is still opening");
 +    const positions = selectSlidePositions(indices, session.count);
 +    assertPptxSlideCountWithinLimits(positions.length, this.loadLimits);
 +    const reader = this.beginPartReads();
@@ -160,10 +506,15 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 +    try {
 +      if (session.strictRelationships) reader.useStrictRelationships();
 +      const slides = await this.loadSlidesForPresentation(session.sections, void 0, positions);
++      if (this.additionalSlideSession !== session) throw new Error("The presentation was closed during the slide load");
++      const floor = this.findMaxElementId(slides, true) + 1;
++      this.elementXmlBuilder.raiseIdCounter(floor);
 +      return this.attachSlideWarnings(slides);
 +    } finally {
-+      this.applyMasterThemeState(void 0);
-+      this.currentSlideClrMapOverride = null;
++      if (this.loadPartReader === reader) {
++        this.applyMasterThemeState(void 0);
++        this.currentSlideClrMapOverride = null;
++      }
 +      this.endPartReads(reader);
 +      session.busy = false;
 +    }
@@ -183,7 +534,46 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
        presentationData: this.presentationData,
        parser: this.parser,
        zip: this.zip,
-@@ -81932,6 +81965,7 @@
+@@ -81669,8 +81861,8 @@
+       getLayoutElements: (slidePath) => this.getLayoutElements(slidePath),
+       // `maxShapes`: each slide's own elements are counted as soon as they are
+       // parsed, before that slide's media is resolved and before the next slide.
+-      parseSlide: async (slideXml2, slidePath) => {
+-        const elements2 = await this.parseSlide(slideXml2, slidePath);
++      parseSlide: async (slideXml2, slidePath, rawXmlStr) => {
++        const elements2 = await this.parseSlide(slideXml2, slidePath, rawXmlStr);
+         this.loadedShapeCount = countPptxShapesWithinLimits(
+           this.loadedShapeCount,
+           elements2,
+@@ -81818,12 +82010,14 @@
+    * with deeply nested nodes. Also caps total visited nodes at
+    * MAX_NODES to bound CPU on pathological trees.
+    */
+-  findMaxElementId(slides) {
++  findMaxElementId(slides, useParsedIds = false) {
+     const MAX_NODES = 1e6;
+     let max = 0;
+     const stack = [];
+     for (const slide of slides) {
+-      stack.push(slide.rawXml);
++      const id = useParsedIds ? parsedSlideMaxId.get(slide.rawXml) : void 0;
++      if (id === void 0) stack.push(slide.rawXml);
++      else max = Math.max(max, id);
+     }
+     let visited = 0;
+     while (stack.length > 0) {
+@@ -81858,8 +82052,8 @@
+     }
+     return max;
+   }
+-  resetElementIdCounter(slides) {
+-    const maxExistingId = this.findMaxElementId(slides);
++  resetElementIdCounter(slides, useParsedIds) {
++    const maxExistingId = this.findMaxElementId(slides, useParsedIds);
+     this.elementXmlBuilder.resetIdCounter(maxExistingId + 1);
+   }
+   attachSlideWarnings(slides) {
+@@ -81929,6 +82123,7 @@
      this.commentAuthorMap.clear();
      this.commentAuthorDetails.clear();
      this.vbaRelatedParts.clear();
@@ -191,7 +581,33 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
      this.presentationData = null;
      this.thumbnailData = null;
      this.vbaProjectBin = null;
-@@ -81974,6 +82008,14 @@
+@@ -81942,6 +82137,8 @@
+     this.zipSaveSnapshot = void 0;
+   }
+   async load(data, options2 = {}) {
++    if (this.openingPresentation || this.additionalSlideSession?.busy) throw new Error("A slide load is already in progress");
++    this.openingPresentation = true;
+     let reader;
+     try {
+       await this.initializeLoadSession(data, options2);
+@@ -81949,13 +82146,15 @@
+       try {
+         return await this.loadInitializedSession(options2);
+       } catch (error) {
++        this.additionalSlideSession = void 0;
+         if (error instanceof PptxLoadLimitError) {
+           this.dispose();
+         }
+         throw error;
+       }
+     } finally {
+-      this.endPartReads(reader);
++      if (reader) this.endPartReads(reader);
++      this.openingPresentation = false;
+     }
+   }
+   async loadInitializedSession({
+@@ -81971,13 +82170,21 @@
      const slideMasters = await this.parseSlideMasters(await this.selectedTemplateParts());
      await this.enrichSlideMastersWithTxStyles(slideMasters);
      const { width, height, sectionBySlideId } = presentationState;
@@ -206,7 +622,15 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
      const theme = onSlideLoaded ? this.buildThemeObject() : void 0;
      const slides = await this.loadSlidesForPresentation(
        sectionBySlideId,
-@@ -83351,6 +83351,9 @@
+       onSlideLoaded && ((slide, index, total) => onSlideLoaded({ slide, index, total, width, height, theme }))
+     );
+     const slidesWithWarnings = this.attachSlideWarnings(slides);
+-    this.resetElementIdCounter(slides);
++    this.resetElementIdCounter(slides, !onSlideLoaded);
+     recordSlideFingerprints(this.savedSlideFingerprints, slidesWithWarnings);
+     const embeddedFontList = parseEmbeddedFontList(this.presentationData);
+     const embeddedFonts = await this.getEmbeddedFonts(embeddedFontList);
+@@ -83347,6 +83554,9 @@
    dispose() {
      this.runtime.dispose();
    }
@@ -216,3 +640,870 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
    /**
     * Return any compatibility warnings detected during the most recent load.
     *
+@@ -83687,7 +83897,7 @@
+    * ```
+    */
+   async load(data, options2 = {}) {
+-    assertPptxInputWithinLimits(data.byteLength, resolvePptxLoadLimits(options2));
++    assertPptxInputWithinLimits(options2.rangeArchive?.byteLength ?? data.byteLength, resolvePptxLoadLimits(options2));
+     const detection = detectFileFormat(data);
+     if (detection.format === "ole") {
+       let ole;
+@@ -84004,7 +84214,7 @@
+    */
+   async load(data, options2 = {}) {
+     const limits = resolvePptxLoadLimits(options2);
+-    assertPptxInputWithinLimits(data.byteLength, limits);
++    assertPptxInputWithinLimits(options2.rangeArchive?.byteLength ?? data.byteLength, limits);
+     const jsonText = decodePptxJsonText(data);
+     if (jsonText !== null) {
+       return this.importJson(jsonText, options2, limits);
+diff --git a/dist/chunk-OTX4B5OB.mjs b/dist/chunk-OTX4B5OB.mjs
+--- a/dist/chunk-OTX4B5OB.mjs
++++ b/dist/chunk-OTX4B5OB.mjs
+@@ -88,8 +88,8 @@
+   }
+   return void 0;
+ }
+-function findRepeatedEntryName(bytes, names, caseSensitive = false) {
+-  const records = countCentralRecords(bytes, names.length + 1);
++function findRepeatedEntryName(bytes, names, caseSensitive, loadedCount) {
++  const records = loadedCount ?? countCentralRecords(bytes, names.length + 1);
+   if (records !== names.length) return "(repeated entry)";
+   return findCollidingName(names, caseSensitive);
+ }
+@@ -250,10 +250,16 @@
+     if (entry.dir) continue;
+     const inflateOriginal = entry.async.bind(entry);
+     entry.async = async (type, onUpdate) => {
++      if (limits.rangeArchive && entry._data?.compressedContent === null) {
++        const bytes = await limits.rangeArchive.read(entry.name);
++        entry._data.compressedContent = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
++      }
+       const previous = produced.get(entry.name) ?? 0;
+-      const { bytes, owned } = await inflateEntryResolved(entry, total - previous, r);
+-      if (bytes.byteLength > previous) {
+-        total += bytes.byteLength - previous;
++      const selected = limits.readSelectedEntry?.(entry, total - previous, r);
++      const { bytes, owned } = selected ?? await inflateEntryResolved(entry, total - previous, r);
++      const accounted = produced.get(entry.name) ?? 0;
++      if (bytes.byteLength > accounted) {
++        total += bytes.byteLength - accounted;
+         produced.set(entry.name, bytes.byteLength);
+       }
+       switch (type) {
+@@ -284,6 +290,14 @@
+       "maxInputBytes",
+       bytes.byteLength
+     );
++  if (limits.rangeArchive) {
++    const parts = limits.rangeArchive.parts;
++    if (parts.size > r.maxEntries) throw r.fail("Too many PowerPoint ZIP entries", r.maxEntries, "maxEntries", parts.size);
++    if (findCollidingName([...parts.keys()], false) !== void 0) throw r.fail("Duplicate PowerPoint ZIP entry", 0, "partName");
++    const zip = new JSZip();
++    for (const part of parts.values()) zip.rangeFile(part);
++    return guardZip(zip, limits);
++  }
+   let zip;
+   try {
+     zip = await JSZip.loadAsync(bytes);
+@@ -293,7 +307,8 @@
+   const repeated = findRepeatedEntryName(
+     bytes,
+     Object.keys(zip.files),
+-    limits.caseSensitiveNames ?? false
++    limits.caseSensitiveNames ?? false,
++    zip.loadedCentralEntryCount
+   );
+   if (repeated !== void 0)
+     throw r.fail(`${r.label} package repeats the part name ${repeated}`, 0, "partName");
+diff --git a/dist/chunk-JLPTSWBV.cjs b/dist/chunk-JLPTSWBV.cjs
+--- a/dist/chunk-JLPTSWBV.cjs
++++ b/dist/chunk-JLPTSWBV.cjs
+@@ -129,9 +129,11 @@
+     if (!url) {
+       continue;
+     }
+-    const list = patchesByElementId.get(ref.element.id) ?? [];
+-    list.push({ rowIndex: ref.rowIndex, cellIndex: ref.cellIndex, url });
+-    patchesByElementId.set(ref.element.id, list);
++    let rows = patchesByElementId.get(ref.element.id);
++    if (!rows) patchesByElementId.set(ref.element.id, rows = new Map());
++    let cells = rows.get(ref.rowIndex);
++    if (!cells) rows.set(ref.rowIndex, cells = new Map());
++    if (!cells.has(ref.cellIndex)) cells.set(ref.cellIndex, url);
+   }
+   if (patchesByElementId.size === 0) {
+     return elements;
+@@ -147,18 +149,18 @@
+       return el;
+     }
+     const newRows = tableData.rows.map((row, rowIndex) => {
+-      const rowPatches = cellPatches.filter((p) => p.rowIndex === rowIndex);
+-      if (rowPatches.length === 0) {
++      const rowPatches = cellPatches.get(rowIndex);
++      if (!rowPatches) {
+         return row;
+       }
+       const newCells = row.cells.map((cell, cellIndex) => {
+-        const patch = rowPatches.find((p) => p.cellIndex === cellIndex);
+-        if (!patch || !cell.style) {
++        const url = rowPatches.get(cellIndex);
++        if (!url || !cell.style) {
+           return cell;
+         }
+         return {
+           ...cell,
+-          style: { ...cell.style, backgroundImageFillData: patch.url }
++          style: { ...cell.style, backgroundImageFillData: url }
+         };
+       });
+       return { ...row, cells: newCells };
+diff --git a/dist/chunk-PGHQX4ML.mjs b/dist/chunk-PGHQX4ML.mjs
+--- a/dist/chunk-PGHQX4ML.mjs
++++ b/dist/chunk-PGHQX4ML.mjs
+@@ -127,9 +127,11 @@
+     if (!url) {
+       continue;
+     }
+-    const list = patchesByElementId.get(ref.element.id) ?? [];
+-    list.push({ rowIndex: ref.rowIndex, cellIndex: ref.cellIndex, url });
+-    patchesByElementId.set(ref.element.id, list);
++    let rows = patchesByElementId.get(ref.element.id);
++    if (!rows) patchesByElementId.set(ref.element.id, rows = new Map());
++    let cells = rows.get(ref.rowIndex);
++    if (!cells) rows.set(ref.rowIndex, cells = new Map());
++    if (!cells.has(ref.cellIndex)) cells.set(ref.cellIndex, url);
+   }
+   if (patchesByElementId.size === 0) {
+     return elements;
+@@ -145,18 +147,18 @@
+       return el;
+     }
+     const newRows = tableData.rows.map((row, rowIndex) => {
+-      const rowPatches = cellPatches.filter((p) => p.rowIndex === rowIndex);
+-      if (rowPatches.length === 0) {
++      const rowPatches = cellPatches.get(rowIndex);
++      if (!rowPatches) {
+         return row;
+       }
+       const newCells = row.cells.map((cell, cellIndex) => {
+-        const patch = rowPatches.find((p) => p.cellIndex === cellIndex);
+-        if (!patch || !cell.style) {
++        const url = rowPatches.get(cellIndex);
++        if (!url || !cell.style) {
+           return cell;
+         }
+         return {
+           ...cell,
+-          style: { ...cell.style, backgroundImageFillData: patch.url }
++          style: { ...cell.style, backgroundImageFillData: url }
+         };
+       });
+       return { ...row, cells: newCells };
+diff --git a/dist/pptx/editor/loader/lazy-image-resolution.cjs b/dist/pptx/editor/loader/lazy-image-resolution.cjs
+--- a/dist/pptx/editor/loader/lazy-image-resolution.cjs
++++ b/dist/pptx/editor/loader/lazy-image-resolution.cjs
+@@ -8,7 +8,12 @@
+
+ // pptx/editor/loader/lazy-image-resolution.ts
+ async function resolveTableCellImageUrls(slides, getImageData) {
+-  const { paths, refs } = chunkJLPTSWBV_cjs.collectTableCellImagePaths(slides);
++  const paths = new Set();
++  const refsBySlide = slides.map(slide => {
++    const collected = chunkJLPTSWBV_cjs.collectTableCellImagePaths([slide]);
++    for (const path of collected.paths) paths.add(path);
++    return collected.refs;
++  });
+   if (paths.size === 0) {
+     return slides;
+   }
+@@ -27,8 +32,8 @@
+   if (resolvedMap.size === 0) {
+     return slides;
+   }
+-  return slides.map((slide) => {
+-    const newElements = chunkJLPTSWBV_cjs.applyTableCellImagePatches(slide.elements, resolvedMap, refs);
++  return slides.map((slide, index) => {
++    const newElements = chunkJLPTSWBV_cjs.applyTableCellImagePatches(slide.elements, resolvedMap, refsBySlide[index]);
+     return newElements === slide.elements ? slide : { ...slide, elements: newElements };
+   });
+ }
+diff --git a/dist/pptx/editor/loader/lazy-image-resolution.mjs b/dist/pptx/editor/loader/lazy-image-resolution.mjs
+--- a/dist/pptx/editor/loader/lazy-image-resolution.mjs
++++ b/dist/pptx/editor/loader/lazy-image-resolution.mjs
+@@ -7,7 +7,12 @@
+
+ // pptx/editor/loader/lazy-image-resolution.ts
+ async function resolveTableCellImageUrls(slides, getImageData) {
+-  const { paths, refs } = collectTableCellImagePaths(slides);
++  const paths = new Set();
++  const refsBySlide = slides.map(slide => {
++    const collected = collectTableCellImagePaths([slide]);
++    for (const path of collected.paths) paths.add(path);
++    return collected.refs;
++  });
+   if (paths.size === 0) {
+     return slides;
+   }
+@@ -26,8 +31,8 @@
+   if (resolvedMap.size === 0) {
+     return slides;
+   }
+-  return slides.map((slide) => {
+-    const newElements = applyTableCellImagePatches(slide.elements, resolvedMap, refs);
++  return slides.map((slide, index) => {
++    const newElements = applyTableCellImagePatches(slide.elements, resolvedMap, refsBySlide[index]);
+     return newElements === slide.elements ? slide : { ...slide, elements: newElements };
+   });
+ }
+diff --git a/dist/pptx/editor/render/template-editing.mjs b/dist/pptx/editor/render/template-editing.mjs
+--- a/dist/pptx/editor/render/template-editing.mjs
++++ b/dist/pptx/editor/render/template-editing.mjs
+@@ -18,10 +18,13 @@
+   const templateElementsBySlideId = {};
+   const nextSlides = slides.map((slide) => {
+-    const template = slide.elements.filter(isTemplateElement);
+-    if (template.length === 0) {
+-      return slide;
+-    }
++    const template = [];
++    const authored = [];
++    slide.elements.forEach(element => {
++      if (isTemplateElement(element)) template.push(element);
++      else authored.push(element);
++    });
++    if (!template.length) return slide;
+     templateElementsBySlideId[slide.id] = template;
+-    return { ...slide, elements: slide.elements.filter((element) => !isTemplateElement(element)) };
++    return { ...slide, elements: authored };
+   });
+   return { slides: nextSlides, templateElementsBySlideId };
+diff --git a/dist/pptx/editor/render/template-editing.cjs b/dist/pptx/editor/render/template-editing.cjs
+--- a/dist/pptx/editor/render/template-editing.cjs
++++ b/dist/pptx/editor/render/template-editing.cjs
+@@ -19,10 +19,13 @@
+   const templateElementsBySlideId = {};
+   const nextSlides = slides.map((slide) => {
+-    const template = slide.elements.filter(chunkDXMTT3JT_cjs.isTemplateElement);
+-    if (template.length === 0) {
+-      return slide;
+-    }
++    const template = [];
++    const authored = [];
++    slide.elements.forEach(element => {
++      if (chunkDXMTT3JT_cjs.isTemplateElement(element)) template.push(element);
++      else authored.push(element);
++    });
++    if (!template.length) return slide;
+     templateElementsBySlideId[slide.id] = template;
+-    return { ...slide, elements: slide.elements.filter((element) => !chunkDXMTT3JT_cjs.isTemplateElement(element)) };
++    return { ...slide, elements: authored };
+   });
+   return { slides: nextSlides, templateElementsBySlideId };
+diff --git a/dist/chunk-PGHQX4ML.mjs b/dist/chunk-PGHQX4ML.mjs
+--- a/dist/chunk-PGHQX4ML.mjs
++++ b/dist/chunk-PGHQX4ML.mjs
+@@ -29,4 +29,56 @@
+   return [...paths];
+ }
++function collectElementImagePaths(el, paths, refs) {
++  if (el.type === "picture" || el.type === "image") {
++    const pic = el;
++    if (pic.imagePath && !pic.imageData && !isExternalUrl(pic.imagePath)) {
++      paths.add(pic.imagePath);
++      refs.push({ element: el, field: "imageData", path: pic.imagePath });
++    }
++    if (pic.svgPath && !pic.svgData && !isExternalUrl(pic.svgPath)) {
++      paths.add(pic.svgPath);
++      refs.push({ element: el, field: "svgData", path: pic.svgPath });
++    }
++  }
++  if (el.type === "zoom") {
++    if (el.imagePath && !el.imageData && !isExternalUrl(el.imagePath)) {
++      paths.add(el.imagePath);
++      refs.push({ element: el, field: "imageData", path: el.imagePath });
++    }
++    for (const [index, target] of (el.summaryTargets ?? []).entries()) {
++      if (target.imagePath && !target.imageData && !isExternalUrl(target.imagePath)) {
++        paths.add(target.imagePath);
++        refs.push({ element: el, field: "summaryTarget", index, path: target.imagePath });
++      }
++    }
++  }
++  if (el.type === "media") {
++    const media = el;
++    if (media.posterFramePath && !media.posterFrameData && !isExternalUrl(media.posterFramePath)) {
++      paths.add(media.posterFramePath);
++      refs.push({
++        element: el,
++        field: "posterFrameData",
++        path: media.posterFramePath
++      });
++    }
++  }
++  if (el.type === "ole" && el.previewImagePath && !el.previewImageData && !isExternalUrl(el.previewImagePath)) {
++    paths.add(el.previewImagePath);
++    refs.push({ element: el, field: "previewImageData", path: el.previewImagePath });
++  }
++  if (el.type === "model3d") {
++    const model = el;
++    if (model.modelPath && !model.modelData && !isExternalUrl(model.modelPath)) {
++      paths.add(model.modelPath);
++      refs.push({ element: el, field: "modelData", path: model.modelPath });
++    }
++    const posterNeedsResolution = model.posterImage ? !isExternalUrl(model.posterImage) : !model.imageData;
++    if (model.imagePath && posterNeedsResolution && !isExternalUrl(model.imagePath)) {
++      paths.add(model.imagePath);
++      refs.push({ element: el, field: "posterImage", path: model.imagePath });
++    }
++  }
++}
+ function collectImagePaths(slides) {
+   const paths = /* @__PURE__ */ new Set();
+@@ -34,54 +86,5 @@
+   const walkElements = (elements) => {
+     for (const el of elements) {
+-      if (el.type === "picture" || el.type === "image") {
+-        const pic = el;
+-        if (pic.imagePath && !pic.imageData && !isExternalUrl(pic.imagePath)) {
+-          paths.add(pic.imagePath);
+-          refs.push({ element: el, field: "imageData", path: pic.imagePath });
+-        }
+-        if (pic.svgPath && !pic.svgData && !isExternalUrl(pic.svgPath)) {
+-          paths.add(pic.svgPath);
+-          refs.push({ element: el, field: "svgData", path: pic.svgPath });
+-        }
+-      }
+-      if (el.type === "zoom") {
+-        if (el.imagePath && !el.imageData && !isExternalUrl(el.imagePath)) {
+-          paths.add(el.imagePath);
+-          refs.push({ element: el, field: "imageData", path: el.imagePath });
+-        }
+-        for (const [index, target] of (el.summaryTargets ?? []).entries()) {
+-          if (target.imagePath && !target.imageData && !isExternalUrl(target.imagePath)) {
+-            paths.add(target.imagePath);
+-            refs.push({ element: el, field: "summaryTarget", index, path: target.imagePath });
+-          }
+-        }
+-      }
+-      if (el.type === "media") {
+-        const media = el;
+-        if (media.posterFramePath && !media.posterFrameData && !isExternalUrl(media.posterFramePath)) {
+-          paths.add(media.posterFramePath);
+-          refs.push({
+-            element: el,
+-            field: "posterFrameData",
+-            path: media.posterFramePath
+-          });
+-        }
+-      }
+-      if (el.type === "ole" && el.previewImagePath && !el.previewImageData && !isExternalUrl(el.previewImagePath)) {
+-        paths.add(el.previewImagePath);
+-        refs.push({ element: el, field: "previewImageData", path: el.previewImagePath });
+-      }
+-      if (el.type === "model3d") {
+-        const model = el;
+-        if (model.modelPath && !model.modelData && !isExternalUrl(model.modelPath)) {
+-          paths.add(model.modelPath);
+-          refs.push({ element: el, field: "modelData", path: model.modelPath });
+-        }
+-        const posterNeedsResolution = model.posterImage ? !isExternalUrl(model.posterImage) : !model.imageData;
+-        if (model.imagePath && posterNeedsResolution && !isExternalUrl(model.imagePath)) {
+-          paths.add(model.imagePath);
+-          refs.push({ element: el, field: "posterImage", path: model.imagePath });
+-        }
+-      }
++      collectElementImagePaths(el, paths, refs);
+       if (el.type === "group" && el.children?.length) {
+         walkElements(el.children);
+@@ -94,4 +97,18 @@
+   return { paths, refs };
+ }
++function collectElementCellImagePaths(el, paths, refs) {
++  if (el.type === "table") {
++    const rows = el.tableData?.rows ?? [];
++    rows.forEach((row, rowIndex) => {
++      row.cells.forEach((cell, cellIndex) => {
++        const path = cell.style?.backgroundImageFillPath;
++        if (path && !cell.style?.backgroundImageFillData && !isExternalUrl(path)) {
++          paths.add(path);
++          refs.push({ element: el, rowIndex, cellIndex, path });
++        }
++      });
++    });
++  }
++}
+ function collectTableCellImagePaths(slides) {
+   const paths = /* @__PURE__ */ new Set();
+@@ -99,16 +116,5 @@
+   const walkElements = (elements) => {
+     for (const el of elements) {
+-      if (el.type === "table") {
+-        const rows = el.tableData?.rows ?? [];
+-        rows.forEach((row, rowIndex) => {
+-          row.cells.forEach((cell, cellIndex) => {
+-            const path = cell.style?.backgroundImageFillPath;
+-            if (path && !cell.style?.backgroundImageFillData && !isExternalUrl(path)) {
+-              paths.add(path);
+-              refs.push({ element: el, rowIndex, cellIndex, path });
+-            }
+-          });
+-        });
+-      }
++      collectElementCellImagePaths(el, paths, refs);
+       if (el.type === "group" && el.children?.length) {
+         walkElements(el.children);
+@@ -190,3 +196,3 @@
+ }
+
+-export { applyTableCellImagePatches, buildInitialGuides, collectAnimationSoundPaths, collectImagePaths, collectMediaElements, collectTableCellImagePaths };
++export { collectElementImagePaths, collectElementCellImagePaths, applyTableCellImagePatches, buildInitialGuides, collectAnimationSoundPaths, collectImagePaths, collectMediaElements, collectTableCellImagePaths };
+diff --git a/dist/chunk-LY7Q6LLB.mjs b/dist/chunk-LY7Q6LLB.mjs
+--- a/dist/chunk-LY7Q6LLB.mjs
++++ b/dist/chunk-LY7Q6LLB.mjs
+@@ -3,4 +3,15 @@
+ import { hasTextProperties } from 'ooxml-core/pptx';
+
++function collectElementTextImagePaths(el, paths, refs) {
++  if (hasTextProperties(el) && el.textSegments) {
++    el.textSegments.forEach((segment, segmentIndex) => {
++      const path = segment.style?.textFillBlipUrl;
++      if (path && !isExternalUrl(path)) {
++        paths.add(path);
++        refs.push({ element: el, segmentIndex, path });
++      }
++    });
++  }
++}
+ function collectTextFillBlipPaths(slides) {
+   const paths = /* @__PURE__ */ new Set();
+@@ -8,13 +19,5 @@
+   const walkElements = (elements) => {
+     for (const el of elements) {
+-      if (hasTextProperties(el) && el.textSegments) {
+-        el.textSegments.forEach((segment, segmentIndex) => {
+-          const path = segment.style?.textFillBlipUrl;
+-          if (path && !isExternalUrl(path)) {
+-            paths.add(path);
+-            refs.push({ element: el, segmentIndex, path });
+-          }
+-        });
+-      }
++      collectElementTextImagePaths(el, paths, refs);
+       if (el.type === "group" && el.children?.length) {
+         walkElements(el.children);
+@@ -57,3 +60,3 @@
+ }
+
+-export { applyTextFillBlipPatches, collectTextFillBlipPaths };
++export { collectElementTextImagePaths, applyTextFillBlipPatches, collectTextFillBlipPaths };
+diff --git a/dist/pptx/editor/loader/lazy-image-resolution.mjs b/dist/pptx/editor/loader/lazy-image-resolution.mjs
+--- a/dist/pptx/editor/loader/lazy-image-resolution.mjs
++++ b/dist/pptx/editor/loader/lazy-image-resolution.mjs
+@@ -1,5 +1,6 @@
+-import { collectTableCellImagePaths, applyTableCellImagePatches } from '../../../chunk-PGHQX4ML.mjs';
++import { hasTextProperties } from 'ooxml-core/pptx';
++import { collectElementImagePaths, collectElementCellImagePaths, collectTableCellImagePaths, applyTableCellImagePatches } from '../../../chunk-PGHQX4ML.mjs';
+ import { collectTableStyleImagePaths, applyTableStyleImagePatches } from '../../../chunk-FRG5EHTP.mjs';
+-import { collectTextFillBlipPaths, applyTextFillBlipPatches } from '../../../chunk-LY7Q6LLB.mjs';
++import { collectElementTextImagePaths, collectTextFillBlipPaths, applyTextFillBlipPatches } from '../../../chunk-LY7Q6LLB.mjs';
+ import '../../../chunk-CLJM5RIQ.mjs';
+ import '../../../chunk-AFQ7MG6K.mjs';
+@@ -85,3 +86,104 @@
+ }
+
+-export { resolveTableCellImageUrls, resolveTableStyleImageUrls, resolveTextFillBlipUrls };
++// Plan only the leaves and group ancestors that may need an immutable update.
++// Media resolution can mark a missing file before these elements are copied.
++function planSlideAssets(slides) {
++  const paths = new Set();
++  const mediaElements = [];
++  let refs = [];
++  function collect(elements) {
++    const edits = [];
++    for (let index = 0; index < elements.length; index++) {
++      const element = elements[index];
++      if (element.type === "group") {
++        if (element.children?.length) {
++          const children = collect(element.children);
++          if (children.length) edits.push({ index, element, children });
++        }
++        continue;
++      }
++      if (element.type === "media") mediaElements.push(element);
++      if (element.type === "table") {
++        collectElementCellImagePaths(element, paths, refs);
++      } else if (hasTextProperties(element)) {
++        collectElementTextImagePaths(element, paths, refs);
++      } else {
++        collectElementImagePaths(element, paths, refs);
++      }
++      if (refs.length) {
++        edits.push({ index, element, refs });
++        refs = [];
++      }
++    }
++    return edits;
++  }
++  const plans = slides.map(slide => collect(slide.elements));
++  function setNestedImage(original, updated, keys, url) {
++    for (let i = 0; i < keys.length - 1; i++) {
++      const key = keys[i];
++      const child = original[key];
++      if (updated[key] === child) updated[key] = Array.isArray(child) ? child.slice() : { ...child };
++      original = child;
++      updated = updated[key];
++    }
++    updated[keys[keys.length - 1]] = url;
++  }
++  function patchLeaf(original, refs, urls) {
++    let updated = original;
++    for (const ref of refs) {
++      const url = urls.get(ref.path);
++      if (!url) continue;
++      if (updated === original) updated = { ...original };
++      if (ref.field === "summaryTarget") {
++        setNestedImage(original, updated, ["summaryTargets", ref.index, "imageData"], url);
++      } else if (ref.field) {
++        updated[ref.field] = url;
++      } else if (ref.rowIndex !== undefined) {
++        setNestedImage(original, updated, ["tableData", "rows", ref.rowIndex, "cells", ref.cellIndex, "style", "backgroundImageFillData"], url);
++      } else {
++        setNestedImage(original, updated, ["textSegments", ref.segmentIndex, "style", "textFillBlipUrl"], url);
++      }
++    }
++    return updated;
++  }
++  function apply(elements, edits, urls) {
++    let next = elements;
++    for (const edit of edits) {
++      const original = elements[edit.index];
++      if (original !== edit.element) continue;
++      let updated;
++      if (edit.children) {
++        const children = apply(original.children, edit.children, urls);
++        if (children === original.children) continue;
++        updated = { ...original, children };
++      } else {
++        updated = patchLeaf(original, edit.refs, urls);
++        if (updated === original) continue;
++      }
++      if (next === elements) next = elements.slice();
++      next[edit.index] = updated;
++    }
++    return next;
++  }
++  return {
++    mediaElements,
++    async resolveImages(getImageData) {
++      if (!paths.size) return slides;
++      const urls = new Map();
++      await Promise.all(Array.from(paths, async path => {
++        try {
++          const url = await getImageData(path);
++          if (url) urls.set(path, url);
++        } catch {
++        }
++      }));
++      if (!urls.size) return slides;
++      return slides.map((slide, i) => {
++        const elements = apply(slide.elements, plans[i], urls);
++        return elements === slide.elements ? slide : { ...slide, elements };
++      });
++    }
++  };
++}
++
++export { planSlideAssets, resolveTableCellImageUrls, resolveTableStyleImageUrls, resolveTextFillBlipUrls };
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -10260,4 +10260,41 @@
+ var appRelsPart = /^(?:ppt\/_rels\/presentation\.xml\.rels|ppt\/slides\/_rels\/[^/]+\.xml\.rels)$/u;
+ var diagramDataPart = /^ppt\/diagrams\/data[^/]*\.xml$/u;
++// Keep the original Map iteration order, including when an existing rId is
++// overwritten. Editing a map invalidates its filtered lists before the next read.
++class PartRelationshipTargets extends Map {
++  #index = { slideLayout: [], slideMaster: [] };
++  constructor(entries) {
++    super();
++    if (entries) for (const [id, target] of entries) this.set(id, target);
++  }
++  #record(target) {
++    if (target.includes("slideLayout")) this.#index.slideLayout.push(target);
++    if (target.includes("slideMaster")) this.#index.slideMaster.push(target);
++  }
++  set(id, target) {
++    if (this.has(id)) this.#index = undefined;
++    else if (this.#index) this.#record(target);
++    return super.set(id, target);
++  }
++  delete(id) {
++    const removed = super.delete(id);
++    if (removed) this.#index = undefined;
++    return removed;
++  }
++  clear() {
++    super.clear();
++    this.#index = { slideLayout: [], slideMaster: [] };
++  }
++  templateTargets(kind) {
++    if (!this.#index) {
++      this.#index = { slideLayout: [], slideMaster: [] };
++      for (const target of this.values()) this.#record(target);
++    }
++    return this.#index[kind];
++  }
++}
++function templateRelationshipTargets(map, kind) {
++  return map instanceof PartRelationshipTargets ? map.templateTargets(kind) : map.values();
++}
+ var LoadPartReader = class {
+   constructor(zip) {
+@@ -52691,5 +52728,5 @@
+     const raw = relationships?.["Relationship"];
+     const entries = Array.isArray(raw) ? raw : raw ? [raw] : [];
+-    const targets = /* @__PURE__ */ new Map();
++    const targets = new PartRelationshipTargets();
+     const externalIds = /* @__PURE__ */ new Set();
+     for (const entry of entries) {
+@@ -54252,5 +54289,5 @@
+     const results = [];
+     try {
+-      const masterFiles = this.zip.file(/^ppt\/slideMasters\/slideMaster\d+\.xml$/);
++      const masterFiles = this.loadPartReader?.slideMasterFiles ?? this.zip.file(SLIDE_MASTER_PART);
+       if (!masterFiles || masterFiles.length === 0) {
+         return results;
+@@ -57826,5 +57863,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -63216,5 +63253,5 @@
+       return void 0;
+     }
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (!target.includes("slideLayout")) {
+         continue;
+@@ -63233,5 +63270,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (!target.includes("slideMaster")) {
+         continue;
+@@ -75280,5 +75317,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -75303,5 +75340,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (!target.includes("slideMaster")) {
+         continue;
+@@ -75323,5 +75360,5 @@
+       return void 0;
+     }
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (target.includes("slideLayout")) {
+         const slideDir = slidePath.substring(0, slidePath.lastIndexOf("/") + 1);
+@@ -75350,5 +75387,5 @@
+       return void 0;
+     }
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (!target.includes("slideLayout")) {
+         continue;
+@@ -75380,5 +75417,5 @@
+       return void 0;
+     }
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (target.includes("slideLayout")) {
+         const slideDir = slidePath.substring(0, slidePath.lastIndexOf("/") + 1);
+@@ -75408,5 +75445,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -75437,5 +75474,5 @@
+       return void 0;
+     }
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (target.includes("slideLayout")) {
+         const slideDir = slidePath.substring(0, slidePath.lastIndexOf("/") + 1);
+@@ -75465,5 +75502,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -75489,5 +75526,5 @@
+       return void 0;
+     }
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (target.includes("slideLayout")) {
+         const slideDir = slidePath.substring(0, slidePath.lastIndexOf("/") + 1);
+@@ -75505,5 +75542,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -76170,5 +76207,5 @@
+     }
+     let masterPath;
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -76460,5 +76497,5 @@
+     }
+     let layoutPath;
+-    for (const [, target] of slideRels.entries()) {
++    for (const target of templateRelationshipTargets(slideRels, "slideLayout")) {
+       if (target.includes("slideLayout")) {
+         const slideDir = slidePath.substring(0, slidePath.lastIndexOf("/") + 1);
+@@ -77870,5 +77907,5 @@
+ var PptxHandlerRuntime85 = class extends PptxHandlerRuntime84 {
+   async resolvePrimaryThemePath() {
+-    const masterFiles = this.zip.file(/^ppt\/slideMasters\/slideMaster\d+\.xml$/);
++    const masterFiles = this.loadPartReader?.slideMasterFiles ?? this.zip.file(SLIDE_MASTER_PART);
+     if (!masterFiles || masterFiles.length === 0) {
+       return void 0;
+@@ -77969,5 +78006,5 @@
+    */
+   async applySlideMasterColorMap(_defaultMap) {
+-    const masterFiles = this.zip.file(/^ppt\/slideMasters\/slideMaster\d+\.xml$/);
++    const masterFiles = this.loadPartReader?.slideMasterFiles ?? this.zip.file(SLIDE_MASTER_PART);
+     if (!masterFiles || masterFiles.length === 0) {
+       return;
+@@ -78071,5 +78108,5 @@
+    */
+   async loadPerMasterThemes() {
+-    const masterFiles = this.zip.file(/^ppt\/slideMasters\/slideMaster\d+\.xml$/);
++    const masterFiles = this.loadPartReader?.slideMasterFiles ?? this.zip.file(SLIDE_MASTER_PART);
+     if (!masterFiles || masterFiles.length === 0) {
+       return;
+@@ -81383,5 +81420,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -81563,7 +81600,10 @@
+   detectDigitalSignatureParts() {
+     const entryPaths = [];
+-    this.zip.forEach((relativePath) => {
++    const masters = [];
++    this.zip.forEach((relativePath, file) => {
+       entryPaths.push(relativePath);
++      if (!file.dir && SLIDE_MASTER_PART.test(relativePath)) masters.push(file);
+     });
++    if (this.loadPartReader) this.loadPartReader.slideMasterFiles = masters;
+     this.signatureDetection = detectDigitalSignatures(entryPaths);
+   }
+@@ -82250,5 +82290,5 @@
+       return void 0;
+     }
+-    for (const [, target] of layoutRels.entries()) {
++    for (const target of templateRelationshipTargets(layoutRels, "slideMaster")) {
+       if (target.includes("slideMaster")) {
+         const layoutDir = layoutPath.substring(0, layoutPath.lastIndexOf("/") + 1);
+@@ -82326,5 +82366,5 @@
+     }
+     const masterLayoutPaths = /* @__PURE__ */ new Set();
+-    for (const [, target] of masterRels.entries()) {
++    for (const target of templateRelationshipTargets(masterRels, "slideLayout")) {
+       if (target.includes("slideLayout")) {
+         const masterDir = masterPath.substring(0, masterPath.lastIndexOf("/") + 1);
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -81852,4 +81852,5 @@
+     assertPptxSlideCountWithinLimits(positions.length, this.loadLimits);
+     const reader = this.beginPartReads();
++    const pending = this.pendingSlideLoad = { closed: false };
+     session.busy = true;
+     try {
+@@ -81867,4 +81868,5 @@
+       this.endPartReads(reader);
+       session.busy = false;
++      this.finishSlideLoad(pending);
+     }
+   }
+@@ -82139,4 +82141,5 @@
+    */
+   dispose() {
++    if (this.pendingSlideLoad) this.pendingSlideLoad.closed = true;
+     this.endPartReads();
+     this.revokeBlobUrls();
+@@ -82174,16 +82177,22 @@
+     this.loadedTableStylesDefaultId = void 0;
+     this.orderedSlidePaths = [];
++    this.selectedSlidePositions = void 0;
++    this.documentPropertiesUpdater = void 0;
+     this.zip = null;
+     this.zipSaveSnapshot = void 0;
+   }
+   async load(data, options2 = {}) {
+-    if (this.openingPresentation || this.additionalSlideSession?.busy) throw new Error("A slide load is already in progress");
++    if (this.pendingSlideLoad) throw new Error("A slide load is already in progress");
++    const pending = this.pendingSlideLoad = { closed: false };
+     this.openingPresentation = true;
+     let reader;
+     try {
+       await this.initializeLoadSession(data, options2);
++      if (pending.closed) throw new Error("The presentation was closed during the slide load");
+       reader = this.beginPartReads();
+       try {
+-        return await this.loadInitializedSession(options2);
++        const result = await this.loadInitializedSession(options2);
++        if (pending.closed) throw new Error("The presentation was closed during the slide load");
++        return result;
+       } catch (error) {
+         this.additionalSlideSession = void 0;
+@@ -82196,5 +82205,11 @@
+       if (reader) this.endPartReads(reader);
+       this.openingPresentation = false;
+-    }
++      this.finishSlideLoad(pending);
++    }
++  }
++  finishSlideLoad(pending) {
++    this.pendingSlideLoad = void 0;
++    // A previously awaited read can populate a cache after dispose() cleared it.
++    if (pending.closed) this.dispose();
+   }
+   async loadInitializedSession({
+@@ -82222,5 +82237,5 @@
+     const slides = await this.loadSlidesForPresentation(
+       sectionBySlideId,
+-      onSlideLoaded && ((slide, index, total) => onSlideLoaded({ slide, index, total, width, height, theme }))
++      onSlideLoaded && ((slide, index, total) => !this.pendingSlideLoad?.closed && onSlideLoaded({ slide, index, total, width, height, theme }))
+     );
+     const slidesWithWarnings = this.attachSlideWarnings(slides);
+@@ -82229,5 +82244,5 @@
+     const embeddedFontList = parseEmbeddedFontList(this.presentationData);
+     const embeddedFonts = await this.getEmbeddedFonts(embeddedFontList);
+-    onSlidesParsed?.({ slides: slidesWithWarnings, embeddedFonts });
++    if (!this.pendingSlideLoad?.closed) onSlidesParsed?.({ slides: slidesWithWarnings, embeddedFonts });
+     const data = await this.buildLoadData(presentationState, slidesWithWarnings, slideMasters, {
+       list: embeddedFontList,
