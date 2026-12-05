@@ -369,9 +369,9 @@ window.configurePptxParserWorkers = function (adapterUrl, hydrate) {
   parserPool = new ParserPool(new URL(adapterUrl, document.baseURI).href, hydrate);
 };
 
-// Reusable full-deck loading is enabled by default; upstream loadPresentation does
-// not document the 12 PPI picture-resampling option of loadSlideThumbnail.
-// The output dimensions and WebP quality remain identical in both modes.
+// Reusable full-deck loading is enabled by default. loadPresentation has no ppi
+// argument, so a reused deck keeps its original pictures. loadSlideThumbnail
+// receives the card ppi when the deck is not reused.
 const decks = new Set();
 let reuseDecks = true;
 let deckLoads = 0, deckHits = 0;
@@ -522,12 +522,18 @@ window.getPptxThumbnailDeckCacheStats = () => ({
   cachedDecks: decks.size, activeLeases: [...decks].reduce((n,e) => n + e.refs, 0),
 });
 
-async function loadThumbnail(source, slideIndex) {
+function readPpi(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : PPI;
+}
+
+async function loadThumbnail(source, slideIndex, ppi = PPI) {
   const options = {
     slideIndex: Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0,
-    ppi: PPI, allowExternalImages: false,
+    ppi: readPpi(ppi), allowExternalImages: false,
   };
   const pool = parserPool;
+  // A reused deck is already parsed with its original pictures. loadPresentation
+  // has no ppi argument, so this path keeps those pictures and reports no ppi.
   if (source.entry) return acquireDeck(source.entry, options.slideIndex);
   const local = source.local;
   if (!pool) return loadSlideThumbnail(local, options);
@@ -536,7 +542,7 @@ async function loadThumbnail(source, slideIndex) {
   return pool.hydrate(prepared, options);
 }
 
-async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request) {
+async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, ppi = PPI) {
   const started = performance.now();
   const signal = combined(request?.controller.signal);
   check(signal);
@@ -551,7 +557,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request) {
   const width = Math.max(16, Math.min(240, Math.round(Number(cssWidth) || 128)));
   let loaded, box;
   try {
-    loaded = await loadThumbnail(source, slideIndex);
+    loaded = await loadThumbnail(source, slideIndex, ppi);
     check(signal);
     const loadedAt = performance.now();
     const slideWidth = loaded.canvasSize?.width || width;
@@ -586,7 +592,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request) {
     const name = "ems.pptx.thumbnail";
     performance.clearMeasures(name);
     performance.measure(name, { start: queued, end: encoded, detail: {
-      slideIndex, width, height, ppi: source.entry ? null : PPI, outputBytes: output.byteLength,
+      slideIndex, width, height, ppi: source.entry ? null : readPpi(ppi), outputBytes: output.byteLength,
       worker: result.worker, activeLimit, deckReuse: Boolean(source.entry), parserWorkersEnabled: Boolean(parserPool), queueMs: started - queued, loadMs: loadedAt - started,
       mountMs: mounted - loadedAt, resourcesMs: ready - mounted,
       paintWaitMs: paintStarted - ready, captureMs: captured - paintStarted,
@@ -602,10 +608,10 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request) {
   }
 }
 
-async function mountSlideThumbnail(source, slideIndex, cssWidth, signal) {
+async function mountSlideThumbnail(source, slideIndex, cssWidth, signal, ppi = PPI) {
   check(signal);
   const width = Math.max(16, Math.min(640, Math.round(Number(cssWidth) || 240)));
-  let loaded = await loadThumbnail(source, slideIndex);
+  let loaded = await loadThumbnail(source, slideIndex, ppi);
   let host, box, released = false;
   const release = () => {
     if (released) return;
@@ -670,7 +676,7 @@ function subscribe(request, signal) {
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, {once: true});
   });
 }
-function requestBitmap(source, slideIndex, cssWidth, priority, signal) {
+function requestBitmap(source, slideIndex, cssWidth, priority, signal, ppi = PPI) {
   signal = combined(signal);
   if (signal.aborted) return Promise.reject(abortReason(signal));
   const retained = retainSource(source);
@@ -681,7 +687,7 @@ function requestBitmap(source, slideIndex, cssWidth, priority, signal) {
   if (request) { retained.release(); promote(request, priority); return subscribe(request, signal); }
   request = {key, priority, subscribers: 0, controller: new AbortController()};
   const queued = performance.now();
-  request.promise = track(enqueue(() => paintSlideBitmap(retained, index, width, queued, request), priority, request)
+  request.promise = track(enqueue(() => paintSlideBitmap(retained, index, width, queued, request, ppi), priority, request)
     .finally(() => {
       retained.release();
       if (key && bitmapRequests.get(key) === request) bitmapRequests.delete(key);
@@ -689,8 +695,10 @@ function requestBitmap(source, slideIndex, cssWidth, priority, signal) {
   if (key) bitmapRequests.set(key, request);
   return subscribe(request, signal);
 }
-window.renderPptxSlideBitmap = async function (source, slideIndex, cssWidth, {signal} = {}) {
-  return requestBitmap(source, slideIndex, cssWidth, 1, signal);
+window.renderPptxSlideBitmap = async function (source, slideIndex, cssWidth, ppi, options) {
+  // Callers pass the card ppi here. An options object in that position is the abort signal.
+  const signal = typeof ppi === "object" && ppi ? ppi.signal : options?.signal;
+  return requestBitmap(source, slideIndex, cssWidth, 1, signal, readPpi(ppi));
 };
 window.prefetchPptxSlideBitmaps = async function (
   source, slideCount, cssWidth = 128,
@@ -725,16 +733,20 @@ window.prefetchPptxSlideBitmaps = async function (
     return results;
   } finally { if (temporaryHandle) window.closeThumbnailDeck(temporaryHandle); }
 };
-window.mountPptxSlideThumbnail = function (source, slideIndex, cssWidth, isCurrent = () => true, {signal} = {}) {
-  return track(mountRequest(source, slideIndex, cssWidth, isCurrent, combined(signal)));
+window.mountPptxSlideThumbnail = function (source, slideIndex, cssWidth, ppi, isCurrent = () => true, options) {
+  // The ppi used to land in isCurrent, so a numeric ppi was called as a function.
+  if (typeof ppi === "function") return track(mountRequest(source, slideIndex, cssWidth, ppi, combined(isCurrent?.signal), PPI));
+  const signal = options?.signal ?? (typeof isCurrent === "object" ? isCurrent?.signal : undefined);
+  const current = typeof isCurrent === "function" ? isCurrent : () => true;
+  return track(mountRequest(source, slideIndex, cssWidth, current, combined(signal), readPpi(ppi)));
 };
-async function mountRequest(source, slideIndex, cssWidth, isCurrent, signal) {
+async function mountRequest(source, slideIndex, cssWidth, isCurrent, signal, ppi = PPI) {
   check(signal);
   const retainedSource = retainSource(source);
   try {
     return await enqueue(async () => {
       if (signal.aborted || !isCurrent()) return null;
-      const mounted = await mountSlideThumbnail(retainedSource, slideIndex, cssWidth, signal);
+      const mounted = await mountSlideThumbnail(retainedSource, slideIndex, cssWidth, signal, ppi);
       let retained = false;
       try { retained = !signal.aborted && isCurrent(); return retained ? mounted : null; }
       finally { if (!retained) mounted.dispose(); }
