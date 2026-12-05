@@ -110,6 +110,23 @@ void main() {
   }
 }`;
 
+// Between EMS takes, authored slide animations only need the three live planes.
+const glLiveShader = `
+precision mediump float;
+uniform sampler2D background;
+uniform sampler2D foreground;
+uniform sampler2D hold;
+varying vec2 uv;
+vec4 samplePlane(sampler2D plane) {
+  vec4 c = texture2D(plane, uv);
+  return vec4(c.rgb * c.a, c.a);
+}
+void main() {
+  vec4 fg = samplePlane(foreground);
+  vec4 hl = samplePlane(hold);
+  gl_FragColor = hl + (1.0 - hl.a) * (fg + (1.0 - fg.a) * samplePlane(background));
+}`;
+
 // Copies a texture; outgoing foreground/background captures premultiply
 // straight-alpha uploads, while the present pass copies the already
 // premultiplied program picture to the backbuffer.
@@ -169,6 +186,7 @@ function createWebGLBackend(canvas) {
     "background", "foreground", "hold", "outgoing", "outgoingBackground",
     "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground",
   ]);
+  const live = link(glLiveShader, ["background", "foreground", "hold"]);
   const copy = link(glCopyShader, ["source", "premultiplySource"]);
   const vertices = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
@@ -193,7 +211,15 @@ function createWebGLBackend(canvas) {
     gl.vertexAttribPointer(program.position, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
+  function drawLive(framebuffer, flipY) {
+    beginPass(live, framebuffer, flipY);
+    bindTexture(0, live.background, textures.background);
+    bindTexture(1, live.foreground, textures.foreground);
+    bindTexture(2, live.hold, textures.hold);
+    drawPass(live);
+  }
   return {
+    renderLive() { drawLive(null, 1); },
     resize(width, height) {
       for (const texture of Object.values(textures ?? {})) gl.deleteTexture(texture);
       for (const framebuffer of Object.values(framebuffers ?? {})) gl.deleteFramebuffer(framebuffer);
@@ -236,7 +262,12 @@ function createWebGLBackend(canvas) {
       gl.bindTexture(gl.TEXTURE_2D, textures[name]);
       gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer);
     },
-    captureOutgoing(lock) {
+    captureOutgoing(lock, fromLivePlanes) {
+      if (!lock && fromLivePlanes) {
+        // The uploaded textures still contain the last presented live picture.
+        drawLive(framebuffers.outgoing, 0);
+        return;
+      }
       // The blend shader reads premultiplied outgoing pixels. `displayed`
       // already is; straight-alpha foreground/background captures premultiply here.
       beginPass(copy, framebuffers.outgoing, 0);
@@ -251,7 +282,6 @@ function createWebGLBackend(canvas) {
       }
     },
     confirm() {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffers.displayed);
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
       const error = gl.getError();
       if (error || gl.isContextLost()) {
@@ -303,6 +333,8 @@ export async function createAudienceTransitions(onError) {
   let frame = 0;
   let sized = false;
   let presented = false;
+  let fromLivePlanes = false;
+  let displayedBlend = false;
   let verified = false;
   let stopped = false;
   let lost = false;
@@ -353,19 +385,26 @@ export async function createAudienceTransitions(onError) {
       const rawProgress = take?.durationMs
         ? Math.max(0, Math.min(1, elapsed / take.durationMs))
         : 1;
-      const weights = rawProgress < 1 && take
-        ? evaluateTransitionWeights(rawProgress, take)
-        : { incoming: 1, outgoing: 0 };
-      const bgProgress = take?.sharedLiveBackground || rawProgress >= 1 || !take
-        ? 1
-        : evaluateTransitionWeights(rawProgress, {}).incoming;
-      backend.render(
-        weights.incoming,
-        weights.outgoing,
-        bgProgress,
-        effectIndex[take?.effect] || 0,
-        !!take?.lock,
-      );
+      if (!take) {
+        backend.renderLive();
+        fromLivePlanes = true;
+      } else {
+        const weights = rawProgress < 1
+          ? evaluateTransitionWeights(rawProgress, take)
+          : { incoming: 1, outgoing: 0 };
+        const bgProgress = take.sharedLiveBackground || rawProgress >= 1
+          ? 1
+          : evaluateTransitionWeights(rawProgress, {}).incoming;
+        backend.render(
+          weights.incoming,
+          weights.outgoing,
+          bgProgress,
+          effectIndex[take.effect] || 0,
+          !!take.lock,
+        );
+        fromLivePlanes = false;
+      }
+      displayedBlend = rawProgress < 1;
       if (!verified) {
         backend.confirm();
         verified = true;
@@ -477,12 +516,11 @@ export async function createAudienceTransitions(onError) {
         : { lockBackground: Boolean(lockOptions || transition?.lockBackground), sharedLiveBackground: Boolean(lockOptions) };
       // A take during a painted blend starts at the last submitted program
       // picture; an unrevealed take never overwrote the live plane textures.
-      const activePaintedTake = Boolean(take && take.painted);
-      const lock = Boolean((opts.lockBackground || transition?.lockBackground) && !activePaintedTake);
+      const lock = Boolean((opts.lockBackground || transition?.lockBackground) && !displayedBlend);
       const sharedLiveBackground = Boolean(opts.sharedLiveBackground && lock);
       if (durationMs > 0) {
         try {
-          backend.captureOutgoing(lock);
+          backend.captureOutgoing(lock, fromLivePlanes);
         } catch (error) {
           stop(error);
           return;

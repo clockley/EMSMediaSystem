@@ -195,6 +195,16 @@ function hold(h, phase, predicate = () => true) {
   return { started: started.promise, resolve: gate.resolve, reject: gate.reject };
 }
 
+test("same-slide animations advance without republishing the stage slide", async () => {
+  const h = harness();
+  const viewer = await h.ready();
+  await h.show(0, null, 1);
+  assert.equal(viewer.position.clicks, 1);
+  assert.deepEqual(h.publications(), []);
+  await h.show(1);
+  assert.deepEqual(h.publications().map(message => message.slideIndex), [1]);
+});
+
 test("rapid slides serialize actual paints, skip queued obsolete slides and publish only the latest", async () => {
   const h = harness();
   const viewer = await h.ready();

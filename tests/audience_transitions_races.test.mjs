@@ -52,7 +52,10 @@ function createMockWebGLTransitionEnv() {
   const rafs = new Map();
   const uploads = [];
   const renders = [];
+  const passes = [];
   const captures = [];
+  const textures = new Set();
+  const framebuffers = new Set();
   const listeners = new Map();
   let paintQueued = false;
 
@@ -121,8 +124,12 @@ function createMockWebGLTransitionEnv() {
     bindBuffer() {},
     bufferData() {},
     disable() {},
-    createTexture: () => ({ id: Symbol("tex") }),
-    deleteTexture() {},
+    createTexture() {
+      const texture = { id: Symbol("tex") };
+      textures.add(texture);
+      return texture;
+    },
+    deleteTexture(texture) { textures.delete(texture); },
     activeTexture(unit) {
       this.activeUnit = unit - this.TEXTURE0;
     },
@@ -134,8 +141,12 @@ function createMockWebGLTransitionEnv() {
     texElementSubImage2D(_target, _level, _x, _y, layer) {
       uploads.push(layer.id);
     },
-    createFramebuffer: () => ({ targetTex: null }),
-    deleteFramebuffer() {},
+    createFramebuffer() {
+      const framebuffer = { targetTex: null };
+      framebuffers.add(framebuffer);
+      return framebuffer;
+    },
+    deleteFramebuffer(framebuffer) { framebuffers.delete(framebuffer); },
     bindFramebuffer(_target, fb) {
       this.boundFramebuffer = fb;
     },
@@ -154,6 +165,7 @@ function createMockWebGLTransitionEnv() {
     enableVertexAttribArray() {},
     vertexAttribPointer() {},
     drawArrays() {
+      passes.push({ offscreen: Boolean(this.boundFramebuffer), blend: this.currentProgram.isBlend });
       if (this.currentProgram?.isBlend) {
         renders.push({
           incomingWeight: uniformValues.get("incomingWeight"),
@@ -261,7 +273,10 @@ function createMockWebGLTransitionEnv() {
     canvas,
     uploads,
     renders,
+    passes,
     captures,
+    textures,
+    framebuffers,
     rafs,
     isPaintQueued: () => paintQueued,
     setNow: (v) => {
@@ -301,6 +316,51 @@ test("every UI transition effect maps to a WebGL shader effect and runs a timed 
       assert.ok(mid.incomingWeight > 0 && mid.incomingWeight < 1, `${effect} should blend mid-transition`);
       env.stepFrame(250);
       assert.equal(env.renders.at(-1).incomingWeight, 1);
+    }
+  } finally {
+    env.restoreGlobals();
+  }
+});
+
+test("live animation frames draw once and superseded takes retain the last visible blend", async () => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  try {
+    const init = createAudienceTransitions(assert.fail);
+    env.flushPaint();
+    const transitions = await init;
+    env.passes.length = 0;
+    env.flushPaint([env.foreground]);
+    assert.deepEqual(env.passes, [{ offscreen: false, blend: false }]);
+
+    transitions.begin({ effect: "fade", durationMs: 400 })();
+    env.flushPaint([env.foreground]);
+    env.stepFrame(200);
+    transitions.begin({ effect: "zoom", durationMs: 400 });
+    transitions.begin({ effect: "fade", durationMs: 400 }, true)();
+    env.flushPaint([env.foreground]);
+    assert.equal(env.renders.at(-1).lockBackground, 0);
+  } finally {
+    env.restoreGlobals();
+  }
+});
+
+test("resizing live output releases superseded GPU textures and framebuffers", async () => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  try {
+    const init = createAudienceTransitions(assert.fail);
+    env.flushPaint();
+    await init;
+    const [textureCount, framebufferCount] = [env.textures.size, env.framebuffers.size];
+    assert.ok(textureCount && framebufferCount);
+    for (const width of [960, 1920, 1280]) {
+      const previous = [...env.textures, ...env.framebuffers];
+      env.canvas.clientWidth = width;
+      env.flushPaint();
+      assert.equal(env.textures.size, textureCount);
+      assert.equal(env.framebuffers.size, framebufferCount);
+      assert.ok(previous.every(resource => !env.textures.has(resource) && !env.framebuffers.has(resource)));
     }
   } finally {
     env.restoreGlobals();

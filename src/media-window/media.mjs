@@ -2537,9 +2537,9 @@ async function showPptxSlideInMediaWindow(index, transition = null, clicks = 0, 
     if (!ownsSlide()) return false;
     load.host.style.visibility = "";
     pptxCurrentSlide = index;
+    if (load.committedSlide !== index) publishStageLocalMedia("pptx", load.file, index);
     load.committedSlide = index;
     if (opening) applySlideTransition(load.canvas, transition);
-    publishStageLocalMedia("pptx", load.file, index);
     return true;
   });
   return load.latestRender;

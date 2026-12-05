@@ -198,7 +198,9 @@ if (process.type === "renderer") {
     async function showBuild(slideIndex, clickCount, expectedVisible) {
       const previous = publications().length;
       window.pptxSmoke.emit("pptx-goto-slide", { slideIndex, clickCount, playbackId: buildId, filePath: builds });
-      await until(() => publications().length > previous && latest(slideIndex, buildId), "build position");
+      await frame();
+      await until(() => latest(slideIndex, buildId) && buildViewer.clickCount === clickCount, "build position");
+      check(publications().length === previous, "same-slide build republished stage media");
       check(buildViewer.clickCount === clickCount && visibleShapes() === expectedVisible, "visible build " + clickCount);
     }
     await showBuild(0, 2, 2);
@@ -262,7 +264,9 @@ if (process.type === "renderer") {
       const previous = publications().length;
       window.pptxSmoke.emit("pptx-goto-slide", { playbackId: "mixed", slideIndex: 0,
         clickCount: preview.clickCount, triggers: preview.triggers });
-      await until(() => publications().length > previous && visible(mixedAudience, blue.id) === expected, "live trigger after restore");
+      await until(() => mixedAudience.triggers.length === preview.triggers.length &&
+        visible(mixedAudience, blue.id) === expected, "live trigger after restore");
+      check(publications().length === previous, "shape trigger republished stage media");
       await until(() => visible(preview, blue.id) === expected, "matching preview");
     }
     preview.destroy();
