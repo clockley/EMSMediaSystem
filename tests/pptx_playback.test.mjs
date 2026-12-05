@@ -193,7 +193,8 @@ test("a failed background parse rejects early and late navigation while other sl
   const context = {
     ...deckSlides, readSelectedEntry, scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) }, window: {}, document: { getElementById: () => ({ querySelectorAll: () => [] }) }, performance,
     createPptxViewer: () => viewer, SelectedSlideSource: class {}, console: { warn() {} },
-    setTimeout: fn => { startBackground = fn; },
+    setTimeout: fn => { startBackground = fn; }, clearTimeout() {},
+    requestAnimationFrame() {}, cancelAnimationFrame() {},
     resolveSlideAssets: async (opened, slides) => {
       assert.equal(opened, handler);
       return { slides };
@@ -281,4 +282,152 @@ test("opening image preparation shares the viewer's read and skips decode after 
   assert.equal(await normal, "blob:opening-image");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, [path]);
+});
+
+test("range playback warms only the two neighbors and follows committed jumps", { timeout: 3000 }, async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const state = { currentSlide: 0, slides: [{ id: "opening" }] };
+  const parsed = [];
+  const prepared = [];
+  let onSlideChange;
+  let pauseYield;
+  const warmed = new Map([1, 4].map(index => [index, deferred()]));
+  const handler = {
+    async loadAdditionalSlides([index]) {
+      parsed.push(index);
+      return [{ id: `slide-${index}` }];
+    },
+  };
+  const viewer = {
+    async loadFile(opening) { opening.totalSlideCount = 8; },
+    getSlideCount: () => state.slides.length,
+    getHandler: () => handler,
+    store: {
+      get: () => state,
+      set(patch) {
+        const previous = state.currentSlide;
+        Object.assign(state, patch);
+        if (state.currentSlide !== previous) onSlideChange(state.currentSlide);
+      },
+    },
+    renderer: { prepareSlide(index) {
+      assert.equal(deckSlides.isPendingDeckSlide(state.slides[index]), false);
+      prepared.push(index);
+      warmed.get(index)?.resolve();
+    } },
+    destroy() {},
+  };
+  const context = {
+    ...deckSlides, window: {}, document: { getElementById: () => ({ querySelectorAll: () => [] }) },
+    performance, setTimeout, clearTimeout, requestAnimationFrame: setImmediate, cancelAnimationFrame: clearImmediate,
+    scheduler: { yield() {
+      if (pauseYield) {
+        const pause = pauseYield;
+        pauseYield = undefined;
+        pause.started.resolve();
+        return pause.resume.promise;
+      }
+      return new Promise(resolve => setImmediate(resolve));
+    } },
+    createPptxViewer(host, options) { onSlideChange = options.onSlideChange; return viewer; },
+    SelectedSlideSource: class {}, readSelectedEntry, resolveSlideAssets: async (_, slides) => ({ slides }),
+    partitionTemplateElements: slides => ({ slides }), revokeBlobUrls() {},
+  };
+  vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+  await context.window.openPptxPlayback({ read() {}, check() {} }, 2);
+  try {
+    await warmed.get(1).promise;
+    assert.deepEqual(parsed, [3, 1]);
+    assert.deepEqual(prepared, [3, 1]);
+    await viewer.ensureDeckSlide(5);
+    viewer.store.set({ currentSlide: 5 });
+    await warmed.get(4).promise;
+    assert.deepEqual(parsed, [3, 1, 5, 6, 4]);
+    assert.deepEqual(prepared, [3, 1, 6, 4]);
+    // Custom shows and hidden slides can send the viewer past the requested neighbor.
+    warmed.set(6, deferred());
+    viewer.store.set({ currentSlide: 7 });
+    await warmed.get(6).promise;
+    assert.equal(state.slides[7].id, "slide-7");
+
+    const pause = { started: deferred(), resume: deferred() };
+    pauseYield = pause;
+    viewer.store.set({ currentSlide: 3 });
+    await pause.started.promise; // Slide 4 is queued for preparation.
+    const beforeJump = prepared.length;
+    warmed.set(4, deferred());
+    viewer.store.set({ currentSlide: 5 }); // Slide 4 is still adjacent, but slide 6 now comes first.
+    pause.resume.resolve();
+    await warmed.get(4).promise;
+    assert.deepEqual(prepared.slice(beforeJump), [6, 4]);
+  } finally {
+    viewer.destroy();
+  }
+});
+
+test("a nonadjacent step and its queued snapshot wait for the actual slide", () => withPlayback(async h => {
+  const jump = deferred();
+  const started = deferred();
+  let current = 0;
+  Object.assign(h.viewer, {
+    renderer: { presentationPlayback: { isComplete: () => true } },
+    getCurrentSlide: () => current,
+    ensureDeckSlide(index) { if (index === 3) { started.resolve(); return jump.promise; } },
+  });
+  h.playback.viewer = h.viewer;
+  h.playback.slideCount = 5;
+  h.frame.contentWindow.advancePptxMain = () => { current = 3; };
+  const step = h.playback.step(true);
+  const snapshot = h.playback.snapshotPosition();
+  let published = false;
+  snapshot.then(() => { published = true; });
+  await started.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(published, false);
+  jump.resolve();
+  assert.equal(await step, 3);
+  assert.equal((await snapshot).slideIndex, 3);
+}));
+
+test("teardown during speculative asset resolution releases the handler once and discards the late result", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const state = { currentSlide: 0, slides: [{ id: "opening" }] };
+  const resolving = deferred();
+  const assets = deferred();
+  const disposed = deferred();
+  const revoked = [];
+  let destroys = 0;
+  const handler = { async loadAdditionalSlides() { return [{ id: "neighbor" }]; } };
+  const viewer = {
+    async loadFile(opening) { opening.totalSlideCount = 4; },
+    getSlideCount: () => state.slides.length, getHandler: () => handler,
+    store: { get: () => state, set: patch => Object.assign(state, patch) },
+    destroy() { destroys++; disposed.resolve(); },
+  };
+  const context = {
+    ...deckSlides, window: {}, document: { getElementById: () => ({ querySelectorAll: () => [] }) },
+    performance, setTimeout, clearTimeout, requestAnimationFrame: setImmediate, cancelAnimationFrame: clearImmediate,
+    scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) }, createPptxViewer: () => viewer,
+    SelectedSlideSource: class {}, readSelectedEntry,
+    async resolveSlideAssets(_, slides, urls) {
+      resolving.resolve();
+      await assets.promise;
+      urls.push("blob:late");
+      return { slides };
+    },
+    partitionTemplateElements: slides => ({ slides }), revokeBlobUrls: urls => revoked.push(...urls),
+  };
+  vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+  await context.window.openPptxPlayback({ read() {}, check() {} }, 0);
+  await resolving.promise;
+  const requests = [viewer.ensureDeckSlide(1), viewer.ensureDeckSlide(3)];
+  viewer.destroy();
+  viewer.destroy();
+  await Promise.all(requests);
+  assert.equal(destroys, 0);
+  assets.resolve();
+  await disposed.promise;
+  assert.equal(destroys, 1);
+  assert.deepEqual(revoked, ["blob:late"]);
+  assert.equal(state.slides[1].id, "ems-pending-1");
 });

@@ -167,8 +167,12 @@ function addRevealToggleExits(slide) {
 }
 
 function mergeMedia(current, extra) {
-  const merged = new Map(current || []);
-  if (extra) for (const [key, value] of extra) merged.set(key, value);
+  let merged = current;
+  for (const [key, value] of extra ?? []) {
+    if (merged?.get(key) === value) continue;
+    if (merged === current) merged = new Map(current);
+    merged.set(key, value);
+  }
   return merged;
 }
 
@@ -194,35 +198,35 @@ async function waitForOpeningPaint(requested) {
   // Let the selected slide's images decode ahead of speculative parsing.
   // A live navigation request (or teardown) releases this wait immediately.
   const images = host.querySelectorAll(".pptxv-presenting img");
-  if (images.length) {
-    let deadline, frame, afterPaint;
-    let waiting = true;
-    const decoded = Promise.allSettled(Array.from(images, image => image.decode()));
-    try {
-      // Bound the delay for hidden frames and unresponsive images.
-      await Promise.race([
-        decoded.then(() => new Promise(resolve => {
-          if (!waiting) return resolve();
-          frame = requestAnimationFrame(() => { afterPaint = setTimeout(resolve, 0); });
-        })),
-        new Promise(resolve => { deadline = setTimeout(resolve, 250); }),
-        requested,
-      ]);
-    } finally {
-      waiting = false;
-      clearTimeout(deadline);
-      cancelAnimationFrame(frame);
-      clearTimeout(afterPaint);
-    }
+  let deadline, frame, afterPaint;
+  let waiting = true;
+  const decoded = Promise.allSettled(Array.from(images, image => image.decode()));
+  try {
+    // Bound the delay for hidden frames and unresponsive images.
+    await Promise.race([
+      decoded.then(() => new Promise(resolve => {
+        if (!waiting) return resolve();
+        frame = requestAnimationFrame(() => { afterPaint = setTimeout(resolve, 0); });
+      })),
+      new Promise(resolve => { deadline = setTimeout(resolve, 250); }),
+      requested,
+    ]);
+  } finally {
+    waiting = false;
+    clearTimeout(deadline);
+    cancelAnimationFrame(frame);
+    clearTimeout(afterPaint);
   }
 }
 
 window.openPptxPlayback = async function (source, index, signal) {
   const started = performance.now();
 
+  let updateNeighbors;
   const viewer = createPptxViewer(host, {
     ...VIEWER_OPTIONS,
     initialSlide: index,
+    onSlideChange: selected => updateNeighbors?.(selected),
   });
 
   const initialized = performance.now();
@@ -301,20 +305,56 @@ window.openPptxPlayback = async function (source, index, signal) {
         slides: deckWithOpeningSlide(total, index, state.slides[0]),
         currentSlide: index,
       });
+    }
+
+    if (total > 1) {
+      const remaining = new Set(remainingSlideOrder(total, index).filter(position =>
+        isPendingDeckSlide((presentation.slides ?? state.slides)[position])));
+      let neighbors;
+      let toPrepare;
+      updateNeighbors = selected => {
+        if (remaining.has(selected)) navigationRequested.resolve();
+        neighbors = [selected + 1, selected - 1].filter(position => position >= 0 && position < total);
+        toPrepare = new Set(neighbors);
+        demand?.resolve();
+      };
+      updateNeighbors(presentation.currentSlide ?? state.currentSlide);
       setTimeout(() => {
         void (async () => {
           if (closed) return;
-          if (!archive) await waitForOpeningPaint(navigationRequested.promise);
-          const remaining = new Set(remainingSlideOrder(total, index));
-          while (remaining.size) {
-            if (archive && !waiters.size && !closed) {
-              demand = Promise.withResolvers();
-              await demand.promise;
-              demand = null;
+          await waitForOpeningPaint(navigationRequested.promise);
+          while (!closed) {
+            // A navigation request takes the next parser slot, including after a jump.
+            let deckIndex = waiters.keys().next().value;
+            // The viewer can select a pending slide directly (for example, a custom show jump).
+            const selected = viewer.store.get().currentSlide;
+            if (deckIndex === undefined && remaining.has(selected)) deckIndex = selected;
+            if (deckIndex === undefined) {
+              const neighbor = neighbors.find(position => remaining.has(position) || toPrepare.has(position));
+              if (remaining.has(neighbor)) {
+                deckIndex = neighbor;
+              } else if (neighbor !== undefined) {
+                const scheduled = toPrepare;
+                await scheduler.yield();
+                if (closed || waiters.size || scheduled !== toPrepare) continue;
+                toPrepare.delete(neighbor);
+                if (!slideFailures.has(neighbor)) {
+                  try {
+                    viewer.renderer.prepareSlide(neighbor);
+                  } catch (error) {
+                    console.warn("PowerPoint neighbor stage preparation failed:", error);
+                  }
+                }
+                continue;
+              } else if (!archive && remaining.size) {
+                deckIndex = remaining.values().next().value;
+              } else {
+                demand = Promise.withResolvers();
+                await demand.promise;
+                demand = null;
+                continue;
+              }
             }
-            if (closed) return;
-            // The active parse always finishes before choosing another slide.
-            const deckIndex = waiters.keys().next().value ?? remaining.values().next().value;
             remaining.delete(deckIndex);
             const blobUrls = [];
             parsing = true;
@@ -332,15 +372,18 @@ window.openPptxPlayback = async function (source, index, signal) {
               slides[deckIndex] = part.slides[0];
               for (const url of blobUrls) slideBlobUrls.push(url);
               blobUrls.length = 0;
+              const mediaDataUrls = mergeMedia(latest.mediaDataUrls, parsed.mediaDataUrls);
               viewer.store.set({
                 slides,
                 templateElementsBySlideId: {
                   ...latest.templateElementsBySlideId,
                   ...part.templateElementsBySlideId,
                 },
-                mediaDataUrls: mergeMedia(latest.mediaDataUrls, parsed.mediaDataUrls),
+                mediaDataUrls,
               });
-              if (!closed && viewer.store.get().currentSlide === deckIndex) viewer.goToSlide(deckIndex);
+              if (mediaDataUrls !== latest.mediaDataUrls && (archive || !remaining.size)) {
+                toPrepare = new Set(neighbors);
+              }
             } catch (error) {
               if (closed) return;
               slideFailures.set(deckIndex, error);

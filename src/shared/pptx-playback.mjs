@@ -130,6 +130,11 @@ export class PptxPlayback {
       if (!forward) viewer.prev();
       const index = viewer.getCurrentSlide();
       if (index !== previous) {
+        // A custom show or a hidden slide can change the destination chosen by the viewer.
+        if (viewer.ensureDeckSlide && index !== previous + (forward ? 1 : -1)) {
+          await viewer.ensureDeckSlide(index);
+        }
+        if (this.viewer !== viewer) return previous;
         // -1 denotes the fully built slide reached by stepping backward.
         this.triggers = [];
         this.clickCount = forward ? 0 : -1;
@@ -148,6 +153,7 @@ export class PptxPlayback {
 
   async renderSlide(index, clicks = 0, live = false, triggers = []) {
     const viewer = this.viewer;
+    if (!viewer) return;
     const frame = this.frame;
     return this.navigate(async () => {
       if (this.viewer !== viewer) return;

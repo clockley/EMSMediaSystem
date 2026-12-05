@@ -32,6 +32,7 @@
   "author": "Christian Lockley",
   "license": "GPL-3.0-or-later",
   "resolutions": {
+    "pptx-vanilla-viewer@npm:4.6.1": "patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch",
     "ooxml-ui@npm:^2.9.1": "patch:ooxml-ui@npm%3A2.9.1#./patches/ooxml-ui-interactive-builds.patch",
     "jszip@npm:^3.10.2": "patch:jszip@npm%3A3.10.2#./patches/jszip-typed-array-reader.patch",
     "ooxml-core@npm:^2.9.2": "patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch"

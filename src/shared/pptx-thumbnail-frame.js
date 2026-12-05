@@ -23,7 +23,7 @@ const RESOURCE_TIMEOUT_MS = 15000;
 const WORKER_TIMEOUT_MS = 30000;
 const PPI = 12;
 const MIME_TYPE = "image/webp";
-const QUALITY = 0.75;
+const QUALITY = 0.9;
 
 // Inline worker source keeps this implementation in one module.
 // The renderer CSP must permit blob: workers.

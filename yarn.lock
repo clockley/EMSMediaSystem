@@ -3836,6 +3836,41 @@ __metadata:
   languageName: node
   linkType: hard
 
+"pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch::locator=emsmediasystem%40workspace%3A.":
+  version: 4.6.1
+  resolution: "pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch::version=4.6.1&hash=bdaf88&locator=emsmediasystem%40workspace%3A."
+  dependencies:
+    dompurify: "npm:^3.5.0"
+    fast-xml-parser: "npm:^5.12.1"
+    html2canvas-pro: "npm:^2.6.5"
+    jspdf: "npm:^4.2.1"
+    jszip: "npm:^3.10.2"
+    lucide: "npm:^1.83.0"
+    ooxml-core: "npm:^2.9.2"
+    ooxml-ui: "npm:^2.9.1"
+    opentype.js: "npm:^2.0.0"
+    three: "npm:^0.187.0"
+    y-webrtc: "npm:^10.3.0"
+    y-websocket: "npm:^3.1.0"
+  peerDependencies:
+    ai: ">=6.0.0 <8"
+    yjs: ^13.6.32
+  dependenciesMeta:
+    three:
+      optional: true
+    y-webrtc:
+      optional: true
+    y-websocket:
+      optional: true
+  peerDependenciesMeta:
+    ai:
+      optional: true
+    yjs:
+      optional: true
+  checksum: 10c0/55b15ed503ac82dcceda218f67b8cf5051ac5a9ef80c1644a80d7cd9f8bf70661136a309943e034d84d7099e064194b50e70dba80469449b8473b83812f0a5b6
+  languageName: node
+  linkType: hard
+
 "proc-log@npm:^5.0.0":
   version: 5.0.0
   resolution: "proc-log@npm:5.0.0"

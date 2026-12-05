@@ -149,10 +149,17 @@ if (process.type === "renderer") {
     check(viewer.frame.pptxDocumentReady && !document.getElementById("openingPptxFrame"), "Startup claimed the prepared frame");
     await new Promise(resolve => setTimeout(resolve, 250));
     check(viewer.viewer.getCurrentSlide() === 0, "Deck advanced without an operator command");
-    check(viewer.viewer.store.get().slides[1]?.id === "ems-pending-1", "Unrequested slide was parsed");
+    await until(() => viewer.viewer.store.get().slides[1]?.id !== "ems-pending-1", "range neighbor prefetched");
+    const currentStage = viewer.frame.contentDocument.querySelector(".pptxv-presenting .pptxv-stage");
+    const state = viewer.viewer.store.get();
+    viewer.viewer.store.set({ slides: state.slides.slice(), templateElementsBySlideId: { ...state.templateElementsBySlideId } });
+    check(currentStage?.isConnected, "An unrelated deck update replaced the visible stage");
+    const preparedStage = viewer.viewer.renderer.prepareSlide(1);
+    check(preparedStage && !preparedStage.isConnected, "Neighbor prepared offscreen");
     goto(1, "pptx-smoke-boot", deckA);
     await until(() => viewer.frame.contentDocument.querySelector("[data-pptx-transition-overlay]")?.getAnimations({ subtree: true }).some(animation => animation.effect?.getTiming().duration > 0), "authored fade");
     await bounds("advance", 1, "pptx-smoke-boot", "EMS Smoke A slide 2");
+    check(preparedStage.isConnected, "Navigation consumed the prepared stage");
     // Synchronous delivery of three real IPC callbacks exercises latest-wins
     // production queueing, without replacing any viewer method.
     let before = publications().length;
@@ -198,6 +205,16 @@ if (process.type === "renderer") {
     await showBuild(0, 2, 2);
     await showBuild(0, 0, 0);
     await showBuild(0, -1, 2);
+    const buildStore = buildViewer.viewer.store;
+    const buildSlide = buildStore.get().slides[0];
+    const timeline = buildViewer.viewer.renderer.presentationPlayback;
+    for (const backwards of [false, true]) {
+      buildStore.set({ slides: [{ ...buildSlide, nativeAnimations: [], animations: [] }] });
+      check(timeline.isComplete(), "Placeholder has no builds");
+      buildStore.set({ slides: [buildSlide], enteringBackward: backwards });
+      check(timeline.isComplete() === backwards, "Parsed slide initialized its own directional timeline");
+      check(visibleShapes() === (backwards ? 2 : 0), "Parsed builds match the direction of entry");
+    }
     results.push("late audience, live reveal, duplicate, thumbnail reset, fully built landing");
     // In the mixed fixture, a background click reveals the red shape. Clicking
     // red alternately shows/hides blue. The second main build also shows blue.
