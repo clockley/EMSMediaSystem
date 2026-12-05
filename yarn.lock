@@ -3836,9 +3836,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch::locator=emsmediasystem%40workspace%3A.":
+"pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch&./patches/pptx-vanilla-viewer-hidden-chrome.patch::locator=emsmediasystem%40workspace%3A.":
   version: 4.6.1
-  resolution: "pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch::version=4.6.1&hash=bdaf88&locator=emsmediasystem%40workspace%3A."
+  resolution: "pptx-vanilla-viewer@patch:pptx-vanilla-viewer@npm%3A4.6.1#./patches/pptx-vanilla-viewer-stage-cache.patch&./patches/pptx-vanilla-viewer-hidden-chrome.patch::version=4.6.1&hash=e3f7ab&locator=emsmediasystem%40workspace%3A."
   dependencies:
     dompurify: "npm:^3.5.0"
     fast-xml-parser: "npm:^5.12.1"
@@ -3867,7 +3867,7 @@ __metadata:
       optional: true
     yjs:
       optional: true
-  checksum: 10c0/55b15ed503ac82dcceda218f67b8cf5051ac5a9ef80c1644a80d7cd9f8bf70661136a309943e034d84d7099e064194b50e70dba80469449b8473b83812f0a5b6
+  checksum: 10c0/980fb5d80063f2b091208b9c48a342c31d68cd2021986ae455f64f9a0a27490468d094fb533540e96df9c36db8059eccb95011facfa67ef3a43066d1b5c9c944
   languageName: node
   linkType: hard
 
