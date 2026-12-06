@@ -119,6 +119,7 @@ precision mediump float;
 uniform sampler2D background;
 uniform sampler2D foreground;
 uniform sampler2D hold;
+uniform bool showHold;
 varying vec2 uv;
 vec4 samplePlane(sampler2D plane) {
   vec4 c = texture2D(plane, uv);
@@ -126,8 +127,12 @@ vec4 samplePlane(sampler2D plane) {
 }
 void main() {
   vec4 fg = samplePlane(foreground);
-  vec4 hl = samplePlane(hold);
-  gl_FragColor = hl + (1.0 - hl.a) * (fg + (1.0 - fg.a) * samplePlane(background));
+  vec4 color = fg + (1.0 - fg.a) * samplePlane(background);
+  if (showHold) {
+    vec4 hl = samplePlane(hold);
+    color = hl + (1.0 - hl.a) * color;
+  }
+  gl_FragColor = color;
 }`;
 
 // Copies a texture; outgoing foreground/background captures premultiply
@@ -192,7 +197,7 @@ function createWebGLBackend(canvas) {
   ], [
     "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground",
   ]);
-  const live = link(glLiveShader, ["background", "foreground", "hold"]);
+  const live = link(glLiveShader, ["background", "foreground", "hold"], ["showHold"]);
   const copy = link(glCopyShader, ["source"], ["premultiplySource"]);
   const vertices = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
@@ -205,6 +210,7 @@ function createWebGLBackend(canvas) {
   let textures = null;
   let framebuffers = null;
   let needsBlendSnapshot = false;
+  let showHold = false;
   function beginPass(program, framebuffer, flipY) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.useProgram(program.program);
@@ -221,7 +227,8 @@ function createWebGLBackend(canvas) {
     beginPass(live, framebuffer, flipY);
     bindTexture(0, textures.background);
     bindTexture(1, textures.foreground);
-    bindTexture(2, textures.hold);
+    gl.uniform1i(live.showHold, Number(showHold));
+    if (showHold) bindTexture(2, textures.hold);
     drawPass();
   }
   return {
@@ -271,6 +278,9 @@ function createWebGLBackend(canvas) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, textures[name]);
       gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer);
+      // Capture the visibility of the uploaded hold, including when freezing
+      // an outgoing picture after the DOM has already changed.
+      if (name === "hold") showHold = layer.childElementCount !== 1 || !layer.firstElementChild.hidden;
     },
     uploadForeground(bitmap) {
       gl.activeTexture(gl.TEXTURE0);

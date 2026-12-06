@@ -70,6 +70,16 @@ if (process.type === "renderer") {
     const alert = await pixel(8, 170);
     assert(alert[1] > 245 && alert[2] > 245, `Alert changed during transition: ${alert}`);
     await waitForPixel((r, g, b) => g > 245 && r < 5 && b < 5, "Second scripture");
+    web.send("set-output-hold", { mode: "black", transitionDurationMs: 0 });
+    await waitForPixel((r, g, b) => r < 5 && g < 5 && b < 5, "Black hold");
+    // Exercise a live redraw while the hold covers the foreground.
+    await web.executeJavaScript(`new Promise(resolve => {
+      audienceProgram.addEventListener("paint", () => resolve(true), { once: true });
+      audienceProgram.requestPaint();
+    })`);
+    assert((await pixel()).every(channel => channel < 5));
+    web.send("set-output-hold", { mode: "none", transitionDurationMs: 0 });
+    await waitForPixel((r, g, b) => g > 245 && r < 5 && b < 5, "Hold released");
     const picture = path.join(directory, "still.svg");
     await fs.writeFile(picture, '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="red"/></svg>');
     await take({ playbackId: "image", mediaFile: pathToFileURL(picture).href, isImg: true,

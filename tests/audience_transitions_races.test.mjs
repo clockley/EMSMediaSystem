@@ -161,7 +161,7 @@ function createMockWebGLTransitionEnv() {
     uniform1f(loc, val) {
       uniformValues.set(uniformNames.get(loc), val);
     },
-    uniform1i() {},
+    uniform1i(loc, val) { uniformValues.set(uniformNames.get(loc), val); },
     enableVertexAttribArray() {},
     vertexAttribPointer() {},
     drawArrays() {
@@ -272,6 +272,7 @@ function createMockWebGLTransitionEnv() {
     hold,
     canvas,
     uploads,
+    uniformValues,
     renders,
     passes,
     captures,
@@ -403,6 +404,26 @@ test("a raster reply after deck replacement closes the bitmap without presenting
   assert.equal(closed, 2);
   assert.equal(uploads, 0);
   assert.equal(env.passes.length, draws);
+});
+
+test("a take captures the last uploaded hold when visibility changes before paint", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const overlay = { hidden: false };
+  env.hold.firstElementChild = overlay;
+  env.hold.childElementCount = 1;
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  const transitions = await init;
+  for (const hidden of [true, false]) {
+    overlay.hidden = hidden;
+    const reveal = transitions.begin({ effect: "fade", durationMs: 300 });
+    assert.equal(env.uniformValues.get("showHold"), Number(hidden), "outgoing capture uses the previous hold");
+    reveal.cancel();
+    env.flushPaint([env.hold]);
+    assert.equal(env.uniformValues.get("showHold"), Number(!hidden), "live picture uses the newly uploaded hold");
+  }
 });
 
 test("resizing live output releases superseded GPU textures and framebuffers", async () => {
