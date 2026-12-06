@@ -52,7 +52,7 @@ export class PptxPlayback {
       const bytes = Promise.race([contentPromise, cancelled.promise]);
       const opening = loaded.then(async () => {
         signal.throwIfAborted();
-        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal, !this.audience);
+        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal, { audience: this.audience });
         if (signal.aborted) {
           viewer.destroy();
           signal.throwIfAborted();

@@ -267,3 +267,32 @@ test("a silent parser times out and retries locally while its cancelled duplicat
     await deck.dispose();
   }
 });
+
+test("an idle worker error switches the next slide to the local parser immediately", {timeout: 2000}, async t => {
+  const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
+  let worker;
+  const parsed = [];
+  class Worker {
+    constructor() { worker = this; }
+    postMessage(message) {
+      if (message.type === "open") queueMicrotask(() => this.onmessage({data: {ready: true}}));
+      else {
+        parsed.push(message.index);
+        if (message.index === 0) queueMicrotask(() => this.onmessage({data: {loaded: {slide: {elements: []}}}}));
+      }
+    }
+    terminate() {}
+  }
+  t.after(() => { delete globalThis.Worker; });
+  globalThis.Worker = Worker;
+  const deck = await openThumbnailPresentation(bytes);
+  try {
+    await deck.getSlide(0);
+    worker.onerror({message: "worker stopped while idle"});
+    const next = await deck.getSlide(1);
+    assert.ok(next.slide.elements.length);
+    assert.deepEqual(parsed, [0]);
+  } finally {
+    await deck.dispose();
+  }
+});

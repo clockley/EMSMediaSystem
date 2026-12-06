@@ -1,3 +1,4 @@
+import { openSlideWorker } from "./pptx-slide-worker.mjs";
 import { readSelectedEntry } from "./pptx-selected-entry.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
 import { SelectedSlideSource, resolveSlideAssets, revokeBlobUrls } from "ooxml-ui/pptx/dom";
@@ -233,10 +234,10 @@ async function waitForOpeningPaint(requested) {
   }
 }
 
-window.openPptxPlayback = async function (source, index, signal, muteMedia) {
+window.openPptxPlayback = async function (source, index, signal, { audience = true } = {}) {
   // The viewer also plays detached Audio objects (effects and transition sounds).
   // Each playback owns this frame and its media prototype until teardown.
-  if (muteMedia) {
+  if (!audience) {
     const play = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function () {
       this.muted = true;
@@ -283,6 +284,24 @@ window.openPptxPlayback = async function (source, index, signal, muteMedia) {
     const slideBlobUrls = [];
     let parsing = false;
     let closed = false;
+    let worker;
+    let useWorker = false;
+    async function parseSlide(deckIndex, blobUrls) {
+      if (useWorker) {
+        try {
+          const { slide, mediaDataUrls } = await worker.parse(deckIndex);
+          return { slides: [slide], mediaDataUrls };
+        } catch (error) {
+          if (closed) throw error;
+          // Keep URLs from previously delivered slides alive until teardown.
+          worker.retire();
+          useWorker = false;
+          console.warn("PowerPoint worker failed, retrying in the viewer:", error);
+        }
+      }
+      const additional = await handler.loadAdditionalSlides([deckIndex]);
+      if (!closed) return resolveSlideAssets(handler, additional, blobUrls);
+    }
     const navigationRequested = Promise.withResolvers();
     let demand;
     const waiters = new Map();
@@ -309,6 +328,7 @@ window.openPptxPlayback = async function (source, index, signal, muteMedia) {
     viewer.destroy = () => {
       if (closed) return;
       closed = true;
+      worker?.dispose();
       signal?.removeEventListener("abort", viewer.destroy);
       navigationRequested.resolve();
       demand?.resolve();
@@ -351,13 +371,32 @@ window.openPptxPlayback = async function (source, index, signal, muteMedia) {
         void (async () => {
           if (closed) return;
           await waitForOpeningPaint(navigationRequested.promise);
+          let openingWorker = false;
+          if (!closed && remaining.size && audience && typeof Worker === "function") {
+            try {
+              worker = openSlideWorker(archive ? undefined : buffer, archive, "playback");
+              openingWorker = true;
+              worker.ready.then(() => {
+                useWorker = !closed;
+              }, error => {
+                if (!closed) console.warn("PowerPoint worker could not start:", error);
+              }).finally(() => {
+                openingWorker = false;
+                demand?.resolve();
+              });
+            } catch (error) {
+              if (!closed) console.warn("PowerPoint worker could not start:", error);
+            }
+          }
           while (!closed) {
             // A navigation request takes the next parser slot, including after a jump.
             let deckIndex = waiters.keys().next().value;
             // The viewer can select a pending slide directly (for example, a custom show jump).
             const selected = viewer.store.get().currentSlide;
             if (deckIndex === undefined && remaining.has(selected)) deckIndex = selected;
-            if (deckIndex === undefined) {
+            // The viewer's handler is already open. It can serve a live jump
+            // while the worker initializes. Speculative reads wait for the worker.
+            if (deckIndex === undefined && !openingWorker) {
               const neighbor = neighbors.find(position => remaining.has(position) || toPrepare.has(position));
               if (remaining.has(neighbor)) {
                 deckIndex = neighbor;
@@ -376,20 +415,19 @@ window.openPptxPlayback = async function (source, index, signal, muteMedia) {
                 continue;
               } else if (!archive && remaining.size) {
                 deckIndex = remaining.values().next().value;
-              } else {
-                demand = Promise.withResolvers();
-                await demand.promise;
-                demand = null;
-                continue;
               }
+            }
+            if (deckIndex === undefined) {
+              demand = Promise.withResolvers();
+              await demand.promise;
+              demand = null;
+              continue;
             }
             remaining.delete(deckIndex);
             const blobUrls = [];
             parsing = true;
             try {
-              const additional = await handler.loadAdditionalSlides([deckIndex]);
-              if (closed) return;
-              const parsed = await resolveSlideAssets(handler, additional, blobUrls);
+              const parsed = await parseSlide(deckIndex, blobUrls);
               if (closed) return;
               archive?.check();
               for (const slide of parsed.slides) addRevealToggleExits(slide);

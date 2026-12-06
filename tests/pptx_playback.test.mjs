@@ -412,7 +412,7 @@ test("teardown during the opening parse disposes the viewer before it can start 
   assert.equal(destroys, 1);
 });
 
-test("teardown during speculative asset resolution releases the handler once and discards the late result", async () => {
+for (const worker of [false, true]) test(`teardown discards a late slide from the ${worker ? "worker" : "local parser"} and releases the handler once`, async () => {
   const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
   const state = { currentSlide: 0, slides: [{ id: "opening" }] };
   const resolving = deferred();
@@ -440,17 +440,93 @@ test("teardown during speculative asset resolution releases the handler once and
     },
     partitionTemplateElements: slides => ({ slides }), revokeBlobUrls: urls => revoked.push(...urls),
   };
+  let terminations = 0;
+  const archive = { read() {}, check() {} };
+  if (worker) {
+    context.Worker = class {};
+    context.openSlideWorker = (bytes, source, purpose) => {
+      assert.equal(bytes, undefined);
+      assert.equal(source, archive);
+      assert.equal(purpose, "playback");
+      return {
+        ready: Promise.resolve(),
+        async parse(index) {
+          assert.equal(index, 1);
+          resolving.resolve();
+          await assets.promise;
+          return { slide: { id: "late" } };
+        },
+        dispose() { terminations++; },
+      };
+    };
+  }
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
-  await context.window.openPptxPlayback({ read() {}, check() {} }, 0);
+  await context.window.openPptxPlayback(archive, 0, undefined, { audience: true });
   await resolving.promise;
   const requests = [viewer.ensureDeckSlide(1), viewer.ensureDeckSlide(3)];
   viewer.destroy();
   viewer.destroy();
   await Promise.all(requests);
+  assert.equal(terminations, worker ? 1 : 0);
   assert.equal(destroys, 0);
   assets.resolve();
   await disposed.promise;
   assert.equal(destroys, 1);
-  assert.deepEqual(revoked, ["blob:late"]);
+  assert.deepEqual(revoked, worker ? [] : ["blob:late"]);
   assert.equal(state.slides[1].id, "ems-pending-1");
+});
+
+test("live navigation proceeds during worker startup and a later worker failure retries locally", { timeout: 2000 }, async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const state = { currentSlide: 0, slides: [{ id: "opening" }] };
+  const opened = deferred(), ready = deferred();
+  const events = [];
+  const worker = {
+    ready: ready.promise,
+    async parse(index) {
+      events.push(`worker ${index}`);
+      if (index === 1) throw new Error("Image needs a document");
+      return { slide: { id: "requested" }, mediaDataUrls: new Map([["sound", "blob:worker"]]) };
+    },
+    retire() { events.push("retire"); },
+    dispose() { events.push("dispose"); },
+  };
+  const handler = {
+    async loadAdditionalSlides([index]) {
+      events.push(`local ${index}`);
+      return [{ id: "neighbor" }];
+    },
+  };
+  const viewer = {
+    async loadFile(opening) { opening.totalSlideCount = 5; },
+    getSlideCount: () => state.slides.length, getHandler: () => handler,
+    store: { get: () => state, set: patch => Object.assign(state, patch) },
+    renderer: { prepareSlide() {} }, destroy() {},
+  };
+  const context = {
+    ...deckSlides, window: {}, document: { getElementById: () => ({ querySelectorAll: () => [] }) },
+    performance, setTimeout, clearTimeout, requestAnimationFrame: setImmediate, cancelAnimationFrame: clearImmediate,
+    Worker: class {}, openSlideWorker() { opened.resolve(); return worker; },
+    scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) }, createPptxViewer: () => viewer,
+    SelectedSlideSource: class {}, readSelectedEntry, resolveSlideAssets: async (_, slides) => ({ slides }),
+    partitionTemplateElements: slides => ({ slides }), revokeBlobUrls() {}, console: { warn() {} },
+  };
+  vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+  await context.window.openPptxPlayback({ read() {}, check() {} }, 0, undefined, { audience: true });
+  try {
+    await opened.promise;
+    await viewer.ensureDeckSlide(3);
+    assert.deepEqual(events, ["local 3"]);
+    const jump = viewer.ensureDeckSlide(4);
+    ready.resolve();
+    await jump;
+    await viewer.ensureDeckSlide(1);
+    assert.deepEqual(events, ["local 3", "worker 4", "worker 1", "retire", "local 1"]);
+    assert.equal(state.slides[4].id, "requested");
+    assert.equal(state.slides[1].id, "neighbor");
+    assert.equal(state.mediaDataUrls.get("sound"), "blob:worker");
+  } finally {
+    viewer.destroy();
+  }
+  assert.equal(events.at(-1), "dispose");
 });

@@ -39,6 +39,7 @@ if (process.type === "renderer") {
   // to #bigPlayer. A DOM node cannot be copied through contextBridge.
   contextBridge.exposeInMainWorld("pptxSmoke", {
     messages: () => messages,
+    workerLoads: () => ipcRenderer.invoke("pptx-smoke:worker-loads"),
     emit(channel, payload) {
       const listeners = handlers.get(channel);
       if (!listeners?.length) throw new Error(`Missing audience IPC listener: ${channel}`);
@@ -150,6 +151,7 @@ if (process.type === "renderer") {
     await new Promise(resolve => setTimeout(resolve, 250));
     check(viewer.viewer.getCurrentSlide() === 0, "Deck advanced without an operator command");
     await until(() => viewer.viewer.store.get().slides[1]?.id !== "ems-pending-1", "range neighbor prefetched");
+    check(await window.pptxSmoke.workerLoads() === 1, "Startup loaded one slide parser worker");
     const currentStage = viewer.frame.contentDocument.querySelector(".pptxv-presenting .pptxv-stage");
     const state = viewer.viewer.store.get();
     viewer.viewer.store.set({ slides: state.slides.slice(), templateElementsBySlideId: { ...state.templateElementsBySlideId } });
@@ -189,6 +191,8 @@ if (process.type === "renderer") {
     }
     goto(0, "pptx-smoke-deck-b", deckB);
     await bounds("replacement-deck-slide-0", 0, "pptx-smoke-deck-b", "EMS Smoke B slide 1");
+    check(await window.pptxSmoke.workerLoads() === 2, "Slipstream loaded a new slide parser worker");
+    results.push("startup and replacement own separate workers");
     const buildId = "pptx-smoke-builds";
     await window.emsApplySlipstream({ isPptx: true, mediaFile: builds, playbackId: buildId, pptxStartClicks: 1 });
     const buildViewer = window._pptxMediaViewer;
@@ -346,7 +350,7 @@ if (process.type === "renderer") {
     win.webContents.on("render-process-gone", (_event, details) => errors.push(`renderer exited: ${JSON.stringify(details)}`));
     win.webContents.on("console-message", (details) => {
       if (details.message?.startsWith("PPTX_SMOKE_CHECK")) console.log(details.message);
-      if (details.level === "error" || details.level === 3) errors.push(`console: ${details.message}`);
+      if (details.level === "error" || details.level === 3 || /^PowerPoint worker (failed|could not start)/.test(details.message)) errors.push(`console: ${details.message}`);
     });
     win.webContents.debugger.attach("1.3");
     win.webContents.debugger.on("message", (_event, method, params) => {
@@ -356,6 +360,11 @@ if (process.type === "renderer") {
     // can stall indefinitely. Subscribe first, but navigate concurrently.
     const runtimeEnabled = win.webContents.debugger.sendCommand("Runtime.enable");
     smokeSession = win.webContents.session;
+    let workerLoads = 0;
+    ipcMain.handle("pptx-smoke:worker-loads", () => workerLoads);
+    smokeSession.webRequest.onCompleted(details => {
+      if (details.url.endsWith("/pptx-slide-parser-worker.min.js")) workerLoads++;
+    });
     smokeSession.webRequest.onErrorOccurred((details) => errors.push(`resource: ${details.error} ${details.url}`));
     const libraryPackage = JSON.parse(await fs.readFile(path.join(path.dirname(require.resolve("pptx-vanilla-viewer")), "../package.json"), "utf8"));
     console.log(`PPTX_SMOKE_RUNTIME ${JSON.stringify({ electron: process.versions.electron, chrome: process.versions.chrome, productionPage, pptxRenderer: libraryPackage.version })}`);
