@@ -35,9 +35,40 @@ function harness() {
     isQueueItemPptx: () => true, normalizeMediaPathForCompare: value => value,
     isSavedPptxSlideIndex: value => Number.isInteger(value) && value >= 0,
   });
-  vm.runInContext(["renderPptxThumbnail", "unmountPptxThumbnail", "jumpToPptxSlide", "pptxStartSlideForItem"].map(fn).join("\n"), context);
+  vm.runInContext(["renderPptxThumbnail", "unmountPptxThumbnail", "queuePptxPreviewAction", "jumpToPptxSlide", "pptxStartSlideForItem"].map(fn).join("\n"), context);
   return { context, button, requests, paints, render: () => context.renderPptxThumbnail(0, button) };
 }
+
+test("only the current, clipped selection scrolls the PowerPoint rail", () => {
+  const callbacks = [], scrolled = [];
+  class IntersectionObserver {
+    constructor(callback) { callbacks.push(callback); }
+    observe() {}
+    disconnect() {}
+  }
+  const children = [0, 1].map(index => ({
+    classList: { add() {}, remove() {} }, setAttribute() {},
+    scrollIntoView() { scrolled.push(index); },
+  }));
+  const context = vm.createContext({
+    pptxSelectedThumbnail: null, pptxSelectionObserver: null, pptxCurrentSlide: 0,
+    window: { IntersectionObserver }, IntersectionObserver,
+    document: { getElementById: () => ({ children }), querySelector: () => null },
+  });
+  vm.runInContext(fn("updatePptxNavigatorSelection"), context);
+  context.updatePptxNavigatorSelection();
+  context.pptxCurrentSlide = 1;
+  context.updatePptxNavigatorSelection();
+  callbacks[0]([{ intersectionRatio: 0 }]);
+  callbacks[1]([{ intersectionRatio: 0.25 }, { intersectionRatio: 1 }]);
+  context.updatePptxNavigatorSelection();
+  assert.equal(callbacks.length, 2);
+  assert.deepEqual(scrolled, []);
+  context.pptxCurrentSlide = 0;
+  context.updatePptxNavigatorSelection();
+  callbacks[2]([{ intersectionRatio: 0.5 }]);
+  assert.deepEqual(scrolled, [0]);
+});
 
 test("observer and layout refresh deduplicate the same pending rail thumbnail", async () => {
   const h = harness();
@@ -112,6 +143,32 @@ test("rapid A, B, A thumbnail clicks publish the final A and coalesce consecutiv
   gate.resolve();
   await Promise.all(clicks);
   assert.deepEqual(published, [1, 2, 1]);
+});
+
+test("Next and Take Live observe queued thumbnail jumps in operator order", async () => {
+  const { context } = harness();
+  vm.runInContext([fn("stepPptxPreview"), fn("pptxPositionForItem")].join("\n"), context);
+  const gate = Promise.withResolvers();
+  const published = [];
+  let slide = 0;
+  context.showPptxSlide = async index => {
+    await gate.promise;
+    context.pptxCurrentSlide = slide = index;
+    return true;
+  };
+  Object.assign(context.pptxPlayback, {
+    viewer: {}, step: async () => ++slide, snapshotPosition: async () => ({ slideIndex: slide }),
+  });
+  context.publishPptxPosition = () => published.push(context.pptxCurrentSlide);
+  const first = context.jumpToPptxSlide(1);
+  const second = context.jumpToPptxSlide(4);
+  const next = context.stepPptxPreview(true);
+  const snapshot = context.pptxPositionForItem({ path: "/deck.pptx" });
+  const last = context.jumpToPptxSlide(4);
+  gate.resolve();
+  await Promise.all([first, second, next, last]);
+  assert.deepEqual(published, [1, 4, 5, 4]);
+  assert.equal((await snapshot).slideIndex, 5);
 });
 
 test("a tab restore cannot remember an audience reply for another deck or reopen a superseded preview", async () => {

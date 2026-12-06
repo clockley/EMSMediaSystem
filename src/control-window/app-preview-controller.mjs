@@ -84,6 +84,7 @@ let pptxThumbnailRequests = new Map();
 
 let pptxThumbnailObserver = null;
 let pptxSelectedThumbnail = null;
+let pptxSelectionObserver = null;
 
 let pptxSlideCount = 0;
 
@@ -379,7 +380,6 @@ async function loadPptxPreview(filePath, opts = {}) {
     }
   }
   disposePptxRenderResources();
-  container.innerHTML = "";
   container.style.display = "flex";
   setPreviewStackSurface(PREVIEW_SURFACE_PPTX);
   ensurePptxPreviewShell(container);
@@ -432,14 +432,7 @@ async function loadPptxPreview(filePath, opts = {}) {
   pptxFilePath = filePath;
   pptxSlideCount = playback.slideCount;
   buildPptxNavigator();
-  if (container.dataset.pptxResizeBound !== "1") {
-    container.dataset.pptxResizeBound = "1";
-    window.addEventListener("resize", () => {
-      if (!pptxPlayback) return;
-      ensurePptxPreviewShell(container);
-      schedulePptxLayoutRefresh();
-    });
-  }
+  window.addEventListener("resize", schedulePptxLayoutRefresh, { signal: openAbortController.signal });
   const didRender = await showPptxSlide(
     clampPptxSlideIndex(startSlide, pptxSlideCount), position?.clickCount, position?.triggers,
   );
@@ -455,6 +448,8 @@ async function loadPptxPreview(filePath, opts = {}) {
 }
 
 function disposePptxThumbnails() {
+  pptxSelectionObserver?.disconnect();
+  pptxSelectionObserver = null;
   pptxSelectedThumbnail = null;
   pptxThumbnailRenderToken += 1;
   pptxThumbnailRequests.clear();
@@ -495,6 +490,8 @@ function disposePptxRenderResources() {
   pptxThumbnailDeckAbort = null;
   pptxThumbnailDeck = null;
   disposePptxPreviewSlide();
+  document.getElementById("pptxPreviewContainer")?.replaceChildren();
+  document.body.classList.remove("is-pptx-sidebar-resizing");
   pptxPreviewSource = null;
 }
 
@@ -590,8 +587,24 @@ function updatePptxNavigatorSelection() {
       active.tabIndex = 0;
     }
     pptxSelectedThumbnail = active;
+    pptxSelectionObserver?.disconnect();
+    pptxSelectionObserver = null;
+    if (!active) return;
+    const reveal = () => active.scrollIntoView?.({ block: "nearest", behavior: "instant" });
+    if (!("IntersectionObserver" in window)) {
+      reveal();
+      return;
+    }
+    // Let layout finish for the incoming slide before checking the rail.
+    const observer = new IntersectionObserver(entries => {
+      observer.disconnect();
+      if (observer !== pptxSelectionObserver) return;
+      pptxSelectionObserver = null;
+      if (entries.at(-1).intersectionRatio < 1) reveal();
+    }, { root: thumbnailList, threshold: 1 });
+    pptxSelectionObserver = observer;
+    observer.observe(active);
   }
-  active?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
 }
 
 function paintPptxThumbnail(viewport, button, index, bitmap, image) {
@@ -699,37 +712,40 @@ function schedulePptxThumbnailRefresh() {
   });
 }
 
-async function stepPptxPreview(forward, shapeId, sourceSlide, mediaAction) {
-  const playback = pptxPlayback;
-  if (!playback?.viewer) return;
-  let index;
-  try {
-    index = await playback.step(forward, shapeId, sourceSlide, mediaAction);
-  } catch (error) {
-    if (playback === pptxPlayback) showGnomeToast("This slide could not be displayed.");
-    return;
-  }
-  if (playback !== pptxPlayback) return;
-  pptxCurrentSlide = index;
-  updatePptxNavigatorSelection();
-  publishPptxPosition();
+function stepPptxPreview(forward, shapeId, sourceSlide, mediaAction) {
+  return queuePptxPreviewAction(null, async (playback, isCurrent) => {
+    let index;
+    try {
+      index = await playback.step(forward, shapeId, sourceSlide, mediaAction);
+    } catch {
+      if (isCurrent()) showGnomeToast("This slide could not be displayed.");
+      return;
+    }
+    if (playback !== pptxPlayback) return;
+    pptxCurrentSlide = index;
+    updatePptxNavigatorSelection();
+    if (isCurrent()) publishPptxPosition();
+  });
+}
+
+function stopPptxPreviewClick(event) {
+  event.stopPropagation();
+}
+
+function handlePptxPreviewKeydown(event) {
+  if (event.defaultPrevented || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) stepPptxPreview(event.key === "ArrowRight");
 }
 
 function buildPptxNavigator() {
   const container = document.getElementById("pptxPreviewContainer");
   if (!container) return;
-  if (container.dataset.stopMediaToggleBound !== "1") {
-    container.dataset.stopMediaToggleBound = "1";
-    container.addEventListener("click", (event) => event.stopPropagation());
-    container.addEventListener("dblclick", (event) => event.stopPropagation());
-    container.tabIndex = 0;
-    container.addEventListener("keydown", (event) => {
-      if (event.defaultPrevented || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (!event.repeat) stepPptxPreview(event.key === "ArrowRight");
-    });
-  }
+  container.addEventListener("click", stopPptxPreviewClick);
+  container.addEventListener("dblclick", stopPptxPreviewClick);
+  container.addEventListener("keydown", handlePptxPreviewKeydown);
+  container.tabIndex = 0;
   const { thumbnailList } = ensurePptxPreviewShell(container);
   disposePptxThumbnails();
   thumbnailList.innerHTML = "";
@@ -903,42 +919,43 @@ async function pptxPositionForItem(item) {
   const sameDeck = pptxFilePath && item?.path &&
     normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(item.path);
   if (sameDeck && playback) {
-    const position = await playback.snapshotPosition();
-    return playback === pptxPlayback ? position : null;
+    return queuePptxPreviewAction(null, async (player, isCurrent) => {
+      const position = await player.snapshotPosition();
+      return isCurrent() ? position : null;
+    });
   }
   return { slideIndex: pptxStartSlideForItem(item), clickCount: 0, triggers: [] };
 }
 
-async function jumpToPptxSlide(index) {
+function queuePptxPreviewAction(target, action) {
   const playback = pptxPlayback;
   const requestToken = pptxPreviewRequestToken;
-  const stillThisDeck = () => playback && playback === pptxPlayback && isCurrentPptxPreviewRequest(requestToken);
-  if (!stillThisDeck()) return;
-  const slideIndex = clampPptxSlideIndex(index);
-
-  if (pptxSlideNavigationPromise && pptxSlideNavigationTarget === slideIndex) {
-    return pptxSlideNavigationPromise;
-  }
-  const render = async () => {
-    if (!stillThisDeck()) return;
-    const didRender = await showPptxSlide(slideIndex);
-    if (didRender && stillThisDeck()) publishPptxPosition();
-  };
-  // Compare duplicates against the last requested slide, including queued jumps.
+  const isCurrent = () => playback === pptxPlayback && isCurrentPptxPreviewRequest(requestToken);
+  if (!playback) return Promise.resolve(null);
   const previous = pptxSlideNavigationPromise;
-  pptxSlideNavigationTarget = slideIndex;
-  const navigation = (previous ? previous.then(render) : render()).catch(() => {
-    if (stillThisDeck()) showGnomeToast("This slide could not be displayed.");
-  });
-  pptxSlideNavigationPromise = navigation;
-  try {
-    await navigation;
-  } finally {
+  if (previous && target !== null && target === pptxSlideNavigationTarget) return previous;
+
+  const run = () => isCurrent() ? action(playback, isCurrent) : null;
+  const navigation = (previous ? previous.then(run, run) : run()).finally(() => {
     if (pptxSlideNavigationPromise === navigation) {
       pptxSlideNavigationPromise = null;
       pptxSlideNavigationTarget = null;
     }
-  }
+  });
+  pptxSlideNavigationTarget = target;
+  pptxSlideNavigationPromise = navigation;
+  return navigation;
+}
+
+function jumpToPptxSlide(index) {
+  const slideIndex = clampPptxSlideIndex(index);
+  return queuePptxPreviewAction(slideIndex, async (_playback, isCurrent) => {
+    try {
+      if (await showPptxSlide(slideIndex) && isCurrent()) publishPptxPosition();
+    } catch {
+      if (isCurrent()) showGnomeToast("This slide could not be displayed.");
+    }
+  });
 }
 
 function hidePptxPreview(options = {}) {
