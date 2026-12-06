@@ -176,7 +176,7 @@ test("a second slide finishes while the primary handler is busy, and a failed wo
     const retry = deck.getSlide(2);
     gate.resolve();
     await Promise.all([first, retry]);
-    assert.deepEqual(messages[1], {index: 2});
+    assert.deepEqual(messages[1], {index: 2, width: 0});
     assert.deepEqual(local, [0, 2]);
   } finally {
     gate.resolve();

@@ -13,7 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 import { fetchPowerPointBytes } from "../shared/ems-media-url.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
-import { pptxSlideBitmap } from "../shared/pptx-bitmap-cache.mjs";
+import { openPptxBitmapDeck, pptxSlideBitmap } from "../shared/pptx-bitmap-cache.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 
 import {
@@ -71,6 +71,8 @@ import {
 let pptxPlayback = null;
 
 let pptxPreviewBytes = null;
+let pptxThumbnailDeck = null;
+let pptxThumbnailDeckAbort = null;
 
 let pptxPreviewEpoch = 0;
 
@@ -414,7 +416,10 @@ async function loadPptxPreview(filePath, opts = {}) {
     if (pptxPreviewBytes === arrayBuffer) pptxPreviewBytes = null;
     return;
   }
-  // Keep one byte buffer for the rail, not another file read per slide.
+  pptxThumbnailDeckAbort = new AbortController();
+  pptxThumbnailDeck = openPptxBitmapDeck(arrayBuffer, pptxThumbnailDeckAbort.signal);
+  // Each visible card reports an open failure. Disposal may precede the first card.
+  pptxThumbnailDeck.catch(() => {});
   pptxPreviewEpoch += 1;
   pptxPreviewBytes = arrayBuffer;
   pptxPlayback = playback;
@@ -481,6 +486,9 @@ function disposePptxRenderResources() {
   cancelPptxLayoutRefresh();
   // Invalidate thumbnail paints before dropping the bytes they close over.
   disposePptxThumbnails();
+  pptxThumbnailDeckAbort?.abort();
+  pptxThumbnailDeckAbort = null;
+  pptxThumbnailDeck = null;
   disposePptxPreviewSlide();
   pptxPreviewBytes = null;
 }
@@ -602,7 +610,7 @@ function paintPptxThumbnail(viewport, button, index, bitmap, image) {
 }
 
 async function renderPptxThumbnail(index, button) {
-  if (!pptxPlayback || !pptxPreviewBytes || !button?.isConnected) return;
+  if (!pptxPlayback || !pptxThumbnailDeck || !button?.isConnected) return;
   const viewport = button.querySelector(".pptx-thumbnail-viewport");
   if (!viewport) return;
   const renderToken = pptxThumbnailRenderToken;
@@ -621,9 +629,11 @@ async function renderPptxThumbnail(index, button) {
     button.isConnected &&
     button.dataset.slideIndex === String(index);
   try {
+    const handle = await pptxThumbnailDeck;
+    if (!paintLive()) return;
     const bitmap = await pptxSlideBitmap({
       key: `rail:${epoch}:${index}:${width}`,
-      bytes: pptxPreviewBytes,
+      deckHandle: handle,
       slideIndex: index,
       cssWidth: width,
       isCurrent: paintLive,

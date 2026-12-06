@@ -485,7 +485,7 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
        }
      });
 -    this.zipSaveSnapshot = snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
-+    this.zipSaveSnapshot = options2.rangeArchive ? null : snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
++    this.zipSaveSnapshot = options2.rangeArchive || this.thumbnailOnly ? null : snapshotZipForIncrementalSave(this.zip, new Uint8Array(data), {
        label: "PPTX",
        maxInputBytes: Number.POSITIVE_INFINITY,
        maxEntries: limits.maxEntries,
@@ -1857,3 +1857,92 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
    loadAdditionalSlides(indices) {
      return this.runtime.loadAdditionalSlides(indices);
    }
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -1,5 +1,7 @@
+ import { TABLE_STYLE_PART_SEQUENCE, parseTableStyleSectionFill, parseTableStyleSectionText, parseTableStyleBorders, parseTableStyleSectionCell3D, parseTableBackground, mergeDrawingFillXml, OBJECT_DRAWING_VIEW, normalizeTableStyleGuid, deriveTableStyleAccentKey, parseTableStyleList, PptxGradientStyleCodec, drawingChild, hasDrawingChild, extractGradientTileRect, hasEmptyDrawingChild, parseTablePropertiesFill, parseSolidFillStyle } from './chunk-HBTQTBT2.mjs';
+ import { safeZipPath, decodeZipPath } from './chunk-FFNAHYFQ.mjs';
++import { encodePng } from './chunk-23UY3OMI.mjs';
++import { readPictureRasterHeader } from './chunk-GSYCUTII.mjs';
+ import { inspectRasterImage } from './chunk-CCMEIBYS.mjs';
+ import { readModel3DGraphic, MODEL3D_REL, defaultModel3DSceneXml, MODEL3D_URI } from './chunk-E72QVFKI.mjs';
+ import { parseCurrentUserAtom } from './chunk-VSIJOIKT.mjs';
+@@ -53745,7 +53747,27 @@
+     }
+     return url;
+   }
+-  async getImageData(imagePath) {
++  async createThumbnailImageUrl(bytes, mime, width) {
++    const header = readPictureRasterHeader(bytes);
++    if (!header || header.width <= width || typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") return;
++    let bitmap;
++    try {
++      bitmap = await createImageBitmap(new Blob([bytes], {type: mime}), {resizeWidth: width});
++      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
++      const context = canvas.getContext("2d", {willReadFrequently: true});
++      context.drawImage(bitmap, 0, 0);
++      const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height);
++      const png = encodePng(bitmap.width, bitmap.height, pixels.data);
++      const url = URL.createObjectURL(new Blob([png], {type: "image/png"}));
++      this.blobUrlCache.add(url);
++      return url;
++    } catch {
++      // Keep the original image when the browser cannot resize this format.
++    } finally {
++      bitmap?.close();
++    }
++  }
++  async getImageData(imagePath, thumbnailWidth) {
+     if (!imagePath) {
+       return void 0;
+     }
+@@ -53759,8 +53777,10 @@
+     if (imagePath.startsWith("data:")) {
+       return imagePath;
+     }
+-    if (this.imageDataCache.has(imagePath)) {
+-      return this.imageDataCache.get(imagePath);
++    const resize = this.thumbnailOnly && thumbnailWidth > 0 && ["jpg", "jpeg", "png"].includes(ext);
++    const cacheKey = resize ? `thumbnail:${thumbnailWidth}:${imagePath}` : imagePath;
++    if (this.imageDataCache.has(cacheKey)) {
++      return this.imageDataCache.get(cacheKey);
+     }
+     const imageFile = this.zip.file(imagePath);
+     if (!imageFile) {
+@@ -53813,8 +53833,10 @@
+         return svgUrl;
+       }
+       const imageBytes = await imageFile.async("arraybuffer");
+-      const imageData = this.createImageUrl(imageBytes, this.getImageMimeType(imagePath));
+-      this.imageDataCache.set(imagePath, imageData);
++      const mime = this.getImageMimeType(imagePath);
++      const resized = resize && await this.createThumbnailImageUrl(imageBytes, mime, thumbnailWidth);
++      const imageData = resized || this.createImageUrl(imageBytes, mime);
++      this.imageDataCache.set(cacheKey, imageData);
+       return imageData;
+     } catch (err) {
+       console.warn(`[pptx] Failed to load image: ${imagePath}`, err);
+@@ -81450,7 +81472,10 @@
+   /** Slide elements parsed so far by the load in progress, for `maxShapes`. */
+   loadedShapeCount = 0;
+   isZipContainer(data) {
+-    const bytes = new Uint8Array(data);
++    const length = Math.min(data.byteLength, 4);
++    const bytes = ArrayBuffer.isView(data)
++      ? new Uint8Array(data.buffer, data.byteOffset, length)
++      : new Uint8Array(data, 0, length);
+     if (bytes.byteLength < 4) {
+       return false;
+     }
+@@ -84012,8 +84037,8 @@
+    * @param imagePath - Archive-relative path (e.g. `ppt/media/image1.png`).
+    * @returns A `data:image/...;base64,...` string, or `undefined` if not found.
+    */
+-  async getImageData(imagePath) {
+-    return this.runtime.getImageData(imagePath);
++  async getImageData(imagePath, thumbnailWidth) {
++    return this.runtime.getImageData(imagePath, thumbnailWidth);
+   }
+   /**
+    * Extract a media file from the PPTX archive as an ArrayBuffer.

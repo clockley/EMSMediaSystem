@@ -125,6 +125,46 @@ async function main() {
   assert.ok(colors.green > 10, `Text missing: ${JSON.stringify(colors)}`);
   assert.equal(colors.width, 240);
   assert.ok(Math.abs(colors.height / colors.width - result.height / result.width) < 0.015);
+  const picture = nativeImage.createFromBitmap(Buffer.alloc(960 * 540 * 4, 255), {width: 960, height: 540});
+  const photoDeck = zipSync({...parts,
+    "ppt/media/photo.png": picture.toPNG(),
+    "ppt/slides/slide1.xml": strToU8(slide.replace("</p:spTree>", `<p:pic><p:nvPicPr><p:cNvPr id="101" name="Photo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+      <p:blipFill><a:blip r:embed="photo"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+      <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="9144000" cy="5143500"/></a:xfrm></p:spPr></p:pic></p:spTree>`)),
+    "ppt/slides/_rels/slide1.xml.rels": strToU8(strFromU8(parts["ppt/slides/_rels/slide1.xml.rels"]).replace("</Relationships>",
+      '<Relationship Id="photo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/photo.png"/></Relationships>')),
+  });
+  const sizes = await win.webContents.executeJavaScript(`(async () => {
+    const {openPptxBitmapDeck, pptxSlideBitmap} = await import('../../../src/shared/pptx-bitmap-cache.mjs');
+    const frame = document.querySelector('iframe').contentWindow;
+    const before = frame.getPptxThumbnailDeckCacheStats();
+    const controller = new AbortController();
+    const handle = await openPptxBitmapDeck(new Uint8Array(${JSON.stringify([...photoDeck])}), controller.signal);
+    const sizes = [];
+    let firstBitmap, abandoned;
+    try {
+      firstBitmap = await pptxSlideBitmap({key: 'rail-photo', deckHandle: handle, slideIndex: 0, cssWidth: 240});
+      for (const width of [240, 480, 240]) {
+        const mount = await frame.mountPptxSlideThumbnail(handle, 0, width);
+        try {
+          const img = mount.element.querySelector("img");
+          sizes.push([img.naturalWidth, img.naturalHeight]);
+        } finally { mount.dispose(); }
+      }
+      abandoned = pptxSlideBitmap({key: 'closing-rail', deckHandle: handle, slideIndex: 1});
+    } finally { controller.abort(); }
+    if (await abandoned) throw new Error("Closed preview published a late bitmap");
+    try {
+      const image = new Image();
+      image.src = firstBitmap.url;
+      await image.decode();
+      throw new Error("Closed preview retained its bitmap URL");
+    } catch (error) { if (error.name !== "EncodingError") throw error; }
+    const stats = frame.getPptxThumbnailDeckCacheStats();
+    if (stats.loads !== before.loads + 1 || stats.activeLeases || stats.cachedDecks) throw new Error(JSON.stringify(stats));
+    return sizes;
+  })()`);
+  assert.deepEqual(sizes, [[240, 135], [480, 270], [240, 135]]);
   const presentation = strFromU8(parts["ppt/presentation.xml"]);
   for (const [cx, cy] of [[8000000, 6000000], [6000000, 8000000], [9000000, 3800000]]) {
     console.log("THUMBNAIL_SIZE", cx, cy);

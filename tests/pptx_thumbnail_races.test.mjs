@@ -16,7 +16,7 @@ function harness() {
   const viewport = { clientWidth: 240, querySelector: () => null, replaceChildren() {} };
   const button = { isConnected: true, dataset: { slideIndex: "0" }, querySelector: () => viewport };
   const context = vm.createContext({
-    pptxPlayback: { frame: { isConnected: true } }, pptxPreviewBytes: new Uint8Array([1]),
+    pptxPlayback: { frame: { isConnected: true } }, pptxThumbnailDeck: "pptx-deck:1",
     pptxPreviewEpoch: 1, pptxFilePath: "/deck.pptx", pptxThumbnailRenderToken: 1,
     pptxThumbnailRequests: new Map(), pptxThumbnailHandleOwners: new Map(), pptxThumbnailHandles: new Map(),
     pptxPreviewRequestToken: 1, pptxCurrentSlide: 0, pptxSlideNavigationPromise: null,
@@ -43,7 +43,9 @@ test("observer and layout refresh deduplicate the same pending rail thumbnail", 
   const h = harness();
   const first = h.render();
   const duplicate = h.render();
+  await Promise.resolve();
   assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].options.deckHandle, "pptx-deck:1");
   h.requests[0].resolve({ url: "blob:slide", width: 160, height: 90 });
   await Promise.all([first, duplicate]);
   assert.deepEqual(h.paints, [0]);
@@ -53,6 +55,7 @@ test("observer and layout refresh deduplicate the same pending rail thumbnail", 
 test("leaving the visible rail cancels pending publication, even before a handle exists", async () => {
   const h = harness();
   const pending = h.render();
+  await Promise.resolve();
   h.context.unmountPptxThumbnail(0, h.button);
   assert.equal(h.requests[0].options.isCurrent(), false);
   h.requests[0].resolve({ url: "blob:late", width: 160, height: 90 });
@@ -63,8 +66,10 @@ test("leaving the visible rail cancels pending publication, even before a handle
 test("a stale thumbnail finally cannot erase a replacement request for the same button", async () => {
   const h = harness();
   const old = h.render();
+  await Promise.resolve();
   h.context.unmountPptxThumbnail(0, h.button);
   const replacement = h.render();
+  await Promise.resolve();
   assert.equal(h.requests.length, 2);
   h.requests[0].resolve({ url: "blob:old" });
   await old;

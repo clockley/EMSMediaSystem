@@ -449,16 +449,17 @@ function retainDeck(source) {
   entry.refs++;
   return entry;
 }
-async function acquireDeck(entry, slideIndex, signal) {
+async function acquireDeck(entry, slideIndex, signal, width) {
   entry.refs++;
   try {
-    const deck = await entry.promise;
+    const deck = await waitBounded(entry.promise, signal, Infinity);
+    check(signal);
     if (closed) throw new Error("Thumbnail worker pool closed");
-    const {slide, mediaDataUrls} = await deck.getSlide(slideIndex, signal);
+    const {slide, slides, mediaDataUrls} = await deck.getSlide(slideIndex, signal, width);
     if (closed) throw new Error("Thumbnail worker pool closed");
     let released = false;
     return {
-      slide, slides: deck.slides, canvasSize: deck.canvasSize,
+      slide, slides, canvasSize: deck.canvasSize,
       mediaDataUrls, headerFooter: deck.headerFooter,
       customProperties: deck.customProperties, firstSlideNumber: deck.firstSlideNumber,
       theme: deck.theme, colorScheme: deck.colorScheme, fontScheme: deck.fontScheme,
@@ -528,14 +529,13 @@ function readPpi(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : PPI;
 }
 
-async function loadThumbnail(source, slideIndex, ppi, signal) {
+async function loadThumbnail(source, slideIndex, ppi, signal, width) {
   const options = {
     slideIndex: Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0,
     ppi: readPpi(ppi), allowExternalImages: false, thumbnailOnly: true,
   };
   const pool = parserPool;
-  // Reused decks resolve original pictures on demand.
-  if (source.entry) return acquireDeck(source.entry, options.slideIndex, signal);
+  if (source.entry) return acquireDeck(source.entry, options.slideIndex, signal, width);
   const local = source.local;
   if (!pool) return loadSlideThumbnail(local, options);
   const prepared = await pool.submit(local, options);
@@ -558,7 +558,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
   const width = Math.max(16, Math.min(240, Math.round(Number(cssWidth) || 128)));
   let loaded, box;
   try {
-    loaded = await loadThumbnail(source, slideIndex, ppi, signal);
+    loaded = await loadThumbnail(source, slideIndex, ppi, signal, width);
     check(signal);
     const loadedAt = performance.now();
     const slideWidth = loaded.canvasSize?.width || width;
@@ -612,7 +612,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
 async function mountSlideThumbnail(source, slideIndex, cssWidth, signal, ppi = PPI) {
   check(signal);
   const width = Math.max(16, Math.min(640, Math.round(Number(cssWidth) || 240)));
-  let loaded = await loadThumbnail(source, slideIndex, ppi, signal);
+  let loaded = await loadThumbnail(source, slideIndex, ppi, signal, width);
   let host, box, released = false;
   const release = () => {
     if (released) return;

@@ -136,6 +136,43 @@ test("thumbnail startup sets src before insertion and shares its pending frame",
   assert.equal(h.frames[0].onload, null);
 }));
 
+test("a preview holds its bitmap deck across batches and closes a superseded open", () => withFrameHarness(async h => {
+  h.hold();
+  const controller = new AbortController();
+  const first = h.module.openPptxBitmapDeck(new Uint8Array([1]), controller.signal);
+  const frame = h.frames[0];
+  const closed = [];
+  const rendered = [];
+  const started = deferred();
+  const replacement = deferred();
+  let opens = 0;
+  Object.assign(frame.contentWindow, {
+    openThumbnailDeck() {
+      if (++opens === 1) return {handle: "first"};
+      started.resolve();
+      return replacement.promise;
+    },
+    closeThumbnailDeck: handle => closed.push(handle),
+    renderPptxSlideBitmap: (handle, index) => rendered.push([handle, index]),
+  });
+  frame.onload();
+  const deckHandle = await first;
+  for (const slideIndex of [0, 6]) {
+    await h.module.renderPptxSlidePng({key: "rail", deckHandle, slideIndex});
+  }
+  assert.equal(opens, 1);
+  assert.deepEqual(rendered, [["first", 0], ["first", 6]]);
+  assert.deepEqual(closed, []);
+  controller.abort();
+  const next = new AbortController();
+  const pending = h.module.openPptxBitmapDeck(new Uint8Array([2]), next.signal);
+  await started.promise;
+  next.abort();
+  replacement.resolve({handle: "superseded"});
+  await assert.rejects(pending, {name: "AbortError"});
+  assert.deepEqual(closed, ["first", "superseded"]);
+}));
+
 test("a thumbnail frame failure is retryable rather than cached forever", () => withFrameHarness(async h => {
   h.fail();
   await assert.rejects(h.module.renderPptxSlidePng({ key: "a", bytes: new Uint8Array([1]) }), /did not load/);

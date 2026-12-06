@@ -400,10 +400,13 @@ test("stage cards share the indexed deck and reopen it after a failed range read
   assert.equal(h.renders[0].bytes, first);
 
   failed = true;
-  h.content({ nextMedia: pptx({ slideIndex: 1 }) });
+  h.content({ nextMedia: pptx({ slideIndex: 0 }) });
   await settle();
   assert.deepEqual(h.deckRequests, ["deck-a", "deck-a"]);
   assert.equal(h.renders[1].bytes, replacement);
+  assert.notEqual(h.renders[0].key, h.renders[1].key);
+  assert.equal(h.decks[0].destroyed, 1);
+  assert.equal(h.decks[1].openedBytes, replacement);
 });
 
 test("a shared stage read is aborted only when its final card releases it", async () => {

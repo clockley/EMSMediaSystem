@@ -29,6 +29,7 @@ let posterObserver = null;
 let layoutObserver = null;
 let activePosterJobs = 0;
 const posterQueue = [];
+const activePresentationPosters = new Set();
 const posterCache = new Map();
 const posterBlobUrls = new Set();
 const runtimeMetadata = new Map();
@@ -99,9 +100,15 @@ function pumpPosterQueue() {
     if (!job.thumbnail?.isConnected) continue;
     activePosterJobs += 1;
     if (job.item.kind === "presentation") {
-      void renderPresentationCardThumbnail(job)
+      const controller = new AbortController();
+      activePresentationPosters.add(controller);
+      void renderPresentationCardThumbnail(job, controller.signal)
         .catch(() => {})
-        .finally(() => { activePosterJobs -= 1; pumpPosterQueue(); });
+        .finally(() => {
+          activePresentationPosters.delete(controller);
+          activePosterJobs -= 1;
+          pumpPosterQueue();
+        });
       continue;
     }
     void bridge.invoke("media-library:thumbnail", { itemId: job.item.id, size: 512 })
@@ -149,10 +156,10 @@ function forgetPosterUrl(key) {
 }
 
 function releasePosterBlobs() {
-  for (const url of posterBlobUrls) {
-    try { URL.revokeObjectURL(url); } catch {}
-  }
-  posterBlobUrls.clear();
+  posterObserver?.disconnect();
+  posterQueue.length = 0;
+  for (const controller of activePresentationPosters) controller.abort();
+  for (const key of posterCache.keys()) forgetPosterUrl(key);
 }
 
 function paintLibraryPoster(thumbnail, url) {
@@ -175,7 +182,7 @@ function paintLibraryPoster(thumbnail, url) {
   if (image.getAttribute("src") !== url) image.src = url;
 }
 
-async function renderPresentationCardThumbnail({ thumbnail, item }) {
+async function renderPresentationCardThumbnail({ thumbnail, item }, signal) {
   if (!thumbnail?.isConnected || !item?.localPath) return;
   const cacheKey = posterCacheKey(item, thumbnail);
   thumbnail.dataset.posterKey = cacheKey;
@@ -187,10 +194,10 @@ async function renderPresentationCardThumbnail({ thumbnail, item }) {
   const token = (Number(thumbnail.dataset.posterToken) || 0) + 1;
   thumbnail.dataset.posterToken = String(token);
   const cssWidth = Math.max(180, Math.round(thumbnail.clientWidth || 240));
-  const stillThisCard = () => thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
+  const stillThisCard = () => !signal?.aborted && thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
   let source;
   try {
-    source = await openPowerPointSource(bridge.invoke("powerpoint-url", item.localPath));
+    source = await openPowerPointSource(bridge.invoke("powerpoint-url", item.localPath), signal);
   } catch {
     return;
   }
@@ -199,7 +206,7 @@ async function renderPresentationCardThumbnail({ thumbnail, item }) {
   try {
     png = await renderPptxSlidePng({
       key: `${item.id}:${item.contentIdentity}`,
-      bytes: source,
+      bytes: source, signal,
       slideIndex: 0,
       cssWidth,
     });
@@ -230,7 +237,7 @@ function observeMediaThumbnail(thumbnail, item) {
     image.loading = "lazy";
     image.src = cached;
     image.addEventListener("error", () => {
-      forgetPosterUrl(key);
+      if (posterCache.get(key) === cached) forgetPosterUrl(key);
       image.remove();
       thumbnail.insertAdjacentHTML("afterbegin", kindIcon(item.kind));
     }, { once: true });
@@ -431,9 +438,15 @@ function renderItems({ appendFrom = -1 } = {}) {
   if (appendFrom >= 0) {
     container.append(...state.items.slice(appendFrom).map(mediaItemElement));
   } else {
+    posterQueue.length = 0;
+    for (const controller of activePresentationPosters) controller.abort();
     container.querySelectorAll(".media-library__thumbnail").forEach((thumbnail) => posterObserver?.unobserve(thumbnail));
     container.querySelectorAll(".media-library__thumbnail").forEach((thumbnail) => thumbnail._mediaLibraryPreviewCleanup?.());
     container.replaceChildren(...folderCards, ...state.items.map(mediaItemElement));
+    const visiblePosters = new Set(Array.from(container.querySelectorAll('img[src^="blob:"]'), image => image.src));
+    for (const [key, url] of posterCache) {
+      if (posterBlobUrls.has(url) && !visiblePosters.has(url)) forgetPosterUrl(key);
+    }
   }
   const noResults = state.items.length === 0 && (appendFrom >= 0 || folderCards.length === 0);
   container.hidden = noResults;

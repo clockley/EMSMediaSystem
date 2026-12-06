@@ -7,6 +7,7 @@ const pngInflight = new Map();
 // Each document owns a viewer instance and serialization queue. A mounted
 // preview can hold its lease indefinitely while the bitmap frame keeps working.
 const frames = new Map();
+const previewDecks = new Map();
 let closed = false;
 let pagehideBound = false;
 let urlCache = null;
@@ -72,11 +73,18 @@ function openThumbnailFrame(operation) {
     function track(operation) {
       return (...args) => new Promise((resolve, reject) => {
         active.add(reject);
-        Promise.resolve().then(() => operation(...args)).then(resolve, reject)
+        Promise.resolve().then(() => {
+          if (closed) throw new Error("PowerPoint thumbnails are closed");
+          return operation(...args);
+        }).then(resolve, reject)
           .finally(() => active.delete(reject));
       });
     }
     handle.render = track(render);
+    if (operation === "renderPptxSlideBitmap") {
+      handle.openDeck = track(frame.contentWindow.openThumbnailDeck);
+      handle.closeDeck = id => frame.contentWindow?.closeThumbnailDeck(id);
+    }
     handle.cancel = () => {
       for (const reject of active) reject(new Error("PowerPoint thumbnails are closed"));
       active.clear();
@@ -92,6 +100,31 @@ function openThumbnailFrame(operation) {
   return promise;
 }
 
+export async function openPptxBitmapDeck(bytes, signal) {
+  bindPagehide();
+  if (closed) throw new Error("PowerPoint thumbnails are closed");
+  const frame = await openThumbnailFrame("renderPptxSlideBitmap");
+  signal.throwIfAborted();
+  const {handle} = await frame.openDeck(bytes, {signal});
+  if (closed || signal.aborted) {
+    frame.closeDeck(handle);
+    if (closed) throw new Error("PowerPoint thumbnails are closed");
+    signal.throwIfAborted();
+  }
+  const render = ({slideIndex = 0, cssWidth = 240}) =>
+    frame.render(handle, slideIndex, cssWidth, thumbnailPpi(cssWidth), {signal});
+  const cache = createPptxBitmapCache({render});
+  const close = () => {
+    signal.removeEventListener("abort", close);
+    previewDecks.delete(handle);
+    cache.close();
+    frame.closeDeck(handle);
+  };
+  previewDecks.set(handle, {cache, render, close});
+  signal.addEventListener("abort", close, {once: true});
+  return handle;
+}
+
 export function mountPptxSlideThumbnail({ bytes, slideIndex = 0, cssWidth = 240, isCurrent = () => true }) {
   bindPagehide();
   if (closed) return Promise.reject(new Error("PowerPoint thumbnails are closed"));
@@ -101,10 +134,21 @@ export function mountPptxSlideThumbnail({ bytes, slideIndex = 0, cssWidth = 240,
   });
 }
 
-export function renderPptxSlidePng({ key, bytes, slideIndex = 0, cssWidth = 240 }) {
+export function renderPptxSlidePng({ key, bytes, deckHandle, signal, slideIndex = 0, cssWidth = 240 }) {
   bindPagehide();
   if (closed) return Promise.reject(new Error("PowerPoint thumbnails are closed"));
   if (!key) return Promise.reject(new TypeError("A thumbnail cache key is required"));
+  if (deckHandle) {
+    const deck = previewDecks.get(deckHandle);
+    if (!deck) return Promise.reject(new Error("Thumbnail deck closed"));
+    return deck.render({slideIndex, cssWidth});
+  }
+  // A cancellable poster owns its subscriber in the frame. Sharing this outer
+  // promise would let a removed card cancel its replacement.
+  if (signal) return openThumbnailFrame("renderPptxSlideBitmap").then(frame => {
+    signal.throwIfAborted();
+    return frame.render(bytes, slideIndex, cssWidth, thumbnailPpi(cssWidth), {signal});
+  });
   key = pptxBitmapKey(key, slideIndex, cssWidth);
   let pending = pngInflight.get(key);
   if (!pending) {
@@ -144,7 +188,7 @@ export function createPptxBitmapCache({
   let cacheClosed = false;
   return {
     get size() { return urls.size; },
-    async bitmap({ key: identity, bytes, slideIndex = 0, cssWidth = 240, isCurrent = () => true }) {
+    async bitmap({ key: identity, bytes, deckHandle, slideIndex = 0, cssWidth = 240, isCurrent = () => true }) {
       if (cacheClosed || !identity || !isCurrent()) return null;
       const key = pptxBitmapKey(identity, slideIndex, cssWidth);
       const cached = urls.get(key);
@@ -154,7 +198,7 @@ export function createPptxBitmapCache({
       }
       let pending = inflight.get(key);
       if (!pending) {
-        pending = Promise.resolve(render({ key: identity, bytes, slideIndex, cssWidth })).finally(() => {
+        pending = Promise.resolve(render({ key: identity, bytes, deckHandle, slideIndex, cssWidth })).finally(() => {
           if (inflight.get(key) === pending) inflight.delete(key);
         });
         inflight.set(key, pending);
@@ -195,11 +239,15 @@ function productionCache() {
 }
 
 export function pptxSlideBitmap(options) {
+  if (options.deckHandle) {
+    return previewDecks.get(options.deckHandle)?.cache.bitmap(options) ?? Promise.resolve(null);
+  }
   return productionCache().bitmap(options);
 }
 
 export function releasePptxBitmaps() {
   closed = true;
+  for (const deck of previewDecks.values()) deck.close();
   pngInflight.clear();
   try { urlCache?.close(); } catch {}
   urlCache = null;

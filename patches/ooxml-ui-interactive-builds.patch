@@ -691,9 +691,9 @@ diff --git a/dist/pptx/loader/index.mjs b/dist/pptx/loader/index.mjs
  export { applyImagePathPatches, applyTableCellImagePatches, applyTableStyleImagePatches, applyTextFillBlipPatches, buildInitialGuides, collectAnimationSoundPaths, collectImagePaths, collectMediaElements, collectTableCellImagePaths, collectTableStyleImagePaths, collectTextFillBlipPaths, createPresentationLoadResources, resolveMediaElementSource, resolveMediaUrls, resolveTableCellImageUrls, resolveTableStyleImageUrls, resolveTextFillBlipUrls, walkAndPatchElements } from '../chunk-DB3EEHTR.mjs';
 +import { planSlideAssets } from 'ooxml-core/pptx/editor/loader/lazy-image-resolution';
 +import { resolveMediaUrls } from '../chunk-DB3EEHTR.mjs';
-+export async function resolveSlideAssets(handler, parsed, blobUrls) {
++export async function resolveSlideAssets(handler, parsed, blobUrls, thumbnailWidth) {
 +  const plan = planSlideAssets(parsed);
 +  const mediaDataUrls = await resolveMediaUrls(handler, parsed, blobUrls, plan.mediaElements);
-+  const slides = await plan.resolveImages(path => handler.getImageData(path));
++  const slides = await plan.resolveImages(path => handler.getImageData(path, thumbnailWidth));
 +  return { slides, mediaDataUrls };
 +}

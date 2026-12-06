@@ -81,6 +81,36 @@ test("presentation card bitmaps are kept for a live card and revoked if it disco
   assert.equal(context.posterCache.get("deck:v1"), "blob:kept");
 });
 
+test("replacing the grid cancels obsolete reads and retains only displayed poster blobs", async () => {
+  const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
+  const functions = ["renderItems", "forgetPosterUrl", "releasePosterBlobs"].map(name =>
+    source.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0]);
+  const controller = new AbortController();
+  const cache = new Map([["keep", "blob:keep"], ["gone", "blob:gone"]]);
+  const queue = [{}];
+  const revoked = [];
+  const grid = {
+    querySelectorAll(selector) { return selector.startsWith("img") ? [{src: "blob:keep"}] : []; },
+    replaceChildren() {},
+  };
+  const context = vm.createContext({
+    state: {items: [], query: "slides", total: 1}, element: id => id === "mediaLibraryItems" ? grid : {dataset: {}},
+    visibleFolders: () => [{}], folderItemElement() {}, mediaItemElement() {},
+    posterCache: cache, posterBlobUrls: new Set(cache.values()), activePresentationPosters: new Set([controller]),
+    posterQueue: queue, posterObserver: {disconnect() {}}, requestAnimationFrame() {}, maybeLoadMore() {},
+    URL: {revokeObjectURL: url => revoked.push(url)},
+  });
+  vm.runInContext(functions.join("\n"), context);
+  context.renderItems();
+  assert.equal(controller.signal.aborted, true);
+  assert.deepEqual(queue, []);
+  assert.deepEqual([...cache], [["keep", "blob:keep"]]);
+  assert.deepEqual(revoked, ["blob:gone"]);
+  context.releasePosterBlobs();
+  assert.deepEqual(revoked, ["blob:gone", "blob:keep"]);
+  assert.equal(cache.size, 0);
+});
+
 test("external file drops reveal matching items under Added Files", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const start = source.indexOf("async function revealAddedItems(");

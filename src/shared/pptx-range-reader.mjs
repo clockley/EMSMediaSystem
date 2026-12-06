@@ -154,6 +154,8 @@ export async function openPowerPointSource(urlPromise, signal) {
         this.check();
         return bytes;
       }).catch(error => {
+        // A failed archive cannot serve any of its previously fetched parts.
+        cache.clear();
         failure ??= error;
         throw failure;
       }));
