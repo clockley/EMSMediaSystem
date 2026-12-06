@@ -351,6 +351,60 @@ test("live animation frames draw once and superseded takes retain the last visib
   }
 });
 
+test("a raster reply after deck replacement closes the bitmap without presenting the old deck", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const pptx = {style: {display: "flex"}, firstElementChild: {}};
+  const getPlane = document.getElementById;
+  document.getElementById = id => id === "pptxCanvas" ? pptx : getPlane(id);
+  env.canvas.captureElementImage = () => {};
+  env.foreground.before = () => {};
+  let removed = false;
+  const source = {
+    style: {}, setAttribute() {}, moveBefore() {}, requestPaint() {},
+    transferControlToOffscreen: () => ({}),
+    captureElementImage: () => ({}),
+    remove() { removed = true; },
+  };
+  const workers = [];
+  const originalWorker = globalThis.Worker;
+  t.after(() => {
+    if (originalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = originalWorker;
+  });
+  globalThis.Worker = class {
+    snapshots = 0;
+    constructor() { workers.push(this); }
+    postMessage({snapshot}) { if (snapshot) this.snapshots++; }
+    terminate() { this.terminated = true; }
+  };
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  await init;
+  assert.ok(env.isPaintQueued(), "resume the raster worker even when the slide stays static");
+  document.createElement = () => source;
+  env.flushPaint();
+  source.onpaint({});
+  source.onpaint({changedElements: [env.foreground]});
+  const [worker] = workers;
+  assert.equal(worker.snapshots, 1);
+  let uploads = 0;
+  env.canvas.getContext("webgl2").texSubImage2D = () => uploads++;
+  const draws = env.passes.length;
+  let closed = 0;
+  pptx.firstElementChild = {};
+  const reply = () => worker.onmessage({data: {bitmap: {close() { closed++; }}}});
+  reply();
+  assert.ok(worker.terminated && removed);
+  assert.equal(source.onpaint, null);
+  assert.ok(env.isPaintQueued());
+  reply();
+  assert.equal(closed, 2);
+  assert.equal(uploads, 0);
+  assert.equal(env.passes.length, draws);
+});
+
 test("resizing live output releases superseded GPU textures and framebuffers", async () => {
   const env = createMockWebGLTransitionEnv();
   env.installGlobals();

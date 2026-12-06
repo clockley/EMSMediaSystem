@@ -48,7 +48,9 @@ window.settlePptxBuild = function (viewer, clicks, triggers = []) {
     };
     playback.replayCurrentSlide(document);
     for (const animation of host.getAnimations({ subtree: true })) {
-      if (animation.effect?.getComputedTiming().endTime < Infinity) animation.finish();
+      const effect = animation.effect;
+      if (effect?.getComputedTiming().endTime < Infinity &&
+          !effect.target?.closest?.("[data-pptx-transition-overlay]")) animation.finish();
     }
   } finally {
     PresentationAnimationController.fromSlide = fromSlide;
@@ -148,6 +150,75 @@ function prepareOpeningSlideImages(handler, archive, progress) {
       return image.decode();
     }).catch(() => {});
   }
+}
+
+// The detached stage is built after the current transition. Decode the next
+// slide's embedded pictures earlier so Morph can paint its first frame on time.
+function warmSlidePictures(slide, pictures) {
+  const wanted = new Set();
+  function visit(elements) {
+    for (const element of elements ?? []) {
+      if (wanted.size >= 8) break;
+      if (element.type === "group") visit(element.children);
+      if ((element.type === "picture" || element.type === "image") &&
+          typeof element.imageData === "string" && element.imageData.startsWith("blob:")) wanted.add(element.imageData);
+    }
+  }
+  visit(slide?.elements);
+  for (const [url, {image, done}] of pictures) {
+    if (wanted.has(url)) continue;
+    image.removeAttribute("src");
+    done();
+    pictures.delete(url);
+  }
+  for (const url of wanted) {
+    if (pictures.has(url)) continue;
+    const image = new Image();
+    image.src = url;
+    const {promise: ready, resolve} = Promise.withResolvers();
+    const done = () => resolve();
+    image.decode().then(done, done);
+    pictures.set(url, {image, ready, done});
+  }
+}
+
+function createMorphPictureWarmup() {
+  const pictures = new Map();
+  let active, disposed = false;
+  function finish(wait) {
+    if (wait !== active) return;
+    clearTimeout(wait.timer);
+    active = undefined;
+    wait.resolve();
+  }
+  return {
+    prefetch(slide) {
+      // A late neighbor parse must not replace pictures for a direct jump.
+      if (!disposed && !active) warmSlidePictures(slide, pictures);
+    },
+    waitFor(slide) {
+      if (disposed) return;
+      if (active && active.slide === slide) return active.promise;
+      if (active) finish(active);
+      warmSlidePictures(slide, pictures);
+      if (!pictures.size) return;
+      const {promise, resolve} = Promise.withResolvers();
+      const wait = {promise, resolve, slide};
+      active = wait;
+      wait.timer = setTimeout(() => {
+        if (active !== wait) return;
+        warmSlidePictures(undefined, pictures);
+        finish(wait);
+      }, 120);
+      Promise.all(Array.from(pictures.values(), picture => picture.ready)).then(() => finish(wait));
+      return wait.promise;
+    },
+    dispose() {
+      disposed = true;
+      if (active) finish(active);
+      warmSlidePictures(undefined, pictures);
+    },
+  };
 }
 
 // Toggle a trigger's single reveal group. PowerPoint can represent one
@@ -303,6 +374,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     }
 
     const slideBlobUrls = [];
+    const morphPictures = createMorphPictureWarmup();
     let parsingIndex;
     let closed = false;
     if (total === 1) disposeWorker();
@@ -328,19 +400,29 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     const waiters = new Map();
     const slideFailures = new Map();
     const originalDestroy = viewer.destroy.bind(viewer);
+    function waitForMorphPictures(index) {
+      if (closed) return;
+      const state = viewer.store.get();
+      const slide = state.slides[index];
+      const transition = index < state.currentSlide ? state.slides[state.currentSlide]?.transition : slide?.transition;
+      if (index === state.currentSlide || transition?.type !== "morph") return;
+      // A direct jump can bypass neighbor prefetch. Hold the outgoing slide
+      // briefly for the incoming pictures, including a decode already in flight.
+      return morphPictures.waitFor(slide);
+    }
     const finishWait = (deckIndex) => {
       const pending = waiters.get(deckIndex);
       if (!pending) return;
       waiters.delete(deckIndex);
       if (slideFailures.has(deckIndex)) pending.reject(slideFailures.get(deckIndex));
-      else pending.resolve();
+      else pending.resolve(waitForMorphPictures(deckIndex));
     };
     viewer.ensureDeckSlide = (deckIndex) => {
       if (closed) return Promise.resolve();
       if (!Number.isInteger(deckIndex) || deckIndex < 0 || deckIndex >= total) return Promise.resolve();
       if (slideFailures.has(deckIndex)) return Promise.reject(slideFailures.get(deckIndex));
       const slide = viewer.store.get().slides[deckIndex];
-      if (!isPendingDeckSlide(slide)) return Promise.resolve();
+      if (!isPendingDeckSlide(slide)) return Promise.resolve(waitForMorphPictures(deckIndex));
       navigationRequested.resolve();
       demand?.resolve();
       if (useWorker && parsingIndex === deckIndex) worker.promote(deckIndex, undefined, 2);
@@ -350,6 +432,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     viewer.destroy = () => {
       if (closed) return;
       closed = true;
+      morphPictures.dispose();
       assets.dispose();
       disposeWorker();
       signal?.removeEventListener("abort", viewer.destroy);
@@ -388,6 +471,8 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         if (remaining.has(selected)) navigationRequested.resolve();
         neighbors = [selected + 1, selected - 1].filter(position => position >= 0 && position < total);
         toPrepare = new Set(neighbors);
+        const next = viewer.store.get().slides[selected + 1];
+        morphPictures.prefetch(next?.transition?.type === "morph" ? next : undefined);
         demand?.resolve();
       };
       updateNeighbors(presentation.currentSlide ?? state.currentSlide);
@@ -425,13 +510,30 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
             // The viewer's handler is already open. It can serve a live jump
             // while the worker initializes. Speculative reads wait for the worker.
             if (deckIndex === undefined && !openingWorker) {
-              const neighbor = neighbors.find(position => remaining.has(position) || toPrepare.has(position));
+              // A detached stage still takes synchronous DOM work. Let the
+              // worker fetch adjacent slides while the authored effect plays,
+              // then build their stages when the overlay leaves the document.
+              const overlay = host.querySelector?.("[data-pptx-transition-overlay]");
+              const neighbor = neighbors.find(position => overlay
+                ? useWorker && remaining.has(position)
+                : remaining.has(position) || toPrepare.has(position));
+              if (overlay && neighbor === undefined) {
+                demand = Promise.withResolvers();
+                const wake = demand.resolve;
+                const removal = new MutationObserver(() => {
+                  if (!host.contains(overlay)) wake();
+                });
+                removal.observe(host, {childList: true, subtree: true});
+                try { await demand.promise; }
+                finally { removal.disconnect(); demand = null; }
+                continue;
+              }
               if (remaining.has(neighbor)) {
                 deckIndex = neighbor;
               } else if (neighbor !== undefined) {
                 const scheduled = toPrepare;
                 await scheduler.yield();
-                if (closed || waiters.size || scheduled !== toPrepare) continue;
+                if (closed || waiters.size || scheduled !== toPrepare || host.querySelector?.("[data-pptx-transition-overlay]")) continue;
                 toPrepare.delete(neighbor);
                 if (!slideFailures.has(neighbor)) {
                   try {
@@ -475,6 +577,9 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
                 },
                 mediaDataUrls,
               });
+              if (deckIndex === viewer.store.get().currentSlide + 1 && part.slides[0].transition?.type === "morph") {
+                morphPictures.prefetch(part.slides[0]);
+              }
               if (mediaDataUrls !== latest.mediaDataUrls && (archive || !remaining.size)) {
                 toPrepare = new Set(neighbors);
               }

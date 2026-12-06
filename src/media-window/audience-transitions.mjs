@@ -272,6 +272,11 @@ function createWebGLBackend(canvas) {
       gl.bindTexture(gl.TEXTURE_2D, textures[name]);
       gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer);
     },
+    uploadForeground(bitmap) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, textures.foreground);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
+    },
     captureOutgoing(lock, fromLivePlanes) {
       if (needsBlendSnapshot) {
         // The blend uniforms and bound textures still describe the last draw.
@@ -361,6 +366,111 @@ export async function createAudienceTransitions(onError) {
   let stopped = false;
   let lost = false;
   const dirtyPlanes = new Set();
+  const pptx = document.getElementById("pptxCanvas");
+  // ElementImage must be replayed on the canvas that captured it. Keep the
+  // live slide in its own transferable canvas and upload the finished bitmap.
+  // moveBefore preserves the iframe, its media, and the current build.
+  let liveRaster, liveTimeout, rasterFailed = false;
+  function releaseRasterWorker() {
+    if (!liveRaster) return;
+    const {source, worker} = liveRaster;
+    liveRaster = undefined;
+    clearTimeout(liveTimeout);
+    source.onpaint = null;
+    worker.terminate();
+    canvas.moveBefore(foreground, source);
+    source.remove();
+    dirtyPlanes.add("foreground");
+  }
+  function startPptxRaster(width, height) {
+    if (liveRaster || rasterFailed || !canvas.captureElementImage) return;
+    let worker;
+    const source = document.createElement("canvas");
+    source.setAttribute("content", "drawable");
+    source.setAttribute("drawable", "");
+    source.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+    source.width = width;
+    source.height = height;
+    try {
+      const url = URL.createObjectURL(new Blob([`
+        let surface, ctx;
+        self.onmessage = ({data: {canvas, snapshot}}) => {
+          let bitmap;
+          try {
+            if (canvas) { surface = canvas; ctx = surface.getContext("2d"); return; }
+            ctx.drawElementImage(snapshot, 0, 0, surface.width, surface.height);
+            bitmap = surface.transferToImageBitmap();
+            self.postMessage({bitmap}, [bitmap]);
+          } catch (error) { self.postMessage({error: String(error)}); }
+          finally { bitmap?.close(); snapshot?.close(); }
+        };`], {type: "text/javascript"}));
+      try { worker = new Worker(url, {name: "ems-audience-pptx-raster"}); }
+      finally { URL.revokeObjectURL(url); }
+      const offscreen = source.transferControlToOffscreen();
+      worker.postMessage({canvas: offscreen}, [offscreen]);
+      foreground.before(source);
+      source.moveBefore(foreground, null);
+      liveRaster = {source, worker};
+      let busy = false, pending = false;
+      let capturedHost;
+      const fail = error => {
+        if (liveRaster?.worker !== worker) return;
+        console.warn("PowerPoint foreground raster failed", String(error?.message ?? error));
+        rasterFailed = true;
+        releaseRasterWorker();
+        canvas.requestPaint();
+      };
+      const armTimeout = () => {
+        clearTimeout(liveTimeout);
+        liveTimeout = setTimeout(() => fail(new Error("PowerPoint raster timed out")), 5000);
+      };
+      worker.onmessageerror = fail;
+      worker.onerror = event => {
+        event.preventDefault();
+        fail(event);
+      };
+      worker.onmessage = ({data: {bitmap, error}}) => {
+        if (!bitmap) return fail(error);
+        try {
+          if (liveRaster?.worker !== worker) return;
+          clearTimeout(liveTimeout);
+          busy = false;
+          // DOM replacement and hiding can precede the parent canvas paint.
+          if (pptx.style.display !== "flex" || pptx.firstElementChild !== capturedHost) {
+            releaseRasterWorker();
+            canvas.requestPaint();
+            return;
+          }
+          backend.uploadForeground(bitmap);
+          draw(performance.now());
+          if (pending) source.requestPaint();
+        } catch (error) { fail(error); }
+        finally { bitmap.close(); }
+      };
+      source.onpaint = event => {
+        if (liveRaster?.worker !== worker) return;
+        if (!pending && event.changedElements && !event.changedElements.includes(foreground)) return;
+        if (busy) { pending = true; return; }
+        pending = false;
+        let snapshot;
+        try {
+          capturedHost = pptx.firstElementChild;
+          snapshot = source.captureElementImage(foreground);
+          worker.postMessage({snapshot}, [snapshot]);
+          busy = true;
+          armTimeout();
+        } catch (error) { snapshot?.close(); fail(error); }
+      };
+      pending = true;
+      armTimeout();
+      source.requestPaint();
+    } catch (error) {
+      rasterFailed = true;
+      if (liveRaster) { releaseRasterWorker(); canvas.requestPaint(); }
+      else { worker?.terminate(); source.remove(); }
+      console.warn("PowerPoint foreground raster unavailable", String(error));
+    }
+  }
   function markAllDirty() {
     for (const [, name] of planeEntries) dirtyPlanes.add(name);
   }
@@ -374,6 +484,7 @@ export async function createAudienceTransitions(onError) {
   function stop(error) {
     if (stopped) return;
     stopped = true;
+    releaseRasterWorker();
     cancelAnimationFrame(frame);
     canvas.onpaint = null;
     rejectFirstFrame(error);
@@ -383,6 +494,7 @@ export async function createAudienceTransitions(onError) {
   canvas.addEventListener("webglcontextlost", event => {
     event.preventDefault();
     lost = true;
+    releaseRasterWorker();
     take = null;
     presented = false;
     cancelAnimationFrame(frame);
@@ -432,9 +544,13 @@ export async function createAudienceTransitions(onError) {
         verified = true;
         resolveFirstFrame();
       }
+      const resumeRaster = (!presented || take) && rawProgress === 1 &&
+        !rasterFailed && pptx?.style.display === "flex";
       presented = true;
       if (rawProgress < 1) frame = requestAnimationFrame(draw);
       else take = null;
+      // A static slide may never invalidate again after a resize or reveal.
+      if (resumeRaster) canvas.requestPaint();
     } catch (error) { stop(error); }
   }
 
@@ -452,6 +568,15 @@ export async function createAudienceTransitions(onError) {
       const height = Math.round(canvas.clientHeight * devicePixelRatio);
       if (!width || !height) return;
       const resized = !sized || width !== canvas.width || height !== canvas.height;
+      const livePptx = !resized && !take && presented && pptx?.style.display === "flex";
+      // Restoring a drawable changes its paint record. Request a new paint
+      // before sampling the plane at its new parent or viewport size.
+      if (liveRaster && !livePptx) {
+        releaseRasterWorker();
+        markAllDirty();
+        canvas.requestPaint();
+        return;
+      }
       if (resized) {
         canvas.width = width;
         canvas.height = height;
@@ -464,13 +589,19 @@ export async function createAudienceTransitions(onError) {
           canvas.updateElementGeometry(layer, { canvasTransform: new DOMMatrix() });
         }
       }
+      if (livePptx) startPptxRaster(width, height);
+      let uploaded = false;
       for (const [layer, name] of planeEntries) {
         if (!resized && (!take || take.painted) && !dirtyPlanes.has(name)) continue;
+        if (liveRaster && name === "foreground") continue;
         backend.uploadLayer(layer, name);
+        uploaded = true;
         dirtyPlanes.delete(name);
       }
       if (take) take.painted = true;
-      draw(performance.now());
+      // The worker reply draws the new foreground. Avoid submitting the old
+      // picture again unless the background or hold plane actually changed.
+      if (!liveRaster || uploaded) draw(performance.now());
     } catch (error) { stop(error); }
   };
   const timeout = setTimeout(() => stop(new Error("WebGL audience output did not render its first frame")), FIRST_FRAME_WAIT_MS);
@@ -500,6 +631,7 @@ export async function createAudienceTransitions(onError) {
   return {
     cut() {
       if (stopped || lost) return;
+      releaseRasterWorker();
       cancelAnimationFrame(frame);
       markAllDirty();
       take = { effect: "none", durationMs: 0, lock: false, ready: true, painted: false };
@@ -507,6 +639,7 @@ export async function createAudienceTransitions(onError) {
     },
     invalidate() {
       if (stopped || lost) return;
+      releaseRasterWorker();
       markAllDirty();
       if (take && !take.ready) return;
       if (take) take.painted = false;
@@ -514,6 +647,7 @@ export async function createAudienceTransitions(onError) {
     },
     hold() {
       if (stopped || lost || !presented) return;
+      releaseRasterWorker();
       cancelAnimationFrame(frame);
       const next = {
         effect: "none",
@@ -528,6 +662,7 @@ export async function createAudienceTransitions(onError) {
     },
     begin(transition = {}, lockOptions = false) {
       if (stopped || lost) return;
+      releaseRasterWorker();
       cancelAnimationFrame(frame);
       if (!presented) return;
       const effect = transition?.effect;

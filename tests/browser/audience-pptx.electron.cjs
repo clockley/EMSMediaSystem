@@ -40,6 +40,7 @@ if (process.type === "renderer") {
   contextBridge.exposeInMainWorld("pptxSmoke", {
     messages: () => messages,
     workerLoads: () => ipcRenderer.invoke("pptx-smoke:worker-loads"),
+    pixel: (x, y) => ipcRenderer.invoke("pptx-smoke:pixel", x, y),
     emit(channel, payload) {
       const listeners = handlers.get(channel);
       if (!listeners?.length) throw new Error(`Missing audience IPC listener: ${channel}`);
@@ -86,7 +87,7 @@ if (process.type === "renderer") {
       "ppt/theme/theme1.xml": xml(`<a:theme xmlns:a="${a}" name="Smoke"><a:themeElements><a:clrScheme name="Smoke"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="101020"/></a:dk2><a:lt2><a:srgbClr val="EEEEFF"/></a:lt2>${[1, 2, 3, 4, 5, 6].map((n) => `<a:accent${n}><a:srgbClr val="336699"/></a:accent${n}>`).join("")}<a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink></a:clrScheme><a:fontScheme name="Smoke"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Smoke"><a:fillStyleLst/><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme></a:themeElements></a:theme>`),
     };
     for (let index = 1; index <= 2; index++) {
-      parts[`ppt/slides/slide${index}.xml`] = xml(`<p:sld xmlns:p="${p}" xmlns:a="${a}" xmlns:r="${r}"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="18334D"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Smoke text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="3200" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>EMS Smoke ${label} slide ${index}</a:t></a:r><a:endParaRPr lang="en-US" sz="3200"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr><p:transition spd="slow" advTm="100"><p:fade/></p:transition></p:sld>`);
+      parts[`ppt/slides/slide${index}.xml`] = xml(`<p:sld xmlns:p="${p}" xmlns:a="${a}" xmlns:r="${r}"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${index === 1 ? "18334D" : "205890"}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Smoke text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" sz="3200" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>EMS Smoke ${label} slide ${index}</a:t></a:r><a:endParaRPr lang="en-US" sz="3200"/></a:p></p:txBody></p:sp></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr><p:transition spd="slow" advTm="100"><p:fade/></p:transition></p:sld>`);
       parts[`ppt/slides/_rels/slide${index}.xml.rels`] = relationships([["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"]]);
     }
     const types = {
@@ -160,8 +161,25 @@ if (process.type === "renderer") {
     check(preparedStage && !preparedStage.isConnected, "Neighbor prepared offscreen");
     goto(1, "pptx-smoke-boot", deckA);
     await until(() => viewer.frame.contentDocument.querySelector("[data-pptx-transition-overlay]")?.getAnimations({ subtree: true }).some(animation => animation.effect?.getTiming().duration > 0), "authored fade");
+    viewer.frame.contentWindow.settlePptxBuild(viewer.viewer, 0);
+    const fade = viewer.frame.contentDocument.querySelector("[data-pptx-transition-overlay]");
+    check(fade?.getAnimations({subtree: true}).some(animation => animation.playState === "running"),
+      "Restoring the slide build interrupted its authored fade");
     await bounds("advance", 1, "pptx-smoke-boot", "EMS Smoke A slide 2");
     check(preparedStage.isConnected, "Navigation consumed the prepared stage");
+    const program = document.getElementById("audienceProgram");
+    if (program) {
+      const foreground = document.getElementById("audienceForeground");
+      await until(() => foreground.parentElement !== program && program.contains(foreground), "worker capture canvas");
+      // A DOM commit alone does not prove that the worker presented the frame.
+      const deadline = performance.now() + 5000;
+      for (;;) {
+        const pixel = await window.pptxSmoke.pixel(Math.floor(innerWidth / 2), Math.floor(innerHeight / 2));
+        if ([32, 88, 144].every((value, i) => Math.abs(value - pixel[i]) <= 3)) break;
+        check(performance.now() < deadline, "Slide 2 did not reach program output: " + pixel);
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+    }
     // Synchronous delivery of three real IPC callbacks exercises latest-wins
     // production queueing, without replacing any viewer method.
     let before = publications().length;
@@ -331,15 +349,19 @@ if (process.type === "renderer") {
     const setViewport = (width, height) => win.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
       width, height, deviceScaleFactor: 1, mobile: false,
     });
+    ipcMain.handle("pptx-smoke:pixel", async (_event, x, y) => {
+      const image = await win.webContents.capturePage({x, y, width: 1, height: 1}, {stayHidden: true, stayAwake: true});
+      const [b, g, r] = image.toBitmap();
+      return [r, g, b];
+    });
     ipcMain.handle("pptx-smoke:resize", async (_event, width, height) => {
       await setViewport(width, height);
       return true;
     });
     for (const channel of ["audience-output-failed", "media-window-error"]) ipcMain.on(channel, (_event, payload) => outputFailures.push({ channel, payload }));
     win = new BrowserWindow({
-      // Hidden avoids the desktop WM asynchronously constraining requested
-      // viewport sizes. Chromium still lays out/paints with throttling off.
-      show: false, width: 1100, height: 800, useContentSize: true,
+      // Pixel checks need an actively presented surface after capturePage.
+      show: process.argv.includes("--pptx-test-compositor"), width: 1100, height: 800, useContentSize: true,
       webPreferences: {
         preload: __filename, contextIsolation: true, sandbox: false,
         nodeIntegration: false, backgroundThrottling: false,
