@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { zipSync, unzipSync, strToU8 } from "fflate";
-import { openPowerPointSource } from "../src/shared/pptx-range-reader.mjs";
+import { openPowerPointSource, samePowerPointSource } from "../src/shared/pptx-range-reader.mjs";
 import { openThumbnailPresentation } from "../src/shared/pptx-thumbnail-deck.mjs";
 import { parseByteRange } from "../src/main-process/media-protocol.mjs";
 
@@ -153,4 +153,35 @@ test("concurrent inflation of one member charges its bytes once", async t => {
   assert.deepEqual(await Promise.all([selected.async("string"), selected.async("string")]), ["selected", "selected"]);
   assert.equal(await zip.file("other.xml").async("string"), "other");
   assert.equal((await zip.file("unused.bin").async("uint8array")).length, 512 * 1024);
+});
+
+test("preview reuse requires the same healthy source and file version", async t => {
+  const server = serve(t, sample());
+  const controller = new AbortController();
+  const first = await openPowerPointSource(url, controller.signal);
+  const second = await openPowerPointSource(url);
+  assert.ok(samePowerPointSource(first, second));
+  server.version = '"changed"';
+  const replaced = await openPowerPointSource(url);
+  assert.equal(samePowerPointSource(first, replaced), false);
+  controller.abort();
+  assert.equal(samePowerPointSource(first, second), false);
+  assert.equal(samePowerPointSource(second, first), false);
+  const binary = Uint8Array.of(1, 2).buffer;
+  assert.ok(samePowerPointSource(binary, binary.slice(0)));
+  assert.equal(samePowerPointSource(binary, Uint8Array.of(1, 3).buffer), false);
+});
+
+test("invalid range headers release the unread response stream", async t => {
+  const server = serve(t, sample());
+  let cancelled = 0;
+  const invalid = () => new Response(new ReadableStream({cancel() { cancelled++; }}), {
+    status: 206, headers: {ETag: server.version, "Content-Range": "bytes 0-1/2"},
+  });
+  const source = await openPowerPointSource(url);
+  server.hold = invalid;
+  await assert.rejects(source.read("selected.xml"), /entry range/);
+  server.hold = () => new Response(new ReadableStream({cancel() { cancelled++; }}), {status: 206});
+  await assert.rejects(openPowerPointSource(url), /range response/);
+  assert.equal(cancelled, 2);
 });

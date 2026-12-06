@@ -70,7 +70,7 @@ test("scheduled PowerPoint preview releases the one deck and drops its bytes", a
   const cleanup = functionSource(source, "disposePptxRenderResources", "ensurePptxPreviewShell");
   const invalidateThumbnails = cleanup.indexOf("disposePptxThumbnails()");
   const cleanupSlide = cleanup.indexOf("disposePptxPreviewSlide()");
-  const dropBytes = cleanup.indexOf("pptxPreviewBytes = null");
+  const dropBytes = cleanup.indexOf("pptxPreviewSource = null");
   assert.ok(invalidateThumbnails >= 0 && invalidateThumbnails < cleanupSlide);
   assert.ok(cleanupSlide >= 0 && cleanupSlide < dropBytes);
   assert.match(source, /pptxThumbnailHandleOwners\.get\(index\) !== button/);

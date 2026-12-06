@@ -1994,9 +1994,9 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
        if (ext === "emf" || ext === "wmf") {
          const binaryBuffer = await imageFile.async("arraybuffer");
 -        const converted = await convertMetafileToDataUrl(binaryBuffer);
-+        const width = resize ? thumbnailWidth : undefined;
-+        const height = width && this.rawSlideWidthEmu > 0 && this.rawSlideHeightEmu > 0
-+          ? Math.max(1, Math.round(width * this.rawSlideHeightEmu / this.rawSlideWidthEmu)) : undefined;
++        const width = resize ? thumbnailWidth : this.metafilePreviewSize?.width;
++        const height = resize && this.rawSlideWidthEmu > 0 && this.rawSlideHeightEmu > 0
++          ? Math.max(1, Math.round(width * this.rawSlideHeightEmu / this.rawSlideWidthEmu)) : this.metafilePreviewSize?.height;
 +        const prepared = await this.renderPicture?.(binaryBuffer, "metafile", width, height);
 +        const converted = prepared === undefined ? await renderSlideMetafile(binaryBuffer, width, height) : prepared;
          if (converted) {
@@ -2027,10 +2027,11 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 +      return createDeferredEmbeddedFont(source, {fields});
      } catch {
        return null;
-@@ -81489,4 +81501,6 @@
+@@ -81489,4 +81501,7 @@
      this.additionalSlideSession = void 0;
      const limits = resolvePptxLoadLimits(options2);
 +    this.renderPicture = options2.renderPicture;
++    this.metafilePreviewSize = options2.metafilePreviewSize;
 +    this.loadFontFields = options2.loadFontFields;
      this.thumbnailOnly = options2.thumbnailOnly === true;
      this.eagerDecodeImages = options2.eagerDecodeImages ?? false;
@@ -2069,3 +2070,26 @@ diff --git a/dist/pptx/index.mjs b/dist/pptx/index.mjs
  import '../chunk-PP2ADN5W.mjs';
  import '../chunk-7P6ASYW6.mjs';
 +export { decodeEmbeddedFontPart, renderSlideMetafile } from '../chunk-AQ7I5F55.mjs';
+diff --git a/dist/pptx/editor/loader/lazy-image-resolution.mjs b/dist/pptx/editor/loader/lazy-image-resolution.mjs
+--- a/dist/pptx/editor/loader/lazy-image-resolution.mjs
++++ b/dist/pptx/editor/loader/lazy-image-resolution.mjs
+@@ -168,3 +168,4 @@
+   return {
++    paths,
+     mediaElements,
+     async resolveImages(getImageData) {
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -53772,1 +53772,1 @@
+-  async getImageData(imagePath, thumbnailWidth = this.thumbnailWidth) {
++  async getImageData(imagePath, thumbnailWidth = this.thumbnailWidth, renderPicture = this.renderPicture) {
+@@ -53802,1 +53802,1 @@
+-        const prepared = await this.renderPicture?.(binaryBuffer, "metafile", width, height);
++        const prepared = await renderPicture?.(binaryBuffer, "metafile", width, height);
+@@ -84055,3 +84055,3 @@
+-  async getImageData(imagePath, thumbnailWidth) {
+-    return this.runtime.getImageData(imagePath, thumbnailWidth);
++  async getImageData(imagePath, thumbnailWidth, renderPicture) {
++    return this.runtime.getImageData(imagePath, thumbnailWidth, renderPicture);
+   }

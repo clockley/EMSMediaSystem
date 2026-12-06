@@ -11,7 +11,7 @@ the Free Software Foundation, either version 3 of the License, or
  * PPTX preview, slide navigation, and PowerPoint thumbnail chrome.
  */
 
-import { fetchPowerPointBytes } from "../shared/ems-media-url.mjs";
+import { openPowerPointSource, samePowerPointSource } from "../shared/pptx-range-reader.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { openPptxBitmapDeck, pptxSlideBitmap } from "../shared/pptx-bitmap-cache.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
@@ -70,7 +70,7 @@ import {
 
 let pptxPlayback = null;
 
-let pptxPreviewBytes = null;
+let pptxPreviewSource = null;
 let pptxThumbnailDeck = null;
 let pptxThumbnailDeckAbort = null;
 
@@ -96,6 +96,7 @@ let pptxLayoutRefreshRaf = 0;
 let pptxPreviewRequestToken = 0;
 
 let pptxOpenAbortController = null;
+let pptxSourceCheckController = null;
 
 let pptxThumbnailRenderToken = 0;
 
@@ -277,6 +278,8 @@ function bindPptxSidebarResize(container) {
 }
 
 function nextPptxPreviewRequestToken() {
+  pptxSourceCheckController?.abort();
+  pptxSourceCheckController = null;
   pptxSlideNavigationPromise = null;
   pptxSlideNavigationTarget = null;
   pptxPreviewRequestToken += 1;
@@ -320,16 +323,6 @@ function hasLoadedPptxPreview(filePath) {
   return Boolean(pptxPlayback?.frame.isConnected && pptxFilePath === filePath);
 }
 
-function sameDeckBytes(previous, current) {
-  if (!previous || previous.byteLength !== current.byteLength) return false;
-  const a = new Uint8Array(previous);
-  const b = new Uint8Array(current);
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 async function loadPptxPreview(filePath, opts = {}) {
   const requestToken = nextPptxPreviewRequestToken();
   const position = opts.pptxPosition?.filePath === filePath ? opts.pptxPosition : null;
@@ -358,11 +351,21 @@ async function loadPptxPreview(filePath, opts = {}) {
     const videoPreview = document.getElementById("preview");
     if (videoPreview) videoPreview.style.display = "none";
   }
-  let checkedBytes;
+  const openAbortController = new AbortController();
+  let checkedSource;
   if (opts.resolvedPath && hasLoadedPptxPreview(filePath)) {
-    checkedBytes = await fetchPowerPointBytes(invoke("powerpoint-url", opts.resolvedPath));
+    // The displayed archive stays live until the replacement check succeeds.
+    pptxSourceCheckController = openAbortController;
+    try {
+      checkedSource = await openPowerPointSource(invoke("powerpoint-url", opts.resolvedPath), openAbortController.signal);
+    } catch (error) {
+      if (openAbortController.signal.aborted || !isCurrentPptxPreviewRequest(requestToken)) return;
+      throw error;
+    } finally {
+      if (pptxSourceCheckController === openAbortController) pptxSourceCheckController = null;
+    }
     if (!isCurrentPptxPreviewRequest(requestToken)) return;
-    if (sameDeckBytes(pptxPreviewBytes, checkedBytes)) {
+    if (samePowerPointSource(pptxPreviewSource, checkedSource)) {
       container.style.display = "flex";
       setPreviewStackSurface(PREVIEW_SURFACE_PPTX);
       const slide = clampPptxSlideIndex(position?.slideIndex ?? opts.startSlide ?? pptxCurrentSlide);
@@ -380,48 +383,50 @@ async function loadPptxPreview(filePath, opts = {}) {
   container.style.display = "flex";
   setPreviewStackSurface(PREVIEW_SURFACE_PPTX);
   ensurePptxPreviewShell(container);
-  const openAbortController = new AbortController();
   pptxOpenAbortController = openAbortController;
   const playback = new PptxPlayback(document.getElementById("pptxMainSlidePane"));
-  openAbortController.signal.addEventListener("abort", () => playback.destroy(), { once: true });
+  const cancelOpening = () => playback.destroy();
+  openAbortController.signal.addEventListener("abort", cancelOpening, { once: true });
   // Compile the viewer and read the deck concurrently. Check ownership before
   // registering the deck so an obsolete source-resolution result cannot start a read.
-  const bytesPromise = (async () => {
-    if (checkedBytes) return checkedBytes;
+  const sourcePromise = (async () => {
+    if (checkedSource) return checkedSource;
     const readPayload = opts.resolvedPath || await mediaReadPayloadForPath(filePath);
     openAbortController.signal.throwIfAborted();
-    return fetchPowerPointBytes(invoke("powerpoint-url", readPayload), openAbortController.signal);
+    return openPowerPointSource(invoke("powerpoint-url", readPayload), openAbortController.signal);
   })();
-  let arrayBuffer;
+  let source;
   try {
-    await playback.open(bytesPromise, startSlide);
-    arrayBuffer = await bytesPromise;
+    await playback.open(sourcePromise, startSlide);
+    source = await sourcePromise;
   } catch (err) {
-    playback.destroy();
-    if (pptxPreviewBytes === arrayBuffer) pptxPreviewBytes = null;
+    if (pptxOpenAbortController === openAbortController) pptxOpenAbortController = null;
+    const cancelled = openAbortController.signal.aborted;
+    openAbortController.abort();
+    if (pptxPreviewSource === source) pptxPreviewSource = null;
     if (
-      openAbortController.signal.aborted ||
+      cancelled ||
       !isCurrentPptxPreviewRequest(requestToken)
     ) {
       return;
     }
     throw err;
   } finally {
-    if (pptxOpenAbortController === openAbortController) {
-      pptxOpenAbortController = null;
-    }
+    openAbortController.signal.removeEventListener("abort", cancelOpening);
   }
   if (!isCurrentPptxPreviewRequest(requestToken)) {
+    if (pptxOpenAbortController === openAbortController) pptxOpenAbortController = null;
+    openAbortController.abort();
     playback.destroy();
-    if (pptxPreviewBytes === arrayBuffer) pptxPreviewBytes = null;
+    if (pptxPreviewSource === source) pptxPreviewSource = null;
     return;
   }
   pptxThumbnailDeckAbort = new AbortController();
-  pptxThumbnailDeck = openPptxBitmapDeck(arrayBuffer, pptxThumbnailDeckAbort.signal);
+  pptxThumbnailDeck = openPptxBitmapDeck(source, pptxThumbnailDeckAbort.signal);
   // Each visible card reports an open failure. Disposal may precede the first card.
   pptxThumbnailDeck.catch(() => {});
   pptxPreviewEpoch += 1;
-  pptxPreviewBytes = arrayBuffer;
+  pptxPreviewSource = source;
   pptxPlayback = playback;
   playback.enablePreviewClicks((shapeId, slide, mediaAction) => stepPptxPreview(true, shapeId, slide, mediaAction));
   pptxFilePath = filePath;
@@ -490,7 +495,7 @@ function disposePptxRenderResources() {
   pptxThumbnailDeckAbort = null;
   pptxThumbnailDeck = null;
   disposePptxPreviewSlide();
-  pptxPreviewBytes = null;
+  pptxPreviewSource = null;
 }
 
 function ensurePptxPreviewShell(container) {

@@ -74,6 +74,28 @@ function contentRange(response) {
   return { start, end, size };
 }
 
+// A rejected response still owns an unread file stream.
+async function checkedRange(response, expected) {
+  try {
+    if (expected && (response.status !== 206 || response.headers.get("etag") !== expected.version)) {
+      throw new Error("Presentation changed during playback");
+    }
+    if (response.status !== 206) throw new Error(`Presentation could not be read (HTTP ${response.status})`);
+    const bounds = contentRange(response);
+    if (expected) {
+      if (bounds.start !== expected.first || bounds.end !== expected.last || bounds.size !== expected.size) {
+        throw new Error("Invalid PowerPoint entry range");
+      }
+    } else if (bounds.start !== Math.max(0, bounds.size - TAIL_BYTES) || bounds.end !== bounds.size - 1) {
+      throw new Error("Invalid PowerPoint ZIP tail");
+    }
+    return bounds;
+  } catch (error) {
+    await response.body?.cancel();
+    throw error;
+  }
+}
+
 export async function openPowerPointSource(urlPromise, signal) {
   const url = await urlPromise;
   signal?.throwIfAborted();
@@ -83,10 +105,8 @@ export async function openPowerPointSource(urlPromise, signal) {
   const request = range => fetch(url, { signal, cache: "no-store", headers: { Range: range } });
   const response = await request("bytes=-" + TAIL_BYTES);
   if (response.status === 200) return response.arrayBuffer();
-  if (response.status !== 206) throw new Error(`Presentation could not be read (HTTP ${response.status})`);
-  const { start, end, size } = contentRange(response);
+  const {start, size} = await checkedRange(response);
   const version = response.headers.get("etag");
-  if (start !== Math.max(0, size - TAIL_BYTES) || end !== size - 1) throw new Error("Invalid PowerPoint ZIP tail");
   const tail = new Uint8Array(await response.arrayBuffer());
   if (tail.length !== size - start) throw new Error("Truncated PowerPoint ZIP tail");
   if (!start) return tail.buffer;
@@ -98,12 +118,7 @@ export async function openPowerPointSource(urlPromise, signal) {
     signal?.throwIfAborted();
     if (first >= start && last < size) return tail.subarray(first - start, last - start + 1);
     const res = await request(`bytes=${first}-${last}`);
-    if (res.status !== 206 || res.headers.get("etag") !== version) {
-      await res.body?.cancel();
-      throw new Error("Presentation changed during playback");
-    }
-    const bounds = contentRange(res);
-    if (bounds.start !== first || bounds.end !== last || bounds.size !== size) throw new Error("Invalid PowerPoint entry range");
+    await checkedRange(res, {first, last, size, version});
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length !== last - first + 1) throw new Error("Incomplete PowerPoint entry");
     return bytes;
@@ -142,7 +157,7 @@ export async function openPowerPointSource(urlPromise, signal) {
   const cache = new Map();
   let failure;
   return {
-    parts, byteLength: size,
+    parts, byteLength: size, url, version,
     check() {
       signal?.throwIfAborted();
       if (failure) throw failure;
@@ -162,4 +177,17 @@ export async function openPowerPointSource(urlPromise, signal) {
       return cache.get(name);
     },
   };
+}
+
+export function samePowerPointSource(previous, current) {
+  if (!previous || !current || previous.byteLength !== current.byteLength) return false;
+  if (previous.read || current.read) {
+    if (!previous.read || !current.read || previous.url !== current.url || previous.version !== current.version) return false;
+    try { previous.check(); current.check(); return true; }
+    catch { return false; }
+  }
+  const a = new Uint8Array(previous);
+  const b = new Uint8Array(current);
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }

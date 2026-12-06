@@ -142,3 +142,34 @@ test("a tab restore cannot remember an audience reply for another deck or reopen
   assert.equal(await context.getLivePptxSlideFromMediaWindow("/a.pptx"), 2);
   assert.deepEqual(saved, [["/a.pptx", 2]]);
 });
+
+test("replacing a pending source check cancels only the obsolete read", async () => {
+  const checks = [];
+  const live = new AbortController();
+  const context = vm.createContext({
+    AbortController, pptxSourceCheckController: null, pptxOpenAbortController: live,
+    pptxPreviewRequestToken: 0, pptxSlideNavigationPromise: null, pptxSlideNavigationTarget: null,
+    pptxPreviewSource: {}, pptxCurrentSlide: 0, document: { getElementById: () => ({style: {}}) },
+    video: null, resolvePptxPreviewStartSlide: () => 0, hasLoadedPptxPreview: () => true,
+    stopPreviewAudioCue() {}, clearVideoPreviewCueOverlay() {}, invoke() {},
+    openPowerPointSource(_, signal) {
+      const request = Promise.withResolvers();
+      checks.push({...request, signal});
+      return request.promise;
+    },
+    samePowerPointSource: () => true, clampPptxSlideIndex: n => n,
+    setPreviewStackSurface() {}, syncPreviewAudioTrackState() {}, PREVIEW_SURFACE_PPTX: "pptx",
+  });
+  vm.runInContext(["nextPptxPreviewRequestToken", "isCurrentPptxPreviewRequest", "loadPptxPreview"].map(fn).join("\n"), context);
+  const open = () => context.loadPptxPreview("/deck.pptx", {resolvedPath: "/deck.pptx", preserveLiveBible: true});
+  const first = open();
+  const second = open();
+  assert.ok(checks[0].signal.aborted);
+  checks[0].reject(new Error("obsolete read"));
+  await first;
+  assert.equal(context.pptxSourceCheckController.signal, checks[1].signal);
+  checks[1].resolve({});
+  await second;
+  assert.equal(context.pptxSourceCheckController, null);
+  assert.equal(live.signal.aborted, false);
+});

@@ -100,10 +100,23 @@ function openThumbnailFrame(operation) {
   return promise;
 }
 
+// Each caller can leave during cold startup while other callers keep using the frame.
+async function waitForBitmapFrame(signal) {
+  signal.throwIfAborted();
+  const cancelled = Promise.withResolvers();
+  const abort = () => cancelled.reject(signal.reason);
+  signal.addEventListener("abort", abort, {once: true});
+  try {
+    return await Promise.race([openThumbnailFrame("renderPptxSlideBitmap"), cancelled.promise]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 export async function openPptxBitmapDeck(bytes, signal) {
   bindPagehide();
   if (closed) throw new Error("PowerPoint thumbnails are closed");
-  const frame = await openThumbnailFrame("renderPptxSlideBitmap");
+  const frame = await waitForBitmapFrame(signal);
   signal.throwIfAborted();
   const {handle} = await frame.openDeck(bytes, {signal});
   if (closed || signal.aborted) {
@@ -111,8 +124,10 @@ export async function openPptxBitmapDeck(bytes, signal) {
     if (closed) throw new Error("PowerPoint thumbnails are closed");
     signal.throwIfAborted();
   }
-  const render = ({slideIndex = 0, cssWidth = 240}) =>
-    frame.render(handle, slideIndex, cssWidth, thumbnailPpi(cssWidth), {signal});
+  const render = ({slideIndex = 0, cssWidth = 240, signal: reader}) => {
+    const lifetime = reader ? AbortSignal.any([signal, reader]) : signal;
+    return frame.render(handle, slideIndex, cssWidth, thumbnailPpi(cssWidth), {signal: lifetime});
+  };
   const cache = createPptxBitmapCache({render});
   const close = () => {
     signal.removeEventListener("abort", close);
@@ -141,11 +156,11 @@ export function renderPptxSlidePng({ key, bytes, deckHandle, signal, slideIndex 
   if (deckHandle) {
     const deck = previewDecks.get(deckHandle);
     if (!deck) return Promise.reject(new Error("Thumbnail deck closed"));
-    return deck.render({slideIndex, cssWidth});
+    return deck.render({slideIndex, cssWidth, signal});
   }
   // A cancellable poster owns its subscriber in the frame. Sharing this outer
   // promise would let a removed card cancel its replacement.
-  if (signal) return openThumbnailFrame("renderPptxSlideBitmap").then(frame => {
+  if (signal) return waitForBitmapFrame(signal).then(frame => {
     signal.throwIfAborted();
     return frame.render(bytes, slideIndex, cssWidth, thumbnailPpi(cssWidth), {signal});
   });

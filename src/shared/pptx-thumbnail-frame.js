@@ -1,9 +1,11 @@
 import {
-  disposePptxRenderStage,
-  getViewerCss,
-  loadSlideThumbnail,
-  renderSlideThumbnail,
-} from "pptx-vanilla-viewer";
+  buildPreviewElements, buildSlidesPaneFieldContext, deriveSlideFieldContext,
+  loadSlideThumbnail, slideThumbnailLayout, slideThumbnailTransitionBadge,
+  slideThumbnailTransitionBadgeStyle,
+} from "ooxml-ui/pptx";
+import { createDefaultRegistry, createEl, disposePptxRenderStage, renderSlideStage } from "ooxml-ui/pptx/dom";
+import { createTranslator } from "ooxml-ui/pptx/i18n";
+import viewerCss from "pptx-vanilla-viewer/styles.css";
 import { openThumbnailPresentation } from "./pptx-thumbnail-deck.mjs";
 
 const WORKER_COUNT = 4;
@@ -188,6 +190,7 @@ function enqueue(task, priority = 0, request = null, signal) {
 function promote(request, priority) {
   if (request.priority >= priority) return;
   request.priority = priority;
+  request.promoteParser?.(priority);
   for (const queue of [pending, rasterPending]) {
     const i = queue.findIndex(j => j.request === request);
     if (i >= 0) { const [job] = queue.splice(i, 1); job.priority = priority; insertPriority(queue, job); }
@@ -213,7 +216,7 @@ function bytesInThisRealm(bytes) {
 }
 
 const viewerStyle = document.createElement("style");
-viewerStyle.textContent = getViewerCss();
+viewerStyle.textContent = viewerCss;
 document.head.appendChild(viewerStyle);
 
 function waitBounded(promise, signal, ms, message) {
@@ -267,19 +270,44 @@ function captureOnPaint(canvas, drawable, signal) {
   });
 }
 
-function slideThumbnailOptions(loaded, width, slideIndex) {
-  const theme = loaded.theme || {};
-  return {
-    document, slide: loaded.slide, templateElements: loaded.templateElements,
-    canvasSize: loaded.canvasSize, mediaDataUrls: loaded.mediaDataUrls,
-    previewWidth: width, headerFooter: loaded.headerFooter,
-    customProperties: loaded.customProperties, firstSlideNumber: loaded.firstSlideNumber,
-    colorScheme: loaded.colorScheme ?? theme.colorScheme,
-    fontScheme: loaded.fontScheme ?? theme.fontScheme,
-    formatScheme: loaded.formatScheme ?? theme.formatScheme, tableStyleMap: loaded.tableStyleMap,
-    slides: loaded.slides, slideIndex,
-    linkedContent: false,
+// Use the viewer's DOM stage directly so the thumbnail frame can start
+// without initializing the presentation editor and its controls.
+function renderThumbnail(loaded, width, slideIndex) {
+  const {slide, slides, theme, templateElements} = loaded;
+  const canvasSize = {
+    width: Math.max(1, loaded.canvasSize.width),
+    height: Math.max(1, loaded.canvasSize.height),
   };
+  const layout = slideThumbnailLayout(canvasSize.width, canvasSize.height, width);
+  const index = Number.isInteger(slideIndex) && slides?.[slideIndex] === slide
+    ? slideIndex : slides?.indexOf(slide);
+  const t = createTranslator();
+  const stage = renderSlideStage({
+    document, slide: {...slide, elements: buildPreviewElements(slide, templateElements)},
+    canvasSize, mediaDataUrls: loaded.mediaDataUrls ?? new Map(),
+    colorScheme: loaded.colorScheme ?? theme?.colorScheme,
+    fontScheme: loaded.fontScheme ?? theme?.fontScheme,
+    formatScheme: loaded.formatScheme ?? theme?.formatScheme,
+    tableStyleMap: loaded.tableStyleMap,
+    fieldContext: deriveSlideFieldContext(buildSlidesPaneFieldContext(loaded), slide),
+    registry: createDefaultRegistry(), t, scale: layout.scale,
+    slides, currentSlideIndex: index >= 0 ? index : undefined,
+    linkedContent: false, exposeElementIds: false,
+  });
+  stage.inert = true;
+  const box = createEl(document, "div", "pptxv-slide-thumbnail", {
+    position: "relative", width: "100%", height: layout.height + "px", overflow: "hidden",
+  });
+  box.appendChild(stage);
+  const transition = slideThumbnailTransitionBadge(slide, t);
+  if (transition) {
+    const badge = createEl(document, "div", undefined, slideThumbnailTransitionBadgeStyle(layout));
+    badge.dataset.pptxThumbnailTransition = "";
+    badge.title = transition.title;
+    badge.textContent = transition.label;
+    box.appendChild(badge);
+  }
+  return box;
 }
 
 // Optional parser-worker bridge. The adapter must be extracted from the pinned
@@ -407,12 +435,14 @@ async function disposeDeck(deck) {
   }
 }
 
+const deckReleased = new DOMException("Thumbnail deck released", "AbortError");
 function retireDeck(entry) {
   entry.retired = true;
   decks.delete(entry);
   if (entry.refs || entry.disposing) return;
   entry.disposing = true;
-  const cleanup = entry.promise.then(disposeDeck).catch(error => console.warn("[PPTX] Deck cleanup", error));
+  entry.controller.abort(deckReleased);
+  const cleanup = entry.promise.then(disposeDeck, () => {}).catch(error => console.warn("[PPTX] Deck cleanup", error));
   entry.cleanup = cleanup;
   deckDisposals.add(cleanup);
   cleanup.then(() => deckDisposals.delete(cleanup));
@@ -437,11 +467,11 @@ function retainDeck(source) {
   } else {
     // Snapshot once on a miss so caller mutations cannot poison the cache.
     const deckSource = archive ? local : local.slice();
-    entry = { id: ++nextDeckId, source: deckSource, refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
+    entry = { id: ++nextDeckId, source: deckSource, controller: new AbortController(), refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
     // Insert the pending promise synchronously: simultaneous slides share it.
     entry.promise = Promise.resolve().then(() => {
       deckLoads++;
-      return openThumbnailPresentation(deckSource);
+      return openThumbnailPresentation(deckSource, entry.controller.signal);
     });
     decks.add(entry);
     entry.promise.catch(() => retireDeck(entry));
@@ -449,13 +479,14 @@ function retainDeck(source) {
   entry.refs++;
   return entry;
 }
-async function acquireDeck(entry, slideIndex, signal, width) {
+async function acquireDeck(entry, slideIndex, signal, width, request) {
   entry.refs++;
   try {
     const deck = await waitBounded(entry.promise, signal, Infinity);
     check(signal);
     if (closed) throw new Error("Thumbnail worker pool closed");
-    const {slide, slides, mediaDataUrls} = await deck.getSlide(slideIndex, signal, width);
+    if (request) request.promoteParser = priority => deck.promoteSlide(slideIndex, width, priority);
+    const {slide, slides, mediaDataUrls} = await deck.getSlide(slideIndex, signal, width, request?.priority ?? 2);
     if (closed) throw new Error("Thumbnail worker pool closed");
     let released = false;
     return {
@@ -470,6 +501,8 @@ async function acquireDeck(entry, slideIndex, signal, width) {
   } catch (error) {
     releaseDeck(entry);
     throw error;
+  } finally {
+    if (request) delete request.promoteParser;
   }
 }
 
@@ -529,18 +562,30 @@ function readPpi(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : PPI;
 }
 
-async function loadThumbnail(source, slideIndex, ppi, signal, width) {
+async function loadThumbnail(source, slideIndex, ppi, signal, width, request) {
   const options = {
     slideIndex: Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0,
     ppi: readPpi(ppi), allowExternalImages: false, thumbnailOnly: true,
   };
   const pool = parserPool;
-  if (source.entry) return acquireDeck(source.entry, options.slideIndex, signal, width);
+  if (source.entry) return acquireDeck(source.entry, options.slideIndex, signal, width, request);
   const local = source.local;
   if (!pool) return loadSlideThumbnail(local, options);
   const prepared = await pool.submit(local, options);
   if (closed) throw new Error("Thumbnail worker pool closed");
   return pool.hydrate(prepared, options);
+}
+
+// Several parser replies can arrive together. Give input and paint a turn
+// between synchronous DOM stage builds, even when the frame is offscreen.
+let mountTurn = Promise.resolve();
+let lastMount = -Infinity;
+function waitForThumbnailMount(signal) {
+  const turn = mountTurn.then(() => scheduler.postTask(() => {
+    lastMount = performance.now();
+  }, {priority: "background", signal, delay: Math.max(0, 16 - (performance.now() - lastMount))}));
+  mountTurn = turn.catch(() => {});
+  return turn;
 }
 
 async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, ppi = PPI) {
@@ -558,9 +603,12 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
   const width = Math.max(16, Math.min(240, Math.round(Number(cssWidth) || 128)));
   let loaded, box;
   try {
-    loaded = await loadThumbnail(source, slideIndex, ppi, signal, width);
+    loaded = await loadThumbnail(source, slideIndex, ppi, signal, width, request);
     check(signal);
     const loadedAt = performance.now();
+    await waitForThumbnailMount(signal);
+    check(signal);
+    const mountStarted = performance.now();
     const slideWidth = loaded.canvasSize?.width || width;
     const slideHeight = loaded.canvasSize?.height || Math.round(width * 9 / 16);
     const height = Math.max(1, Math.round(width * slideHeight / slideWidth));
@@ -572,7 +620,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
     drawable.setAttribute("drawable", "");
     drawable.classList.add("pptxv");
     drawable.style.cssText = `position:relative;width:${width}px;height:${height}px;overflow:hidden;background:white`;
-    box = renderSlideThumbnail(slideThumbnailOptions(loaded, width, slideIndex));
+    box = renderThumbnail(loaded, width, slideIndex);
     drawable.appendChild(box);
     canvas.appendChild(drawable);
     // No main-thread getContext(): transfer must precede context creation.
@@ -595,7 +643,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
     performance.measure(name, { start: queued, end: encoded, detail: {
       slideIndex, width, height, ppi: source.entry ? null : readPpi(ppi), outputBytes: output.byteLength,
       worker: result.worker, activeLimit, deckReuse: Boolean(source.entry), parserWorkersEnabled: Boolean(parserPool), queueMs: started - queued, loadMs: loadedAt - started,
-      mountMs: mounted - loadedAt, resourcesMs: ready - mounted,
+      mountWaitMs: mountStarted - loadedAt, mountMs: mounted - mountStarted, resourcesMs: ready - mounted,
       paintWaitMs: paintStarted - ready, captureMs: captured - paintStarted,
       drawMs: result.drawMs, encodeMs: result.encodeMs,
       workerRoundTripMs: encoded - captured, totalMs: encoded - queued,
@@ -632,7 +680,7 @@ async function mountSlideThumbnail(source, slideIndex, cssWidth, signal, ppi = P
     host.classList.add("pptxv");
     host.style.cssText = `position:fixed;left:0;top:0;width:${width}px;overflow:hidden;pointer-events:none`;
     document.body.appendChild(host);
-    box = renderSlideThumbnail(slideThumbnailOptions(loaded, width, slideIndex));
+    box = renderThumbnail(loaded, width, slideIndex);
     host.appendChild(box);
     await waitForResources(host, signal);
     check(signal);

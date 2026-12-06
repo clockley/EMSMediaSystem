@@ -202,3 +202,48 @@ test("closing a bitmap cache during a render never creates an abandoned URL", as
   gate.resolve({ bytes: new Uint8Array([7]), width: 1, height: 1 });
   assert.equal(await loading, null);
 });
+
+test("cancelled cold-frame readers settle while a replacement is still waiting", {timeout: 2000}, () => withFrameHarness(async h => {
+  const controller = new AbortController();
+  const bytes = Uint8Array.of(1);
+  const poster = signal => h.module.renderPptxSlidePng({key: "poster", bytes, signal});
+  await assert.rejects(poster(AbortSignal.abort()), {name: "AbortError"});
+  assert.equal(h.appended, 0);
+
+  h.hold();
+  const deck = h.module.openPptxBitmapDeck(bytes, controller.signal);
+  const cancelled = poster(controller.signal);
+  const survivor = poster(new AbortController().signal);
+  controller.abort();
+  await Promise.all([deck, cancelled].map(read => assert.rejects(read, {name: "AbortError"})));
+  assert.equal(h.appended, 1);
+  h.frames[0].onload();
+  assert.ok((await survivor).bytes.length);
+}));
+
+test("a thumbnail reader can cancel independently of its deck handle", () => withFrameHarness(async h => {
+  const owner = new AbortController();
+  const reader = new AbortController();
+  const started = deferred();
+  h.hold();
+  const opening = h.module.openPptxBitmapDeck(Uint8Array.of(1), owner.signal);
+  Object.assign(h.frames[0].contentWindow, {
+    openThumbnailDeck: () => ({handle: "shared"}),
+    closeThumbnailDeck() {},
+    async renderPptxSlideBitmap(handle, index, width, ppi, {signal}) {
+      signal.throwIfAborted();
+      if (index === 1) return "ready";
+      started.resolve();
+      return new Promise((resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason), {once: true}));
+    },
+  });
+  h.frames[0].onload();
+  const deckHandle = await opening;
+  const draw = (slideIndex, signal) => h.module.renderPptxSlidePng({key: "test", deckHandle, slideIndex, signal});
+  const first = draw(0, reader.signal);
+  await started.promise;
+  reader.abort();
+  await assert.rejects(first, {name: "AbortError"});
+  assert.equal(await draw(1), "ready");
+  owner.abort();
+}));

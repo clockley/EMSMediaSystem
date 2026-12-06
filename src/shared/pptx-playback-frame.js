@@ -254,8 +254,18 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     onSlideChange: selected => updateNeighbors?.(selected),
   });
 
+  // The control preview displays pictures inside this frame, including on HiDPI screens.
+  const metafilePreviewSize = audience ? undefined : {
+    width: Math.ceil((innerWidth || screen.width) * devicePixelRatio),
+    height: Math.ceil((innerHeight || screen.height) * devicePixelRatio),
+  };
   const assets = documentSlideAssets({warm: true, signal});
   const initialized = performance.now();
+  let worker;
+  const disposeWorker = () => {
+    worker?.dispose();
+    worker = undefined;
+  };
 
   try {
     const bytes = await source;
@@ -266,8 +276,18 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     const buffer = archive ? Uint8Array.of(80, 75, 3, 4).buffer : normalizeBuffer(bytes);
     const normalized = performance.now();
 
+    // For a conventional multi-slide range archive, overlap the worker's deck
+    // open with the viewer's. Other layouts use the manifest count below.
+    if (!audience && typeof Worker === "function" && archive?.parts?.has("ppt/slides/slide2.xml")) {
+      try {
+        worker = openSlideWorker(undefined, archive, "playback", metafilePreviewSize);
+        signal?.addEventListener("abort", disposeWorker, {once: true});
+      } catch (error) {
+        console.warn("PowerPoint preview worker could not start:", error);
+      }
+    }
     const opening = new SelectedSlideSource(buffer, {
-      ...assets.options, slideIndices: [index], readSelectedEntry, rangeArchive: archive,
+      ...assets.options, metafilePreviewSize, slideIndices: [index], readSelectedEntry, rangeArchive: archive,
     }, archive && ((handler, progress) => prepareOpeningSlideImages(handler, archive, progress)));
     await viewer.loadFile(opening);
     signal?.throwIfAborted();
@@ -283,14 +303,14 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     }
 
     const slideBlobUrls = [];
-    let parsing = false;
+    let parsingIndex;
     let closed = false;
-    let worker;
+    if (total === 1) disposeWorker();
     let useWorker = false;
     async function parseSlide(deckIndex, blobUrls) {
       if (useWorker) {
         try {
-          const { slide, mediaDataUrls } = await worker.parse(deckIndex);
+          const { slide, mediaDataUrls } = await worker.parse(deckIndex, undefined, undefined, waiters.has(deckIndex) ? 2 : 0);
           return { slides: [slide], mediaDataUrls };
         } catch (error) {
           if (closed) throw error;
@@ -323,6 +343,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       if (!isPendingDeckSlide(slide)) return Promise.resolve();
       navigationRequested.resolve();
       demand?.resolve();
+      if (useWorker && parsingIndex === deckIndex) worker.promote(deckIndex, undefined, 2);
       if (!waiters.has(deckIndex)) waiters.set(deckIndex, Promise.withResolvers());
       return waiters.get(deckIndex).promise;
     };
@@ -330,7 +351,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       if (closed) return;
       closed = true;
       assets.dispose();
-      worker?.dispose();
+      disposeWorker();
       signal?.removeEventListener("abort", viewer.destroy);
       navigationRequested.resolve();
       demand?.resolve();
@@ -340,8 +361,9 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       revokeBlobUrls(slideBlobUrls);
       slideBlobUrls.length = 0;
       // The viewer owns the handler. Let an active read finish before it disposes it.
-      if (!parsing) originalDestroy();
+      if (parsingIndex === undefined) originalDestroy();
     };
+    signal?.removeEventListener("abort", disposeWorker);
     signal?.addEventListener("abort", viewer.destroy, { once: true });
 
     const state = viewer.store.get();
@@ -372,13 +394,14 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       setTimeout(() => {
         void (async () => {
           if (closed) return;
-          await waitForOpeningPaint(navigationRequested.promise);
+          const openingPaint = waitForOpeningPaint(navigationRequested.promise);
+          if (audience) await openingPaint;
           let openingWorker = false;
           if (!closed && remaining.size && typeof Worker === "function") {
             try {
-              worker = openSlideWorker(archive ? undefined : buffer, archive, "playback");
+              worker ??= openSlideWorker(archive ? undefined : buffer, archive, "playback", metafilePreviewSize);
               openingWorker = true;
-              worker.ready.then(() => {
+              const ready = worker.ready.then(() => {
                 useWorker = !closed;
               }, error => {
                 if (!closed) console.warn("PowerPoint worker could not start:", error);
@@ -386,10 +409,13 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
                 openingWorker = false;
                 demand?.resolve();
               });
+              // Keep early preview clicks off the control renderer during worker startup.
+              if (!audience) await ready;
             } catch (error) {
               if (!closed) console.warn("PowerPoint worker could not start:", error);
             }
           }
+          if (!audience) await openingPaint;
           while (!closed) {
             // A navigation request takes the next parser slot, including after a jump.
             let deckIndex = waiters.keys().next().value;
@@ -427,7 +453,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
             }
             remaining.delete(deckIndex);
             const blobUrls = [];
-            parsing = true;
+            parsingIndex = deckIndex;
             try {
               const parsed = await parseSlide(deckIndex, blobUrls);
               if (closed) return;
@@ -457,7 +483,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
               slideFailures.set(deckIndex, error);
               console.warn("PowerPoint slide could not be parsed:", error);
             } finally {
-              parsing = false;
+              parsingIndex = undefined;
               revokeBlobUrls(blobUrls);
               if (closed) originalDestroy();
               finishWait(deckIndex);
@@ -494,6 +520,8 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
 
     return viewer;
   } catch (error) {
+    signal?.removeEventListener("abort", disposeWorker);
+    disposeWorker();
     assets.dispose();
     viewer.destroy();
     throw error;

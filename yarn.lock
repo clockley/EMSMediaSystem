@@ -1733,6 +1733,7 @@ __metadata:
     dashjs: "npm:^5.2.1"
     electron: "npm:46.0.0-alpha.16"
     electron-builder: "npm:26.18.1"
+    emf-converter: "npm:^5.0.4"
     esbuild: "npm:^0.28.2"
     fflate: "npm:^0.8.3"
     hls.js: "npm:v1.7.3"
@@ -3290,7 +3291,7 @@ __metadata:
 
 "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::locator=emsmediasystem%40workspace%3A.":
   version: 2.9.2
-  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=06e6d1&locator=emsmediasystem%40workspace%3A."
+  resolution: "ooxml-core@patch:ooxml-core@npm%3A2.9.2#./patches/ooxml-core-selected-entry.patch::version=2.9.2&hash=80bfee&locator=emsmediasystem%40workspace%3A."
   dependencies:
     "@xmldom/xmldom": "npm:^0.9.12"
     emf-converter: "npm:^5.0.4"
@@ -3323,7 +3324,7 @@ __metadata:
       optional: true
   bin:
     pptx: dist/pptx/cli/index.mjs
-  checksum: 10c0/ba296d7a825054f53b47bad4faf5e5cbf2b286bf3f8404690f0c10f691db0e3a4734e6e324c7dca915d6bf3b50360595ecd57f4ac6b32a4d712184d48f7e51a6
+  checksum: 10c0/0e89a268d5156a256ebd0a98dd492f0d1bb08293e67109627f34e1953514f1a16c952ca4d7b3e25da7682f6fa5b7020ce7e9a106ea3c3a186ec322cec6ebc09e
   languageName: node
   linkType: hard
 

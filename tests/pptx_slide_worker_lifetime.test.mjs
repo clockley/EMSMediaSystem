@@ -106,3 +106,63 @@ test("a timeout wakes sibling requests and an old deck cannot retire the replace
     first.dispose(); second.dispose(); next?.dispose();
   }
 });
+
+test("concurrent range reads leave the archive's cached ArrayBuffer intact", async t => {
+  const cached = Uint8Array.of(17, 42).buffer;
+  const received = [];
+  workers(t, port => {
+    port.onmessage = ({data}) => {
+      if (data.type !== "open") return;
+      const range = data.port;
+      range.onmessage = ({data: part}) => {
+        received.push(part.bytes && [...part.bytes]);
+        if (received.length === 2) {
+          range.close();
+          port.postMessage({id: data.id, ready: true});
+        }
+      };
+      for (const id of [1, 2]) range.postMessage({id, name: "shared.emf"});
+    };
+  });
+  const worker = openSlideWorker(undefined, {read: () => cached, parts: [], byteLength: 2}, "thumbnail");
+  try {
+    await worker.ready;
+    assert.deepEqual(received, [[17, 42], [17, 42]]);
+    assert.equal(cached.byteLength, 2);
+  } finally {
+    worker.dispose();
+  }
+});
+
+test("archive read cancellation crosses the worker port distinctly from an I/O error", async t => {
+  const replies = [];
+  workers(t, port => {
+    port.onmessage = ({data}) => {
+      if (data.type !== "open") return;
+      const range = data.port;
+      range.onmessage = ({data: reply}) => {
+        replies.push(reply);
+        if (replies.length === 2) {
+          range.close();
+          port.postMessage({id: data.id, ready: true});
+        }
+      };
+      range.postMessage({id: 1, name: "cancelled"});
+      range.postMessage({id: 2, name: "failed"});
+    };
+  });
+  const worker = openSlideWorker(undefined, {
+    byteLength: 2, parts: [],
+    read(name) {
+      if (name === "cancelled") throw new DOMException("Cancelled", "AbortError");
+      throw new Error("Read failed");
+    },
+  }, "playback");
+  try {
+    await worker.ready;
+    assert.deepEqual(replies.map(({id, aborted}) => [id, aborted]), [[1, true], [2, false]]);
+    assert.match(replies[1].error, /Read failed/);
+  } finally {
+    worker.dispose();
+  }
+});

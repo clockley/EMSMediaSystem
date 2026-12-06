@@ -11,9 +11,10 @@ function collectZoomTargets(elements, targets) {
   }
 }
 
-export async function openThumbnailPresentation(bytes) {
+export async function openThumbnailPresentation(bytes, openingSignal) {
+  openingSignal?.throwIfAborted();
   let archive = typeof bytes?.read === "function" ? bytes : null;
-  const documentAssets = documentSlideAssets();
+  const documentAssets = documentSlideAssets({signal: openingSignal});
   const options = {...thumbnailLoadOptions, ...documentAssets.options};
   const source = archive
     ? new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {...options, rangeArchive: archive})
@@ -22,6 +23,17 @@ export async function openThumbnailPresentation(bytes) {
     documentAssets.dispose();
     throw error;
   });
+  function disposeHandler() {
+    try { deck.handler.dispose(); }
+    finally {
+      revokeBlobUrls(deck.blobUrls);
+      deck.blobUrls.length = 0;
+    }
+  }
+  if (openingSignal?.aborted) {
+    disposeHandler();
+    openingSignal.throwIfAborted();
+  }
   const primary = {parse: (index, width) => parseDeckSlide(deck.handler, index, deck.blobUrls, width)};
   const slides = new Array(source.totalSlideCount);
   const slidesByWidth = new Map([[0, slides]]);
@@ -40,11 +52,24 @@ export async function openThumbnailPresentation(bytes) {
     }
   }
   let parser = worker ?? primary;
-  let busy = false;
+  let parsing;
+  function releaseParser(job) {
+    if (parsing !== job) return;
+    parsing = undefined;
+    queueMicrotask(pump);
+  }
 
-  async function run(job) {
+  function promoteSlide(index, width, priority) {
+    const job = pending.get(width + ":" + index);
+    if (!job || priority <= job.priority) return;
+    job.priority = priority;
+    if (queue.includes(job)) queue.sort((a, b) => b.priority - a.priority);
+    else worker?.promote(index, width, priority);
+  }
+
+  async function run(job, selected) {
     try {
-      const loaded = await parser.parse(job.index, job.width);
+      const loaded = await selected.parse(job.index, job.width, () => releaseParser(job), job.priority);
       if (closed) return;
       loaded.slides = slidesByWidth.get(job.width);
       loaded.slides[job.index] = loaded.slide;
@@ -52,38 +77,39 @@ export async function openThumbnailPresentation(bytes) {
       for (const reader of job.readers) reader.resolve(loaded);
     } catch (error) {
       if (closed) return;
-      if (parser === worker) {
+      if (selected === worker) {
         worker.retire();
         if (job.readers.size) queue.unshift(job);
         else pending.delete(job.key);
         parser = primary;
+        queueMicrotask(pump);
         return;
       }
       for (const reader of job.readers) reader.reject(error);
     } finally {
-      busy = false;
-      queueMicrotask(pump);
+      releaseParser(job);
     }
     pending.delete(job.key);
   }
 
   function pump() {
-    if (closed || busy || !queue.length) return;
-    busy = true;
-    const task = run(queue.shift());
+    if (closed || parsing || !queue.length) return;
+    parsing = queue.shift();
+    const task = run(parsing, parser);
     if (parser === primary) primaryRun = task;
   }
 
-  function loadSlide(index, signal, width) {
+  function loadSlide(index, signal, width, priority) {
     const key = `${width}:${index}`;
     if (assets.has(key)) return assets.get(key);
     let job = pending.get(key);
     if (!job) {
-      job = {index, width, key, readers: new Set()};
+      job = {index, width, key, priority, readers: new Set()};
       pending.set(key, job);
       queue.push(job);
+      queue.sort((a, b) => b.priority - a.priority);
       queueMicrotask(pump);
-    }
+    } else promoteSlide(index, width, priority);
     return new Promise((resolve, reject) => {
       const reader = {
         resolve(value) { detach(); resolve(value); },
@@ -108,7 +134,7 @@ export async function openThumbnailPresentation(bytes) {
   }
 
   return {
-    ...deck, slides,
+    ...deck, slides, promoteSlide,
     dispose() {
       if (cleanup) return cleanup;
       closed = new DOMException("Thumbnail deck closed", "AbortError");
@@ -128,29 +154,23 @@ export async function openThumbnailPresentation(bytes) {
       bytes = undefined;
       // The local decoder can still allocate URLs after its readers leave.
       // Release the handler and its URLs together once that parse has settled.
-      cleanup = Promise.resolve(primaryRun).then(() => {
-        try { deck.handler.dispose(); }
-        finally {
-          revokeBlobUrls(deck.blobUrls);
-          deck.blobUrls.length = 0;
-        }
-      });
+      cleanup = Promise.resolve(primaryRun).then(disposeHandler);
       return cleanup;
     },
-    async getSlide(index, signal, width = 0) {
+    async getSlide(index, signal, width = 0, priority = 0) {
       if (closed) throw closed;
       signal?.throwIfAborted();
       if (!Number.isInteger(index) || index < 0 || index >= slides.length)
         throw new RangeError(`Slide ${index} does not exist`);
       if (!slidesByWidth.has(width)) slidesByWidth.set(width, new Array(slides.length));
-      const loaded = await loadSlide(index, signal, width);
+      const loaded = await loadSlide(index, signal, width, priority);
       if (closed) throw closed;
       signal?.throwIfAborted();
       const targets = new Set();
       collectZoomTargets(loaded.slide.elements, targets);
       for (const target of targets) {
         if (Number.isInteger(target) && target >= 0 && target < slides.length) {
-          await loadSlide(target, signal, width);
+          await loadSlide(target, signal, width, priority);
           if (closed) throw closed;
           signal?.throwIfAborted();
         }

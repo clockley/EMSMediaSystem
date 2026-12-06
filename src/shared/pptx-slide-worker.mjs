@@ -31,6 +31,7 @@ function connect() {
   }
   port.onmessage = ({data}) => {
     const reply = pending.get(data.id);
+    if (data.prepared) { reply?.prepared?.(); return; }
     if (data.error) reply?.reject(new Error(data.error));
     else reply?.resolve(data);
   };
@@ -64,10 +65,12 @@ function connect() {
   globalThis.addEventListener?.("pagehide", onHide, {once: true});
   return {
     dispose,
-    async request(message, transfer = []) {
+    notify(message) { if (!failure) port.postMessage(message); },
+    async request(message, transfer = [], prepared) {
       if (failure) throw failure;
       const id = ++nextId;
       const reply = Promise.withResolvers();
+      reply.prepared = prepared;
       pending.set(id, reply);
       const timer = setTimeout(() => {
         // Future decks can recover even if another deck still leases this worker's URLs.
@@ -129,7 +132,7 @@ export function documentSlideAssets({warm = false, signal} = {}) {
   };
 }
 
-export function openSlideWorker(bytes, archive, purpose) {
+export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize) {
   const client = connect();
   let port;
   let delivered = false;
@@ -141,6 +144,7 @@ export function openSlideWorker(bytes, archive, purpose) {
   }
   async function open() {
     let result;
+    const message = {type: "open", purpose, ...(metafilePreviewSize && {metafilePreviewSize})};
     if (archive) {
       const channel = new MessageChannel();
       port = channel.port1;
@@ -148,15 +152,19 @@ export function openSlideWorker(bytes, archive, purpose) {
         try {
           const part = await archive.read(name);
           if (!port) return;
-          const copy = new Uint8Array(part);
+          // A range provider may cache either a view or an ArrayBuffer.
+          // Only transfer an owned copy, including for cross-frame buffers.
+          const copy = ArrayBuffer.isView(part)
+            ? new Uint8Array(part.buffer, part.byteOffset, part.byteLength).slice()
+            : new Uint8Array(part.slice(0));
           port.postMessage({id, bytes: copy}, [copy.buffer]);
         } catch (error) {
-          port?.postMessage({id, error: String(error)});
+          port?.postMessage({id, error: String(error), aborted: error?.name === "AbortError"});
         }
       };
-      result = await client.request({type: "open", purpose, parts: archive.parts, byteLength: archive.byteLength, port: channel.port2}, [channel.port2]);
+      result = await client.request({...message, parts: archive.parts, byteLength: archive.byteLength, port: channel.port2}, [channel.port2]);
     } else {
-      result = await client.request({type: "open", purpose, bytes});
+      result = await client.request({...message, bytes});
     }
     if (!result?.ready) throw new Error("Slide parser worker failed to open");
   }
@@ -165,12 +173,16 @@ export function openSlideWorker(bytes, archive, purpose) {
   ready.catch(dispose);
   return {
     ready,
-    async parse(index, width) {
+    async parse(index, width, prepared, priority) {
       await ready;
-      const {loaded} = await client.request({type: "parse", index, width});
+      const {loaded} = await client.request({type: "parse", index, width, ...(priority && {priority})}, [], prepared);
       if (!loaded?.slide) throw new Error("Invalid slide parser worker reply");
       delivered = true;
       return loaded;
+    },
+    promote(index, width, priority) {
+      // A foreground reader can arrive while parse() is still waiting for open.
+      ready.then(() => client.notify({type: "promote", index, width, priority}), () => {});
     },
     retire() { if (!delivered) dispose(); },
     dispose,

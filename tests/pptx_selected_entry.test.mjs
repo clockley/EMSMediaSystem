@@ -158,3 +158,26 @@ test("raw XML fallback preserves sibling and nested group drawing order", async 
     handler.dispose();
   }
 });
+
+test("metafile sizing is scoped to the preview handler", async () => {
+  const parts = unzipSync(await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url)));
+  parts["ppt/media/test.emf"] = Uint8Array.of(1);
+  const bytes = zipSync(parts);
+  for (const metafilePreviewSize of [{width: 1920, height: 1080}, undefined]) {
+    const handler = new PptxHandler();
+    try {
+      const calls = [];
+      await handler.load(bytes, {
+        slideIndices: [], metafilePreviewSize,
+        renderPicture(buffer, mime, width, height) {
+          calls.push([mime, width, height]);
+          return "data:image/png;base64,AQ==";
+        },
+      });
+      await handler.getImageData("ppt/media/test.emf");
+      assert.deepEqual(calls.at(-1), ["metafile", metafilePreviewSize?.width, metafilePreviewSize?.height]);
+    } finally {
+      handler.dispose();
+    }
+  }
+});

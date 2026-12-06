@@ -25,6 +25,17 @@ function installWorker(t, Session) {
   });
 }
 
+test("releasing a deck during its initial load prevents a late parser worker", async t => {
+  const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
+  let starts = 0;
+  installWorker(t, class { constructor() { starts++; } });
+  const owner = new AbortController();
+  const opening = openThumbnailPresentation(bytes, owner.signal);
+  owner.abort();
+  await assert.rejects(opening, {name: "AbortError"});
+  assert.equal(starts, 0);
+});
+
 test("thumbnail slides load on demand and serialize requests when workers are unavailable", async () => {
   const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
   const full = await loadPresentation(bytes);
@@ -311,4 +322,68 @@ test("an idle worker error switches the next slide to the local parser immediate
   } finally {
     await deck.dispose();
   }
+});
+
+test("a detached raster failure retries when the parser queue is already idle", async t => {
+  const held = Promise.withResolvers();
+  installWorker(t, class {
+    postMessage(message) {
+      if (message.type === "open") return this.onmessage({data: {ready: true}});
+      const reply = this.onmessage;
+      if (message.index === 0) {
+        reply({data: {prepared: true}});
+        held.promise.then(() => reply({data: {error: "Replay failed"}}));
+      } else reply({data: {loaded: {slide: {elements: []}}}});
+    }
+    terminate() {}
+  });
+  const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
+  const deck = await openThumbnailPresentation(bytes);
+  try {
+    const first = deck.getSlide(0);
+    await deck.getSlide(1);
+    held.resolve();
+    assert.ok((await first).slide);
+  } finally {
+    await deck.dispose();
+  }
+});
+
+test("promoting a second slide also promotes its pending shared EMF", async () => {
+  const {parseDeckSlide} = await import("../src/shared/pptx-slide-parser.mjs");
+  const pending = new Map();
+  const gate = Promise.withResolvers();
+  const signal = new AbortController().signal;
+  let reads = 0, rasterOwner;
+  const handler = {
+    async loadAdditionalSlides() { return [{elements: [{type: "picture", imagePath: "shared.emf"}]}]; },
+    async getImageData(path, width, render) {
+      reads++;
+      return render(new ArrayBuffer(1), "metafile", width, 156);
+    },
+  };
+  function slide(index) {
+    const owner = {signal, priority: 0};
+    const prepared = Promise.withResolvers();
+    const result = parseDeckSlide(handler, index, [], 208, {
+      pending, owner, prepared: prepared.resolve,
+      render(bytes, mime, width, height, jobOwner) {
+        rasterOwner = jobOwner;
+        return gate.promise;
+      },
+    });
+    return {owner, prepared: prepared.promise, result};
+  }
+  const first = slide(0);
+  await first.prepared;
+  const second = slide(1);
+  await second.prepared;
+  second.owner.priority = 2;
+  assert.equal(rasterOwner.priority, 2);
+  gate.resolve("resolved");
+  for (const {slide} of await Promise.all([first.result, second.result])) {
+    assert.equal(slide.elements[0].imageData, "resolved");
+  }
+  assert.equal(reads, 1);
+  assert.equal(pending.size, 0);
 });
