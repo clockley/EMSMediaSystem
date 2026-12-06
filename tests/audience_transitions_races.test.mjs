@@ -335,9 +335,15 @@ test("live animation frames draw once and superseded takes retain the last visib
 
     transitions.begin({ effect: "fade", durationMs: 400 })();
     env.flushPaint([env.foreground]);
+    env.passes.length = 0;
     env.stepFrame(200);
+    assert.deepEqual(env.passes, [{ offscreen: false, blend: true }]);
+    env.passes.length = 0;
     transitions.begin({ effect: "zoom", durationMs: 400 });
+    assert.equal(env.passes.filter(pass => pass.offscreen && pass.blend).length, 1);
+    env.passes.length = 0;
     transitions.begin({ effect: "fade", durationMs: 400 }, true)();
+    assert.equal(env.passes.some(pass => pass.blend), false, "reuse the frozen frame until reveal");
     env.flushPaint([env.foreground]);
     assert.equal(env.renders.at(-1).lockBackground, 0);
   } finally {

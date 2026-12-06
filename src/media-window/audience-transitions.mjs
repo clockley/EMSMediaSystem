@@ -89,21 +89,24 @@ void main() {
   bool inside = dest.x >= 0.0 && dest.y >= 0.0 && dest.x <= 1.0 && dest.y <= 1.0;
   bool oldInside = oldUv.x >= 0.0 && oldUv.y >= 0.0 && oldUv.x <= 1.0 && oldUv.y <= 1.0;
   vec4 fg = inside ? premultiply(texture2D(foreground, dest)) : vec4(0.0);
-  vec4 bg = inside ? premultiply(texture2D(background, dest)) : vec4(0.0);
-  vec4 hl = inside ? premultiply(texture2D(hold, dest)) : vec4(0.0);
   vec4 old = oldInside ? texture2D(outgoing, oldUv) : vec4(0.0);
   if (lockBackground == 1.0) {
     vec4 fgBlend = clamp(old * outgoingW + fg * incoming, 0.0, 1.0);
-    vec4 oldBg = texture2D(outgoingBackground, uv);
     vec4 curBg = premultiply(texture2D(background, uv));
-    vec4 bgBlend = effect == 10.0 && bgMix < 1.0
-      ? (bgMix < 0.5
-        ? mix(oldBg, vec4(0.0, 0.0, 0.0, 1.0), bgMix * 2.0)
-        : mix(vec4(0.0, 0.0, 0.0, 1.0), curBg, (bgMix - 0.5) * 2.0))
-      : mix(oldBg, curBg, bgMix);
+    vec4 bgBlend = curBg;
+    if (bgMix < 1.0) {
+      vec4 oldBg = texture2D(outgoingBackground, uv);
+      bgBlend = effect == 10.0
+        ? (bgMix < 0.5
+          ? mix(oldBg, vec4(0.0, 0.0, 0.0, 1.0), bgMix * 2.0)
+          : mix(vec4(0.0, 0.0, 0.0, 1.0), curBg, (bgMix - 0.5) * 2.0))
+        : mix(oldBg, curBg, bgMix);
+    }
     vec4 hlUv = premultiply(texture2D(hold, uv));
     gl_FragColor = over(hlUv, over(fgBlend, bgBlend));
   } else {
+    vec4 bg = inside ? premultiply(texture2D(background, dest)) : vec4(0.0);
+    vec4 hl = inside ? premultiply(texture2D(hold, dest)) : vec4(0.0);
     vec4 incomingFrame = over(hl, over(fg, bg));
     vec4 blended = clamp(old * outgoingW + incomingFrame * incoming, 0.0, 1.0);
     gl_FragColor = effect == 10.0 ? over(blended, vec4(0.0, 0.0, 0.0, 1.0)) : blended;
@@ -170,7 +173,7 @@ function createWebGLBackend(canvas) {
     }
     return compiled;
   }
-  function link(fragmentSource, uniforms) {
+  function link(fragmentSource, samplers, uniforms = []) {
     const program = gl.createProgram();
     gl.attachShader(program, compile(gl.VERTEX_SHADER, glVertexShader));
     gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
@@ -179,48 +182,55 @@ function createWebGLBackend(canvas) {
       throw new Error(`Program link failed: ${gl.getProgramInfoLog(program)}`);
     }
     const locations = { program, position: gl.getAttribLocation(program, "position"), flipY: gl.getUniformLocation(program, "flipY") };
+    gl.useProgram(program);
+    samplers.forEach((name, unit) => gl.uniform1i(gl.getUniformLocation(program, name), unit));
     for (const name of uniforms) locations[name] = gl.getUniformLocation(program, name);
     return locations;
   }
   const blend = link(glBlendShader, [
     "background", "foreground", "hold", "outgoing", "outgoingBackground",
+  ], [
     "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground",
   ]);
   const live = link(glLiveShader, ["background", "foreground", "hold"]);
-  const copy = link(glCopyShader, ["source", "premultiplySource"]);
+  const copy = link(glCopyShader, ["source"], ["premultiplySource"]);
   const vertices = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  for (const position of new Set([blend.position, live.position, copy.position])) {
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+  }
   gl.disable(gl.BLEND);
   let textures = null;
   let framebuffers = null;
+  let needsBlendSnapshot = false;
   function beginPass(program, framebuffer, flipY) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.viewport(0, 0, canvas.width, canvas.height);
     gl.useProgram(program.program);
     gl.uniform1f(program.flipY, flipY);
   }
-  function bindTexture(unit, location, texture) {
+  function bindTexture(unit, texture) {
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.uniform1i(location, unit);
   }
-  function drawPass(program) {
-    gl.bindBuffer(gl.ARRAY_BUFFER, vertices);
-    gl.enableVertexAttribArray(program.position);
-    gl.vertexAttribPointer(program.position, 2, gl.FLOAT, false, 0, 0);
+  function drawPass() {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
   function drawLive(framebuffer, flipY) {
     beginPass(live, framebuffer, flipY);
-    bindTexture(0, live.background, textures.background);
-    bindTexture(1, live.foreground, textures.foreground);
-    bindTexture(2, live.hold, textures.hold);
-    drawPass(live);
+    bindTexture(0, textures.background);
+    bindTexture(1, textures.foreground);
+    bindTexture(2, textures.hold);
+    drawPass();
   }
   return {
-    renderLive() { drawLive(null, 1); },
+    renderLive() {
+      needsBlendSnapshot = false;
+      drawLive(null, 1);
+    },
     resize(width, height) {
+      gl.viewport(0, 0, width, height);
       for (const texture of Object.values(textures ?? {})) gl.deleteTexture(texture);
       for (const framebuffer of Object.values(framebuffers ?? {})) gl.deleteFramebuffer(framebuffer);
       const allocate = () => {
@@ -263,6 +273,13 @@ function createWebGLBackend(canvas) {
       gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer);
     },
     captureOutgoing(lock, fromLivePlanes) {
+      if (needsBlendSnapshot) {
+        // The blend uniforms and bound textures still describe the last draw.
+        // Freeze it before a new take can replace any of its sources.
+        beginPass(blend, framebuffers.displayed, 0);
+        drawPass();
+        needsBlendSnapshot = false;
+      }
       if (!lock && fromLivePlanes) {
         // The uploaded textures still contain the last presented live picture.
         drawLive(framebuffers.outgoing, 0);
@@ -271,14 +288,14 @@ function createWebGLBackend(canvas) {
       // The blend shader reads premultiplied outgoing pixels. `displayed`
       // already is; straight-alpha foreground/background captures premultiply here.
       beginPass(copy, framebuffers.outgoing, 0);
-      bindTexture(0, copy.source, lock ? textures.foreground : textures.displayed);
+      bindTexture(0, lock ? textures.foreground : textures.displayed);
       gl.uniform1f(copy.premultiplySource, lock ? 1 : 0);
-      drawPass(copy);
+      drawPass();
       if (lock) {
         beginPass(copy, framebuffers.outgoingBackground, 0);
-        bindTexture(0, copy.source, textures.background);
+        bindTexture(0, textures.background);
         gl.uniform1f(copy.premultiplySource, 1);
-        drawPass(copy);
+        drawPass();
       }
     },
     confirm() {
@@ -289,22 +306,27 @@ function createWebGLBackend(canvas) {
       }
     },
     render(incomingWeight, outgoingWeight, bgProgress, effect, lock) {
-      beginPass(blend, framebuffers.displayed, 0);
-      bindTexture(0, blend.background, textures.background);
-      bindTexture(1, blend.foreground, textures.foreground);
-      bindTexture(2, blend.hold, textures.hold);
-      bindTexture(3, blend.outgoing, textures.outgoing);
-      bindTexture(4, blend.outgoingBackground, textures.outgoingBackground);
+      // Dissolve seeds its noise from framebuffer coordinates, so keep its
+      // original y-down pass. Other effects can present the blend directly.
+      const dissolve = effect === effectIndex.dissolve;
+      beginPass(blend, dissolve ? framebuffers.displayed : null, dissolve ? 0 : 1);
+      bindTexture(0, textures.background);
+      bindTexture(1, textures.foreground);
+      bindTexture(2, textures.hold);
+      bindTexture(3, textures.outgoing);
+      bindTexture(4, textures.outgoingBackground);
       gl.uniform1f(blend.incomingWeight, incomingWeight);
       gl.uniform1f(blend.outgoingWeight, outgoingWeight);
       gl.uniform1f(blend.bgProgress, bgProgress);
       gl.uniform1f(blend.effect, effect);
       gl.uniform1f(blend.lockBackground, Number(lock));
-      drawPass(blend);
+      drawPass();
+      needsBlendSnapshot = !dissolve;
+      if (!dissolve) return;
       beginPass(copy, null, 1);
-      bindTexture(0, copy.source, textures.displayed);
+      bindTexture(0, textures.displayed);
       gl.uniform1f(copy.premultiplySource, 0);
-      drawPass(copy);
+      drawPass();
     },
   };
 }
