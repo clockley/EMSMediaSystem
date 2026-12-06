@@ -1,5 +1,5 @@
 // Single-slide PowerPoint bitmaps. The parsed slide is released inside the
-// thumbnail frame; this module only retains the PNG URL, and only while a
+// thumbnail frame; this module only retains the thumbnail URL, and only while a
 // caller still wants that exact slide.
 
 const URL_CACHE_LIMIT = 80;
@@ -32,7 +32,7 @@ function bindPagehide() {
 }
 
 function revokeUrl(url) {
-  try { URL.revokeObjectURL(url); } catch {}
+  try { if (url.startsWith("blob:")) URL.revokeObjectURL(url); } catch {}
 }
 
 function openThumbnailFrame(operation) {
@@ -177,10 +177,14 @@ function touchEntry(store, key, entry, limit, revoke) {
   }
 }
 
+export function thumbnailDataUrl(bytes) {
+  return "data:image/webp;base64," + bytes.toBase64();
+}
+
 export function createPptxBitmapCache({
   render,
   limit = URL_CACHE_LIMIT,
-  createUrl = (bytes) => URL.createObjectURL(new Blob([bytes], { type: "image/png" })),
+  createUrl = thumbnailDataUrl,
   revoke = revokeUrl,
 } = {}) {
   const urls = new Map();

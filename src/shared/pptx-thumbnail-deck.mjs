@@ -1,6 +1,6 @@
 import { loadPresentation, SelectedSlideSource, revokeBlobUrls } from "ooxml-ui/pptx/dom";
 import { parseDeckSlide, thumbnailLoadOptions } from "./pptx-slide-parser.mjs";
-import { openSlideWorker } from "./pptx-slide-worker.mjs";
+import { documentSlideAssets, openSlideWorker } from "./pptx-slide-worker.mjs";
 
 function collectZoomTargets(elements, targets) {
   for (const element of elements) {
@@ -12,11 +12,16 @@ function collectZoomTargets(elements, targets) {
 }
 
 export async function openThumbnailPresentation(bytes) {
-  const archive = typeof bytes?.read === "function" ? bytes : null;
+  let archive = typeof bytes?.read === "function" ? bytes : null;
+  const documentAssets = documentSlideAssets();
+  const options = {...thumbnailLoadOptions, ...documentAssets.options};
   const source = archive
-    ? new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {...thumbnailLoadOptions, rangeArchive: archive})
-    : new SelectedSlideSource(bytes, thumbnailLoadOptions);
-  const deck = await loadPresentation(source, {allowExternalImages: false});
+    ? new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {...options, rangeArchive: archive})
+    : new SelectedSlideSource(bytes, options);
+  const deck = await loadPresentation(source, {allowExternalImages: false}).catch(error => {
+    documentAssets.dispose();
+    throw error;
+  });
   const primary = {parse: (index, width) => parseDeckSlide(deck.handler, index, deck.blobUrls, width)};
   const slides = new Array(source.totalSlideCount);
   const slidesByWidth = new Map([[0, slides]]);
@@ -109,6 +114,9 @@ export async function openThumbnailPresentation(bytes) {
       closed = new DOMException("Thumbnail deck closed", "AbortError");
       worker?.dispose(closed);
       worker = undefined;
+      parser = undefined;
+      archive = undefined;
+      documentAssets.dispose();
       for (const job of pending.values()) {
         for (const reader of job.readers) reader.reject(closed);
       }

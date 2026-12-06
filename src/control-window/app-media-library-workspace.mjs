@@ -1,6 +1,6 @@
 import { openPowerPointSource } from "../shared/pptx-range-reader.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
-import { pptxBitmapKey, renderPptxSlidePng } from "../shared/pptx-bitmap-cache.mjs";
+import { pptxBitmapKey, renderPptxSlidePng, thumbnailDataUrl } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
 import {
   bindTransportTimeDisplay,
@@ -31,7 +31,7 @@ let activePosterJobs = 0;
 const posterQueue = [];
 const activePresentationPosters = new Set();
 const posterCache = new Map();
-const posterBlobUrls = new Set();
+const presentationPosterKeys = new Set();
 const runtimeMetadata = new Map();
 const runtimeMetadataJobs = new Map();
 let presentationPreviewToken = 0;
@@ -139,23 +139,16 @@ function posterCacheKey(item, thumbnail) {
 }
 
 function rememberPosterUrl(key, url) {
-  const previous = posterCache.get(key);
-  if (previous && previous !== url && posterBlobUrls.delete(previous)) {
-    try { URL.revokeObjectURL(previous); } catch {}
-  }
   posterCache.set(key, url);
-  if (String(url).startsWith("blob:")) posterBlobUrls.add(url);
+  presentationPosterKeys.add(key);
 }
 
 function forgetPosterUrl(key) {
-  const url = posterCache.get(key);
   posterCache.delete(key);
-  if (url && posterBlobUrls.delete(url)) {
-    try { URL.revokeObjectURL(url); } catch {}
-  }
+  presentationPosterKeys.delete(key);
 }
 
-function releasePosterBlobs() {
+function releasePosters() {
   posterObserver?.disconnect();
   posterQueue.length = 0;
   for (const controller of activePresentationPosters) controller.abort();
@@ -219,11 +212,8 @@ async function renderPresentationCardThumbnail({ thumbnail, item }, signal) {
     if (stillThisCard()) paintLibraryPoster(thumbnail, existing);
     return;
   }
-  const url = URL.createObjectURL(new Blob([png.bytes], { type: "image/png" }));
-  if (!stillThisCard()) {
-    try { URL.revokeObjectURL(url); } catch {}
-    return;
-  }
+  const url = thumbnailDataUrl(png.bytes);
+  if (!stillThisCard()) return;
   rememberPosterUrl(cacheKey, url);
   paintLibraryPoster(thumbnail, url);
 }
@@ -443,9 +433,9 @@ function renderItems({ appendFrom = -1 } = {}) {
     container.querySelectorAll(".media-library__thumbnail").forEach((thumbnail) => posterObserver?.unobserve(thumbnail));
     container.querySelectorAll(".media-library__thumbnail").forEach((thumbnail) => thumbnail._mediaLibraryPreviewCleanup?.());
     container.replaceChildren(...folderCards, ...state.items.map(mediaItemElement));
-    const visiblePosters = new Set(Array.from(container.querySelectorAll('img[src^="blob:"]'), image => image.src));
-    for (const [key, url] of posterCache) {
-      if (posterBlobUrls.has(url) && !visiblePosters.has(url)) forgetPosterUrl(key);
+    const visiblePosters = new Set(Array.from(container.querySelectorAll('img[src^="data:image/webp;"]'), image => image.src));
+    for (const key of presentationPosterKeys) {
+      if (!visiblePosters.has(posterCache.get(key))) forgetPosterUrl(key);
     }
   }
   const noResults = state.items.length === 0 && (appendFrom >= 0 || folderCards.length === 0);
@@ -1773,7 +1763,7 @@ export function installMediaLibraryWorkspace() {
   const workspace = element("mediaLibraryWorkspace");
   if (!workspace || installed || !bridge) return;
   installed = true;
-  window.addEventListener("pagehide", releasePosterBlobs);
+  window.addEventListener("pagehide", releasePosters);
   bindEvents(workspace);
   layoutObserver = new ResizeObserver(([entry]) => {
     syncMediaLibraryLayout(entry.contentRect.width);

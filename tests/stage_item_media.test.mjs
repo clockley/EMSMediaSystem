@@ -198,7 +198,7 @@ test("stage countdown ticks are finite and carry cue identity every time", () =>
 
 test("media-library PowerPoint cards cache a single-slide bitmap", () => {
   assert.match(mediaLibrary, /renderPptxSlidePng\(\{/);
-  assert.match(mediaLibrary, /URL\.createObjectURL\(new Blob\(\[png\.bytes\]/);
-  assert.match(mediaLibrary, /URL\.revokeObjectURL\(url\)/);
+  assert.match(mediaLibrary, /thumbnailDataUrl\(png.bytes\)/);
+  assert.match(mediaLibrary, /rememberPosterUrl\(cacheKey, url\)/);
   assert.doesNotMatch(mediaLibrary, /pptx-renderer|renderPptxFirstSlideThumbnail/);
 });

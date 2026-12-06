@@ -1946,3 +1946,126 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
    }
    /**
     * Extract a media file from the PPTX archive as an ArrayBuffer.
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -37185,1 +37185,1 @@
+-function decodeEmbeddedFontPart(source) {
++export function decodeEmbeddedFontPart(source) {
+@@ -37236,1 +37236,1 @@
+-  let fields = options2.withheld ? { dataUrl: "", format: void 0, rawFontData: void 0 } : void 0;
++  let fields = options2.withheld ? { dataUrl: "", format: void 0, rawFontData: void 0 } : options2.fields;
+@@ -53726,3 +53726,8 @@
+ // pptx/core/core/runtime/PptxHandlerRuntimeMediaData.ts
++export function renderSlideMetafile(bytes, width, height) {
++  return convertMetafileToDataUrl(bytes, width > 0
++    ? {maxWidth: width, maxHeight: height, dpiScale: 1, gdiAntialias: true}
++    : undefined);
++}
+ var CAN_USE_BLOB_URLS = typeof globalThis.URL?.createObjectURL === "function" && typeof globalThis.Blob !== "undefined";
+ var PptxHandlerRuntime7 = class extends PptxHandlerRuntime6 {
+@@ -53755,9 +53766,6 @@
+       bitmap = await createImageBitmap(new Blob([bytes], {type: mime}), {resizeWidth: width});
+       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+-      const context = canvas.getContext("2d", {willReadFrequently: true});
+-      context.drawImage(bitmap, 0, 0);
+-      const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height);
+-      const png = encodePng(bitmap.width, bitmap.height, pixels.data);
+-      const url = URL.createObjectURL(new Blob([png], {type: "image/png"}));
++      canvas.getContext("2d").drawImage(bitmap, 0, 0);
++      const url = URL.createObjectURL(await canvas.convertToBlob({type: "image/png"}));
+       this.blobUrlCache.add(url);
+       return url;
+@@ -53768,5 +53776,5 @@
+     }
+   }
+-  async getImageData(imagePath, thumbnailWidth) {
++  async getImageData(imagePath, thumbnailWidth = this.thumbnailWidth) {
+     if (!imagePath) {
+       return void 0;
+@@ -53782,5 +53790,5 @@
+       return imagePath;
+     }
+-    const resize = this.thumbnailOnly && thumbnailWidth > 0 && ["jpg", "jpeg", "png"].includes(ext);
++    const resize = this.thumbnailOnly && thumbnailWidth > 0 && ["jpg", "jpeg", "png", "wmf", "emf"].includes(ext);
+     const cacheKey = resize ? `thumbnail:${thumbnailWidth}:${imagePath}` : imagePath;
+     if (this.imageDataCache.has(cacheKey)) {
+@@ -53795,7 +53803,11 @@
+       if (ext === "emf" || ext === "wmf") {
+         const binaryBuffer = await imageFile.async("arraybuffer");
+-        const converted = await convertMetafileToDataUrl(binaryBuffer);
++        const width = resize ? thumbnailWidth : undefined;
++        const height = width && this.rawSlideWidthEmu > 0 && this.rawSlideHeightEmu > 0
++          ? Math.max(1, Math.round(width * this.rawSlideHeightEmu / this.rawSlideWidthEmu)) : undefined;
++        const prepared = await this.renderPicture?.(binaryBuffer, "metafile", width, height);
++        const converted = prepared === undefined ? await renderSlideMetafile(binaryBuffer, width, height) : prepared;
+         if (converted) {
+-          this.imageDataCache.set(imagePath, converted);
++          this.imageDataCache.set(cacheKey, converted);
+           return converted;
+         }
+@@ -53809,5 +53819,5 @@
+               const mimeType = fallbackExt === "jpg" ? "image/jpeg" : `image/${fallbackExt}`;
+               const fallbackData = this.createImageUrl(fallbackBytes, mimeType);
+-              this.imageDataCache.set(imagePath, fallbackData);
++              this.imageDataCache.set(cacheKey, fallbackData);
+               return fallbackData;
+             } catch {
+@@ -53840,5 +53850,5 @@
+       const mime = this.getImageMimeType(imagePath);
+       const resized = resize && await this.createThumbnailImageUrl(imageBytes, mime, thumbnailWidth);
+-      const imageData = resized || this.createImageUrl(imageBytes, mime);
++      const imageData = resized || await this.renderPicture?.(imageBytes, mime) || this.createImageUrl(imageBytes, mime);
+       this.imageDataCache.set(cacheKey, imageData);
+       return imageData;
+@@ -81417,5 +81427,7 @@
+         return decodeEmbeddedFontPart(source);
+       }
+-      return isEmbeddedFontPartPlausible(source) ? createDeferredEmbeddedFont(source) : null;
++      if (!isEmbeddedFontPartPlausible(source)) return null;
++      const fields = await this.loadFontFields?.(source, resolveEmbeddedFontGuid(source));
++      return createDeferredEmbeddedFont(source, {fields});
+     } catch {
+       return null;
+@@ -81489,4 +81501,6 @@
+     this.additionalSlideSession = void 0;
+     const limits = resolvePptxLoadLimits(options2);
++    this.renderPicture = options2.renderPicture;
++    this.loadFontFields = options2.loadFontFields;
+     this.thumbnailOnly = options2.thumbnailOnly === true;
+     this.eagerDecodeImages = options2.eagerDecodeImages ?? false;
+@@ -81872,9 +81886,10 @@
+     });
+   }
+-  async loadAdditionalSlides(indices) {
++  async loadAdditionalSlides(indices, thumbnailWidth) {
+     const session = this.additionalSlideSession;
+     if (!session || !this.zip) throw new Error("Open a selected-slide presentation first");
+     if (session.busy) throw new Error("An additional slide load is already in progress");
+     if (this.openingPresentation) throw new Error("The presentation is still opening");
++    this.thumbnailWidth = thumbnailWidth;
+     const positions = selectSlidePositions(indices, session.count);
+     assertPptxSlideCountWithinLimits(positions.length, this.loadLimits);
+@@ -83639,10 +83654,10 @@
+     this.runtime.dispose();
+   }
+-  // TIFF rasterization and metafile conversion can require a DOM canvas.
++  // The TIFF decoder still needs a document.
+   thumbnailNeedsDocument() {
+-    return Object.keys(this.runtime.zip?.files ?? {}).some(path => /\.(?:tiff?|[ew]mf)$/i.test(path));
+-  }
+-  loadAdditionalSlides(indices) {
+-    return this.runtime.loadAdditionalSlides(indices);
++    return Object.keys(this.runtime.zip?.files ?? {}).some(path => /\.tiff?$/i.test(path));
++  }
++  loadAdditionalSlides(indices, thumbnailWidth) {
++    return this.runtime.loadAdditionalSlides(indices, thumbnailWidth);
+   }
+   /**
+diff --git a/dist/pptx/index.mjs b/dist/pptx/index.mjs
+--- a/dist/pptx/index.mjs
++++ b/dist/pptx/index.mjs
+@@ -69,2 +69,3 @@
+ import '../chunk-PP2ADN5W.mjs';
+ import '../chunk-7P6ASYW6.mjs';
++export { decodeEmbeddedFontPart, renderSlideMetafile } from '../chunk-AQ7I5F55.mjs';

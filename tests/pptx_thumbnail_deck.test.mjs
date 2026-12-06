@@ -5,6 +5,26 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { loadPresentation, revokeBlobUrls } from "ooxml-ui/pptx/dom";
 import { openThumbnailPresentation } from "../src/shared/pptx-thumbnail-deck.mjs";
 
+// Exercise the real MessageChannel boundary, including late replies after close.
+function installWorker(t, Session) {
+  globalThis.Worker = class extends EventTarget {
+    postMessage({port}) {
+      const session = this.session = new Session();
+      session.onerror = ({message}) => this.dispatchEvent(Object.assign(new Event("error"), {message}));
+      port.onmessage = ({data: {id, ...message}}) => {
+        if (message.type === "close") return port.close();
+        session.onmessage = ({data}) => port.postMessage({...data, id});
+        session.postMessage(message);
+      };
+    }
+    terminate() { this.session.terminate(); }
+  };
+  t.after(() => {
+    delete globalThis.Worker;
+    delete globalThis[Symbol.for("ems.pptx.slideWorker")];
+  });
+}
+
 test("thumbnail slides load on demand and serialize requests when workers are unavailable", async () => {
   const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
   const full = await loadPresentation(bytes);
@@ -153,8 +173,7 @@ test("one worker parses successive slides and a failed slide retries locally", a
     }
     terminate() { terminated = true; }
   }
-  t.after(() => { delete globalThis.Worker; });
-  globalThis.Worker = ParserWorker;
+  installWorker(t, ParserWorker);
   const deck = await openThumbnailPresentation(bytes);
   const load = deck.handler.loadAdditionalSlides.bind(deck.handler);
   const local = [];
@@ -171,7 +190,7 @@ test("one worker parses successive slides and a failed slide retries locally", a
     await assert.rejects(cancelled, { name: "AbortError" });
     await duplicate;
     assert.deepEqual(messages.map(m => m.type), ["open", "parse", "parse"]);
-    assert.equal(messages[0].bytes, bytes);
+    assert.deepEqual(messages[0].bytes, new Uint8Array(bytes));
     const retry = deck.getSlide(2);
     await Promise.all([first, retry]);
     assert.deepEqual(messages[3], {type: "parse", index: 2, width: 0});
@@ -190,8 +209,7 @@ test("disposing during local fallback settles queued readers and revokes late UR
     postMessage() { queueMicrotask(() => this.onerror({message: "open failed"})); }
     terminate() { terminations++; }
   }
-  t.after(() => { delete globalThis.Worker; });
-  globalThis.Worker = FailedWorker;
+  installWorker(t, FailedWorker);
   const deck = await openThumbnailPresentation(bytes);
   const release = Promise.withResolvers();
   const path = "ppt/media/late";
@@ -235,8 +253,7 @@ test("a silent parser times out and retries locally while its cancelled duplicat
     postMessage() { sent.resolve(); }
     terminate() { terminations++; }
   }
-  globalThis.Worker = SilentWorker;
-  t.after(() => { delete globalThis.Worker; });
+  installWorker(t, SilentWorker);
   t.mock.timers.enable({apis: ["setTimeout"]});
   const deck = await openThumbnailPresentation(bytes);
   const gate = Promise.withResolvers();
@@ -283,8 +300,7 @@ test("an idle worker error switches the next slide to the local parser immediate
     }
     terminate() {}
   }
-  t.after(() => { delete globalThis.Worker; });
-  globalThis.Worker = Worker;
+  installWorker(t, Worker);
   const deck = await openThumbnailPresentation(bytes);
   try {
     await deck.getSlide(0);

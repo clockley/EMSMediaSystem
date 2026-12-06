@@ -5,7 +5,7 @@ export const playbackLoadOptions = { slideIndices: [], allowExternalImages: fals
 export const thumbnailLoadOptions = { ...playbackLoadOptions, thumbnailOnly: true };
 
 export async function parseDeckSlide(handler, index, blobUrls, width) {
-  const parsed = await handler.loadAdditionalSlides([index]);
+  const parsed = await handler.loadAdditionalSlides([index], width);
   if (!parsed.length) throw new RangeError(`Slide ${index} does not exist`);
   const urls = [];
   try {

@@ -191,8 +191,8 @@ if (process.type === "renderer") {
     }
     goto(0, "pptx-smoke-deck-b", deckB);
     await bounds("replacement-deck-slide-0", 0, "pptx-smoke-deck-b", "EMS Smoke B slide 1");
-    check(await window.pptxSmoke.workerLoads() === 2, "Slipstream loaded a new slide parser worker");
-    results.push("startup and replacement own separate workers");
+    check(await window.pptxSmoke.workerLoads() === 1, "Slipstream reused the slide parser worker");
+    results.push("startup and replacement share one parser worker");
     const buildId = "pptx-smoke-builds";
     await window.emsApplySlipstream({ isPptx: true, mediaFile: builds, playbackId: buildId, pptxStartClicks: 1 });
     const buildViewer = window._pptxMediaViewer;

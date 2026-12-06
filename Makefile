@@ -835,10 +835,10 @@ $(DERIVED_DIR)/src/shared/pptx-playback-frame.min.js: src/shared/pptx-playback-f
 	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --alias:ooxml-ui=ooxml-ui --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-playback-chunks/[name]-[hash]
 
 $(DERIVED_DIR)/src/shared/pptx-slide-parser-worker.min.js: src/shared/pptx-slide-parser-worker.js src/shared/pptx-slide-parser.mjs src/shared/pptx-selected-entry.mjs patches/ooxml-core-selected-entry.patch patches/ooxml-ui-interactive-builds.patch yarn.lock Makefile
-	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --format=iife --outfile="$@"
+	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-parser-chunks/[name]-[hash]
 
 $(DERIVED_DIR)/src/shared/pptx-thumbnail-frame.min.js: src/shared/pptx-thumbnail-frame.js src/shared/pptx-thumbnail-deck.mjs src/shared/pptx-slide-worker.mjs src/shared/pptx-slide-parser.mjs src/shared/pptx-selected-entry.mjs patches/ooxml-core-selected-entry.patch patches/ooxml-ui-interactive-builds.patch yarn.lock Makefile | $(DERIVED_DIR)/src/shared/pptx-slide-parser-worker.min.js
-	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --format=iife --outfile="$@"
+	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-thumbnail-chunks/[name]-[hash]
 
 $(DERIVED_DIR)/%.min.js: %.js | $(DERIVED_DIR)
 ifeq ($(WINDOWS), 1)

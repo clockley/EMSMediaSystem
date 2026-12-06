@@ -1,4 +1,4 @@
-import { openSlideWorker } from "./pptx-slide-worker.mjs";
+import { documentSlideAssets, openSlideWorker } from "./pptx-slide-worker.mjs";
 import { readSelectedEntry } from "./pptx-selected-entry.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
 import { SelectedSlideSource, resolveSlideAssets, revokeBlobUrls } from "ooxml-ui/pptx/dom";
@@ -254,6 +254,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     onSlideChange: selected => updateNeighbors?.(selected),
   });
 
+  const assets = documentSlideAssets({warm: true, signal});
   const initialized = performance.now();
 
   try {
@@ -266,7 +267,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     const normalized = performance.now();
 
     const opening = new SelectedSlideSource(buffer, {
-      slideIndices: [index], readSelectedEntry, rangeArchive: archive,
+      ...assets.options, slideIndices: [index], readSelectedEntry, rangeArchive: archive,
     }, archive && ((handler, progress) => prepareOpeningSlideImages(handler, archive, progress)));
     await viewer.loadFile(opening);
     signal?.throwIfAborted();
@@ -328,6 +329,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     viewer.destroy = () => {
       if (closed) return;
       closed = true;
+      assets.dispose();
       worker?.dispose();
       signal?.removeEventListener("abort", viewer.destroy);
       navigationRequested.resolve();
@@ -372,7 +374,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
           if (closed) return;
           await waitForOpeningPaint(navigationRequested.promise);
           let openingWorker = false;
-          if (!closed && remaining.size && audience && typeof Worker === "function") {
+          if (!closed && remaining.size && typeof Worker === "function") {
             try {
               worker = openSlideWorker(archive ? undefined : buffer, archive, "playback");
               openingWorker = true;
@@ -492,6 +494,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
 
     return viewer;
   } catch (error) {
+    assets.dispose();
     viewer.destroy();
     throw error;
   }

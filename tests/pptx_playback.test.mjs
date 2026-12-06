@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { documentSlideAssets } from "../src/shared/pptx-slide-worker.mjs";
 import { readSelectedEntry } from "../src/shared/pptx-selected-entry.mjs";
 import * as deckSlides from "../src/shared/pptx-deck-slides.mjs";
 import test from "node:test";
@@ -202,6 +203,7 @@ test("a failed background parse rejects early and late navigation while other sl
     revokeBlobUrls() {},
     partitionTemplateElements: slides => ({ slides }),
   };
+  context.documentSlideAssets = documentSlideAssets;
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   await context.window.openPptxPlayback(new ArrayBuffer(1), 0);
   const early = assert.rejects(viewer.ensureDeckSlide(1), /bad slide/);
@@ -333,6 +335,7 @@ test("range playback warms only the two neighbors and follows committed jumps", 
     SelectedSlideSource: class {}, readSelectedEntry, resolveSlideAssets: async (_, slides) => ({ slides }),
     partitionTemplateElements: slides => ({ slides }), revokeBlobUrls() {},
   };
+  context.documentSlideAssets = documentSlideAssets;
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   await context.window.openPptxPlayback({ read() {}, check() {} }, 2);
   try {
@@ -403,6 +406,7 @@ test("teardown during the opening parse disposes the viewer before it can start 
     SelectedSlideSource: class {}, readSelectedEntry,
     setTimeout() { assert.fail("scheduled prefetch on a closed viewer"); },
   };
+  context.documentSlideAssets = documentSlideAssets;
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   const opening = context.window.openPptxPlayback({ read() {}, check() {} }, 0, controller.signal);
   await loading.promise;
@@ -460,6 +464,7 @@ for (const worker of [false, true]) test(`teardown discards a late slide from th
       };
     };
   }
+  context.documentSlideAssets = documentSlideAssets;
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   await context.window.openPptxPlayback(archive, 0, undefined, { audience: true });
   await resolving.promise;
@@ -511,6 +516,7 @@ test("live navigation proceeds during worker startup and a later worker failure 
     SelectedSlideSource: class {}, readSelectedEntry, resolveSlideAssets: async (_, slides) => ({ slides }),
     partitionTemplateElements: slides => ({ slides }), revokeBlobUrls() {}, console: { warn() {} },
   };
+  context.documentSlideAssets = documentSlideAssets;
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   await context.window.openPptxPlayback({ read() {}, check() {} }, 0, undefined, { audience: true });
   try {

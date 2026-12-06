@@ -26,17 +26,16 @@ test("Presentation cards cache one bitmap of the first slide", async () => {
   const renderer = source.slice(start, end);
   assert.match(renderer, /renderPptxSlidePng\(\{/);
   assert.match(renderer, /slideIndex: 0/);
-  assert.match(renderer, /URL\.revokeObjectURL\(url\)/);
+  assert.match(renderer, /thumbnailDataUrl\(png.bytes\)/);
   assert.match(renderer, /rememberPosterUrl\(cacheKey, url\)/);
   assert.doesNotMatch(renderer, /pptx-renderer|PptxViewer\.open/);
 });
 
-test("presentation card bitmaps are kept for a live card and revoked if it disconnects", async () => {
+test("presentation card bitmaps are cached only while the card stays connected", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const start = source.indexOf("function posterCacheKey(");
   const end = source.indexOf("\nfunction observeMediaThumbnail(", start);
   const code = source.slice(start, end);
-  const revoked = [];
   let creatingFor = "";
   const live = {
     isConnected: true, clientWidth: 240, dataset: {},
@@ -48,13 +47,10 @@ test("presentation card bitmaps are kept for a live card and revoked if it disco
   };
   const context = vm.createContext({
     posterCache: new Map(),
-    posterBlobUrls: new Set(),
-    URL: {
-      createObjectURL() {
-        if (String(creatingFor).startsWith("other:")) gone.isConnected = false;
-        return String(creatingFor).startsWith("other:") ? "blob:late" : "blob:kept";
-      },
-      revokeObjectURL(url) { revoked.push(url); },
+    presentationPosterKeys: new Set(),
+    thumbnailDataUrl() {
+      if (creatingFor.startsWith("other:")) gone.isConnected = false;
+      return "data:image/webp;base64,CQ==";
     },
     bridge: { invoke: async (channel) => {
       assert.equal(channel, "powerpoint-url");
@@ -73,41 +69,35 @@ test("presentation card bitmaps are kept for a live card and revoked if it disco
   });
   vm.runInContext(`${code}\nthis.render = renderPresentationCardThumbnail;`, context);
   await context.render({ thumbnail: live, item: { id: "deck", contentIdentity: "v1", localPath: "/deck.pptx" } });
-  assert.deepEqual(revoked, []);
-  assert.equal(context.posterCache.get("deck:v1"), "blob:kept");
+  assert.equal(context.posterCache.get("deck:v1"), "data:image/webp;base64,CQ==");
   await context.render({ thumbnail: gone, item: { id: "other", contentIdentity: "v2", localPath: "/other.pptx" } });
-  assert.deepEqual(revoked, ["blob:late"]);
   assert.equal(context.posterCache.has("other:v2"), false);
-  assert.equal(context.posterCache.get("deck:v1"), "blob:kept");
+  assert.equal(context.posterCache.get("deck:v1"), "data:image/webp;base64,CQ==");
 });
 
-test("replacing the grid cancels obsolete reads and retains only displayed poster blobs", async () => {
+test("replacing the grid cancels obsolete reads and retains only displayed presentation posters", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
-  const functions = ["renderItems", "forgetPosterUrl", "releasePosterBlobs"].map(name =>
+  const functions = ["renderItems", "forgetPosterUrl", "releasePosters"].map(name =>
     source.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0]);
   const controller = new AbortController();
-  const cache = new Map([["keep", "blob:keep"], ["gone", "blob:gone"]]);
+  const cache = new Map([["keep", "data:image/webp;base64,AA=="], ["gone", "data:image/webp;base64,AQ=="]]);
   const queue = [{}];
-  const revoked = [];
   const grid = {
-    querySelectorAll(selector) { return selector.startsWith("img") ? [{src: "blob:keep"}] : []; },
+    querySelectorAll(selector) { return selector.startsWith("img") ? [{src: "data:image/webp;base64,AA=="}] : []; },
     replaceChildren() {},
   };
   const context = vm.createContext({
     state: {items: [], query: "slides", total: 1}, element: id => id === "mediaLibraryItems" ? grid : {dataset: {}},
     visibleFolders: () => [{}], folderItemElement() {}, mediaItemElement() {},
-    posterCache: cache, posterBlobUrls: new Set(cache.values()), activePresentationPosters: new Set([controller]),
+    posterCache: cache, presentationPosterKeys: new Set(cache.keys()), activePresentationPosters: new Set([controller]),
     posterQueue: queue, posterObserver: {disconnect() {}}, requestAnimationFrame() {}, maybeLoadMore() {},
-    URL: {revokeObjectURL: url => revoked.push(url)},
   });
   vm.runInContext(functions.join("\n"), context);
   context.renderItems();
   assert.equal(controller.signal.aborted, true);
   assert.deepEqual(queue, []);
-  assert.deepEqual([...cache], [["keep", "blob:keep"]]);
-  assert.deepEqual(revoked, ["blob:gone"]);
-  context.releasePosterBlobs();
-  assert.deepEqual(revoked, ["blob:gone", "blob:keep"]);
+  assert.deepEqual([...cache], [["keep", "data:image/webp;base64,AA=="]]);
+  context.releasePosters();
   assert.equal(cache.size, 0);
 });
 

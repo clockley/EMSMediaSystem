@@ -83,6 +83,13 @@ async function main() {
   await fs.writeFile(posterPath, zipSync({ ...parts, "ppt/media/unused.mp4": [new Uint8Array(1024 * 1024), { level: 0 }] }));
   const posterUrl = registry.registerPath(posterPath);
   const result = await win.webContents.executeJavaScript(`(async () => {
+    window.parserStats = {created: 0};
+    window.Worker = class extends window.Worker {
+      constructor(url, options) {
+        super(url, options);
+        if (options?.name === 'ems-pptx-slide-parser') window.parserStats.created++;
+      }
+    };
     ${paintSource}
     const pptxThumbnailHandles = new Map(), pptxThumbnailHandleOwners = new Map();
     const bytes = new Uint8Array(${JSON.stringify(bytes)});
@@ -137,20 +144,13 @@ async function main() {
   const sizes = await win.webContents.executeJavaScript(`(async () => {
     const {openPptxBitmapDeck, pptxSlideBitmap} = await import('../../../src/shared/pptx-bitmap-cache.mjs');
     const frame = document.querySelector('iframe').contentWindow;
-    const Worker = frame.Worker;
-    const parser = {created: 0, opened: 0, parsed: 0, terminated: 0};
-    frame.Worker = class extends Worker {
-      constructor(url, options) {
-        super(url, options);
-        if (options?.name !== 'ems-pptx-slide-parser') return;
-        parser.created++;
-        this.addEventListener('message', ({data}) => {
-          if (data.ready) parser.opened++;
-          if (data.loaded?.slide) parser.parsed++;
-        });
-        const terminate = this.terminate.bind(this);
-        this.terminate = () => { parser.terminated++; terminate(); };
-      }
+    const parser = window.parserStats;
+    const created = parser.created;
+    const commands = [];
+    const post = frame.MessagePort.prototype.postMessage;
+    frame.MessagePort.prototype.postMessage = function(message, ...transfer) {
+      if (message.type) commands.push(message.type);
+      return post.call(this, message, ...transfer);
     };
     const before = frame.getPptxThumbnailDeckCacheStats();
     const controller = new AbortController();
@@ -169,27 +169,22 @@ async function main() {
       abandoned = pptxSlideBitmap({key: 'closing-rail', deckHandle: handle, slideIndex: 1});
     } finally { controller.abort(); }
     if (await abandoned) throw new Error("Closed preview published a late bitmap");
-    try {
-      const image = new Image();
-      image.src = firstBitmap.url;
-      await image.decode();
-      throw new Error("Closed preview retained its bitmap URL");
-    } catch (error) { if (error.name !== "EncodingError") throw error; }
+    if (!firstBitmap.url.startsWith('data:image/webp;base64,')) throw new Error('Expected inline WebP');
     const stats = frame.getPptxThumbnailDeckCacheStats();
     if (stats.loads !== before.loads + 1 || stats.activeLeases || stats.cachedDecks) throw new Error(JSON.stringify(stats));
-    if (parser.created !== 1 || parser.opened !== 1 || parser.parsed < 2 || parser.terminated !== 1)
-      throw new Error('Thumbnail parser lifetime ' + JSON.stringify(parser));
+    if (created !== 1 || parser.created !== created || commands.filter(x => x === 'parse').length < 2)
+      throw new Error('Thumbnail parser reuse ' + JSON.stringify(commands));
     const {openPowerPointSource} = await import('../../../src/shared/pptx-range-reader.mjs');
     const archive = await openPowerPointSource(${JSON.stringify(posterUrl)});
-    const parsed = parser.parsed;
+    commands.length = 0;
     const ranged = await frame.openThumbnailDeck(archive);
     try {
       await frame.renderPptxSlideBitmap(ranged.handle, 0, 240);
     } finally { frame.closeThumbnailDeck(ranged.handle); }
     await Promise.resolve(); // Final release schedules deck disposal on its open promise.
-    frame.Worker = Worker;
-    if (parser.created !== 2 || parser.opened !== 2 || parser.parsed <= parsed || parser.terminated !== 2)
-      throw new Error('Range-backed parser lifetime ' + JSON.stringify(parser));
+    frame.MessagePort.prototype.postMessage = post;
+    if (parser.created !== created || !commands.includes('open') || !commands.includes('parse'))
+      throw new Error('Range-backed parser reuse ' + JSON.stringify(commands));
     return sizes;
   })()`);
   assert.deepEqual(sizes, [[240, 135], [480, 270], [240, 135]]);
@@ -271,24 +266,50 @@ async function main() {
   assert.equal(binary.start, 2);
   assert.equal(binary.current, 1);
   console.log("THUMBNAIL_SMOKE_LEGACY", JSON.stringify({ ...binaryColors, slides: binary.slides }));
-  const railColors = colorCounts(await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 135 }, { stayHidden: true }));
-  console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
-  assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
   if (process.argv.includes("--stress")) {
     await win.webContents.executeJavaScript(`(async () => {
       const frame = document.querySelector('iframe').contentWindow;
-      const OriginalWorker = frame.Worker;
       const refs = window.closedDeckReferences = [];
       const urls = window.closedDeckImageUrls = [];
-      frame.Worker = class extends OriginalWorker {
-        constructor(url, options) {
-          super(url, options);
-          if (options?.name === 'ems-pptx-slide-parser') refs.push(new WeakRef(this));
+      const {openPowerPointSource} = await import('../../../src/shared/pptx-range-reader.mjs');
+      const {openPptxBitmapDeck, pptxSlideBitmap} = await import('../../../src/shared/pptx-bitmap-cache.mjs');
+      const archive = await openPowerPointSource(${JSON.stringify(posterUrl)});
+      const gate = Promise.withResolvers(), started = Promise.withResolvers();
+      const delayed = {...archive, async read(name) {
+        if (name === 'ppt/slides/slide2.xml') {
+          started.resolve();
+          await gate.promise;
         }
-        postMessage(message, ...args) {
-          if (message.type === 'open' && message.bytes) refs.push(new WeakRef(message.bytes.buffer));
-          return super.postMessage(message, ...args);
-        }
+        return archive.read(name);
+      }};
+      const survivor = await frame.openThumbnailDeck(Uint8Array.from(${JSON.stringify([...photoDeck])}));
+      const ctrl = new AbortController();
+      let mounted;
+      try {
+        mounted = await frame.mountPptxSlideThumbnail(survivor.handle, 0, 240);
+        const url = mounted.element.querySelector('img').currentSrc;
+        const handle = await openPptxBitmapDeck(delayed, ctrl.signal);
+        const stale = pptxSlideBitmap({key: 'blocked-range', deckHandle: handle, slideIndex: 1});
+        await started.promise;
+        ctrl.abort();
+        if (await stale !== null) throw new Error('Closed range reader published a thumbnail');
+        if (!(await (await fetch(url)).blob()).size) throw new Error('Sibling lost its mounted image');
+        urls.push(url);
+        mounted.dispose();
+        mounted = null;
+        const live = await frame.renderPptxSlideBitmap(survivor.handle, 1, 208);
+        if (!live.bytes.length) throw new Error('Sibling could not render its next slide');
+      } finally {
+        gate.resolve();
+        ctrl.abort();
+        mounted?.dispose();
+        frame.closeThumbnailDeck(survivor.handle);
+      }
+      refs.push(new WeakRef(delayed));
+      const post = frame.MessagePort.prototype.postMessage;
+      frame.MessagePort.prototype.postMessage = function(message, ...transfer) {
+        if (message.type === 'open' && message.bytes) refs.push(new WeakRef(message.bytes.buffer));
+        return post.call(this, message, ...transfer);
       };
       try {
         for (let i = 0; i < 12; i++) {
@@ -308,8 +329,8 @@ async function main() {
             }
           } finally { frame.closeThumbnailDeck(handle); }
         }
-      } finally { frame.Worker = OriginalWorker; }
-      if (refs.length !== 30) throw new Error('Missing deck leak probes');
+      } finally { frame.MessagePort.prototype.postMessage = post; }
+      if (refs.length !== 19) throw new Error('Missing deck leak probes');
     })()`);
     win.webContents.debugger.attach();
     try {
@@ -317,7 +338,7 @@ async function main() {
       const released = await win.webContents.executeJavaScript("window.posterReferences.every(ref => ref.deref() === undefined)");
       assert.ok(released, "Closed poster retained its range archive or cached slide bytes");
       assert.ok(await win.webContents.executeJavaScript("window.closedDeckReferences.every(ref => ref.deref() === undefined)"),
-        "Closed deck retained a parser worker, source buffer, or mounted slide");
+        "Closed deck retained a source buffer, or mounted slide");
       const liveUrls = await win.webContents.executeJavaScript(`Promise.all(window.closedDeckImageUrls.map(async url => {
         try { await fetch(url); return url; } catch { return null; }
       })).then(results => results.filter(Boolean))`);
@@ -326,6 +347,9 @@ async function main() {
       win.webContents.debugger.detach();
     }
   }
+  const railColors = colorCounts(await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 135 }, { stayHidden: true }));
+  console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
+  assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
   console.log("THUMBNAIL_SMOKE_PASS");
 }
 
