@@ -3,7 +3,7 @@ import {
   createCompositorState,
   outputAcknowledgement,
 } from "../shared/output-compositor.min.mjs";
-import { fetchPowerPointBytes } from "../shared/ems-media-url.min.mjs";
+import { openPowerPointSource } from "../shared/pptx-range-reader.min.mjs";
 import { resolveAlertTokens } from "../shared/alert-tokens.min.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.min.mjs";
 import { pptxSlideBitmap } from "../shared/pptx-bitmap-cache.min.mjs";
@@ -33,9 +33,9 @@ let currentNativeActive = false;
 let nextPptxToken = 0;
 let nextPptxRenderKey = "";
 let nextPptxRetryAt = 0;
-let nextBytesRelease = null;
-let nextBytesKey = "";
-const deckByteLoads = new Map();
+let nextSourceLease = null;
+let nextSourceKey = "";
+const deckSources = new Map();
 
 function setText(id, value) {
   const element = document.getElementById(id);
@@ -60,31 +60,42 @@ function renderOverlay(id, titleId, textId, payload) {
   setText(textId, resolveAlertTokens(payload?.message, payload?.tokenDefinitions, Date.now()));
 }
 
-function clearNextBytes() {
-  const release = nextBytesRelease;
-  nextBytesRelease = null;
-  nextBytesKey = "";
-  try { release?.(); } catch {}
+function clearNextSource() {
+  const lease = nextSourceLease;
+  nextSourceLease = null;
+  nextSourceKey = "";
+  try { lease?.release(); } catch {}
 }
 
-function clearNextPptx({ keepBytes = false } = {}) {
+function clearNextPptx({ keepSource = false } = {}) {
   nextPptxToken += 1;
   nextPptxRenderKey = "";
   nextPptxRetryAt = 0;
-  if (!keepBytes) clearNextBytes();
+  if (!keepSource) clearNextSource();
 }
 
-// One ArrayBuffer per deck while the current card, the next card, or both
-// still need it. Slide changes reuse that buffer instead of reading again.
-function retainDeckBytes(deckKey) {
-  let entry = deckByteLoads.get(deckKey);
+// Current and next slides share the ZIP directory and previously fetched parts.
+function cachedDeckSource(deckKey) {
+  const entry = deckSources.get(deckKey);
+  try {
+    entry?.source?.check?.();
+    return entry;
+  } catch {
+    // A failed part read invalidates the archive. Retry with a fresh directory.
+    deckSources.delete(deckKey);
+  }
+}
+
+function retainDeckSource(deckKey) {
+  let entry = cachedDeckSource(deckKey);
   if (!entry) {
-    const promise = fetchPowerPointBytes(api.getNextPptxUrl(deckKey));
-    entry = { promise, users: 0 };
-    promise.catch(() => {
-      if (deckByteLoads.get(deckKey) === entry) deckByteLoads.delete(deckKey);
+    const controller = new AbortController();
+    const promise = openPowerPointSource(api.getNextPptxUrl(deckKey), controller.signal);
+    entry = { promise, controller, users: 0 };
+    promise.then(source => { entry.source = source; }, () => {
+      if (deckSources.get(deckKey) === entry) deckSources.delete(deckKey);
     });
-    deckByteLoads.set(deckKey, entry);
+    deckSources.set(deckKey, entry);
   }
   entry.users += 1;
   let released = false;
@@ -94,18 +105,21 @@ function retainDeckBytes(deckKey) {
       if (released) return;
       released = true;
       entry.users -= 1;
-      if (entry.users <= 0 && deckByteLoads.get(deckKey) === entry) deckByteLoads.delete(deckKey);
+      if (entry.users === 0) {
+        if (deckSources.get(deckKey) === entry) deckSources.delete(deckKey);
+        entry.controller.abort();
+      }
     },
   };
 }
 
-function useNextBytes(deckKey) {
-  const existing = deckByteLoads.get(deckKey);
-  if (nextBytesKey === deckKey && nextBytesRelease && existing) return existing.promise;
-  clearNextBytes();
-  const retained = retainDeckBytes(deckKey);
-  nextBytesKey = deckKey;
-  nextBytesRelease = retained.release;
+function useNextSource(deckKey) {
+  const existing = cachedDeckSource(deckKey);
+  if (existing && nextSourceLease?.promise === existing.promise) return existing.promise;
+  clearNextSource();
+  const retained = retainDeckSource(deckKey);
+  nextSourceKey = deckKey;
+  nextSourceLease = retained;
   return retained.promise;
 }
 
@@ -186,8 +200,8 @@ function renderNextMedia(content = {}) {
       if (pptxViewport) pptxViewport.hidden = false;
       return;
     }
-    const keepBytes = nextBytesKey === media.deckKey && Boolean(nextBytesRelease);
-    clearNextPptx({ keepBytes });
+    const keepSource = nextSourceKey === media.deckKey && Boolean(nextSourceLease);
+    clearNextPptx({ keepSource });
     nextPptxRenderKey = renderKey;
     const token = nextPptxToken;
     if (card?.dataset) card.dataset.nextMedia = "pptx";
@@ -206,13 +220,13 @@ function renderNextMedia(content = {}) {
     const bitmapKey = `${media.deckKey}:${media.revision || ""}:${slideIndex}:${cssWidth}`;
     void (async () => {
       const isCurrent = () => !stageDisposed && token === nextPptxToken;
-      let bytes = null;
+      let source = null;
       try {
-        bytes = await useNextBytes(media.deckKey);
+        source = await useNextSource(media.deckKey);
       } catch {
-        bytes = null;
+        source = null;
       }
-      if (!isCurrent() || !bytes || !pptxViewport) {
+      if (!isCurrent() || !source || !pptxViewport) {
         if (isCurrent()) nextPptxRetryAt = Date.now() + 2000;
         return;
       }
@@ -220,7 +234,7 @@ function renderNextMedia(content = {}) {
       try {
         entry = await pptxSlideBitmap({
           key: bitmapKey,
-          bytes,
+          bytes: source,
           slideIndex,
           cssWidth,
           isCurrent,
@@ -516,14 +530,14 @@ function renderCurrentMedia(media, liveStream = null) {
       clearCurrentPptx();
       currentPptxKey = key;
       const token = currentPptxToken;
-      const retained = retainDeckBytes(media.deckKey);
+      const retained = retainDeckSource(media.deckKey);
       const deck = {
         viewer: null, slideIndex, token, release: retained.release, ready: false,
       };
       currentPptxDeck = deck;
       void (async () => {
         try {
-          const bytes = await retained.promise;
+          const source = await retained.promise;
           if (currentPptxDeck !== deck || stageDisposed) return;
           const viewer = new PptxPlayback(viewport);
           if (currentPptxDeck !== deck || stageDisposed) {
@@ -532,7 +546,7 @@ function renderCurrentMedia(media, liveStream = null) {
           }
           deck.viewer = viewer;
           const indexAtOpen = deck.slideIndex;
-          await viewer.open(Promise.resolve(bytes), indexAtOpen);
+          await viewer.open(Promise.resolve(source), indexAtOpen);
           if (currentPptxDeck !== deck || stageDisposed) return;
           deck.ready = true;
           if (deck.slideIndex !== indexAtOpen) void renderCurrentDeckSlide(deck, deck.slideIndex);

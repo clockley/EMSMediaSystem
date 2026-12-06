@@ -3,13 +3,18 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { app, BrowserWindow, nativeImage } = require("electron");
+const { app, BrowserWindow, nativeImage, protocol, session } = require("electron");
 const { unzipSync, zipSync, strToU8, strFromU8 } = require("fflate");
 const root = path.resolve(__dirname, "../..");
 let directory;
 let win;
 let watchdog;
 const bulkCount = process.argv.includes("--stress") ? 200 : 4;
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: "ems-media",
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: true },
+}]);
 
 function colorCounts(image) {
   const pixels = image.toBitmap();
@@ -48,6 +53,12 @@ async function main() {
   app.on("window-all-closed", () => {}); // Preserve failures through async cleanup.
   await app.whenReady();
   console.log("THUMBNAIL_RUNTIME", process.versions.electron, process.versions.chrome);
+  const { createEmsMediaPathRegistry, createEmsMediaProtocolHandler, installEmsMediaProtocol } =
+    await import("../../src/main-process/media-protocol.mjs");
+  const registry = createEmsMediaPathRegistry();
+  await installEmsMediaProtocol(session.defaultSession, createEmsMediaProtocolHandler({
+    accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
+  }));
   win = new BrowserWindow({ show: false, width: 640, height: 480,
     webPreferences: { backgroundThrottling: false, contextIsolation: true, nodeIntegration: false } });
   watchdog = setTimeout(() => { console.error("THUMBNAIL_SMOKE_FAIL timeout"); app.exit(1); }, 60000 + bulkCount * 1500);
@@ -68,12 +79,21 @@ async function main() {
     .replace("</p:spTree>", `<p:sp><p:nvSpPr><p:cNvPr id="99" name="Thumbnail text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1000000" y="100000"/><a:ext cx="8000000" cy="1000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="3200"><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></a:rPr><a:t>VISIBLE THUMBNAIL TEXT</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>`);
   parts["ppt/slides/slide1.xml"] = strToU8(slide);
   const bytes = [...zipSync(parts)];
+  const posterPath = path.join(directory, "poster.pptx");
+  await fs.writeFile(posterPath, zipSync({ ...parts, "ppt/media/unused.mp4": [new Uint8Array(1024 * 1024), { level: 0 }] }));
+  const posterUrl = registry.registerPath(posterPath);
   const result = await win.webContents.executeJavaScript(`(async () => {
     ${paintSource}
     const pptxThumbnailHandles = new Map(), pptxThumbnailHandleOwners = new Map();
     const bytes = new Uint8Array(${JSON.stringify(bytes)});
     const { renderPptxSlidePng, mountPptxSlideThumbnail } = await import('../../../src/shared/pptx-bitmap-cache.mjs');
-    const png = await renderPptxSlidePng({ key: 'pixel-test', bytes, slideIndex: 0, cssWidth: 240 });
+    const { openPowerPointSource } = await import('../../../src/shared/pptx-range-reader.mjs');
+    const archive = await openPowerPointSource(${JSON.stringify(posterUrl)});
+    if (typeof archive.read !== 'function') throw new Error('Expected a range-backed poster');
+    const png = await renderPptxSlidePng({ key: 'pixel-test', bytes: archive, slideIndex: 0, cssWidth: 240 });
+    if (${process.argv.includes("--stress")}) {
+      window.posterReferences = [new WeakRef(archive), new WeakRef(await archive.read("ppt/slides/slide1.xml"))];
+    }
     const mounted = await mountPptxSlideThumbnail({ bytes, slideIndex: 0, cssWidth: 240 });
     try {
       const rect = mounted.element.getBoundingClientRect();
@@ -186,6 +206,16 @@ async function main() {
   const railColors = colorCounts(await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 135 }, { stayHidden: true }));
   console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
   assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
+  if (process.argv.includes("--stress")) {
+    win.webContents.debugger.attach();
+    try {
+      await win.webContents.debugger.sendCommand("HeapProfiler.collectGarbage");
+      const released = await win.webContents.executeJavaScript("window.posterReferences.every(ref => ref.deref() === undefined)");
+      assert.ok(released, "Closed poster retained its range archive or cached slide bytes");
+    } finally {
+      win.webContents.debugger.detach();
+    }
+  }
   console.log("THUMBNAIL_SMOKE_PASS");
 }
 

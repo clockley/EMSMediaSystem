@@ -74,7 +74,9 @@ function contentRange(response) {
   return { start, end, size };
 }
 
-export async function openPowerPointSource(url, signal) {
+export async function openPowerPointSource(urlPromise, signal) {
+  const url = await urlPromise;
+  signal?.throwIfAborted();
   if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
   // Legacy .ppt uses an OLE container and must reach the package as a complete file.
   if (!/\.pptx$/i.test(new URL(url).pathname)) return fetchPowerPointBytes(url, signal);

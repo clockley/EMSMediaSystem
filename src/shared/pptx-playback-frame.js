@@ -268,6 +268,7 @@ window.openPptxPlayback = async function (source, index, signal, muteMedia) {
       slideIndices: [index], readSelectedEntry, rangeArchive: archive,
     }, archive && ((handler, progress) => prepareOpeningSlideImages(handler, archive, progress)));
     await viewer.loadFile(opening);
+    signal?.throwIfAborted();
     archive?.check();
     signal?.throwIfAborted();
 

@@ -425,19 +425,23 @@ function releaseDeck(entry) {
   retireDeck(entry);
 }
 
-function retainDeck(local) {
+function retainDeck(source) {
   if (closed) throw new Error("Thumbnail worker pool closed");
-  let entry = [...decks].find(e => equalBytes(e.bytes, local));
+  const archive = typeof source?.read === "function";
+  const local = archive ? source : bytesInThisRealm(source);
+  let entry = [...decks].find(e => archive
+    ? e.source === local
+    : e.source instanceof Uint8Array && equalBytes(e.source, local));
   if (entry) {
     deckHits++;
   } else {
     // Snapshot once on a miss so caller mutations cannot poison the cache.
-    const bytes = local.slice();
-    entry = { id: ++nextDeckId, bytes, refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
+    const deckSource = archive ? local : local.slice();
+    entry = { id: ++nextDeckId, source: deckSource, refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
     // Insert the pending promise synchronously: simultaneous slides share it.
     entry.promise = Promise.resolve().then(() => {
       deckLoads++;
-      return openThumbnailPresentation(bytes);
+      return openThumbnailPresentation(deckSource);
     });
     decks.add(entry);
     entry.promise.catch(() => retireDeck(entry));
@@ -475,7 +479,7 @@ window.openThumbnailDeck = function (bytes, {signal} = {}) {
 async function openThumbnailDeck(bytes, signal) {
   check(signal);
   if (closed || !reuseDecks) throw new Error("Deck reuse must be enabled");
-  const entry = retainDeck(bytesInThisRealm(bytes));
+  const entry = retainDeck(bytes);
   try {
     const deck = await waitBounded(entry.promise, signal, Infinity);
     check(signal);
@@ -498,9 +502,8 @@ function retainSource(source) {
     entry.refs++;
     return {entry, release: () => releaseDeck(entry)};
   }
-  const local = bytesInThisRealm(source);
-  if (!reuseDecks) return {local, release() {}};
-  const entry = retainDeck(local);
+  if (!reuseDecks) return {local: bytesInThisRealm(source), release() {}};
+  const entry = retainDeck(source);
   return {entry, release: () => releaseDeck(entry)};
 }
 

@@ -1,4 +1,4 @@
-import { fetchPowerPointBytes } from "../shared/ems-media-url.mjs";
+import { openPowerPointSource } from "../shared/pptx-range-reader.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { pptxBitmapKey, renderPptxSlidePng } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
@@ -188,18 +188,18 @@ async function renderPresentationCardThumbnail({ thumbnail, item }) {
   thumbnail.dataset.posterToken = String(token);
   const cssWidth = Math.max(180, Math.round(thumbnail.clientWidth || 240));
   const stillThisCard = () => thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
-  let bytes = null;
+  let source;
   try {
-    bytes = await fetchPowerPointBytes(bridge.invoke("powerpoint-url", item.localPath));
+    source = await openPowerPointSource(bridge.invoke("powerpoint-url", item.localPath));
   } catch {
     return;
   }
-  if (!stillThisCard() || !bytes) return;
+  if (!stillThisCard() || !source) return;
   let png = null;
   try {
     png = await renderPptxSlidePng({
       key: `${item.id}:${item.contentIdentity}`,
-      bytes,
+      bytes: source,
       slideIndex: 0,
       cssWidth,
     });

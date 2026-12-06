@@ -89,7 +89,7 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
     api[method] = (callback) => { callbacks[key] = callback; return () => removed.push(key); };
   }
   const context = vm.createContext({
-    createCompositorState, applyOutputCommand, outputAcknowledgement, Date, Intl, URL,
+    createCompositorState, applyOutputCommand, outputAcknowledgement, Date, Intl, URL, AbortController,
     console: { warn: (...args) => warnings.push(args) },
     setInterval(callback) { const key = ++id; intervals.set(key, callback); return key; },
     clearInterval(key) { intervals.delete(key); },
@@ -102,7 +102,7 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
       native.viewports.push(viewport);
       return native;
     },
-    fetchPowerPointBytes: (url) => Promise.resolve(getNextPptx(new URL(url).pathname.slice(1))),
+    openPowerPointSource: (url, signal) => Promise.resolve(getNextPptx(new URL(url).pathname.slice(1), signal)),
     PptxPlayback,
     pptxSlideBitmap(options) { renders.push(options); return renderPptx(options); },
   });
@@ -384,6 +384,53 @@ test("current PPTX keeps one deck open and changes slides without reading it aga
   assert.equal(h.decks[0].destroyed, 1);
   assert.equal(h.element("stageCurrentPptx").hidden, true);
   assert.deepEqual(h.sync.sources, []);
+});
+
+test("stage cards share the indexed deck and reopen it after a failed range read", async () => {
+  let failed = false;
+  const first = { check() { if (failed) throw new Error("Presentation changed"); } };
+  const replacement = { check() {} };
+  const h = harness({ getNextPptx: () => failed ? replacement : first });
+  await settle();
+  h.callbacks.media({ revision: 1, media: pptx() });
+  h.content({ nextMedia: pptx({ slideIndex: 0 }) });
+  await settle();
+  assert.deepEqual(h.deckRequests, ["deck-a"]);
+  assert.equal(h.decks[0].openedBytes, first);
+  assert.equal(h.renders[0].bytes, first);
+
+  failed = true;
+  h.content({ nextMedia: pptx({ slideIndex: 1 }) });
+  await settle();
+  assert.deepEqual(h.deckRequests, ["deck-a", "deck-a"]);
+  assert.equal(h.renders[1].bytes, replacement);
+});
+
+test("a shared stage read is aborted only when its final card releases it", async () => {
+  const signals = [];
+  const oldRead = deferred();
+  const h = harness({ getNextPptx(key, signal) {
+    signals.push(signal);
+    return key === "deck-a" ? oldRead.promise : new ArrayBuffer(8);
+  } });
+  await settle();
+  h.callbacks.media({ revision: 1, media: pptx() });
+  h.content({ nextMedia: pptx() });
+  await settle();
+  h.callbacks.media({ revision: 2, media: pptx({ deckKey: "deck-b" }) });
+  await settle();
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, false);
+  h.content({ nextMedia: pptx({ deckKey: "deck-b" }) });
+  await settle();
+  assert.equal(signals[0].aborted, true);
+  oldRead.resolve(new ArrayBuffer(8));
+  await settle();
+  assert.equal(h.renders.length, 1);
+  assert.equal(h.decks.length, 1);
+  assert.equal(signals[1].aborted, false);
+  h.callbacks.beforeunload();
+  assert.equal(signals[1].aborted, true);
 });
 
 test("current PPTX discards a stale deck fetch before opening a viewer", async () => {

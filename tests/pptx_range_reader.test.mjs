@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { zipSync, strToU8 } from "fflate";
+import { zipSync, unzipSync, strToU8 } from "fflate";
 import { openPowerPointSource } from "../src/shared/pptx-range-reader.mjs";
+import { openThumbnailPresentation } from "../src/shared/pptx-thumbnail-deck.mjs";
 import { parseByteRange } from "../src/main-process/media-protocol.mjs";
 
 const url = "ems-media://test/deck.pptx";
@@ -41,6 +42,27 @@ test("index and selected ranges stay bounded and concurrent readers share the fe
   const other = source.parts.get("other.xml");
   assert.ok(server.requests.every(({ start, end }) => end < other.offset || start > other.end));
   assert.ok(server.requests.reduce((total, span) => total + span.end - span.start + 1, 0) < 66000);
+});
+
+test("a library poster reads its slide without transferring the rest of the deck", async t => {
+  const parts = unzipSync(await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url)));
+  const file = zipSync({
+    "ppt/media/unused.mp4": [new Uint8Array(2 * 1024 * 1024), { level: 0 }],
+    ...parts,
+    "padding.bin": [new Uint8Array(65557), { level: 0 }],
+  });
+  const server = serve(t, file);
+  const archive = await openPowerPointSource(Promise.resolve(url));
+  const deck = await openThumbnailPresentation(archive);
+  try {
+    const { slide } = await deck.getSlide(0);
+    assert.ok(slide.elements.length);
+    assert.deepEqual(Object.keys(deck.slides), ["0"]);
+    const unused = archive.parts.get("ppt/media/unused.mp4");
+    assert.ok(server.requests.every(span => span.kind === "partial" && span.start >= unused.end));
+  } finally {
+    await deck.dispose();
+  }
 });
 
 test("replacement of the file fails the session, including later cached requests", async t => {

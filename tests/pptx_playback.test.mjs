@@ -389,6 +389,29 @@ test("a nonadjacent step and its queued snapshot wait for the actual slide", () 
   assert.equal((await snapshot).slideIndex, 3);
 }));
 
+test("teardown during the opening parse disposes the viewer before it can start prefetching", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const loading = deferred(), finish = deferred();
+  const controller = new AbortController();
+  let destroys = 0;
+  const context = {
+    window: {}, document: { getElementById() {} }, performance,
+    createPptxViewer: () => ({
+      loadFile() { loading.resolve(); return finish.promise; },
+      destroy() { destroys++; },
+    }),
+    SelectedSlideSource: class {}, readSelectedEntry,
+    setTimeout() { assert.fail("scheduled prefetch on a closed viewer"); },
+  };
+  vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+  const opening = context.window.openPptxPlayback({ read() {}, check() {} }, 0, controller.signal);
+  await loading.promise;
+  controller.abort();
+  finish.resolve();
+  await assert.rejects(opening, { name: "AbortError" });
+  assert.equal(destroys, 1);
+});
+
 test("teardown during speculative asset resolution releases the handler once and discards the late result", async () => {
   const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
   const state = { currentSlide: 0, slides: [{ id: "opening" }] };
