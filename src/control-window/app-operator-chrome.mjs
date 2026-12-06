@@ -43,6 +43,8 @@ import {
   cleanRefs,
   clearAudienceAlert,
   clearLiveText,
+  liveBackgroundOnly,
+  setLiveBackgroundOnly,
   clearPrivateStageMessage,
   closeBibleLowerThirdOutput,
   closeStageControls,
@@ -2505,6 +2507,11 @@ async function loadOpMode(mode) {
       if (headerPresentBtn && headerPresentBtn.dataset.presentBound !== "1") {
         headerPresentBtn.dataset.presentBound = "1";
         headerPresentBtn.addEventListener("click", playMedia, { passive: true });
+      }
+      const backgroundBtn = document.getElementById("showBackgroundButton");
+      if (backgroundBtn && backgroundBtn.dataset.bound !== "1") {
+        backgroundBtn.dataset.bound = "1";
+        backgroundBtn.addEventListener("click", () => setLiveBackgroundOnly(!liveBackgroundOnly));
       }
       const clearLiveTextBtn = document.getElementById("clearLiveTextButton");
       if (clearLiveTextBtn && clearLiveTextBtn.dataset.clearLiveTextBound !== "1") {

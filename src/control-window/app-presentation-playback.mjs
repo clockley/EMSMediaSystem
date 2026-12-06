@@ -1006,6 +1006,7 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
       : 0;
   const transitionToken = audiencePlaybackCoordinator.begin(item, {
     startTime: safeStart,
+    onTaken: opts.onTaken,
   });
   if (queueItemSupportsCueStartTime(item)) {
     item.cueStartTime = normalizedQueueItemCueStartTime(item, safeStart);

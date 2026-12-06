@@ -22,14 +22,28 @@ const watchdog = setTimeout(() => { console.error("MEDIA_PRELOAD timeout"); app.
   const errors = [];
   const ready = [];
   ipcMain.on("audience-output-ready", (_event, payload) => ready.push(payload));
+  const lowerThird = process.argv.includes("--lower-third");
+  ipcMain.handle("get-live-background-only", () => lowerThird);
+  const started = new Promise(resolve => ipcMain.once("audience-output-ready", resolve));
   // Use the canonical production path, sandbox and actual rendered document.
   window = new BrowserWindow({ show: false, webPreferences: {
     preload, contextIsolation: true, sandbox: true, nodeIntegration: false,
-    additionalArguments: ["__isText", "__autoplay=false", "__media-birth=1", "__audience-session=preload-test"],
+    additionalArguments: ["__isText", ...(lowerThird ? ["__lowerThirdOutput"] : []), "__autoplay=false", "__media-birth=1", "__audience-session=preload-test"],
   } });
   window.webContents.on("preload-error", (_event, file, error) => errors.push({ file, error: String(error) }));
   window.webContents.on("render-process-gone", (_event, details) => errors.push(details));
   await window.loadFile(path.join(root, "derived", "src", "media-window", "media.prod.html"));
+  await started;
+  if (lowerThird) {
+    const foregroundOpacity = () => window.webContents.executeJavaScript('getComputedStyle(document.getElementById("textContent")).opacity');
+    assert.equal(await foregroundOpacity(), "0");
+    window.webContents.send("lower-third-background-only", false);
+    const deadline = Date.now() + 3000;
+    while (await foregroundOpacity() !== "1") {
+      assert.ok(Date.now() < deadline, "lower-third foreground restored after IPC delivery");
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
   const bridge = await window.webContents.executeJavaScript(`({
     send: typeof window.electron?.ipcRenderer?.send,
     invoke: typeof window.electron?.ipcRenderer?.invoke,

@@ -80,6 +80,27 @@ test("taking a scheduled item after Clear Text reveals audience text again", asy
   assert.match(recovery, /send\("set-audience-clear-state", false\)/);
 });
 
+test("background restoration belongs to the successful take and the current operator toggle", async () => {
+  const source = await readFile(new URL("../src/control-window/app-live-outputs.mjs", import.meta.url), "utf8");
+  const state = source.slice(source.indexOf("let liveBackgroundOnly"), source.indexOf("function updateClearLiveTextButtonState"));
+  const sent = [];
+  const context = vm.createContext({
+    send: (_, active) => sent.push(active), canClearLiveText: () => true,
+    document: { getElementById: () => null },
+  });
+  vm.runInContext(state, context);
+  context.setLiveBackgroundOnly(true);
+  const first = context.backgroundOnlyReleaseForTake();
+  first(false);
+  assert.deepEqual(sent, [true]);
+  context.setLiveBackgroundOnly(false);
+  context.setLiveBackgroundOnly(true);
+  first(true);
+  assert.deepEqual(sent, [true, false, true]);
+  context.backgroundOnlyReleaseForTake()(true);
+  assert.deepEqual(sent, [true, false, true, false]);
+});
+
 test("leaving text output clears the audience Clear Text compositor layer", async () => {
   const source = await readFile(
     new URL("../src/control-window/app-live-outputs.mjs", import.meta.url),

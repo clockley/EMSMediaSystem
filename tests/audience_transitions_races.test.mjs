@@ -442,6 +442,25 @@ test("live frames are submitted and displayed while the warmup worker is busy", 
   assert.ok(sources.every(source => source.removed && source.onpaint === null));
 });
 
+test("rapid background cuts release replaced PowerPoint workers, canvases and late bitmaps", async t => {
+  const {env, transitions, pptx, sources, workers} = await createPptxRasterTestEnv(t);
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:next"]);
+  let closed = 0;
+  for (let i = 0; i < 20; i++) {
+    const oldWorker = workers.at(-2);
+    transitions.cut();
+    assert.ok(workers.every(worker => worker.terminated));
+    assert.ok(sources.every(source => source.removed && source.onpaint === null));
+    oldWorker.onmessage({data: {bitmap: {close() { closed++; }}}});
+    env.flushPaint();
+    env.flushPaint();
+    assert.equal(workers.filter(worker => !worker.terminated).length, 2);
+  }
+  transitions.releasePptxHost(pptx.firstElementChild);
+  assert.equal(closed, 20);
+  assert.ok(workers.every(worker => worker.terminated));
+});
+
 test("a late warmup reply cannot request another picture for a replaced deck", async t => {
   const {env, transitions, pptx, sources, workers, getStaged} = await createPptxRasterTestEnv(t);
   const old = pptx.firstElementChild;
@@ -1147,6 +1166,7 @@ test("hold recovery defers releasing audience hold until takeQueueItemLive compl
       mediaQueue: [item],
       outputHoldRecoveryGeneration: 0,
       liveTextClearActive: false,
+      backgroundOnlyReleaseForTake: () => taken => taken,
       logoHoldStagedPlayback: false,
       logoHoldOnlyPresentation: false,
       isQueuePlaying: false,

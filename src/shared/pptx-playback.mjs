@@ -10,6 +10,7 @@ export class PptxPlayback {
     this.clickCount = 0;
     this.triggers = [];
     this.textCleared = false;
+    this.backgroundOnly = false;
     this.frame = openingFrame ?? document.createElement("iframe");
     this.frame.title = "PowerPoint slide";
     this.frame.tabIndex = -1;
@@ -64,6 +65,7 @@ export class PptxPlayback {
         this.viewer = viewer;
         this.slideCount = viewer.getSlideCount();
         this.setTextCleared(this.textCleared);
+        this.setBackgroundOnly(this.backgroundOnly);
         frame.style.visibility = "";
       });
       await Promise.race([Promise.all([opening, bytes]), cancelled.promise]);
@@ -195,6 +197,11 @@ export class PptxPlayback {
       this.triggers = triggers;
       this.clickCount = clicks;
     });
+  }
+
+  setBackgroundOnly(active) {
+    this.backgroundOnly = active === true;
+    this.frame.contentDocument?.documentElement.classList.toggle("pptx-background-only", this.backgroundOnly);
   }
 
   setTextCleared(cleared) {

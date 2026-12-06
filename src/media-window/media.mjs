@@ -1013,6 +1013,7 @@ function observeProjectedSong(message, replay = false) {
   if (isLowerThirdOutput) return;
   const visible = outputHoldState.mode === OUTPUT_HOLD_NONE &&
     !audienceCompositorState.layers.clearText?.active &&
+    !outputBackgroundOnly &&
     Boolean(document.getElementById("textContent")?.textContent.trim());
   projectionTracker.update(message?.projectionSong, { visible, replay, playbackId: audiencePlaybackId });
 }
@@ -1162,6 +1163,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
           }
         },
       });
+      load.viewer.setBackgroundOnly(outputBackgroundOnly === true);
       syncPptxLiveTextClear();
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
@@ -2414,6 +2416,26 @@ function renderLiveBackground(payload) {
   requestAnimationFrame(() => layer.classList.add("is-visible"));
 }
 
+// Undefined until the first snapshot or live command for this window.
+let outputBackgroundOnly;
+function applyOutputBackgroundOnly(active) {
+  if (outputBackgroundOnly === active) return;
+  outputBackgroundOnly = active;
+  document.body.classList.toggle("slide-background-only", active);
+  if (isLowerThirdOutput) return;
+  pptxMediaLoad?.viewer?.setBackgroundOnly(active);
+  // A transition can retain foreground pixels from before the toggle.
+  audienceTransitions?.cut();
+  observeProjectedSong(textPresentationState.lastMessage, true);
+}
+
+async function initializeOutputBackgroundOnly() {
+  const active = await ipcRenderer.invoke("get-live-background-only");
+  // Listeners are already installed. A toggle delivered while the snapshot
+  // was in flight owns the newer state, including an explicit restore.
+  if (outputBackgroundOnly === undefined) applyOutputBackgroundOnly(active === true);
+}
+
 function renderAudienceLayer(layer) {
   if (layer === "base") {
     const transparent = audienceCompositorState.layers.base?.transparent === true;
@@ -2430,6 +2452,9 @@ function renderAudienceLayer(layer) {
   if (layer === "hold") {
     applyOutputHold(audienceCompositorState.layers.hold || { mode: "none", transitionDurationMs: 350 });
   }
+  if (layer === "backgroundOnly") {
+    applyOutputBackgroundOnly(audienceCompositorState.layers.backgroundOnly?.active === true);
+  }
   if (layer === "clearText") {
     const textCanvas = document.getElementById("textCanvas");
     // Song and scripture clear by sending a payload with its text objects
@@ -2441,6 +2466,10 @@ function renderAudienceLayer(layer) {
     observeProjectedSong(textPresentationState.lastMessage, true);
   }
 }
+
+ipcRenderer.on("lower-third-background-only", (_event, active) => {
+  if (isLowerThirdOutput) applyOutputBackgroundOnly(active === true);
+});
 
 ipcRenderer.on("audience-output-command", (_event, command) => {
   try {
@@ -4356,6 +4385,7 @@ async function loadMedia() {
 
 async function bootstrapMediaWindow() {
   await waitForDomReady();
+  await initializeOutputBackgroundOnly();
   video = window.api?.video ?? document.getElementById("bigPlayer");
   if (!video) {
     throw new Error("Projection media element #bigPlayer was not found.");

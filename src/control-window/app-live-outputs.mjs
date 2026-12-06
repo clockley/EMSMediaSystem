@@ -1209,8 +1209,39 @@ function hasLiveAudienceTextPresentation(type) {
   return false;
 }
 
+let liveBackgroundOnly = false;
+let backgroundOnlyRevision = 0;
+
+// A slow take can finish after the operator has toggled the mode again.
+function backgroundOnlyReleaseForTake() {
+  const revision = backgroundOnlyRevision;
+  return (taken) => {
+    if (taken && liveBackgroundOnly && revision === backgroundOnlyRevision) setLiveBackgroundOnly(false);
+    return taken;
+  };
+}
+
+function setLiveBackgroundOnly(active, available = canClearLiveText()) {
+  const next = available && active;
+  if (liveBackgroundOnly !== next) {
+    liveBackgroundOnly = next;
+    backgroundOnlyRevision++;
+    send("set-live-background-only", next);
+  }
+  const backgroundButton = document.getElementById("showBackgroundButton");
+  if (backgroundButton) {
+    backgroundButton.hidden = !available;
+    backgroundButton.disabled = !available;
+    backgroundButton.setAttribute("aria-pressed", String(liveBackgroundOnly));
+    backgroundButton.classList.toggle("is-active", liveBackgroundOnly);
+    backgroundButton.querySelector("span").textContent = liveBackgroundOnly ? "Restore Slide" : "Show Background";
+    backgroundButton.title = liveBackgroundOnly ? "Restore live slide content" : "Show only the live slide background";
+  }
+}
+
 function updateClearLiveTextButtonState() {
   const available = canClearLiveText();
+  setLiveBackgroundOnly(liveBackgroundOnly, available);
   if (!available && liveTextClearActive) {
     setSharedRendererState({ liveTextClearActive: false });
     // Clear Text is also tracked by the audience compositor. When the live
@@ -1508,6 +1539,9 @@ export {
   canClearLiveText,
   clearAudienceAlert,
   clearLiveText,
+  liveBackgroundOnly,
+  setLiveBackgroundOnly,
+  backgroundOnlyReleaseForTake,
   clearLowerThirdForUnsupportedMediaSource,
   clearPrivateStageMessage,
   clearTextFromPresentationMessage,

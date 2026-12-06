@@ -4,6 +4,7 @@ if (process.type === "renderer") {
   contextBridge.exposeInMainWorld("electron", {
     argv: ["--test", "__isText", "__audience-session=transition-test"],
     ipcRenderer: {
+      invoke: channel => ipcRenderer.invoke(channel),
       send: (channel, ...args) => ipcRenderer.send(channel, ...args),
       on: (channel, fn) => ipcRenderer.on(channel, (_event, ...args) => fn({}, ...args)),
     },
@@ -44,8 +45,8 @@ if (process.type === "renderer") {
       const [b, g, r] = image.toBitmap();
       return [r, g, b];
     }
-    async function waitForPixel(predicate, label) {
-      const deadline = Date.now() + 4000;
+    async function waitForPixel(predicate, label, timeoutMs = 4000) {
+      const deadline = Date.now() + timeoutMs;
       let rgb;
       do {
         rgb = await pixel();
@@ -95,9 +96,15 @@ if (process.type === "renderer") {
       throw new Error("Image push-left transition did not show outgoing left and incoming right simultaneously");
     })();
     await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "Decoded image");
-    await text("Returning verse", "lime", 1000);
+    await text("Returning verse", "lime", 3000);
     await waitForPixel((r, g, b) => r > 50 && g > 50 && b < 5, "Image to scripture");
-    await waitForPixel((r, g, b) => g > 245 && r < 5 && b < 5, "Returned scripture");
+    const toggleBackground = (revision, active) => web.send("audience-output-command", createOutputCommand({
+      commandId: "background-" + revision, sessionId: "transition-test", revision,
+      targetRole: "audience", layer: "backgroundOnly", payload: { active },
+    }));
+    toggleBackground(1, true);
+    await waitForPixel((r, g, b) => g > 245 && r < 5 && b < 5, "Cut outgoing image on Show Background", 1000);
+    toggleBackground(2, false);
     assert.deepEqual(BrowserWindow.getAllWindows().map(win => win.id), [window.id]);
     await text("Verse one", "black", 0, url);
     await waitForPixel((r, g, b) => b > 245 && r < 5 && g < 5, "Video background");
@@ -126,6 +133,7 @@ if (process.type === "renderer") {
   }
   app.on("window-all-closed", () => {});
   app.whenReady().then(async () => {
+    ipcMain.handle("get-live-background-only", () => false);
     const timer = setTimeout(() => { console.error("Audience transition smoke test timed out"); app.exit(1); }, 90000);
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ems-audience-transitions-"));
     try {

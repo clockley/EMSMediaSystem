@@ -8,7 +8,7 @@ export const OUTPUT_ROLES = Object.freeze({
 });
 
 export const OUTPUT_LAYERS = Object.freeze({
-  audience: Object.freeze(["base", "media", "content", "alert", "clearText", "hold"]),
+  audience: Object.freeze(["base", "media", "content", "alert", "clearText", "backgroundOnly", "hold"]),
   lowerThird: Object.freeze(["base", "content"]),
   stage: Object.freeze(["base", "content", "widgets", "alert", "privateMessage", "fault"]),
 });

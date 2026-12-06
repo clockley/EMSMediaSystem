@@ -18,6 +18,8 @@ class PlaybackTransitionCoordinator {
 
   #transition = null;
 
+  #onTaken = null;
+
   #pendingClose = null;
 
   #activePlaybackId = "";
@@ -44,6 +46,7 @@ class PlaybackTransitionCoordinator {
           : 0,
     });
     this.#transition = token;
+    this.#onTaken = options.onTaken;
     this.#pendingClose = null;
     return token;
   }
@@ -101,6 +104,9 @@ class PlaybackTransitionCoordinator {
     if (!this.owns(token)) return false;
     this.#transition = null;
     this.#pendingClose = null;
+    const onTaken = this.#onTaken;
+    this.#onTaken = null;
+    onTaken?.(true);
     return true;
   }
 
@@ -108,6 +114,7 @@ class PlaybackTransitionCoordinator {
     this.#generation += 1;
     this.#transition = null;
     this.#pendingClose = null;
+    this.#onTaken = null;
     this.#stagedPlaybackId = "";
   }
 

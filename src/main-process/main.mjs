@@ -403,6 +403,7 @@ let stageWindow = null;
 let stageWindowPendingReconnect = false;
 let audienceSessionId = randomUUID();
 const audienceLayerCommands = new Map();
+let liveBackgroundOnly = false;
 let audienceHealth = "inactive";
 let stageWindowCreatePromise = null;
 let stagePreviewFrameRequest = null;
@@ -1858,7 +1859,7 @@ function currentOutputStatus() {
       display: settings.getSync("lastDisplayIndex") || "",
       content: audienceContentKind,
       hold: audienceHoldMode,
-      text: audienceLayerCommands.has("clearText") ? "clear" : "visible",
+      text: audienceLayerCommands.has("clearText") || liveBackgroundOnly ? "clear" : "visible",
       alert: audienceLayerCommands.has("alert")
         ? mediaWindow && !mediaWindow.isDestroyed() ? "live" : "pending"
         : "clear",
@@ -6974,6 +6975,20 @@ function setIPC() {
     setAudienceWindowTransparent(audienceContentKind === "none");
     if (audienceContentKind === "none") closeUnusedAlertOverlayWindow();
     publishOutputStatus();
+  });
+  ipcMain.handle("get-live-background-only", (event) => {
+    if (event.sender !== mediaWindow?.webContents && event.sender !== lowerThirdWindow?.webContents) {
+      throw new Error("Live slide state is available only to presentation outputs");
+    }
+    return liveBackgroundOnly;
+  });
+  ipcMain.on("set-live-background-only", (event, active) => {
+    assertControlSender(event);
+    liveBackgroundOnly = active === true;
+    sendOutputLayer("audience", "backgroundOnly", liveBackgroundOnly ? { active: true } : null);
+    if (lowerThirdWindow && !lowerThirdWindow.isDestroyed()) {
+      lowerThirdWindow.webContents.send("lower-third-background-only", liveBackgroundOnly);
+    }
   });
   ipcMain.on("set-audience-clear-state", (event, active) => {
     assertControlSender(event);

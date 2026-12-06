@@ -42,6 +42,8 @@ import {
   isQueuePlaying,
   itc,
   liveTextClearActive,
+  liveBackgroundOnly,
+  backgroundOnlyReleaseForTake,
   loadQueueItemIntoPreviewCue,
   logoHoldOnlyPresentation,
   logoHoldStagedPlayback,
@@ -267,6 +269,7 @@ async function prepareQueueItemUnderLogoHold(index, pptxPosition) {
 
 function hasActiveOutputRecoveryState() {
   return (
+    liveBackgroundOnly ||
     liveTextClearActive ||
     isAnyAudienceHoldActive() ||
     logoHoldStagedPlayback
@@ -332,6 +335,7 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
   if (!isCurrentLiveItem && !(await confirmLiveSwitchAccepted(item))) return;
 
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
+  const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
   try {
     const currentIndex = mediaQueue.indexOf(item);
@@ -345,6 +349,7 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
         ? startTime
         : queueItemCueStartTime(item);
     return await takeQueueItemLive(currentIndex, itemStart, {
+      onTaken: releaseBackground,
       skipLogoHoldPrep: true,
       clearOutputHold: true,
     });
@@ -359,6 +364,7 @@ async function recoverOutputHoldsToSongSection(sectionId, options = {}) {
   if (!currentWorkspaceSong || !sectionId) return false;
   const hadRecovery = hasActiveOutputRecoveryState();
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
+  const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
   try {
     await selectSongSection(sectionId, {
@@ -370,19 +376,20 @@ async function recoverOutputHoldsToSongSection(sectionId, options = {}) {
     if (queueIndex >= 0) {
       if (hadRecovery || !queueIndexIsCurrentLivePresentation(queueIndex)) {
         await takeQueueItemLive(queueIndex, 0, {
+          onTaken: releaseBackground,
           skipLogoHoldPrep: true,
           clearOutputHold: true,
         });
       } else {
-        await syncActiveScheduledSongPresentation();
+        releaseBackground(await syncActiveScheduledSongPresentation());
       }
       return true;
     }
     if (hadRecovery || !hasLiveAudienceTextPresentation("song")) {
       if (hasLiveAudienceTextPresentation("song")) {
-        await syncActiveScheduledSongPresentation();
+        releaseBackground(await syncActiveScheduledSongPresentation());
       } else {
-        await showSongTextNow();
+        releaseBackground(await showSongTextNow());
       }
     }
     return true;
@@ -397,15 +404,19 @@ async function recoverOutputHoldsToDeckPage(pageId) {
   if (!currentDeck || !pageId) return false;
   const hadRecovery = hasActiveOutputRecoveryState();
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
+  const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
   try {
-    selectDeckPage(pageId);
+    const synced = selectDeckPage(pageId);
     const queueIndex = queueIndexForCurrentDeck();
     if (queueIndex >= 0 && (hadRecovery || !queueIndexIsCurrentLivePresentation(queueIndex))) {
       await takeQueueItemLive(queueIndex, 0, {
+        onTaken: releaseBackground,
         skipLogoHoldPrep: true,
         clearOutputHold: true,
       });
+    } else {
+      releaseBackground(await synced);
     }
     return true;
   } finally {

@@ -49,6 +49,25 @@ const logoHoldSource = await readFile(
   "utf8",
 );
 
+test("only the committed take restores the slide after an output window reopens", () => {
+  const coordinator = new PlaybackTransitionCoordinator();
+  const item = {};
+  const taken = [];
+  const begin = id => coordinator.begin(item, { onTaken: () => taken.push(id) });
+  const cancelled = begin("cancelled");
+  coordinator.cancel();
+  const superseded = begin("superseded");
+  const current = begin("current");
+  coordinator.setPendingClose(current);
+  assert.equal(coordinator.complete(cancelled), false);
+  assert.equal(coordinator.complete(superseded), false);
+  const pending = coordinator.consumePendingClose([item]);
+  assert.deepEqual(taken, []);
+  assert.equal(coordinator.complete(pending.token), true);
+  assert.equal(coordinator.complete(current), false);
+  assert.deepEqual(taken, ["current"]);
+});
+
 function declaredFunction(name) {
   const match = mediaSource.match(
     new RegExp(`^(?:async )?function ${name}\\([^]*?^\\}`, "m"),

@@ -10,6 +10,10 @@
        live copy underneath forces the projector to rasterize hidden pictures. */
     .pptx-audience .pptxv-stage-wrap:has(> [data-pptx-opaque-morph]) > .pptxv-stage { opacity: 0; }
     .pptxv-present-toolbar-wrap, .pptxv-presentation-touch-controls { display: none !important; }
+    /* The stage paints the resolved slide fill, including inherited and image fills. */
+    html.pptx-background-only .pptxv-stage > *,
+    html.pptx-background-only [data-pptx-transition-overlay] { opacity: 0 !important; }
+    html.pptx-background-only .pptxv-stage-wrap > .pptxv-stage { opacity: 1 !important; }
     /* Clear Text removes every rendered word. Pictures, shapes, and chart marks stay.
        The class sits on the document, so a later click or slide is cleared too. */
     html.pptx-text-cleared :is(

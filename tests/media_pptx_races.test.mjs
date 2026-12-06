@@ -103,6 +103,7 @@ function harness(openingFrame) {
       this.destroyed += 1;
       this.host.replaceChildren();
     }
+    setBackgroundOnly(active) { this.backgroundOnly = active; }
     setTextCleared(cleared) {
       const next = cleared === true;
       const changed = this.textCleared !== next;
@@ -124,11 +125,12 @@ function harness(openingFrame) {
     document: {
       getElementById: (id) => id === "pptxCanvas" ? canvas : openingFrame?.id === id ? openingFrame : null,
       createElement: () => new Element(),
-      body: { classList: { add() {} } },
+      body: { classList: { add() {}, toggle() {} } },
     },
     ipcRenderer: {
       on(name, callback) { handlers.set(name, callback); },
       async invoke(channel, file) {
+        if (channel === "get-live-background-only") return hooks.backgroundSnapshot?.() ?? false;
         assert.equal(channel, "powerpoint-url");
         return `ems-media://test${file}`;
       },
@@ -147,7 +149,8 @@ function harness(openingFrame) {
     logoHoldOnly: false, streamActsAsLiveEdge: false, liveStreamMode: false,
     projectionVideoSource: "", video: { pause() {}, removeAttribute() {}, load() {}, addEventListener() {} },
     audienceTransitions: null, createAudienceTransitions: async () => null,
-    audienceCompositorState: { layers: {} },
+    audienceCompositorState: { layers: {} }, outputBackgroundOnly: undefined,
+    observeProjectedSong() {}, textPresentationState: {},
     argv: [], disableContentTransitions: false, waitForDomReady: async () => {},
     SLIPSTREAM_TARGET_TEXT: "text", SLIPSTREAM_TARGET_PPTX: "pptx",
     SLIPSTREAM_TARGET_IMAGE: "image", SLIPSTREAM_TARGET_VIDEO: "video",
@@ -159,6 +162,7 @@ function harness(openingFrame) {
   });
   context.window.api = { video: context.video };
   const names = [
+    "applyOutputBackgroundOnly", "initializeOutputBackgroundOnly",
     "ownsPptxMediaLoad", "disposePptxMediaLoad", "teardownPptxViewer",
     "syncPptxLiveTextClear", "activatePptxTarget", "loadPptxInMediaWindow", "showPptxSlideInMediaWindow",
     "installPptxIpcHandlers", "publishStageLocalMedia",
@@ -216,6 +220,24 @@ test("an active clear-text layer is given to the PowerPoint viewer before it ope
   h.context.audienceCompositorState.layers.clearText = null;
   h.context.syncPptxLiveTextClear();
   assert.equal(h.viewers.at(-1).textCleared, false);
+});
+
+test("PowerPoint opens with the current background state even if a restore races the startup snapshot", async () => {
+  for (const restored of [false, true]) {
+    const h = harness();
+    const snapshot = deferred();
+    const requested = deferred();
+    h.hooks.backgroundSnapshot = () => { requested.resolve(); return snapshot.promise; };
+    let backgroundAtOpen;
+    h.hooks.open = viewer => { backgroundAtOpen = viewer.backgroundOnly; };
+    const startup = h.context.bootstrapMediaWindow();
+    await requested.promise;
+    assert.equal(h.viewers.length, 0);
+    if (restored) h.context.applyOutputBackgroundOnly(false);
+    snapshot.resolve(true);
+    await startup;
+    assert.equal(backgroundAtOpen, !restored);
+  }
 });
 
 test("same-slide animations advance without republishing the stage slide", async () => {

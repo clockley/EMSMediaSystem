@@ -121,6 +121,26 @@ if (process.type === "renderer") {
         await frame();
       }
     };
+    let backgroundRevision = 0;
+    function showBackground(active) {
+      window.pptxSmoke.emit("audience-output-command", {
+        schema: "ems.output-command.v1", commandId: "background-" + ++backgroundRevision,
+        sessionId: "pptx-smoke-session", revision: backgroundRevision, targetRole: "audience",
+        layer: "backgroundOnly", type: active ? "layer.set" : "layer.clear", payload: { active },
+      });
+    }
+    function checkDeckBackground(playback) {
+      const doc = playback.frame.contentDocument;
+      const stage = doc.querySelector(".pptxv-presenting .pptxv-stage");
+      const style = node => doc.defaultView.getComputedStyle(node);
+      const fill = style(stage).background;
+      const object = stage.querySelector(":scope > [data-element-id]") || stage.firstElementChild;
+      const opacity = style(object).opacity;
+      showBackground(true);
+      check(style(object).opacity === "0" && style(stage).background === fill && style(stage).opacity === "1", "PowerPoint background only");
+      showBackground(false);
+      check(style(object).opacity === opacity, "PowerPoint object restored");
+    }
     const messages = () => window.pptxSmoke.messages();
     const publications = () => messages().filter((m) => m.channel === "stage-local-media" && m.payload.kind === "pptx").map((m) => m.payload);
     const goto = (index, playbackId, filePath) => window.pptxSmoke.emit("pptx-goto-slide", { slideIndex: index, playbackId, filePath });
@@ -153,6 +173,8 @@ if (process.type === "renderer") {
     check(viewer.viewer.getCurrentSlide() === 0, "Deck advanced without an operator command");
     await until(() => viewer.viewer.store.get().slides[1]?.id !== "ems-pending-1", "range neighbor prefetched");
     check(await window.pptxSmoke.workerLoads() === 1, "Startup loaded one slide parser worker");
+    check(viewer.backgroundOnly && viewer.frame.contentDocument.documentElement.classList.contains("pptx-background-only"), "Opening slide honors background-only mode");
+    showBackground(false);
     const currentStage = viewer.frame.contentDocument.querySelector(".pptxv-presenting .pptxv-stage");
     const slideDoc = viewer.frame.contentDocument;
     const sample = slideDoc.createElement("div");
@@ -170,6 +192,7 @@ if (process.type === "renderer") {
       }
       check(visibility(sample.querySelector("rect")) === "visible", "Clear Text hid the embedded-object icon");
     }
+    checkDeckBackground(viewer);
     sample.remove();
     results.push("clear and restore animated words, equations and embedded-object labels");
     const state = viewer.viewer.store.get();
@@ -208,7 +231,14 @@ if (process.type === "renderer") {
     await bounds("rapid-0-1-0", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
     check(publications().slice(before).every((m) => m.slideIndex === 0), "Obsolete rapid navigation published");
 
-    await window.emsApplySlipstream({isText:true, mediaFile:"", playbackId:"pptx-smoke-text", textPayload:{text:"Text replaces PPTX"}});
+    await window.emsApplySlipstream({isText:true, mediaFile:"", playbackId:"pptx-smoke-text", textPayload:{backgroundColor:"#123456", copyrightText:"Copyright", slideObjects:[{kind:"text", text:"Text replaces PPTX"}, {kind:"image"}]}});
+    const nativeObjects = document.getElementById("textContent");
+    check(nativeObjects.querySelector(".slide-output-object--image"), "Native slide image object rendered");
+    showBackground(true);
+    check(getComputedStyle(nativeObjects).opacity === "0" && getComputedStyle(document.getElementById("songCopyright")).opacity === "0", "Native foreground hidden");
+    check(getComputedStyle(document.getElementById("textBackgroundSurface")).backgroundColor === "rgb(18, 52, 86)", "Native background retained");
+    showBackground(false);
+    check(getComputedStyle(nativeObjects).opacity === "1", "Native foreground restored");
     check(!viewer.frame.isConnected && !window._pptxMediaViewer, "Old deck remained attached");
     await window.emsApplySlipstream({isPptx:true, mediaFile:deckB, pptxStartSlide:1, playbackId:"pptx-smoke-deck-b", transition:{effect:"wipe-right", durationMs:450}});
     await bounds("replace", 1, "pptx-smoke-deck-b", "EMS Smoke B slide 2");
@@ -318,7 +348,8 @@ if (process.type === "renderer") {
     check(window._pptxMediaViewer.slideCount > 1, "Legacy PPT loaded through the audience renderer");
     goto(1, "legacy-ppt", legacy);
     await until(() => latest(1, "legacy-ppt"), "legacy PPT navigation");
-    results.push("legacy PPT open and navigate");
+    checkDeckBackground(window._pptxMediaViewer);
+    results.push("show and restore native, PPTX and legacy PPT backgrounds");
     check(messages().every((m) => !["audience-output-failed", "media-window-error"].includes(m.channel)), "Audience reported an output failure");
     return { results, failures, stagePublications: publications(), ready };
   }
@@ -362,6 +393,7 @@ if (process.type === "renderer") {
     await installEmsMediaProtocol(session.defaultSession, createEmsMediaProtocolHandler({
       accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
     }));
+    ipcMain.handle("get-live-background-only", () => true);
     ipcMain.handle("powerpoint-url", async (_event, filename) => {
       assert.ok([deckA, deckB, builds, mixed, legacy].includes(filename), `Unexpected file request: ${filename}`);
       return registry.registerPath(filename);

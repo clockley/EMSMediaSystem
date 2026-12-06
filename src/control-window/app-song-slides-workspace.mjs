@@ -4957,7 +4957,7 @@ function selectDeckPage(pageId) {
   currentDeckPageId = pageId;
   activeSlideTextObjectId = null;
   renderSlideEditorState();
-  void syncActiveDeckPresentation().catch(console.error);
+  return syncActiveDeckPresentation().catch(console.error);
 }
 
 function addDeckPage() {
