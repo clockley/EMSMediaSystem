@@ -651,3 +651,49 @@ diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
 +  const slides = await plan.resolveImages(path => handler.getImageData(path));
    return { slides, mediaDataUrls };
  }
+diff --git a/dist/pptx/chunk-ZYHUY4PQ.mjs b/dist/pptx/chunk-ZYHUY4PQ.mjs
+--- a/dist/pptx/chunk-ZYHUY4PQ.mjs
++++ b/dist/pptx/chunk-ZYHUY4PQ.mjs
+@@ -39328,6 +39328,7 @@
+     const data = await handler.load(buffer, {
+       limits: options.limits,
+       allowExternalImages: options.allowExternalImages,
++      thumbnailOnly: options.thumbnailOnly === true,
+       slideIndices: [slideIndex]
+     });
+     const slideCount = data.totalSlideCount ?? data.slides.length;
+diff --git a/dist/pptx/dom/index.mjs b/dist/pptx/dom/index.mjs
+--- a/dist/pptx/dom/index.mjs
++++ b/dist/pptx/dom/index.mjs
+@@ -1,4 +1,4 @@
+-import { planSlideAssets } from 'ooxml-core/pptx/editor/loader/lazy-image-resolution';
++export { resolveSlideAssets } from '../loader/index.mjs';
+ export { buildSmartArtInsertPreview } from '../chunk-MEFXMWTY.mjs';
+ import { adoptChartPixelSubscription, disposeChartPixelSubscriptions } from '../chunk-YT7MO7WS.mjs';
+ export { CHART_FORMAT_REQUEST_EVENT, appendRunContent, applyMediaPresentingState, attachChartEditing, buildActiveXControlsOverlay, buildOleIcon, buildReflectionMirrorContent, buildStrokeSvg, createChartTitleEditor, createDefaultRegistry, disposePptxRenderStage, enableTableResize, getGlyphOutline, getShapeFillStrokeStyle, getTextBlockStyle, glyphOutlineFontCache, markAbuttingEdgeBleed, registerExtraRenderers, registerRichMediaRenderers, registerTableChartRenderers, renderChartElement, renderChartSvgElement, renderConnectorElement, renderContentPartElement, renderEquations, renderExtrusionOverlay, renderGroupElement, renderHollowHitOutline, renderImageElement, renderInkElement, renderMediaElement, renderModel3dElement, renderOleElement, renderPlaceholderElement, renderReflectionOverlay, renderShapeFillLayer, renderShapeFillOverlay, renderShapeFilterDefs, renderShapeSubpathFillOverlay, renderSlideStage, renderStrokeOutline, renderTableElement, renderTextBlock, renderTextShapeElement, renderWarpedText, renderZoomElement, resolveChartPalette, stripAbuttingEdgeBleeds, wireMediaFullscreenOverlay } from '../chunk-YT7MO7WS.mjs';
+@@ -291,12 +291,6 @@
+     throw error;
+   }
+ }
+-export async function resolveSlideAssets(handler, parsed, blobUrls) {
+-  const plan = planSlideAssets(parsed);
+-  const mediaDataUrls = await resolveMediaUrls(handler, parsed, blobUrls, plan.mediaElements);
+-  const slides = await plan.resolveImages(path => handler.getImageData(path));
+-  return { slides, mediaDataUrls };
+-}
+ function revokeBlobUrls(urls) {
+   for (const url of urls) {
+     if (url.startsWith("blob:")) {
+diff --git a/dist/pptx/loader/index.mjs b/dist/pptx/loader/index.mjs
+--- a/dist/pptx/loader/index.mjs
++++ b/dist/pptx/loader/index.mjs
+@@ -1 +1,9 @@
+ export { applyImagePathPatches, applyTableCellImagePatches, applyTableStyleImagePatches, applyTextFillBlipPatches, buildInitialGuides, collectAnimationSoundPaths, collectImagePaths, collectMediaElements, collectTableCellImagePaths, collectTableStyleImagePaths, collectTextFillBlipPaths, createPresentationLoadResources, resolveMediaElementSource, resolveMediaUrls, resolveTableCellImageUrls, resolveTableStyleImageUrls, resolveTextFillBlipUrls, walkAndPatchElements } from '../chunk-DB3EEHTR.mjs';
++import { planSlideAssets } from 'ooxml-core/pptx/editor/loader/lazy-image-resolution';
++import { resolveMediaUrls } from '../chunk-DB3EEHTR.mjs';
++export async function resolveSlideAssets(handler, parsed, blobUrls) {
++  const plan = planSlideAssets(parsed);
++  const mediaDataUrls = await resolveMediaUrls(handler, parsed, blobUrls, plan.mediaElements);
++  const slides = await plan.resolveImages(path => handler.getImageData(path));
++  return { slides, mediaDataUrls };
++}

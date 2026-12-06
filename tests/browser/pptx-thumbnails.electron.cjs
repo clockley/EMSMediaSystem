@@ -25,6 +25,22 @@ function colorCounts(image) {
   return { red, blue, green, ...image.getSize() };
 }
 
+// nativeImage accepts PNG; decode the production WebP with Chromium first.
+async function decodeThumbnail(bytes) {
+  const src = "data:image/webp;base64," + Buffer.from(bytes).toString("base64");
+  const png = await win.webContents.executeJavaScript(`(async () => {
+    const image = new Image();
+    image.src = ${JSON.stringify(src)};
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext("2d").drawImage(image, 0, 0);
+    return canvas.toDataURL("image/png");
+  })()`);
+  return nativeImage.createFromDataURL(png);
+}
+
 async function main() {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), "ems-pptx-thumbnails-"));
   app.setPath("userData", path.join(directory, "profile"));
@@ -70,8 +86,9 @@ async function main() {
       rail.style.cssText = 'position:fixed;left:0;top:0;width:240px;background:black';
       rail.innerHTML = '<span class="pptx-thumbnail-frame song-slide-thumbnail-button__viewport"><span class="pptx-thumbnail-viewport slides-page-list__thumb song-slide-thumbnail-button__thumb"></span></span>';
       const viewport = rail.querySelector('.pptx-thumbnail-viewport');
-      const url = URL.createObjectURL(new Blob([png.bytes], { type: 'image/png' }));
+      const url = URL.createObjectURL(new Blob([png.bytes], { type: 'image/webp' }));
       const image = document.createElement('img'); image.src = url; await image.decode();
+      URL.revokeObjectURL(url);
       paintPptxThumbnail(viewport, rail, 0, { ...png, url }, image);
       document.body.appendChild(rail);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -79,8 +96,8 @@ async function main() {
         rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, markup };
     } finally { mounted.dispose(); }
   })()`, true);
-  assert.deepEqual(result.bytes.slice(0, 8), [137, 80, 78, 71, 13, 10, 26, 10]);
-  const image = nativeImage.createFromBuffer(Buffer.from(result.bytes));
+  assert.equal(Buffer.from(result.bytes.slice(8, 12)).toString("ascii"), "WEBP");
+  const image = await decodeThumbnail(result.bytes);
   const colors = colorCounts(image);
   console.log("THUMBNAIL_SMOKE_PIXELS", JSON.stringify({ colors, rect: result.rect }));
   assert.ok(colors.red > 100, `Red shape missing: ${JSON.stringify(colors)}`);
@@ -98,7 +115,7 @@ async function main() {
       const result = await frame.renderPptxSlideBitmap(new Uint8Array(${JSON.stringify([...zipSync(parts)])}), 0, 240, 18);
       return [...result.bytes];
     })()`);
-    assert.deepEqual(nativeImage.createFromBuffer(Buffer.from(png)).getSize(),
+    assert.deepEqual((await decodeThumbnail(png)).getSize(),
       { width: 240, height: Math.round(240 * cy / cx) });
   }
 
@@ -107,13 +124,10 @@ async function main() {
     const frame = document.querySelector('iframe').contentWindow;
     const bytes = new Uint8Array(${JSON.stringify(bytes)});
     const mounted = await frame.mountPptxSlideThumbnail(bytes, 0, 240, 18);
-    let started = false;
-    const stale = frame.mountPptxSlideThumbnail(bytes, 0, 240, 18, () => { started = true; return false; });
     try {
-      await Promise.resolve();
-      if (started) throw new Error("Queue advanced while mount was live");
+      const stale = await frame.mountPptxSlideThumbnail(bytes, 0, 240, 18, () => false);
+      if (stale !== null || !mounted.element.isConnected) throw new Error("Mount lease race");
     } finally { mounted.dispose(); }
-    if (await stale !== null) throw new Error("Stale mount retained");
     const suppressPaint = event => event.stopImmediatePropagation();
     frame.document.addEventListener('paint', suppressPaint, true);
     let timeoutMessage;
@@ -123,7 +137,29 @@ async function main() {
     let parseFailed = false;
     try { await frame.renderPptxSlideBitmap(new Uint8Array([0]), 0, 240, 18); }
     catch { parseFailed = true; }
-    await Promise.all(Array.from({length: ${bulkCount}}, () => frame.renderPptxSlideBitmap(bytes, 0, 240, 18)));
+    const {handle} = await frame.openThumbnailDeck(bytes);
+    const abandoned = new AbortController();
+    const draw = signal => frame.renderPptxSlideBitmap(handle, 0, 240, {signal});
+    try {
+      const old = draw(abandoned.signal);
+      abandoned.abort();
+      const keep = draw();
+      const churn = Array.from({length: ${bulkCount}}, () => {
+        const controller = new AbortController();
+        const reader = draw(controller.signal);
+        controller.abort();
+        return reader;
+      });
+      frame.closeThumbnailDeck(handle);
+      for (const result of await Promise.allSettled([old, ...churn])) {
+        if (result.reason?.name !== "AbortError") throw new Error("Cancelled reader settled incorrectly");
+      }
+      if (!(await keep).bytes.byteLength) throw new Error("Replacement bitmap lost");
+    } finally { frame.closeThumbnailDeck(handle); }
+    const pool = frame.getPptxThumbnailConcurrency();
+    const cache = frame.getPptxThumbnailDeckCacheStats();
+    if (pool.activeJobs || pool.pendingBitmaps || pool.openDeckHandles || cache.cachedDecks)
+      throw new Error("Thumbnail resources retained after the last request");
     return { timeoutMessage, parseFailed, children: frame.document.body.childElementCount };
   })()`);
   assert.deepEqual(recovery, { timeoutMessage: "PowerPoint thumbnail paint timed out", parseFailed: true, children: 0 });
@@ -141,7 +177,7 @@ async function main() {
       return { bytes: [...png.bytes], slides: playback.slideCount, start, current: playback.viewer.getCurrentSlide() };
     } finally { playback.destroy(); }
   })()`, true);
-  const binaryColors = colorCounts(nativeImage.createFromBuffer(Buffer.from(binary.bytes)));
+  const binaryColors = colorCounts(await decodeThumbnail(binary.bytes));
   assert.ok(binaryColors.red > 100 && binaryColors.blue > 100, JSON.stringify(binaryColors));
   assert.equal(binary.slides, 3);
   assert.equal(binary.start, 2);

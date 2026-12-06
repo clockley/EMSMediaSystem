@@ -2,9 +2,9 @@ import {
   disposePptxRenderStage,
   getViewerCss,
   loadSlideThumbnail,
-  loadPresentation,
   renderSlideThumbnail,
 } from "pptx-vanilla-viewer";
+import { openThumbnailPresentation } from "./pptx-thumbnail-deck.mjs";
 
 const WORKER_COUNT = 4;
 // Throttle only on measured audience frame pressure, not playback state.
@@ -329,6 +329,7 @@ class ParserPool {
         if (slot.job !== job) return;
         clearTimeout(job.timer);
         slot.job = null;
+        if (slot.worker) slot.worker.onmessage = slot.worker.onerror = slot.worker.onmessageerror = null;
         if (reset) { slot.worker?.terminate(); slot.worker = null; }
         if (error) job.reject(error); else job.resolve(prepared);
         this.pump();
@@ -369,9 +370,7 @@ window.configurePptxParserWorkers = function (adapterUrl, hydrate) {
   parserPool = new ParserPool(new URL(adapterUrl, document.baseURI).href, hydrate);
 };
 
-// Reusable full-deck loading is enabled by default. loadPresentation has no ppi
-// argument, so a reused deck keeps its original pictures. loadSlideThumbnail
-// receives the card ppi when the deck is not reused.
+// Reused decks load requested slides with their original pictures.
 const decks = new Set();
 let reuseDecks = true;
 let deckLoads = 0, deckHits = 0;
@@ -438,7 +437,7 @@ function retainDeck(local) {
     // Insert the pending promise synchronously: simultaneous slides share it.
     entry.promise = Promise.resolve().then(() => {
       deckLoads++;
-      return loadPresentation(bytes, { allowExternalImages: false, allowExternalContent: false, googleFonts: false });
+      return openThumbnailPresentation(bytes);
     });
     decks.add(entry);
     entry.promise.catch(() => retireDeck(entry));
@@ -446,17 +445,17 @@ function retainDeck(local) {
   entry.refs++;
   return entry;
 }
-async function acquireDeck(entry, slideIndex) {
+async function acquireDeck(entry, slideIndex, signal) {
   entry.refs++;
   try {
     const deck = await entry.promise;
     if (closed) throw new Error("Thumbnail worker pool closed");
-    const slide = deck.slides?.[slideIndex];
-    if (!slide) throw new RangeError(`Slide ${slideIndex} does not exist`);
+    const {slide, mediaDataUrls} = await deck.getSlide(slideIndex, signal);
+    if (closed) throw new Error("Thumbnail worker pool closed");
     let released = false;
     return {
       slide, slides: deck.slides, canvasSize: deck.canvasSize,
-      mediaDataUrls: deck.mediaDataUrls, headerFooter: deck.headerFooter,
+      mediaDataUrls, headerFooter: deck.headerFooter,
       customProperties: deck.customProperties, firstSlideNumber: deck.firstSlideNumber,
       theme: deck.theme, colorScheme: deck.colorScheme, fontScheme: deck.fontScheme,
       formatScheme: deck.formatScheme, tableStyleMap: deck.tableStyleMap,
@@ -526,15 +525,14 @@ function readPpi(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : PPI;
 }
 
-async function loadThumbnail(source, slideIndex, ppi = PPI) {
+async function loadThumbnail(source, slideIndex, ppi, signal) {
   const options = {
     slideIndex: Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0,
-    ppi: readPpi(ppi), allowExternalImages: false,
+    ppi: readPpi(ppi), allowExternalImages: false, thumbnailOnly: true,
   };
   const pool = parserPool;
-  // A reused deck is already parsed with its original pictures. loadPresentation
-  // has no ppi argument, so this path keeps those pictures and reports no ppi.
-  if (source.entry) return acquireDeck(source.entry, options.slideIndex);
+  // Reused decks resolve original pictures on demand.
+  if (source.entry) return acquireDeck(source.entry, options.slideIndex, signal);
   const local = source.local;
   if (!pool) return loadSlideThumbnail(local, options);
   const prepared = await pool.submit(local, options);
@@ -557,7 +555,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
   const width = Math.max(16, Math.min(240, Math.round(Number(cssWidth) || 128)));
   let loaded, box;
   try {
-    loaded = await loadThumbnail(source, slideIndex, ppi);
+    loaded = await loadThumbnail(source, slideIndex, ppi, signal);
     check(signal);
     const loadedAt = performance.now();
     const slideWidth = loaded.canvasSize?.width || width;
@@ -611,7 +609,7 @@ async function paintSlideBitmap(source, slideIndex, cssWidth, queued, request, p
 async function mountSlideThumbnail(source, slideIndex, cssWidth, signal, ppi = PPI) {
   check(signal);
   const width = Math.max(16, Math.min(640, Math.round(Number(cssWidth) || 240)));
-  let loaded = await loadThumbnail(source, slideIndex, ppi);
+  let loaded = await loadThumbnail(source, slideIndex, ppi, signal);
   let host, box, released = false;
   const release = () => {
     if (released) return;
@@ -646,18 +644,22 @@ async function mountSlideThumbnail(source, slideIndex, cssWidth, signal, ppi = P
 // Deduplicate pending requests for the same deck, slide and output width.
 // Each subscriber receives its own bytes (safe for IPC transfer).
 function subscribe(request, signal) {
-  request.subscribers++;
   return new Promise((resolve, reject) => {
-    let done = false;
-    function finish(error, value) {
-      if (done) return;
-      done = true; request.subscribers--;
+    const subscriber = {
+      resolve(value) {
+        detach();
+        try { resolve({...value, bytes: value.bytes.slice()}); }
+        catch (error) { reject(error); }
+      },
+      reject(error) { detach(); reject(error); },
+    };
+    function detach() {
+      request.subscribers.delete(subscriber);
       signal?.removeEventListener("abort", abort);
-      if (error) reject(error); else resolve(value);
     }
     function abort() {
-      finish(signal.reason ?? new DOMException("Cancelled", "AbortError"));
-      if (!request.subscribers) {
+      subscriber.reject(abortReason(signal));
+      if (!request.subscribers.size) {
         request.controller.abort(abortReason(signal));
         if (request.key && bitmapRequests.get(request.key) === request) bitmapRequests.delete(request.key);
         const i = pending.findIndex(j => j.request === request);
@@ -670,9 +672,7 @@ function subscribe(request, signal) {
         pump(); pumpRaster();
       }
     }
-    request.promise.then(value => {
-      if (!done) finish(null, {...value, bytes: value.bytes.slice()});
-    }, error => finish(error));
+    request.subscribers.add(subscriber);
     if (signal?.aborted) abort(); else signal?.addEventListener("abort", abort, {once: true});
   });
 }
@@ -685,13 +685,16 @@ function requestBitmap(source, slideIndex, cssWidth, priority, signal, ppi = PPI
   const key = retained.entry ? `${retained.entry.id}:${index}:${width}:${QUALITY}` : null;
   let request = key && bitmapRequests.get(key);
   if (request) { retained.release(); promote(request, priority); return subscribe(request, signal); }
-  request = {key, priority, subscribers: 0, controller: new AbortController()};
+  request = {key, priority, subscribers: new Set(), controller: new AbortController()};
   const queued = performance.now();
-  request.promise = track(enqueue(() => paintSlideBitmap(retained, index, width, queued, request, ppi), priority, request)
+  const rendering = track(enqueue(() => paintSlideBitmap(retained, index, width, queued, request, ppi), priority, request)
     .finally(() => {
       retained.release();
       if (key && bitmapRequests.get(key) === request) bitmapRequests.delete(key);
     }));
+  rendering.then(
+    value => { for (const subscriber of request.subscribers) subscriber.resolve(value); },
+    error => { for (const subscriber of request.subscribers) subscriber.reject(error); });
   if (key) bitmapRequests.set(key, request);
   return subscribe(request, signal);
 }

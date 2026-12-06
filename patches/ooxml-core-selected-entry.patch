@@ -1507,3 +1507,353 @@ diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
 +    if (!this.pendingSlideLoad?.closed) onSlidesParsed?.({ slides: slidesWithWarnings, embeddedFonts });
      const data = await this.buildLoadData(presentationState, slidesWithWarnings, slideMasters, {
        list: embeddedFontList,
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -37172,15 +37172,13 @@
+ }
+ function uint8ArrayToBase64(bytes) {
+   if (typeof bytes.toBase64 === "function") return bytes.toBase64();
+-  let binary = "";
+-  const chunkSize = 8192;
++  const encoded = [];
++  // A multiple of three keeps padding confined to the final chunk.
++  const chunkSize = 8190;
+   for (let i = 0; i < bytes.length; i += chunkSize) {
+-    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+-    for (let j = 0; j < chunk.length; j++) {
+-      binary += String.fromCharCode(at(chunk, j));
+-    }
+-  }
+-  return btoa(binary);
++    encoded.push(btoa(String.fromCharCode(...bytes.subarray(i, i + chunkSize))));
++  }
++  return encoded.join("");
+ }
+ function decodeEmbeddedFontPart(source) {
+   const { name, partPath, originalPartBytes } = source;
+@@ -39982,6 +39980,13 @@
+ // pptx/core/core/runtime/chart-datapoint-picture-resolver.ts
+ async function resolveDataPointPictureImages(xmlLookup, readChartRels, resolveImagePath, getImageData, rawSeriesNodes, series, chartPartPath) {
+-  let rels;
++  let relsById;
++  function indexFirst(items, key) {
++    const index = new Map();
++    for (const item of items) {
++      if (!index.has(item[key])) index.set(item[key], item);
++    }
++    return index;
++  }
+   for (let si = 0; si < series.length; si++) {
+     const seriesNode = rawSeriesNodes[si];
+     if (!seriesNode) {
+@@ -39991,8 +39996,8 @@
+     if (seriesPicture) {
+       const seriesRelId = parseChartDataPointPictureBlipRel(seriesNode, xmlLookup);
+       if (seriesRelId) {
+-        rels ??= await readChartRels(chartPartPath);
+-        const seriesRel = rels.find((r) => r.id === seriesRelId);
++        relsById ??= indexFirst(await readChartRels(chartPartPath), "id");
++        const seriesRel = relsById.get(seriesRelId);
+         if (seriesRel) {
+           const imagePath = resolveImagePath(chartPartPath, seriesRel.target);
+           const imageUrl = await getImageData(imagePath);
+@@ -40007,12 +40012,15 @@
+       continue;
+     }
+     const dPtNodes = xmlLookup.getChildrenArrayByLocalName(seriesNode, "dPt");
++    if (!dPtNodes.length) continue;
++    const pointsByIndex = indexFirst(dataPoints, "idx");
+     for (const dPtNode of dPtNodes) {
+       const idx = Number.parseInt(
+         String(xmlLookup.getChildByLocalName(dPtNode, "idx")?.["@_val"] ?? ""),
+         10
+       );
+-      const dataPoint = dataPoints.find((dp) => dp.idx === idx);
++      if (Number.isNaN(idx)) continue;
++      const dataPoint = pointsByIndex.get(idx);
+       const dataPointPicture = dataPoint?.picture ?? dataPoint?.impliedPicture;
+       if (!dataPointPicture) {
+         continue;
+@@ -40021,8 +40029,8 @@
+       if (!relId) {
+         continue;
+       }
+-      rels ??= await readChartRels(chartPartPath);
+-      const rel = rels.find((r) => r.id === relId);
++      relsById ??= indexFirst(await readChartRels(chartPartPath), "id");
++      const rel = relsById.get(relId);
+       if (!rel) {
+         continue;
+       }
+@@ -74733,7 +74741,7 @@
+       return [];
+     }
+     this.unwrapAlternateContent(spTree);
+-    if (rawXmlStr === void 0) {
++    if (rawXmlStr === void 0 && !parsedShapeOrder.has(spTree)) {
+       try {
+         rawXmlStr = await this.readPartText(slidePath);
+       } catch {
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -13865,10 +13865,10 @@
+           backgroundImageProperties = await params.getLayoutBackgroundImageProperties(path);
+           return params.getLayoutBackgroundImage(path);
+         })(),
+-        params.extractSlideNotes(path),
+-        params.extractSlideComments(path),
+-        params.extractModernSlideComments(path),
+-        params.parseSlideCustomerData(slideXmlObj, path)
++        params.thumbnailOnly ? {} : params.extractSlideNotes(path),
++        params.thumbnailOnly ? [] : params.extractSlideComments(path),
++        params.thumbnailOnly ? [] : params.extractModernSlideComments(path),
++        params.thumbnailOnly ? [] : params.parseSlideCustomerData(slideXmlObj, path)
+       ]);
+       params.rememberSlideBackgroundOrigin(path, {
+         authored: Boolean(ownBackgroundColor || ownBackgroundGradient || ownBackgroundImage),
+@@ -42104,27 +42104,20 @@
+ }
+
+ // pptx/core/core/runtime/group-child-order.ts
+-function findGroupXmlOffset(slideXml2, cNvPrId) {
+-  if (cNvPrId.length === 0) {
+-    return void 0;
+-  }
+-  const opener = /<p:grpSp[\s>]/g;
+-  let match;
+-  while (match = opener.exec(slideXml2)) {
+-    const cNvPrIdx = slideXml2.indexOf("<p:cNvPr", match.index);
+-    if (cNvPrIdx === -1) {
+-      return void 0;
+-    }
+-    const tagEnd2 = slideXml2.indexOf(">", cNvPrIdx);
+-    if (tagEnd2 === -1) {
+-      return void 0;
+-    }
+-    const idMatch = /\bid="([^"]*)"/.exec(slideXml2.slice(cNvPrIdx, tagEnd2));
+-    if (idMatch && idMatch[1] === cNvPrId) {
+-      return match.index;
+-    }
+-  }
+-  return void 0;
++function indexGroupOffsets(xml) {
++  const offsets = new Map();
++  const tags = /<p:grpSp(?=[\s>])|<p:cNvPr\b[^>]*>/g;
++  let pending;
++  for (const match of xml.matchAll(tags)) {
++    if (match[0] === "<p:grpSp") {
++      pending = match.index;
++    } else if (pending !== void 0) {
++      const id = /\sid\s*=\s*(["'])(.*?)\1/.exec(match[0])?.[2];
++      if (id && !offsets.has(id)) offsets.set(id, pending);
++      pending = void 0;
++    }
++  }
++  return offsets;
+ }
+
+ // pptx/core/core/runtime/group-shape-geometry.ts
+@@ -42249,18 +42242,6 @@
+ }
+
+ // pptx/core/core/runtime/group-parsing-helpers.ts
+-function resolveGroupXmlSlice(group, rawXmlStr) {
+-  if (!rawXmlStr) {
+-    return void 0;
+-  }
+-  const cNvPr = group["p:nvGrpSpPr"]?.["p:cNvPr"];
+-  const id = cNvPr?.["@_id"];
+-  if (id === void 0 || id === null) {
+-    return void 0;
+-  }
+-  const offset = findGroupXmlOffset(rawXmlStr, String(id));
+-  return offset === void 0 ? void 0 : rawXmlStr.slice(offset);
+-}
+ function applyRawChildGeometry(el, childNode, emuPerPx) {
+   if (!childNode) {
+     return;
+@@ -74068,11 +74049,11 @@
+    *
+    * Falls back to the default type-grouped order when `xmlStr` is unavailable.
+    */
+-  extractSpTreeChildOrder(xmlStr, spTree, containerTag) {
++  extractSpTreeChildOrder(xmlStr, spTree, containerTag, offset = 0) {
+     const parsed = parsedShapeOrder.get(spTree);
+     if (parsed && !spTree["mc:AlternateContent"]) return parsed;
+     if (xmlStr) {
+-      const result = this.scanDirectChildElements(xmlStr, containerTag);
++      const result = this.scanDirectChildElements(xmlStr, containerTag, offset);
+       if (result.length > 0) {
+         return result;
+       }
+@@ -74088,8 +74069,9 @@
+    * Fallback) and includes element tags from that branch in the
+    * document-order sequence.
+    */
+-  scanDirectChildElements(xmlStr, containerTag) {
+-    const openPattern = new RegExp(`<${containerTag}[\\s>/]`);
++  scanDirectChildElements(xmlStr, containerTag, offset) {
++    const openPattern = new RegExp(`<${containerTag}[\\s>/]`, "g");
++    openPattern.lastIndex = offset;
+     const openMatch = openPattern.exec(xmlStr);
+     if (!openMatch) {
+       return [];
+@@ -74397,6 +74379,7 @@
+    * document order.
+    */
+   async parseSpTreeChildren(spTree, slidePath, xmlStr, containerTag, idPrefix = "") {
++    const groupSource = { xml: xmlStr };
+     const order = this.extractSpTreeChildOrder(xmlStr, spTree, containerTag);
+     const elements2 = [];
+     for (const entry of order) {
+@@ -74406,7 +74389,7 @@
+         spTree,
+         slidePath,
+         idPrefix,
+-        xmlStr
++        groupSource
+       );
+       if (element) {
+         elements2.push(element);
+@@ -74454,7 +74437,7 @@
+    * locks, its animation identity and the user-visible grouping all vanished
+    * from the saved file, silently degrading a two-level group into one.
+    */
+-  async parseGroupShape(group, baseId, slidePath, rawXmlStr, depth = 0) {
++  async parseGroupShape(group, baseId, slidePath, groupSource, depth = 0) {
+     if (depth > MAX_GROUP_DEPTH2) {
+       this.compatibilityService.reportWarning({
+         code: "group-depth-exceeded",
+@@ -74469,11 +74452,16 @@
+     const grpSpPr = group["p:grpSpPr"];
+     const transform = readGroupTransform(grpSpPr?.["a:xfrm"], _PptxHandlerRuntime.EMU_PER_PX);
+     this.unwrapAlternateContent(group);
+-    const childOrder = parsedShapeOrder.get(group) ?? this.extractSpTreeChildOrder(
+-      resolveGroupXmlSlice(group, rawXmlStr),
+-      group,
+-      "p:grpSp"
+-    );
++    let childOrder = parsedShapeOrder.get(group);
++    if (!childOrder) {
++      const id = group["p:nvGrpSpPr"]?.["p:cNvPr"]?.["@_id"];
++      let offset;
++      if (groupSource?.xml && id != null) {
++        groupSource.offsets ??= indexGroupOffsets(groupSource.xml);
++        offset = groupSource.offsets.get(String(id));
++      }
++      childOrder = this.extractSpTreeChildOrder(offset === void 0 ? void 0 : groupSource.xml, group, "p:grpSp", offset);
++    }
+     const elements2 = [];
+     for (const entry of childOrder) {
+       if (entry.tag === "p:grpSp") {
+@@ -74485,7 +74473,7 @@
+           subGroup,
+           `${baseId}-group-${entry.indexInType}`,
+           slidePath,
+-          rawXmlStr,
++          groupSource,
+           depth + 1
+         );
+         if (nested) {
+@@ -74519,7 +74507,7 @@
+    * unrounded, because its parent is still going to map it through
+    * `ext / chExt` and rounding first collapses a compact child space to 0.
+    */
+-  async parseGroupShapeAsGroup(group, baseId, slidePath, rawXmlStr, depth = 0) {
++  async parseGroupShapeAsGroup(group, baseId, slidePath, groupSource, depth = 0) {
+     const grpSpPr = group["p:grpSpPr"];
+     const raw = readGroupTransform(
+       grpSpPr?.["a:xfrm"],
+@@ -74544,7 +74532,7 @@
+       }
+     }
+     const hasGroupFill = grpFillStyle && grpFillStyle.fillMode && grpFillStyle.fillMode !== "none";
+-    const children6 = await this.parseGroupShape(group, baseId, slidePath, rawXmlStr, depth);
++    const children6 = await this.parseGroupShape(group, baseId, slidePath, groupSource, depth);
+     if (children6.length === 0) {
+       return null;
+     }
+@@ -76265,6 +76253,7 @@
+           }
+         }
+       }
++      const groupSource = { xml: masterXmlStr };
+       const childOrder = this.extractSpTreeChildOrder(
+         masterXmlStr,
+         spTree,
+@@ -76354,7 +76343,7 @@
+             group,
+             `master-group-${masterToken}-${entry.indexInType}`,
+             masterPath,
+-            masterXmlStr
++            groupSource
+           );
+           if (element) {
+             element.id = `master-${element.id}`;
+@@ -76571,6 +76560,7 @@
+           }
+         }
+       }
++      const groupSource = { xml: layoutXmlStr };
+       const childOrder = this.extractSpTreeChildOrder(
+         layoutXmlStr,
+         spTree,
+@@ -76660,7 +76650,7 @@
+             group,
+             `layout-group-${layoutToken}-${entry.indexInType}`,
+             layoutPath,
+-            layoutXmlStr
++            groupSource
+           );
+           if (element) {
+             element.id = `layout-${element.id}`;
+@@ -81469,6 +81459,7 @@
+   async initializeLoadSession(data, options2) {
+     this.additionalSlideSession = void 0;
+     const limits = resolvePptxLoadLimits(options2);
++    this.thumbnailOnly = options2.thumbnailOnly === true;
+     this.eagerDecodeImages = options2.eagerDecodeImages ?? false;
+     this.eagerDecodeEmbeddedFonts = options2.eagerDecodeEmbeddedFonts === true;
+     this.allowExternalImages = options2.allowExternalImages === true;
+@@ -81802,7 +81793,7 @@
+           const previewPath = this.resolveImagePath(slidePath, el.previewImage);
+           if (previewPath) {
+             el.previewImagePath = previewPath;
+-            const previewData = this.eagerDecodeImages ? await this.getImageData(previewPath) : void 0;
++            const previewData = this.eagerDecodeImages || this.thumbnailOnly ? await this.getImageData(previewPath) : void 0;
+             if (previewData) {
+               el.previewImageData = previewData;
+             }
+@@ -81810,7 +81801,7 @@
+         } catch {
+         }
+       }
+-      if (el.isLinked || !el.oleTarget) {
++      if (this.thumbnailOnly || el.isLinked || !el.oleTarget) {
+         continue;
+       }
+       try {
+@@ -81883,6 +81874,7 @@
+       return [];
+     }
+     return this.slideLoaderService.loadSlides({
++      thumbnailOnly: this.thumbnailOnly,
+       onSlideLoaded,
+       slidePositions: positions,
+       slideIndex: this.additionalSlideSession?.index,
+diff --git a/dist/chunk-AQ7I5F55.mjs b/dist/chunk-AQ7I5F55.mjs
+--- a/dist/chunk-AQ7I5F55.mjs
++++ b/dist/chunk-AQ7I5F55.mjs
+@@ -83609,6 +83609,10 @@
+   dispose() {
+     this.runtime.dispose();
+   }
++  // TIFF rasterization and metafile conversion can require a DOM canvas.
++  thumbnailNeedsDocument() {
++    return Object.keys(this.runtime.zip?.files ?? {}).some(path => /\.(?:tiff?|[ew]mf)$/i.test(path));
++  }
+   loadAdditionalSlides(indices) {
+     return this.runtime.loadAdditionalSlides(indices);
+   }
