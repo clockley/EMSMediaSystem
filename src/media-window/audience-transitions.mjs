@@ -268,6 +268,8 @@ function createWebGLBackend(canvas) {
         outgoingBackground: allocate(),
         displayed: allocate(),
       };
+      // Fresh RGBA textures contain transparent black, including the hold plane.
+      showHold = false;
       framebuffers = {
         outgoing: target(textures.outgoing),
         outgoingBackground: target(textures.outgoingBackground),
@@ -275,12 +277,15 @@ function createWebGLBackend(canvas) {
       };
     },
     uploadLayer(layer, name) {
+      const emptyHold = name === "hold" && layer.childElementCount === 1 && layer.firstElementChild.hidden;
+      if (emptyHold && !showHold) return false;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, textures[name]);
       gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, layer);
       // Capture the visibility of the uploaded hold, including when freezing
       // an outgoing picture after the DOM has already changed.
-      if (name === "hold") showHold = layer.childElementCount !== 1 || !layer.firstElementChild.hidden;
+      if (name === "hold") showHold = !emptyHold;
+      return true;
     },
     uploadForeground(bitmap) {
       gl.activeTexture(gl.TEXTURE0);
@@ -604,8 +609,7 @@ export async function createAudienceTransitions(onError) {
       for (const [layer, name] of planeEntries) {
         if (!resized && (!take || take.painted) && !dirtyPlanes.has(name)) continue;
         if (liveRaster && name === "foreground") continue;
-        backend.uploadLayer(layer, name);
-        uploaded = true;
+        if (backend.uploadLayer(layer, name)) uploaded = true;
         dirtyPlanes.delete(name);
       }
       if (take) take.painted = true;

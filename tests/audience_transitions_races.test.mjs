@@ -426,6 +426,40 @@ test("a take captures the last uploaded hold when visibility changes before pain
   }
 });
 
+test("forced paints reuse an empty hold texture and clear a released hold once", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const overlay = { hidden: true };
+  env.hold.firstElementChild = overlay;
+  env.hold.childElementCount = 1;
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  const transitions = await init;
+  const holdUploads = () => env.uploads.filter(id => id === "audienceHold").length;
+  for (let i = 0; i < 3; i++) {
+    transitions.cut();
+    env.flushPaint();
+  }
+  assert.equal(holdUploads(), 0);
+  overlay.hidden = false;
+  env.flushPaint([env.hold]);
+  env.flushPaint([env.hold]); // A visible logo can change on every paint.
+  assert.equal(holdUploads(), 2);
+  overlay.hidden = true;
+  env.flushPaint([env.hold]);
+  env.flushPaint([env.hold]);
+  assert.equal(holdUploads(), 3);
+
+  overlay.hidden = false;
+  env.flushPaint([env.hold]);
+  overlay.hidden = true;
+  env.canvas.clientWidth = 1280;
+  env.flushPaint();
+  assert.equal(holdUploads(), 4, "the resized texture is already clear");
+  assert.equal(env.uniformValues.get("showHold"), 0);
+});
+
 test("resizing live output releases superseded GPU textures and framebuffers", async () => {
   const env = createMockWebGLTransitionEnv();
   env.installGlobals();
