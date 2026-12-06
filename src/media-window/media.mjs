@@ -2542,7 +2542,7 @@ async function showPptxSlideInMediaWindow(index, transition = null, clicks = 0, 
     if (!ownsSlide()) return false;
     const opening = !Number.isInteger(load.committedSlide);
     try {
-      await viewer.renderSlide(index, clicks, live && !opening, triggers);
+      await viewer.renderSlide(index, clicks, live && !opening, triggers, ownsSlide);
     } catch (error) {
       if (!ownsSlide()) return false;
       throw error;

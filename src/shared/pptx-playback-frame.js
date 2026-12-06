@@ -154,7 +154,7 @@ function prepareOpeningSlideImages(handler, archive, progress) {
 
 // The detached stage is built after the current transition. Decode the next
 // slide's embedded pictures earlier so Morph can paint its first frame on time.
-function warmSlidePictures(slide, pictures) {
+function warmSlidePictures(slide, pictures, {deferDecode = false, pinned} = {}) {
   const wanted = new Set();
   function visit(elements) {
     for (const element of elements ?? []) {
@@ -165,26 +165,52 @@ function warmSlidePictures(slide, pictures) {
     }
   }
   visit(slide?.elements);
-  for (const [url, {image, done}] of pictures) {
+  for (const [url, entry] of pictures) {
+    entry.releaseAfterDecode = undefined;
     if (wanted.has(url)) continue;
-    image.removeAttribute("src");
-    done();
-    pictures.delete(url);
+    if (pinned?.has(url) && !entry.settled) {
+      // The live slide owns its DOM image now. Keep the detached image only
+      // until its outstanding decode settles, unless a neighbor requests it.
+      entry.releaseAfterDecode = () => {
+        entry.image.removeAttribute("src");
+        pictures.delete(url);
+      };
+    } else {
+      entry.image.removeAttribute("src");
+      entry.done();
+      pictures.delete(url);
+    }
   }
+  if (deferDecode) return wanted;
   for (const url of wanted) {
     if (pictures.has(url)) continue;
-    const image = new Image();
-    image.src = url;
-    const {promise: ready, resolve} = Promise.withResolvers();
-    const done = () => resolve();
-    image.decode().then(done, done);
-    pictures.set(url, {image, ready, done});
+    let image, decode;
+    try {
+      image = new Image();
+      image.src = url;
+      decode = image.decode();
+    } catch {
+      // Image warmup is optional. A setup failure must still release navigation.
+      image?.removeAttribute("src");
+      wanted.delete(url);
+      continue;
+    }
+    const {promise: ready, resolve: done} = Promise.withResolvers();
+    const entry = {image, ready, done, settled: false, releaseAfterDecode: undefined};
+    pictures.set(url, entry);
+    ready.then(() => {
+      entry.settled = true;
+      entry.releaseAfterDecode?.();
+      entry.releaseAfterDecode = undefined;
+    });
+    decode.then(done, done);
   }
+  return wanted;
 }
 
 function createMorphPictureWarmup(onPreparePictures) {
   const pictures = new Map();
-  let active, disposed = false;
+  let active, promotedSlide, pinned, disposed = false;
   function finish(wait) {
     if (wait !== active) return;
     clearTimeout(wait.timer);
@@ -192,11 +218,28 @@ function createMorphPictureWarmup(onPreparePictures) {
     wait.resolve();
   }
   return {
-    prefetch(slide) {
+    promote(slide) {
+      if (disposed) return;
+      // The live DOM paints each image as it becomes available. Keep matching
+      // decodes alive when neighbor preparation switches to the following cue.
+      pinned = warmSlidePictures(slide, pictures);
+      promotedSlide = slide;
+    },
+    showing(slide) {
+      if (slide !== promotedSlide) {
+        promotedSlide = undefined;
+        pinned = undefined;
+      }
+    },
+    prefetch(slide, {deferDecode = false} = {}) {
       // A late neighbor parse must not replace pictures for a direct jump.
-      if (disposed || active) return;
-      warmSlidePictures(slide, pictures);
-      onPreparePictures?.([...pictures.keys()]);
+      if (disposed || (active && slide && !deferDecode)) return;
+      const wanted = active ? [] : warmSlidePictures(slide, pictures, {deferDecode, pinned});
+      try {
+        onPreparePictures?.(deferDecode ? [] : [...wanted]);
+      } catch (error) {
+        console.warn("PowerPoint audience picture warmup failed:", error);
+      }
     },
     waitFor(slide) {
       if (disposed) return;
@@ -217,6 +260,8 @@ function createMorphPictureWarmup(onPreparePictures) {
     },
     dispose() {
       disposed = true;
+      promotedSlide = undefined;
+      pinned = undefined;
       if (active) finish(active);
       warmSlidePictures(undefined, pictures);
     },
@@ -378,6 +423,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
 
     const slideBlobUrls = [];
     const morphPictures = createMorphPictureWarmup(onPreparePictures);
+    let pictureWarmupTimer;
     let parsingIndex;
     let closed = false;
     if (total === 1) disposeWorker();
@@ -403,29 +449,31 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     const waiters = new Map();
     const slideFailures = new Map();
     const originalDestroy = viewer.destroy.bind(viewer);
-    function waitForMorphPictures(index) {
+    function prepareMorphPictures(index) {
       if (closed) return;
       const state = viewer.store.get();
       const slide = state.slides[index];
       const transition = index < state.currentSlide ? state.slides[state.currentSlide]?.transition : slide?.transition;
-      if (index === state.currentSlide || transition?.type !== "morph") return;
+      if (!slide || index === state.currentSlide || transition?.type !== "morph") return;
+      if (audience) return morphPictures.promote(slide);
       // A direct jump can bypass neighbor prefetch. Hold the outgoing slide
       // briefly for the incoming pictures, including a decode already in flight.
       return morphPictures.waitFor(slide);
     }
+    if (audience) viewer.promoteSlidePictures = prepareMorphPictures;
     const finishWait = (deckIndex) => {
       const pending = waiters.get(deckIndex);
       if (!pending) return;
       waiters.delete(deckIndex);
       if (slideFailures.has(deckIndex)) pending.reject(slideFailures.get(deckIndex));
-      else pending.resolve(waitForMorphPictures(deckIndex));
+      else pending.resolve(audience ? undefined : prepareMorphPictures(deckIndex));
     };
     viewer.ensureDeckSlide = (deckIndex) => {
       if (closed) return Promise.resolve();
       if (!Number.isInteger(deckIndex) || deckIndex < 0 || deckIndex >= total) return Promise.resolve();
       if (slideFailures.has(deckIndex)) return Promise.reject(slideFailures.get(deckIndex));
       const slide = viewer.store.get().slides[deckIndex];
-      if (!isPendingDeckSlide(slide)) return Promise.resolve(waitForMorphPictures(deckIndex));
+      if (!isPendingDeckSlide(slide)) return Promise.resolve(audience ? undefined : prepareMorphPictures(deckIndex));
       navigationRequested.resolve();
       demand?.resolve();
       if (useWorker && parsingIndex === deckIndex) worker.promote(deckIndex, undefined, 2);
@@ -435,6 +483,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     viewer.destroy = () => {
       if (closed) return;
       closed = true;
+      clearTimeout(pictureWarmupTimer);
       morphPictures.dispose();
       assets.dispose();
       disposeWorker();
@@ -470,15 +519,32 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         isPendingDeckSlide((presentation.slides ?? state.slides)[position])));
       let neighbors;
       let toPrepare;
-      updateNeighbors = selected => {
+      function warmNextPictures(selected, options) {
+        const next = viewer.store.get().slides[selected + 1];
+        morphPictures.prefetch(next?.transition?.type === "morph" ? next : undefined, options);
+      }
+      updateNeighbors = (selected, opening = false) => {
+        morphPictures.showing(viewer.store.get().slides[selected]);
         if (remaining.has(selected)) navigationRequested.resolve();
         neighbors = [selected + 1, selected - 1].filter(position => position >= 0 && position < total);
         toPrepare = new Set(neighbors);
-        const next = viewer.store.get().slides[selected + 1];
-        morphPictures.prefetch(next?.transition?.type === "morph" ? next : undefined);
+        clearTimeout(pictureWarmupTimer);
+        pictureWarmupTimer = undefined;
+        if (audience && !opening && selected + 1 < total) {
+          // Cancel the previous neighbor's image queue before delaying its replacement.
+          warmNextPictures(selected, {deferDecode: true});
+          // Large embedded PNGs use Chromium's shared decode queue. Give the
+          // new cue its first frames before submitting the following slide.
+          pictureWarmupTimer = setTimeout(() => {
+            pictureWarmupTimer = undefined;
+            if (!closed && !waiters.size && viewer.store.get().currentSlide === selected) warmNextPictures(selected);
+          }, 250);
+        } else {
+          warmNextPictures(selected);
+        }
         demand?.resolve();
       };
-      updateNeighbors(presentation.currentSlide ?? state.currentSlide);
+      updateNeighbors(presentation.currentSlide ?? state.currentSlide, true);
       setTimeout(() => {
         void (async () => {
           if (closed) return;
@@ -580,7 +646,8 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
                 },
                 mediaDataUrls,
               });
-              if (deckIndex === viewer.store.get().currentSlide + 1 && part.slides[0].transition?.type === "morph") {
+              if (pictureWarmupTimer === undefined && !waiters.size &&
+                  deckIndex === viewer.store.get().currentSlide + 1 && part.slides[0].transition?.type === "morph") {
                 morphPictures.prefetch(part.slides[0]);
               }
               if (mediaDataUrls !== latest.mediaDataUrls && (archive || !remaining.size)) {

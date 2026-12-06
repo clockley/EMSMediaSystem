@@ -132,6 +132,7 @@ export class PptxPlayback {
       }
       if (this.viewer !== viewer) return previous;
       if (forward && leaving && previous === this.slideCount - 1) return previous;
+      if (leaving) viewer.promoteSlidePictures?.(forward ? previous + 1 : previous - 1);
       const advanced = forward && this.frame.contentWindow.advancePptxMain(viewer);
       if (!forward) viewer.prev();
       const index = viewer.getCurrentSlide();
@@ -157,14 +158,14 @@ export class PptxPlayback {
     });
   }
 
-  async renderSlide(index, clicks = 0, live = false, triggers = []) {
+  async renderSlide(index, clicks = 0, live = false, triggers = [], isCurrent = () => true) {
     const viewer = this.viewer;
     if (!viewer) return;
     const frame = this.frame;
     return this.navigate(async () => {
-      if (this.viewer !== viewer) return;
+      if (this.viewer !== viewer || !isCurrent()) return;
       if (viewer.ensureDeckSlide) await viewer.ensureDeckSlide(index);
-      if (this.viewer !== viewer || !frame.isConnected) return;
+      if (this.viewer !== viewer || !frame.isConnected || !isCurrent()) return;
       const sameSlide = viewer.getCurrentSlide() === index;
       const prefixMatches = sameSlide && this.triggers.length <= triggers.length &&
         this.triggers.every((trigger, i) =>
@@ -186,6 +187,7 @@ export class PptxPlayback {
           return;
         }
       }
+      if (!sameSlide) viewer.promoteSlidePictures?.(index);
       viewer.goToSlide(index);
       if (sameSlide || clicks !== 0 || triggers.length) frame.contentWindow.settlePptxBuild(viewer, clicks, triggers);
       this.triggers = triggers;

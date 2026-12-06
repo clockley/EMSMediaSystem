@@ -28,6 +28,25 @@ async function withPlayback(run) {
   }
 }
 
+test("a superseded audience seek cannot promote pictures or paint after parsing", () => withPlayback(async h => {
+  const started = deferred(), parsed = deferred(), promotions = [];
+  h.playback.viewer = h.viewer;
+  h.frame.isConnected = true;
+  h.viewer.ensureDeckSlide = index => {
+    if (index === 1) { started.resolve(); return parsed.promise; }
+  };
+  h.viewer.promoteSlidePictures = index => promotions.push(index);
+  let revision = 1;
+  const first = h.playback.renderSlide(1, 0, true, [], () => revision === 1);
+  await started.promise;
+  revision++;
+  const latest = h.playback.renderSlide(2, 0, true, [], () => revision === 2);
+  parsed.resolve();
+  await Promise.all([first, latest]);
+  assert.deepEqual(promotions, [2]);
+  assert.deepEqual(h.calls, [2]);
+}));
+
 test("taking a position waits for navigation and drops a queued click on the old slide", () => withPlayback(async h => {
   const loading = deferred();
   let slide = 0;
@@ -304,11 +323,100 @@ test("Morph picture warming reuses embedded images and releases them on a jump o
     picture("https://example.com/external.png"), picture(urls[0]), ...urls.map(picture),
   ]}]}, pictures);
   assert.deepEqual(decoded, urls.slice(0, 8));
-  context.warmSlidePictures({elements: [picture(urls[1]), picture(urls[8])]}, pictures);
+  const next = {elements: [picture(urls[1]), picture(urls[8])]};
+  context.warmSlidePictures(next, pictures, {deferDecode: true});
+  assert.deepEqual([...pictures.keys()], [urls[1]]);
+  assert.deepEqual(decoded, urls.slice(0, 8));
+  context.warmSlidePictures(next, pictures);
   assert.deepEqual(decoded, urls.slice(0, 9));
   context.warmSlidePictures(undefined, pictures);
   assert.equal(pictures.size, 0);
   assert.deepEqual(released.sort(), decoded.sort());
+});
+
+test("audience promotion reuses incomplete decodes while the next slide warms", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const started = [], released = [], published = [];
+  const pending = deferred();
+  const context = vm.createContext({
+    window: {}, document: {getElementById() {}},
+    Image: class {
+      decode() {
+        started.push(this.src);
+        return this.src === "blob:slow" ? pending.promise : Promise.resolve();
+      }
+      removeAttribute() { released.push(this.src); }
+    },
+  });
+  vm.runInContext(source.replace(/^import .*;$/gm, ""), context);
+  const warm = context.createMorphPictureWarmup(urls => published.push(Array.from(urls)));
+  const slide = (...names) => ({elements: names.map(name => ({type: "picture", imageData: "blob:" + name}))});
+  const target = slide("ready", "slow"), neighbor = slide("ready", "next");
+  warm.prefetch(target);
+  await Promise.resolve();
+  assert.equal(warm.promote(target), undefined);
+  warm.showing(target);
+  warm.prefetch(neighbor, {deferDecode: true});
+  warm.prefetch(neighbor);
+  assert.deepEqual(started, ["blob:ready", "blob:slow", "blob:next"]);
+  assert.deepEqual(released, []);
+  assert.deepEqual(published.at(-1), ["blob:ready", "blob:next"]);
+  warm.promote(neighbor);
+  assert.deepEqual(released, ["blob:slow"]);
+  pending.resolve();
+  await Promise.resolve();
+  warm.showing(slide("unrelated"));
+  warm.prefetch(undefined);
+  assert.deepEqual(released, ["blob:slow", "blob:ready", "blob:next"]);
+  warm.dispose();
+});
+
+test("settled promoted images are released without canceling a new owner of the same URL", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const jobs = [], released = [];
+  const context = vm.createContext({
+    window: {}, document: {getElementById() {}},
+    Image: class {
+      decode() {
+        const gate = deferred();
+        jobs.push(gate);
+        return gate.promise;
+      }
+      removeAttribute() { released.push(this.src); }
+    },
+  });
+  vm.runInContext(source.replace(/^import .*;$/gm, ""), context);
+  const warm = context.createMorphPictureWarmup();
+  const slide = {elements: [{type: "picture", imageData: "blob:shared"}]};
+  warm.promote(slide);
+  warm.showing(slide);
+  warm.prefetch(undefined);
+  jobs[0].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(released, ["blob:shared"], "the static slide no longer retains its detached image");
+
+  warm.promote(slide);
+  warm.showing(slide);
+  warm.prefetch(undefined);
+  warm.prefetch(slide);
+  jobs[1].resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(released.length, 1, "the next slide still owns this picture");
+
+  warm.showing(undefined);
+  warm.prefetch(undefined);
+  warm.promote(slide);
+  warm.showing(slide);
+  warm.prefetch(undefined);
+  warm.showing(undefined);
+  warm.prefetch(undefined);
+  warm.prefetch(slide);
+  jobs[2].reject(new Error("old decode failed"));
+  await new Promise(resolve => setImmediate(resolve));
+  warm.prefetch(slide);
+  assert.equal(jobs.length, 4, "a late failure cannot evict a replacement image");
+  warm.dispose();
+  assert.equal(released.length, 4);
 });
 
 test("Morph jumps own their decodes until completion, timeout, replacement or teardown", async () => {
@@ -360,13 +468,24 @@ test("range playback warms only the two neighbors and follows committed jumps", 
   const state = { currentSlide: 0, slides: [{ id: "opening" }] };
   const parsed = [];
   const prepared = [];
+  const decoded = [];
+  const published = [];
+  const timers = new Set();
+  let controlWarmups = false;
+  function fireWarmup() {
+    assert.equal(timers.size, 1);
+    const [callback] = timers;
+    timers.delete(callback);
+    callback();
+  }
   let onSlideChange;
   let pauseYield;
   const warmed = new Map([1, 4].map(index => [index, deferred()]));
   const handler = {
     async loadAdditionalSlides([index]) {
       parsed.push(index);
-      return [{ id: `slide-${index}` }];
+      return [{ id: `slide-${index}`, transition: {type: "morph"},
+        elements: [{type: "picture", imageData: `blob:slide-${index}`}] }];
     },
   };
   const viewer = {
@@ -396,12 +515,29 @@ test("range playback warms only the two neighbors and follows committed jumps", 
   };
   const context = {
     ...deckSlides, window: {}, document: { getElementById: () => host },
+    Image: class {
+      decode() {
+        decoded.push(this.src);
+        if (this.src === "blob:slide-0") throw new Error("simulated decode setup failure");
+        return Promise.resolve();
+      }
+      removeAttribute() {}
+    },
     MutationObserver: class {
       constructor(callback) { onMutation = callback; }
       observe() { observing.resolve(); }
       disconnect() { onMutation = undefined; }
     },
-    performance, setTimeout, clearTimeout, requestAnimationFrame: setImmediate, cancelAnimationFrame: clearImmediate,
+    performance,
+    setTimeout(callback, delay) {
+      if (!controlWarmups || delay !== 250) return setTimeout(callback, delay);
+      timers.add(callback);
+      return callback;
+    },
+    clearTimeout(handle) {
+      if (!timers.delete(handle)) clearTimeout(handle);
+    },
+    requestAnimationFrame: setImmediate, cancelAnimationFrame: clearImmediate,
     scheduler: { yield() {
       if (pauseYield) {
         const pause = pauseYield;
@@ -417,11 +553,19 @@ test("range playback warms only the two neighbors and follows committed jumps", 
   };
   context.documentSlideAssets = documentSlideAssets;
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
-  await context.window.openPptxPlayback({ read() {}, check() {} }, 2);
+  await context.window.openPptxPlayback({ read() {}, check() {} }, 2, undefined, {
+    audience: true,
+    onPreparePictures(urls) {
+      published.push(Array.from(urls));
+      if (urls.includes("blob:slide-3")) throw new Error("simulated audience warmup failure");
+    },
+  });
   try {
     await warmed.get(1).promise;
     assert.deepEqual(parsed, [3, 1]);
     assert.deepEqual(prepared, [3, 1]);
+    await viewer.ensureDeckSlide(3); // A warmup failure must leave the parsed slide usable.
+    controlWarmups = true;
     await viewer.ensureDeckSlide(5);
     viewer.store.set({ currentSlide: 5 });
     await warmed.get(4).promise;
@@ -444,21 +588,39 @@ test("range playback warms only the two neighbors and follows committed jumps", 
     await warmed.get(4).promise;
     assert.deepEqual(prepared.slice(beforeJump), [6, 4]);
 
+    fireWarmup();
+    assert.deepEqual(published.at(-1), ["blob:slide-6"]);
+    const beforeOverlay = decoded.length;
     overlay = {};
     viewer.store.set({ currentSlide: 4 });
+    assert.deepEqual(published.at(-1), [], "release the previous worker queue immediately");
     await observing.promise;
+    assert.deepEqual(decoded.slice(beforeOverlay), [], "upcoming Morph pictures leave the cue clear");
     const beforeFade = prepared.length;
     // A click on an unloaded slide takes priority while the fade is still active.
-    await viewer.ensureDeckSlide(0);
+    const jump = viewer.ensureDeckSlide(0);
+    fireWarmup();
+    assert.deepEqual(decoded.slice(beforeOverlay), [], "pending navigation owns the decoder");
+    await jump;
     assert.equal(state.slides[0].id, "slide-0");
+    assert.deepEqual(decoded.slice(beforeOverlay), [], "parsing alone cannot pin audience pictures");
+    viewer.promoteSlidePictures(0);
+    assert.equal(decoded.at(-1), "blob:slide-0");
     assert.equal(prepared.length, beforeFade);
+    viewer.store.set({currentSlide: 3});
+    viewer.store.set({currentSlide: 4});
+    fireWarmup();
+    assert.equal(decoded.at(-1), "blob:slide-5", "pictures warm while the effect is still active");
     warmed.set(5, deferred());
     overlay = null;
     onMutation?.();
     await warmed.get(5).promise;
     assert.equal(onMutation, undefined);
+    viewer.store.set({currentSlide: 5});
+    assert.equal(timers.size, 1);
   } finally {
     viewer.destroy();
+    assert.equal(timers.size, 0);
   }
 });
 

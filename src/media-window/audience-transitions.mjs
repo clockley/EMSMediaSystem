@@ -351,13 +351,40 @@ function createWebGLBackend(canvas) {
   };
 }
 
-// Image.decode() in the viewer does not populate the audience raster worker’s
-// image cache. Paint one embedded picture at a time during gaps in live paints.
-function createPptxRasterWarmup(source, upload) {
+function createPptxWorker(source, name) {
+  const url = URL.createObjectURL(new Blob([`
+    let surface, ctx;
+    self.onmessage = ({data: {canvas, snapshot, warm}}) => {
+      let bitmap;
+      try {
+        if (canvas) { surface = canvas; ctx = surface.getContext("2d"); return; }
+        ctx.drawElementImage(snapshot, 0, 0, surface.width, surface.height);
+        bitmap = surface.transferToImageBitmap();
+        if (warm) self.postMessage({warmed: true});
+        else self.postMessage({bitmap}, [bitmap]);
+      } catch (error) { self.postMessage({error: String(error)}); }
+      finally { bitmap?.close(); snapshot?.close(); }
+    };`], {type: "text/javascript"}));
+  let worker;
+  try {
+    worker = new Worker(url, {name});
+    const canvas = source.transferControlToOffscreen();
+    worker.postMessage({canvas}, [canvas]);
+    return worker;
+  } catch (error) {
+    worker?.terminate();
+    throw error;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// Each transferable snapshot must be replayed on its own capture canvas.
+function createPptxRasterWarmup(liveSource, isCurrent, onFailure) {
   const quietMs = 40;
   let urls = [];
   const attempted = new Set();
-  let image, timer;
+  let image, timer, timeout, source, worker;
+  let disposed = false;
+  let busy = false;
   let ready = false;
   let lastLivePaint = performance.now();
 
@@ -365,6 +392,7 @@ function createPptxRasterWarmup(source, upload) {
     clearTimeout(timer);
     if (image) {
       image.onload = image.onerror = null;
+      image.removeAttribute("src");
       image.remove();
       image = undefined;
     }
@@ -375,10 +403,34 @@ function createPptxRasterWarmup(source, upload) {
     const delay = quietMs - (performance.now() - lastLivePaint);
     timer = setTimeout(() => source.requestPaint(), Math.max(0, Math.ceil(delay)));
   }
+  function startWorker() {
+    source = document.createElement("canvas");
+    source.setAttribute("content", "drawable");
+    source.style.cssText = liveSource.style.cssText;
+    source.width = liveSource.width;
+    source.height = liveSource.height;
+    liveSource.before(source);
+    worker = createPptxWorker(source, "ems-audience-pptx-warmup");
+    worker.onerror = event => { event.preventDefault(); fail(); };
+    worker.onmessageerror = fail;
+    worker.onmessage = ({data}) => {
+      if (!worker || !isCurrent()) return;
+      if (!data.warmed) return fail();
+      clearTimeout(timeout);
+      busy = false;
+      nextImage();
+    };
+    source.onpaint = paint;
+  }
   function nextImage() {
-    if (image) return;
+    if (image || busy) return;
     const url = urls.find(url => !attempted.has(url));
     if (!url) return;
+    if (!worker) {
+      try {
+        startWorker();
+      } catch { fail(); return; }
+    }
     image = new Image();
     image.setAttribute("drawable", "");
     image.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:fill";
@@ -394,6 +446,44 @@ function createPptxRasterWarmup(source, upload) {
     image.src = url;
     source.append(image);
   }
+  function dispose() {
+    disposed = true;
+    urls = [];
+    attempted.clear();
+    removeImage();
+    clearTimeout(timeout);
+    worker?.terminate();
+    worker = undefined;
+    if (source) {
+      source.onpaint = null;
+      source.remove();
+      source = undefined;
+    }
+  }
+  function fail() {
+    if (disposed) return;
+    dispose();
+    onFailure();
+  }
+  function paint() {
+    if (!ready || busy || !isCurrent()) return;
+    if (performance.now() - lastLivePaint < quietMs) {
+      requestWarmPaint();
+      return;
+    }
+    let snapshot;
+    try {
+      snapshot = source.captureElementImage(image);
+      worker.postMessage({snapshot, warm: true}, [snapshot]);
+      busy = true;
+      attempted.add(image.src);
+      removeImage();
+      timeout = setTimeout(fail, 5000);
+    } catch {
+      snapshot?.close();
+      fail();
+    }
+  }
   return {
     set(nextUrls) {
       urls = nextUrls;
@@ -405,22 +495,7 @@ function createPptxRasterWarmup(source, upload) {
       lastLivePaint = performance.now();
       if (ready) requestWarmPaint();
     },
-    paint() {
-      if (!ready) return;
-      if (performance.now() - lastLivePaint < quietMs) {
-        requestWarmPaint();
-        return;
-      }
-      attempted.add(image.src);
-      try { upload(image); }
-      finally { removeImage(); }
-    },
-    nextImage,
-    dispose() {
-      urls = [];
-      attempted.clear();
-      removeImage();
-    },
+    dispose,
   };
 }
 
@@ -460,11 +535,12 @@ export async function createAudienceTransitions(onError) {
   // moveBefore preserves the iframe, its media, and the current build.
   const picturesByHost = new WeakMap();
   const failedWarmups = new WeakSet();
-  let liveRaster, liveTimeout, rasterFailed = false;
+  const failedRasters = new WeakSet();
+  let liveRaster, liveTimeout;
   function releaseRasterWorker() {
     if (!liveRaster) return;
     const {source, worker, warmup} = liveRaster;
-    warmup.dispose();
+    warmup?.dispose();
     liveRaster = undefined;
     clearTimeout(liveTimeout);
     source.onpaint = null;
@@ -473,9 +549,22 @@ export async function createAudienceTransitions(onError) {
     source.remove();
     dirtyPlanes.add("foreground");
   }
+  function setRasterPictures(raster, urls) {
+    if (!urls.length) {
+      raster.warmup?.dispose();
+      raster.warmup = undefined;
+      return;
+    }
+    raster.warmup ??= createPptxRasterWarmup(raster.source, raster.isCurrent, () => {
+      failedWarmups.add(raster.host);
+      picturesByHost.delete(raster.host);
+      raster.warmup = undefined;
+    });
+    raster.warmup.set(urls);
+  }
   function startPptxRaster(width, height) {
     const host = pptx?.firstElementChild;
-    if (!host || liveRaster || rasterFailed || !canvas.captureElementImage) return;
+    if (!host || liveRaster || failedRasters.has(host) || !canvas.captureElementImage) return;
     let worker;
     const source = document.createElement("canvas");
     source.setAttribute("content", "drawable");
@@ -484,46 +573,11 @@ export async function createAudienceTransitions(onError) {
     source.width = width;
     source.height = height;
     try {
-      const url = URL.createObjectURL(new Blob([`
-        let surface, ctx;
-        self.onmessage = ({data: {canvas, snapshot, warm}}) => {
-          let bitmap;
-          try {
-            if (canvas) { surface = canvas; ctx = surface.getContext("2d"); return; }
-            ctx.drawElementImage(snapshot, 0, 0, surface.width, surface.height);
-            bitmap = surface.transferToImageBitmap();
-            if (warm) self.postMessage({warmed: true});
-            else self.postMessage({bitmap}, [bitmap]);
-          } catch (error) {
-            if (warm) {
-              // A failed transfer may leave the speculative picture on the surface.
-              ctx.clearRect(0, 0, surface.width, surface.height);
-              self.postMessage({warmed: true});
-            } else self.postMessage({error: String(error)});
-          }
-          finally { bitmap?.close(); snapshot?.close(); }
-        };`], {type: "text/javascript"}));
-      try { worker = new Worker(url, {name: "ems-audience-pptx-raster"}); }
-      finally { URL.revokeObjectURL(url); }
-      const offscreen = source.transferControlToOffscreen();
-      worker.postMessage({canvas: offscreen}, [offscreen]);
+      worker = createPptxWorker(source, "ems-audience-pptx-raster");
       foreground.before(source);
       source.moveBefore(foreground, null);
-      let busy = false, pending = false, warming = false;
-      const warmup = createPptxRasterWarmup(source, image => {
-        let snapshot;
-        try {
-          snapshot = source.captureElementImage(image);
-          worker.postMessage({snapshot, warm: true}, [snapshot]);
-          warming = true;
-          busy = true;
-          armTimeout();
-        } catch {
-          snapshot?.close();
-          queueMicrotask(warmup.nextImage);
-        }
-      });
-      liveRaster = {source, worker, warmup, host};
+      let busy = false, pending = false;
+      liveRaster = {source, worker, isCurrent, host};
       function isCurrent() {
         if (liveRaster?.worker !== worker) return false;
         if (pptx.style.display === "flex" && pptx.firstElementChild === host) return true;
@@ -534,9 +588,7 @@ export async function createAudienceTransitions(onError) {
       const fail = error => {
         if (!isCurrent()) return;
         console.warn("PowerPoint foreground raster failed", String(error?.message ?? error));
-        // A failed speculative draw must not disable live worker rendering.
-        if (warming) failedWarmups.add(host);
-        else rasterFailed = true;
+        failedRasters.add(host);
         releaseRasterWorker();
         canvas.requestPaint();
       };
@@ -549,16 +601,7 @@ export async function createAudienceTransitions(onError) {
         event.preventDefault();
         fail(event);
       };
-      worker.onmessage = ({data: {bitmap, error, warmed}}) => {
-        if (warmed) {
-          if (!isCurrent()) return;
-          warming = false;
-          clearTimeout(liveTimeout);
-          busy = false;
-          if (pending) source.requestPaint();
-          warmup.nextImage();
-          return;
-        }
+      worker.onmessage = ({data: {bitmap, error}}) => {
         if (!bitmap) return fail(error);
         try {
           if (!isCurrent()) return;
@@ -567,17 +610,15 @@ export async function createAudienceTransitions(onError) {
           backend.uploadForeground(bitmap);
           draw(performance.now());
           if (pending) source.requestPaint();
-          else warmup.paint();
         } catch (error) { fail(error); }
         finally { bitmap.close(); }
       };
       source.onpaint = event => {
         if (!isCurrent()) return;
         if (!pending && event.changedElements && !event.changedElements.includes(foreground)) {
-          if (!busy) warmup.paint();
           return;
         }
-        warmup.livePaint();
+        liveRaster.warmup?.livePaint();
         if (busy) { pending = true; return; }
         pending = false;
         let snapshot;
@@ -588,12 +629,12 @@ export async function createAudienceTransitions(onError) {
           armTimeout();
         } catch (error) { snapshot?.close(); fail(error); }
       };
-      if (!failedWarmups.has(host)) warmup.set(picturesByHost.get(host) ?? []);
+      if (!failedWarmups.has(host)) setRasterPictures(liveRaster, picturesByHost.get(host) ?? []);
       pending = true;
       armTimeout();
       source.requestPaint();
     } catch (error) {
-      rasterFailed = true;
+      failedRasters.add(host);
       if (liveRaster) { releaseRasterWorker(); canvas.requestPaint(); }
       else { worker?.terminate(); source.remove(); }
       console.warn("PowerPoint foreground raster unavailable", String(error));
@@ -673,7 +714,7 @@ export async function createAudienceTransitions(onError) {
         resolveFirstFrame();
       }
       const resumeRaster = (!presented || take) && rawProgress === 1 &&
-        !rasterFailed && pptx?.style.display === "flex";
+        pptx?.style.display === "flex" && !failedRasters.has(pptx.firstElementChild);
       presented = true;
       if (rawProgress < 1) frame = requestAnimationFrame(draw);
       else take = null;
@@ -759,7 +800,7 @@ export async function createAudienceTransitions(onError) {
     preparePptxPictures(host, urls) {
       if (stopped || pptx?.firstElementChild !== host || failedWarmups.has(host)) return;
       picturesByHost.set(host, urls);
-      if (liveRaster?.host === host) liveRaster.warmup.set(urls);
+      if (liveRaster?.host === host) setRasterPictures(liveRaster, urls);
     },
     releasePptxHost(host) {
       picturesByHost.delete(host);
