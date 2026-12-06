@@ -1283,15 +1283,18 @@ async function startNetworkPreviewRtcCapture() {
     }
     prepareNetworkPreviewRtcStream(networkPreviewMirrorStream || inboundStream);
   };
+  let earlyCandidates = [];
   peer.onicecandidate = (event) => {
-    if (!event.candidate) return;
-    send("media-preview-rtc-to-media", {
+    if (networkPreviewRtcPeer !== peer || !event.candidate) return;
+    const message = {
       type: "candidate",
       sessionId,
       candidate: event.candidate.toJSON
         ? event.candidate.toJSON()
         : event.candidate,
-    });
+    };
+    if (earlyCandidates) earlyCandidates.push(message);
+    else send("media-preview-rtc-to-media", message);
   };
   peer.onconnectionstatechange = () => {
     if (
@@ -1320,6 +1323,8 @@ async function startNetworkPreviewRtcCapture() {
       sessionId,
       sdp: peer.localDescription?.sdp || offer.sdp,
     });
+    for (const candidate of earlyCandidates) send("media-preview-rtc-to-media", candidate);
+    earlyCandidates = null;
     return true;
   } catch (err) {
     if (networkPreviewRtcPeer !== peer) return false;

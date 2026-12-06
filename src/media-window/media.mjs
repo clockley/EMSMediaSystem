@@ -1146,8 +1146,12 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
         audience: true,
         onPreparePictures(urls) {
           if (!ownsPptxMediaLoad(load)) return;
-          if (audienceTransitions) audienceTransitions.preparePptxPictures(host, urls);
-          else if (window._emsAudienceTransitionsInit) load.upcomingPictures = urls;
+          if (audienceTransitions) {
+            load.upcomingPictures = null;
+            audienceTransitions.preparePptxPictures(host, urls);
+          } else if (window._emsAudienceTransitionsInit) {
+            load.upcomingPictures = urls;
+          }
         },
       });
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
@@ -1809,7 +1813,9 @@ function applyOutputHold(payload = {}, observeRelease = true, opts = {}) {
   overlay.dataset.mode = mode;
   paintHoldContent();
   overlay.classList.remove("is-output-hold-visible");
+  const scheduledHold = outputHoldState;
   requestAnimationFrame(() => {
+    if (outputHoldState !== scheduledHold) return;
     overlay.classList.add("is-output-hold-visible");
   });
 }
@@ -2204,14 +2210,14 @@ function createStageAudiencePeerHost({
           close({ notify: true });
         }
         return null;
-      } finally {
-        if (acquirePromise === pending) {
-          acquirePromise = null;
-        }
       }
     })();
     acquirePromise = pending;
-    return pending;
+    try {
+      return await pending;
+    } finally {
+      if (acquirePromise === pending) acquirePromise = null;
+    }
   };
 
   const handleSignal = async (message = {}) => {
@@ -2222,14 +2228,11 @@ function createStageAudiencePeerHost({
     if (message.type === "request") {
       if (!peerId || !sourceKey) return false;
       const previousSession = activeSession;
-      activeSession = { peerId, sourceKey, relay: null };
+      const session = { peerId, sourceKey, relay: null };
+      activeSession = session;
       previousSession?.relay?.close(false);
       const capturedStream = await ensureStream(sourceKey);
-      if (
-        !capturedStream ||
-        activeSession?.peerId !== peerId ||
-        activeSession?.sourceKey !== sourceKey
-      ) {
+      if (!capturedStream || activeSession !== session) {
         return false;
       }
       const relay = new Relay({
@@ -2237,7 +2240,7 @@ function createStageAudiencePeerHost({
           sendSignal({ ...signal, peerId, sourceKey });
         },
         onClose() {
-          if (activeSession?.peerId === peerId) {
+          if (activeSession === session) {
             activeSession = null;
             const currentStream = stream;
             stream = null;
@@ -2246,9 +2249,9 @@ function createStageAudiencePeerHost({
           }
         },
       });
-      activeSession.relay = relay;
+      session.relay = relay;
       await relay.start(capturedStream);
-      return true;
+      return activeSession === session;
     }
     if (message.type === "close") {
       if (!activeSession || (peerId && activeSession.peerId !== peerId)) {

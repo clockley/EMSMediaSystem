@@ -746,6 +746,18 @@ test("reapplyOutputHoldIfActive during logo decode does not orphan take, and red
 
   assert.equal(activeUnreadyTake, false, "logo reveal must fire even after preserveHold");
   assert.deepEqual(reveals, ["reveal"]);
+
+  // Without the compositor the reveal is deferred to the next animation frame.
+  context.audienceTransitions = null;
+  let revealFrame;
+  context.requestAnimationFrame = callback => { revealFrame = callback; };
+  const classes = new Set();
+  overlay.classList = { add: name => classes.add(name), remove: name => classes.delete(name) };
+  context.applyOutputHold({ mode: "black" });
+  context.applyOutputHold({ mode: "none" });
+  revealFrame();
+  assert.equal(classes.has("is-output-hold-visible"), false);
+  clearTimeout(context.outputHoldHideTimer);
 });
 
 test("queued slipstreams capture outgoing state at turn execution and use the incoming item transition across PPTX boundaries", async () => {

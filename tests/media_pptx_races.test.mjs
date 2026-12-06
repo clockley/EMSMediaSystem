@@ -62,7 +62,8 @@ function harness(openingFrame) {
     active = 0;
     maxActive = 0;
     destroyed = 0;
-    constructor(host, frame) {
+    constructor(host, frame, {onPreparePictures}) {
+      this.preparePictures = onPreparePictures;
       this.host = host;
       this.openingFrame = frame;
       viewers.push(this);
@@ -588,4 +589,23 @@ test("invalid navigation is ignored and out-of-range slides publish the actual c
   assert.equal(await h.show(99), true);
   assert.equal(h.context.pptxCurrentSlide, 7);
   assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [7]);
+});
+test("opening a deck keeps the latest warmup when the compositor becomes ready mid-open", async () => {
+  const h = harness();
+  const opening = hold(h, "open");
+  const init = deferred();
+  h.context.window._emsAudienceTransitionsInit = init.promise;
+  const loading = h.load();
+  await opening.started;
+  const viewer = h.viewers[0];
+  viewer.preparePictures(["blob:old"]);
+  const received = [];
+  h.context.audienceTransitions = {
+    preparePptxPictures: (_host, urls) => received.push(urls),
+  };
+  init.resolve();
+  viewer.preparePictures([]);
+  opening.resolve();
+  assert.equal(await loading, true);
+  assert.deepEqual(received, [[]]);
 });

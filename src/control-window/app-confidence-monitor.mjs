@@ -1186,9 +1186,10 @@ function installStageAudienceRelay() {
     if (message.type === "request") {
       if (!peerId || !sourceKey) return;
       const previous = stageAudienceRelay;
-      stageAudienceRelay = { peerId, sourceKey, relay: null };
+      const session = { peerId, sourceKey, relay: null };
+      stageAudienceRelay = session;
       if (previous?.relay) {
-        previous.relay.close();
+        previous.relay.close(previous.peerId !== peerId);
       }
       if (
         streamRendererPreviewStream &&
@@ -1202,8 +1203,7 @@ function installStageAudienceRelay() {
         const stream = await startStreamRendererPreviewCapture();
         if (
           !stream ||
-          stageAudienceRelay?.peerId !== peerId ||
-          stageAudienceRelay?.sourceKey !== sourceKey ||
+          stageAudienceRelay !== session ||
           (streamRendererPreviewSourceKey && streamRendererPreviewSourceKey !== sourceKey)
         ) {
           return;
@@ -1214,14 +1214,14 @@ function installStageAudienceRelay() {
             send("stage-audience-relay", { ...signal, peerId, sourceKey });
           },
           onClose() {
-            if (stageAudienceRelay?.peerId === peerId) {
+            if (stageAudienceRelay === session) {
               stageAudienceRelay = null;
               streamRendererPreviewQualityMode = null;
               syncStreamRendererPreviewCapture();
             }
           },
         });
-        stageAudienceRelay.relay = relay;
+        session.relay = relay;
         await relay.start(stream);
       })();
       return;

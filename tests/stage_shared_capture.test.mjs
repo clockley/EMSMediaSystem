@@ -7,7 +7,7 @@ import { LocalVideoRelay } from "../src/shared/local-video-relay.mjs";
 const confidence = await readFile(new URL("../src/control-window/app-confidence-monitor.mjs", import.meta.url), "utf8");
 const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
 function fn(source, name) {
-  const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+  const match = source.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}$`, "m"));
   assert.ok(match, name); return match[0];
 }
 async function settle() { for (let i = 0; i < 8; i++) await new Promise(setImmediate); }
@@ -471,4 +471,38 @@ test("cue changes keep relay identity; source/stage closure invalidates both pee
   s.mediaWindow = null; s.publishStageAudienceSource();
   assert.equal(s.stageAudienceRelaySession, null);
   assert.equal(s.win.webContents.messages.at(-1)[1].type, "close");
+});
+
+test("repeated stage requests during capture start only the current relay on each host", async () => {
+  const control = ownerHarness();
+  const capture = deferCapture(control);
+  control.request();
+  await capture.requested;
+  control.request();
+  capture.resolve(captureStream());
+  await settle();
+  assert.equal(control.peers.length, 1);
+
+  const media = await readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8");
+  const createHost = vm.runInNewContext(fn(media, "createStageAudiencePeerHost") + "\ncreateStageAudiencePeerHost");
+  const gate = deferred();
+  const relays = [];
+  const host = createHost({
+    acquireStream: () => gate.promise,
+    Relay: class {
+      constructor({onClose}) { this.close = onClose; relays.push(this); }
+      async start() {}
+    },
+  });
+  const request = {type: "request", peerId: "peer", sourceKey: "source"};
+  const first = host.handleSignal(request);
+  const second = host.handleSignal(request);
+  const stream = captureStream();
+  gate.resolve(stream);
+  assert.deepEqual(await Promise.all([first, second]), [false, true]);
+  assert.equal(relays.length, 1);
+  assert.equal(await host.handleSignal(request), true);
+  assert.equal(stream.getVideoTracks()[0].stops, 0);
+  host.close();
+  assert.equal(stream.getVideoTracks()[0].stops, 1);
 });

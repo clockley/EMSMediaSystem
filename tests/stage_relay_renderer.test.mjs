@@ -642,6 +642,7 @@ test("stage requests a live audience RTC peer stream when available and replaces
     applyOutputCommand,
     outputAcknowledgement,
     LocalVideoRelay: MockRelay,
+    crypto,
     Date,
     Intl,
     URL,
@@ -664,8 +665,10 @@ test("stage requests a live audience RTC peer stream when available and replaces
   vm.runInContext(source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, ""), context);
   await settle();
   assert.equal(relays.length, 1);
+  const peerId = peerSignals[0].peerId;
+  assert.match(peerId, /^stage-peer-/);
   assert.deepEqual(JSON.parse(JSON.stringify(peerSignals)), [
-    { type: "request", peerId: "stage-peer-1", sourceKey: "2:aud-1" },
+    { type: "request", peerId, sourceKey: "2:aud-1" },
   ]);
 
   let stopped = 0;
@@ -690,7 +693,7 @@ test("stage requests a live audience RTC peer stream when available and replaces
 
   onAudiencePeerSignalCallback({
     type: "description",
-    peerId: "stage-peer-1",
+    peerId,
     sourceKey: "2:aud-1",
     description: { type: "offer", sdp: "v=0" },
   });

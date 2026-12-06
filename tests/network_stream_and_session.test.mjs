@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import vm from "node:vm";
 import test from "node:test";
 
 import { MediaWatcher } from "../src/main-process/media-watcher.mjs";
@@ -141,4 +142,29 @@ test("a superseded preview negotiation cannot tear down the capture that replace
   const catchGuard = startPeer.indexOf("if (!ownsPreviewRtcSession()) return;", catchStart);
   const closePeer = startPeer.indexOf("closePreviewRtcPeer();", catchStart);
   assert.ok(catchStart >= 0 && catchGuard > catchStart && closePeer > catchGuard);
+});
+
+test("network preview sends its offer before ICE gathered during setup", async () => {
+  const signals = [];
+  const context = {
+    video: null, networkPreviewRtcPeer: null, networkPreviewRtcSessionId: "",
+    networkPreviewMirrorStream: null, networkPreviewRtcPendingCandidates: [],
+    networkPreviewUsesRendererCapture: () => true,
+    teardownNetworkPreviewStreamingPlayers() {}, stopNetworkPreviewRtcCapture() {},
+    MediaStream: class {},
+    RTCPeerConnection: class {
+      async createOffer() { return {type: "offer", sdp: "offer"}; }
+      async setLocalDescription(offer) {
+        this.onicecandidate({candidate: {candidate: "early"}});
+        this.localDescription = offer;
+      }
+    },
+    send: (_channel, message) => signals.push(message),
+  };
+  const start = networkPreviewSource.indexOf("async function startNetworkPreviewRtcCapture()");
+  const end = networkPreviewSource.indexOf("async function handleMediaPreviewRtcSignal", start);
+  await vm.runInNewContext(networkPreviewSource.slice(start, end) + "startNetworkPreviewRtcCapture()", context);
+  context.networkPreviewRtcPeer.onicecandidate({candidate: {candidate: "late"}});
+  assert.deepEqual(signals.map(signal => signal.candidate?.candidate ?? signal.type), ["offer", "early", "late"]);
+  assert.ok(signals.every(signal => signal.sessionId === context.networkPreviewRtcSessionId));
 });

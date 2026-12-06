@@ -18,7 +18,6 @@ let audienceSource = null;
 let audienceSourcePushed = false;
 let audienceStream = null;
 let audiencePeerSession = null;
-let audiencePeerSequence = 0;
 let localMedia = null;
 let localMediaRevision = -1;
 let localPlayback = null;
@@ -342,7 +341,7 @@ function syncAudiencePeerConnection({ allowStream = true } = {}) {
     return;
   }
   closeAudiencePeerSession({ notify: true });
-  const peerId = `stage-peer-${++audiencePeerSequence}`;
+  const peerId = `stage-peer-${crypto.randomUUID()}`;
   let session;
   const relay = new LocalVideoRelay({
     sendSignal(signal) {
