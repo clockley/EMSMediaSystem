@@ -1060,6 +1060,8 @@ function disposePptxMediaLoad(load) {
   // Detach before destroy: even a renderer that finishes after cancellation
   // can now only paint into its own obsolete host, never the replacement.
   load.host.remove();
+  audienceTransitions?.releasePptxHost(load.host);
+  load.upcomingPictures = null;
   try {
     load.viewer?.destroy();
   } catch {}
@@ -1140,13 +1142,24 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
       if (!ownsPptxMediaLoad(load)) return;
       const openingFrame = document.getElementById("openingPptxFrame");
       openingFrame?.removeAttribute("id");
-      load.viewer = new PptxPlayback(host, openingFrame, { audience: true });
+      load.viewer = new PptxPlayback(host, openingFrame, {
+        audience: true,
+        onPreparePictures(urls) {
+          if (!ownsPptxMediaLoad(load)) return;
+          if (audienceTransitions) audienceTransitions.preparePptxPictures(host, urls);
+          else if (window._emsAudienceTransitionsInit) load.upcomingPictures = urls;
+        },
+      });
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
     // The host stays hidden until both the deck and the compositor are ready.
     const [, , openingTriggers] = await Promise.all([openViewer(), window._emsAudienceTransitionsInit, triggers]);
     if (!load.slideRevision) load.triggers = openingTriggers;
     if (!ownsPptxMediaLoad(load)) return false;
+    if (load.upcomingPictures) {
+      audienceTransitions?.preparePptxPictures(host, load.upcomingPictures);
+      load.upcomingPictures = null;
+    }
     window._pptxMediaViewer = load.viewer;
     load.ready = true;
     // Navigation received during import/read/open supersedes the start slide.

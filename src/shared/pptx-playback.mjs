@@ -3,9 +3,10 @@ import { openPowerPointSource } from "./pptx-range-reader.mjs";
 // A frame keeps the presentation inside its EMS pane, including in windowed
 // output. Its removal also cancels deck timers and releases its document.
 export class PptxPlayback {
-  constructor(host, openingFrame, { audience = false } = {}) {
+  constructor(host, openingFrame, { audience = false, onPreparePictures } = {}) {
     this.host = host;
     this.audience = audience;
+    this.onPreparePictures = onPreparePictures;
     this.clickCount = 0;
     this.triggers = [];
     this.frame = openingFrame ?? document.createElement("iframe");
@@ -52,7 +53,9 @@ export class PptxPlayback {
       const bytes = Promise.race([contentPromise, cancelled.promise]);
       const opening = loaded.then(async () => {
         signal.throwIfAborted();
-        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal, { audience: this.audience });
+        const viewer = await frame.contentWindow.openPptxPlayback(bytes, index, signal, {
+          audience: this.audience, onPreparePictures: this.onPreparePictures,
+        });
         if (signal.aborted) {
           viewer.destroy();
           signal.throwIfAborted();

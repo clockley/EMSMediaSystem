@@ -182,7 +182,7 @@ function warmSlidePictures(slide, pictures) {
   }
 }
 
-function createMorphPictureWarmup() {
+function createMorphPictureWarmup(onPreparePictures) {
   const pictures = new Map();
   let active, disposed = false;
   function finish(wait) {
@@ -194,7 +194,9 @@ function createMorphPictureWarmup() {
   return {
     prefetch(slide) {
       // A late neighbor parse must not replace pictures for a direct jump.
-      if (!disposed && !active) warmSlidePictures(slide, pictures);
+      if (disposed || active) return;
+      warmSlidePictures(slide, pictures);
+      onPreparePictures?.([...pictures.keys()]);
     },
     waitFor(slide) {
       if (disposed) return;
@@ -305,7 +307,8 @@ async function waitForOpeningPaint(requested) {
   }
 }
 
-window.openPptxPlayback = async function (source, index, signal, { audience = true } = {}) {
+window.openPptxPlayback = async function (source, index, signal, { audience = true, onPreparePictures } = {}) {
+  host?.classList?.toggle("pptx-audience", audience);
   // The viewer also plays detached Audio objects (effects and transition sounds).
   // Each playback owns this frame and its media prototype until teardown.
   if (!audience) {
@@ -374,7 +377,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     }
 
     const slideBlobUrls = [];
-    const morphPictures = createMorphPictureWarmup();
+    const morphPictures = createMorphPictureWarmup(onPreparePictures);
     let parsingIndex;
     let closed = false;
     if (total === 1) disposeWorker();

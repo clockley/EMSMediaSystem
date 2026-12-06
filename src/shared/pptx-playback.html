@@ -6,6 +6,9 @@
   <title>PowerPoint slide</title>
   <style>
     html, body, #slide { width: 100%; height: 100%; margin: 0; overflow: hidden; background: black; }
+    /* The Morph overlay already paints the opaque incoming slide. Painting its
+       live copy underneath forces the projector to rasterize hidden pictures. */
+    .pptx-audience .pptxv-stage-wrap:has(> [data-pptx-opaque-morph]) > .pptxv-stage { opacity: 0; }
     .pptxv-present-toolbar-wrap, .pptxv-presentation-touch-controls { display: none !important; }
   </style>
   <script type="module" src="pptx-playback-frame.min.js"></script>

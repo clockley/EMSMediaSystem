@@ -138,6 +138,7 @@ function createMockWebGLTransitionEnv() {
     },
     texParameteri() {},
     texImage2D() {},
+    texSubImage2D() {},
     texElementSubImage2D(_target, _level, _x, _y, layer) {
       uploads.push(layer.id);
     },
@@ -352,7 +353,7 @@ test("live animation frames draw once and superseded takes retain the last visib
   }
 });
 
-test("a raster reply after deck replacement closes the bitmap without presenting the old deck", async t => {
+async function createPptxRasterTestEnv(t) {
   const env = createMockWebGLTransitionEnv();
   env.installGlobals();
   t.after(env.restoreGlobals);
@@ -362,7 +363,19 @@ test("a raster reply after deck replacement closes the bitmap without presenting
   env.canvas.captureElementImage = () => {};
   env.foreground.before = () => {};
   let removed = false;
+  let staged;
+  const originalImage = globalThis.Image;
+  t.after(() => {
+    if (originalImage === undefined) delete globalThis.Image;
+    else globalThis.Image = originalImage;
+  });
+  globalThis.Image = class {
+    style = {};
+    setAttribute() {}
+    remove() { staged = undefined; }
+  };
   const source = {
+    append(image) { staged = image; },
     style: {}, setAttribute() {}, moveBefore() {}, requestPaint() {},
     transferControlToOffscreen: () => ({}),
     captureElementImage: () => ({}),
@@ -382,28 +395,98 @@ test("a raster reply after deck replacement closes the bitmap without presenting
   };
   const init = createAudienceTransitions(assert.fail);
   env.flushPaint();
-  await init;
+  const transitions = await init;
   assert.ok(env.isPaintQueued(), "resume the raster worker even when the slide stays static");
   document.createElement = () => source;
   env.flushPaint();
+  return {env, transitions, pptx, source, workers, getStaged: () => staged, isRemoved: () => removed};
+}
+
+test("the raster worker prioritizes live frames and discards warmups and replaced decks", async t => {
+  const {env, transitions, pptx, source, workers, getStaged, isRemoved} = await createPptxRasterTestEnv(t);
   source.onpaint({});
   source.onpaint({changedElements: [env.foreground]});
   const [worker] = workers;
   assert.equal(worker.snapshots, 1);
   let uploads = 0;
   env.canvas.getContext("webgl2").texSubImage2D = () => uploads++;
-  const draws = env.passes.length;
   let closed = 0;
-  pptx.firstElementChild = {};
   const reply = () => worker.onmessage({data: {bitmap: {close() { closed++; }}}});
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:next", "blob:later"]);
+  getStaged().onload();
+  env.stepFrame(50);
+  source.onpaint({changedElements: [getStaged()]});
+  assert.equal(worker.snapshots, 1, "a live frame is still in flight");
   reply();
-  assert.ok(worker.terminated && removed);
+  source.onpaint({changedElements: []});
+  assert.equal(worker.snapshots, 2, "the pending live frame wins");
+  reply();
+  env.stepFrame(50);
+  source.onpaint({changedElements: [getStaged()]});
+  assert.equal(worker.snapshots, 3);
+  assert.equal(getStaged(), undefined);
+  const draws = env.passes.length;
+  source.onpaint({changedElements: [env.foreground]});
+  worker.onmessage({data: {warmed: true}});
+  assert.equal(getStaged().src, "blob:later");
+  assert.equal(uploads, 2, "a warmup never reaches the output texture");
+  source.onpaint({changedElements: []});
+  pptx.firstElementChild = {};
+  reply();
+  assert.ok(worker.terminated && isRemoved());
   assert.equal(source.onpaint, null);
   assert.ok(env.isPaintQueued());
   reply();
-  assert.equal(closed, 2);
-  assert.equal(uploads, 0);
+  assert.equal(closed, 4);
+  assert.equal(uploads, 2);
+  assert.equal(getStaged(), undefined);
   assert.equal(env.passes.length, draws);
+});
+
+test("a late warmup reply cannot request another picture for a replaced deck", async t => {
+  const {env, transitions, pptx, source, workers, getStaged} = await createPptxRasterTestEnv(t);
+  source.onpaint({});
+  workers[0].onmessage({data: {bitmap: {close() {}}}});
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:old-1", "blob:old-2"]);
+  getStaged().onload();
+  env.stepFrame(50);
+  source.onpaint({changedElements: [getStaged()]});
+  assert.equal(workers[0].snapshots, 2);
+  const oldHost = pptx.firstElementChild;
+  pptx.firstElementChild = {};
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:new"]);
+  assert.equal(getStaged(), undefined);
+  workers[0].onmessage({data: {warmed: true}});
+  assert.ok(workers[0].terminated);
+  env.flushPaint();
+  transitions.releasePptxHost(oldHost);
+  assert.equal(getStaged().src, "blob:new");
+  assert.equal(workers[1].terminated, undefined);
+  transitions.releasePptxHost(pptx.firstElementChild);
+  assert.ok(workers[1].terminated);
+  assert.equal(getStaged(), undefined);
+});
+
+test("a failed warmup falls back to live rasterization for the same deck", async t => {
+  const {env, transitions, pptx, source, workers, getStaged} = await createPptxRasterTestEnv(t);
+  source.onpaint({});
+  workers[0].onmessage({data: {bitmap: {close() {}}}});
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:failed"]);
+  getStaged().onload();
+  env.stepFrame(50);
+  source.onpaint({changedElements: [getStaged()]});
+  assert.equal(workers[0].snapshots, 2);
+  workers[0].onerror({message: "failed warmup", preventDefault() {}});
+  assert.ok(workers[0].terminated);
+  env.flushPaint();
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:failed"]);
+  assert.equal(getStaged(), undefined);
+  source.onpaint({});
+  assert.equal(workers[1].snapshots, 1);
+  const draws = env.passes.length;
+  workers[1].onmessage({data: {bitmap: {close() {}}}});
+  assert.ok(env.passes.length > draws);
+  transitions.releasePptxHost(pptx.firstElementChild);
 });
 
 test("a take captures the last uploaded hold when visibility changes before paint", async t => {
