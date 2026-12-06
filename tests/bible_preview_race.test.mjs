@@ -1,4 +1,5 @@
 import test from "node:test";
+import vm from "node:vm";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
@@ -26,6 +27,35 @@ function functionSource(source, startMarker, endMarker) {
   assert.ok(end > start, `missing ${endMarker}`);
   return source.slice(start, end);
 }
+
+test("finishing a Bible font load after returning to PowerPoint does not reopen the Bible workspace", async () => {
+  const fonts = Promise.withResolvers();
+  const entry = { reference: "John 1:1", text: "In the beginning" };
+  let activeWorkspace = "media";
+  let visible = true;
+  const context = vm.createContext({
+    bibleDesignerState: entry, biblePreviewRenderToken: 0,
+    bibleLowerThirdPreviewSourceKey: "", appliedPresentationTheme: null,
+    SCRIPTURE_BODY_FONT_SIZE: 66,
+    document: { getElementById: () => visible ? { querySelectorAll: () => [], normalize() {}, replaceChildren() {} } : null },
+    showBibleWorkspace() { activeWorkspace = "bible"; },
+    isBibleLowerThirdFeatureEnabled: () => false,
+    syncLowerThirdFeatureAvailability() {},
+    normalizeScriptureReference: value => value,
+    cleanBibleVerseTextForDisplay: value => value,
+    waitForScriptureFonts: () => fonts.promise,
+    waitForTextFonts: async () => {},
+  });
+  const render = bibleWorkspace.match(/^function applyBiblePreview\([\s\S]*?^}/m)[0];
+  vm.runInContext(render, context);
+  context.applyBiblePreview();
+  assert.equal(activeWorkspace, "bible");
+  activeWorkspace = "pptx";
+  visible = false;
+  fonts.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(activeWorkspace, "pptx");
+});
 
 test("an obsolete scheduled Scripture lookup cannot repaint a newer preview", () => {
   const loadQueueItem = functionSource(

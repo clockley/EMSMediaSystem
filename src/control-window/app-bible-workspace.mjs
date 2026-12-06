@@ -1683,6 +1683,7 @@ function applyBiblePreview(entry = bibleDesignerState, opts = {}) {
       ) return;
       applyBiblePreview(previewEntry, {
         ...opts,
+        show: false,
         fontsReadyRetry: true,
         renderToken,
       });
@@ -2780,7 +2781,7 @@ async function setBiblePreviewText(reference, text, opts = {}) {
     currentLowerThirdSlideId: null,
     ...getBibleDesignerStyle(),
   });
-  applyBiblePreview(bibleDesignerState);
+  applyBiblePreview(bibleDesignerState, { show: false });
   syncActiveScheduledBiblePresentation();
   void syncShowNowBiblePresentation().catch(console.error);
   return Boolean(bibleDesignerState.text);
@@ -3319,7 +3320,7 @@ async function applySelectedBibleVersePreview() {
   Object.assign(bibleDesignerState, selectedEntry);
   const referenceInput = document.getElementById("bibleReferenceInput");
   if (referenceInput) referenceInput.value = selectedEntry.reference;
-  applyBiblePreview(bibleDesignerState);
+  applyBiblePreview(bibleDesignerState, { show: false });
   syncActiveScheduledBiblePresentation();
   void syncShowNowBiblePresentation().catch(console.error);
   return true;
@@ -3353,7 +3354,7 @@ async function refreshBibleLookupPreview(opts = {}) {
     verseEnd: result.verseEnd || 0,
     ...getBibleDesignerStyle(),
   });
-  applyBiblePreview(bibleDesignerState);
+  applyBiblePreview(bibleDesignerState, { show: false });
   if (opts.liveSync !== false) {
     syncActiveScheduledBiblePresentation();
     void syncShowNowBiblePresentation().catch(console.error);
