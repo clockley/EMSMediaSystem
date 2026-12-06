@@ -10,6 +10,33 @@
        live copy underneath forces the projector to rasterize hidden pictures. */
     .pptx-audience .pptxv-stage-wrap:has(> [data-pptx-opaque-morph]) > .pptxv-stage { opacity: 0; }
     .pptxv-present-toolbar-wrap, .pptxv-presentation-touch-controls { display: none !important; }
+    /* Clear Text removes every rendered word. Pictures, shapes, and chart marks stay.
+       The class sits on the document, so a later click or slide is cleared too. */
+    html.pptx-text-cleared :is(
+      .pptxv-text,
+      .pptxv-text-reflection,
+      .pptxv-wordart,
+      .pptxv-bullet,
+      .pptxv-bullet-image,
+      .pptxv-inline-equation,
+      .pptxv-equations,
+      .pptxv-ole-name,
+      .pptxv-ole-sublabel,
+      .pptxv-table-para,
+      .pptxv-table-text,
+      .pptxv-table-run,
+      .pptxv-connector-label,
+      .pptxv-placeholder-label,
+      .pptxv-chart-placeholder,
+      .pptxv-smartart-placeholder,
+      .pptxv-zoom-slide-label,
+      .pptxv-zoom-section-label,
+      .pptxv-zoom-badge
+    ),
+    html.pptx-text-cleared :is(.pptxv-chart, .pptxv-smartart, .pptxv-ole) text {
+      /* A build can explicitly reveal an individual word inside a hidden text block. */
+      &, & * { visibility: hidden !important; }
+    }
   </style>
   <script type="module" src="pptx-playback-frame.min.js"></script>
 </head>

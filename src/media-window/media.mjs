@@ -1041,6 +1041,14 @@ function teardownTextPresentation() {
   }
 }
 
+function syncPptxLiveTextClear() {
+  const load = pptxMediaLoad;
+  const viewer = load?.viewer;
+  if (!viewer || typeof viewer.setTextCleared !== "function") return;
+  const cleared = audienceCompositorState.layers.clearText?.active === true;
+  if (viewer.setTextCleared(cleared) && load.ready) audienceTransitions?.invalidate?.();
+}
+
 function ownsPptxMediaLoad(load) {
   return Boolean(load) &&
     pptxMediaLoad === load &&
@@ -1154,6 +1162,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
           }
         },
       });
+      syncPptxLiveTextClear();
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
     // The host stays hidden until both the deck and the compositor are ready.
@@ -2423,10 +2432,12 @@ function renderAudienceLayer(layer) {
   }
   if (layer === "clearText") {
     const textCanvas = document.getElementById("textCanvas");
-    // Clear Text is rendered by sending a presentation payload with its text
-    // objects removed. Hiding the whole canvas would also hide the background
-    // image/video and non-text slide graphics that must remain visible.
+    // Song and scripture clear by sending a payload with its text objects
+    // removed. Hiding the whole canvas would also hide the background and the
+    // non-text graphics that must remain visible. PowerPoint text is removed
+    // inside the slide frame, which leaves pictures and shapes on screen.
     if (textCanvas) textCanvas.style.visibility = "";
+    syncPptxLiveTextClear();
     observeProjectedSong(textPresentationState.lastMessage, true);
   }
 }

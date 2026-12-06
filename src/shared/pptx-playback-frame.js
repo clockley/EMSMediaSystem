@@ -59,6 +59,12 @@ window.settlePptxBuild = function (viewer, clicks, triggers = []) {
 
 const host = document.getElementById("slide");
 
+// Clear Text keeps pictures and shapes. Hiding the text nodes, instead of the
+// slide, also covers words the viewer rebuilds for the next click or slide.
+window.setPptxTextCleared = function (cleared) {
+  document.documentElement.classList.toggle("pptx-text-cleared", cleared === true);
+};
+
 // Resolve against the slide in this frame so letterboxing and scaled shapes
 // use the same hit test as the presentation itself.
 window.pptxClickAt = function (x, y, viewer) {

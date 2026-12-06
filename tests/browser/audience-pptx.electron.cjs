@@ -154,6 +154,24 @@ if (process.type === "renderer") {
     await until(() => viewer.viewer.store.get().slides[1]?.id !== "ems-pending-1", "range neighbor prefetched");
     check(await window.pptxSmoke.workerLoads() === 1, "Startup loaded one slide parser worker");
     const currentStage = viewer.frame.contentDocument.querySelector(".pptxv-presenting .pptxv-stage");
+    const slideDoc = viewer.frame.contentDocument;
+    const sample = slideDoc.createElement("div");
+    sample.innerHTML = '<div class="pptxv-text"><span>Animated word</span></div>' +
+      '<div class="pptxv-equations"><math><mi>x</mi></math><span>(1)</span></div>' +
+      '<div class="pptxv-ole"><span class="pptxv-ole-name">Workbook</span><span class="pptxv-ole-sublabel">Excel</span>' +
+      '<svg><rect width="20" height="20"/><text>XLS</text></svg></div>';
+    currentStage.appendChild(sample);
+    sample.querySelector("span").animate([{visibility: "visible"}, {visibility: "visible"}], {duration: 1000, fill: "both"});
+    for (const cleared of [true, false]) {
+      viewer.setTextCleared(cleared);
+      const visibility = node => slideDoc.defaultView.getComputedStyle(node).visibility;
+      for (const node of sample.querySelectorAll("span, mi, text")) {
+        check(visibility(node) === (cleared ? "hidden" : "visible"), "Clear Text visibility for " + node.textContent);
+      }
+      check(visibility(sample.querySelector("rect")) === "visible", "Clear Text hid the embedded-object icon");
+    }
+    sample.remove();
+    results.push("clear and restore animated words, equations and embedded-object labels");
     const state = viewer.viewer.store.get();
     viewer.viewer.store.set({ slides: state.slides.slice(), templateElementsBySlideId: { ...state.templateElementsBySlideId } });
     check(currentStage?.isConnected, "An unrelated deck update replaced the visible stage");

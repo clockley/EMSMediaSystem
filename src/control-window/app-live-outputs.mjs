@@ -1176,11 +1176,16 @@ function hasLiveLowerThirdText(contentType = null) {
   return contentType ? activeLowerThirdContentType === contentType : true;
 }
 
+function hasLiveAudiencePptx() {
+  return activeMediaWindowContentType === "pptx" && isActiveMediaWindow();
+}
+
 function canClearLiveText() {
   return Boolean(
     hasLiveAudienceTextPresentation("bible") ||
       hasLiveAudienceTextPresentation("song") ||
-      hasLiveLowerThirdText(),
+      hasLiveLowerThirdText() ||
+      hasLiveAudiencePptx(),
   );
 }
 
@@ -1238,7 +1243,7 @@ async function clearLiveText() {
     hasLiveAudienceTextPresentation("bible") || hasLiveLowerThirdText("bible");
   const hasSongText =
     hasLiveAudienceTextPresentation("song") || hasLiveLowerThirdText("song");
-  if (!hasBibleText && !hasSongText) {
+  if (!hasBibleText && !hasSongText && !hasLiveAudiencePptx()) {
     showGnomeToast("No live text to clear");
     updateClearLiveTextButtonState();
     return false;
@@ -1258,11 +1263,14 @@ async function clearLiveText() {
         ? await restoreLiveSongText({ quiet: true })
         : await clearLiveSongText({ quiet: true })) || changed;
   }
-  if (changed) {
+  // The audience slide frame removes PowerPoint text when this layer is active.
+  const hasPptx = hasLiveAudiencePptx();
+  if (changed || hasPptx) {
     setSharedRendererState({ liveTextClearActive: !restoringText });
     const hasAudienceText =
       hasLiveAudienceTextPresentation("bible") ||
-      hasLiveAudienceTextPresentation("song");
+      hasLiveAudienceTextPresentation("song") ||
+      hasPptx;
     send("set-audience-clear-state", liveTextClearActive && hasAudienceText);
     showGnomeToast(restoringText ? "Live text restored" : "Live text cleared");
   } else {
@@ -1270,7 +1278,7 @@ async function clearLiveText() {
   }
   updateClearLiveTextButtonState();
   updateOutputHoldButtonStates();
-  return changed;
+  return changed || hasPptx;
 }
 
 function mediaSourceSupportsLowerThird(item) {

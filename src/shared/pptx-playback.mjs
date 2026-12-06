@@ -9,6 +9,7 @@ export class PptxPlayback {
     this.onPreparePictures = onPreparePictures;
     this.clickCount = 0;
     this.triggers = [];
+    this.textCleared = false;
     this.frame = openingFrame ?? document.createElement("iframe");
     this.frame.title = "PowerPoint slide";
     this.frame.tabIndex = -1;
@@ -62,6 +63,7 @@ export class PptxPlayback {
         }
         this.viewer = viewer;
         this.slideCount = viewer.getSlideCount();
+        this.setTextCleared(this.textCleared);
         frame.style.visibility = "";
       });
       await Promise.race([Promise.all([opening, bytes]), cancelled.promise]);
@@ -193,6 +195,15 @@ export class PptxPlayback {
       this.triggers = triggers;
       this.clickCount = clicks;
     });
+  }
+
+  setTextCleared(cleared) {
+    const next = cleared === true;
+    const changed = this.textCleared !== next;
+    this.textCleared = next;
+    const apply = this.frame?.contentWindow?.setPptxTextCleared;
+    if (typeof apply === "function") apply(next);
+    return changed;
   }
 
   destroy() {

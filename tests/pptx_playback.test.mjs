@@ -97,6 +97,22 @@ test("a registered deck starts fetching before frame load and teardown cancels t
   assert.ok(!h.calls.includes("open"));
 }));
 
+test("cleared PowerPoint text is applied before the slide frame is shown", () => withPlayback(async h => {
+  const applied = [];
+  h.frame.contentWindow.setPptxTextCleared = cleared => {
+    applied.push([cleared, h.frame.style.visibility]);
+  };
+  h.playback.setTextCleared(true);
+  const opening = h.playback.open(new Uint8Array([1]));
+  await new Promise(resolve => setImmediate(resolve));
+  h.open.resolve(h.viewer);
+  await opening;
+  assert.equal(h.frame.style.visibility, "");
+  assert.deepEqual(applied.at(-1), [true, "hidden"]);
+  assert.equal(h.playback.setTextCleared(false), true);
+  assert.deepEqual(applied.at(-1), [false, ""]);
+}));
+
 test("a ready frame constructs the viewer while its deck bytes are still pending", () => withPlayback(async h => {
   const bytes = deferred();
   const constructed = deferred();

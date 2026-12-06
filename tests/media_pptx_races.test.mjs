@@ -62,6 +62,7 @@ function harness(openingFrame) {
     active = 0;
     maxActive = 0;
     destroyed = 0;
+    textCleared = false;
     constructor(host, frame, {onPreparePictures}) {
       this.preparePictures = onPreparePictures;
       this.host = host;
@@ -102,6 +103,12 @@ function harness(openingFrame) {
       this.destroyed += 1;
       this.host.replaceChildren();
     }
+    setTextCleared(cleared) {
+      const next = cleared === true;
+      const changed = this.textCleared !== next;
+      this.textCleared = next;
+      return changed;
+    }
   }
   const context = vm.createContext({
     createSerializedAsyncQueue,
@@ -140,6 +147,7 @@ function harness(openingFrame) {
     logoHoldOnly: false, streamActsAsLiveEdge: false, liveStreamMode: false,
     projectionVideoSource: "", video: { pause() {}, removeAttribute() {}, load() {}, addEventListener() {} },
     audienceTransitions: null, createAudienceTransitions: async () => null,
+    audienceCompositorState: { layers: {} },
     argv: [], disableContentTransitions: false, waitForDomReady: async () => {},
     SLIPSTREAM_TARGET_TEXT: "text", SLIPSTREAM_TARGET_PPTX: "pptx",
     SLIPSTREAM_TARGET_IMAGE: "image", SLIPSTREAM_TARGET_VIDEO: "video",
@@ -152,7 +160,7 @@ function harness(openingFrame) {
   context.window.api = { video: context.video };
   const names = [
     "ownsPptxMediaLoad", "disposePptxMediaLoad", "teardownPptxViewer",
-    "activatePptxTarget", "loadPptxInMediaWindow", "showPptxSlideInMediaWindow",
+    "syncPptxLiveTextClear", "activatePptxTarget", "loadPptxInMediaWindow", "showPptxSlideInMediaWindow",
     "installPptxIpcHandlers", "publishStageLocalMedia",
     "resolveSlipstreamTargetType", "applySlipstream", "applySlipstreamActivation",
     "setProjectionVideoSource", "teardownVideoElement", "loadMedia", "bootstrapMediaWindow",
@@ -195,6 +203,20 @@ function hold(h, phase, predicate = () => true) {
   };
   return { started: started.promise, resolve: gate.resolve, reject: gate.reject };
 }
+
+test("an active clear-text layer is given to the PowerPoint viewer before it opens", async () => {
+  const h = harness();
+  h.context.audienceCompositorState.layers.clearText = { active: true };
+  let clearedAtOpen;
+  h.hooks.open = (viewer) => {
+    clearedAtOpen = viewer.textCleared;
+  };
+  await h.load(0);
+  assert.equal(clearedAtOpen, true);
+  h.context.audienceCompositorState.layers.clearText = null;
+  h.context.syncPptxLiveTextClear();
+  assert.equal(h.viewers.at(-1).textCleared, false);
+});
 
 test("same-slide animations advance without republishing the stage slide", async () => {
   const h = harness();

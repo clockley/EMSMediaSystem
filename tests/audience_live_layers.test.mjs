@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { applyOutputCommand, createCompositorState, createOutputCommand } from "../src/shared/output-compositor.mjs";
 
@@ -109,6 +110,83 @@ test("Clear Text removes text payloads without hiding audience graphics", async 
   assert.match(clearMessage, /nonTextPresentationObjects\(message\.slideObjects\)/);
   assert.match(renderLayer, /textCanvas\.style\.visibility = ""/);
   assert.doesNotMatch(renderLayer, /clearText \? "hidden"/);
+});
+
+test("Clear Text removes rendered PowerPoint text and leaves the slide graphics", async () => {
+  const [liveOutputs, media, frame, html] = await Promise.all([
+    readFile(new URL("../src/control-window/app-live-outputs.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8"),
+    readFile(new URL("../src/shared/pptx-playback.html", import.meta.url), "utf8"),
+  ]);
+  const clearLiveStart = liveOutputs.indexOf("async function clearLiveText()");
+  const clearLiveEnd = liveOutputs.indexOf("\nfunction mediaSourceSupportsLowerThird", clearLiveStart);
+  const clearLive = liveOutputs.slice(clearLiveStart, clearLiveEnd);
+  const renderStart = media.indexOf("function renderAudienceLayer(");
+  const renderEnd = media.indexOf("\nipcRenderer.on(\"audience-output-command\"", renderStart);
+  const renderLayer = media.slice(renderStart, renderEnd);
+
+  assert.match(liveOutputs, /function hasLiveAudiencePptx\(\)/);
+  assert.match(clearLive, /hasLiveAudiencePptx\(\)/);
+  assert.match(clearLive, /hasPptx/);
+  assert.match(clearLive, /set-audience-clear-state", liveTextClearActive && hasAudienceText/);
+  assert.match(renderLayer, /syncPptxLiveTextClear\(\)/);
+  assert.match(renderLayer, /textCanvas\.style\.visibility = ""/);
+  assert.match(frame, /window\.setPptxTextCleared = function \(cleared\)/);
+  assert.match(html, /\.pptxv-text/);
+  assert.match(html, /\.pptxv-wordart/);
+  assert.match(html, /\.pptxv-table-run/);
+  assert.match(html, /\.pptxv-chart, \.pptxv-smartart, \.pptxv-ole\) text/);
+  assert.match(html, /visibility: hidden !important/);
+
+  const toggled = [];
+  const context = vm.createContext({
+    window: {},
+    document: {
+      documentElement: {
+        classList: {
+          toggle(name, on) { toggled.push([name, on]); },
+        },
+      },
+    },
+  });
+  const declaration = frame.match(/window\.setPptxTextCleared = function \(cleared\) \{[\s\S]*?\n\};/);
+  vm.runInContext(declaration[0], context);
+  context.window.setPptxTextCleared(true);
+  context.window.setPptxTextCleared(false);
+  context.window.setPptxTextCleared("yes");
+  assert.deepEqual(toggled, [
+    ["pptx-text-cleared", true],
+    ["pptx-text-cleared", false],
+    ["pptx-text-cleared", false],
+  ]);
+});
+
+test("Clear Text uses the audience output live when a lower-third update finishes", async () => {
+  const source = await readFile(new URL("../src/control-window/app-live-outputs.mjs", import.meta.url), "utf8");
+  const clearLive = source.slice(source.indexOf("async function clearLiveText()"),
+    source.indexOf("\nfunction mediaSourceSupportsLowerThird"));
+  for (const initialPptx of [false, true]) {
+    let pptx = initialPptx;
+    const lowerThird = Promise.withResolvers();
+    const sent = [];
+    const context = vm.createContext({
+      liveTextClearActive: false,
+      hasLiveAudiencePptx: () => pptx,
+      hasLiveAudienceTextPresentation: () => false,
+      hasLiveLowerThirdText: type => type === "bible",
+      clearLiveBibleText: () => lowerThird.promise,
+      setSharedRendererState: patch => Object.assign(context, patch),
+      send: (...args) => sent.push(args),
+      showGnomeToast() {}, updateClearLiveTextButtonState() {}, updateOutputHoldButtonStates() {},
+    });
+    const clearing = vm.runInContext(clearLive + "\nclearLiveText()", context);
+    pptx = !initialPptx;
+    lowerThird.resolve(true);
+    assert.equal(await clearing, true);
+    assert.equal(context.liveTextClearActive, true);
+    assert.deepEqual(sent, [["set-audience-clear-state", pptx]]);
+  }
 });
 
 test("Clear Text also clears and restores a live song lower third", async () => {
