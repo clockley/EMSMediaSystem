@@ -18,7 +18,7 @@ function serve(t, file) {
       status: partial ? 206 : 200,
       headers: { ETag: state.version, "Content-Range": `bytes ${span.start}-${span.end}/${file.length}` },
     });
-    return state.hold?.(span, response) ?? response;
+    return state.hold?.(span, response, signal) ?? response;
   });
   return state;
 }
@@ -42,6 +42,75 @@ test("index and selected ranges stay bounded and concurrent readers share the fe
   const other = source.parts.get("other.xml");
   assert.ok(server.requests.every(({ start, end }) => end < other.offset || start > other.end));
   assert.ok(server.requests.reduce((total, span) => total + span.end - span.start + 1, 0) < 66000);
+});
+
+test("worker transfers own their bytes and fetch large payloads in one exact range", async t => {
+  const file = sample();
+  const server = serve(t, file);
+  const archive = await openPowerPointSource(url);
+  const selected = await archive.read("selected.xml");
+  const small = await archive.readForTransfer("selected.xml");
+  structuredClone(small, {transfer: [small.buffer]});
+  assert.equal(new TextDecoder().decode(selected), "selected");
+
+  const name = "unused.bin";
+  const part = archive.parts.get(name);
+  const large = await archive.readForTransfer(name);
+  const payload = server.requests.at(-1);
+  assert.equal(payload.end - payload.start + 1, part.compressed);
+  assert.equal(large.buffer.byteLength, part.compressed);
+  const received = structuredClone(large, {transfer: [large.buffer]});
+  assert.deepEqual(received, await archive.read(name));
+
+  server.version = '"replacement"';
+  await assert.rejects(archive.readForTransfer(name), /changed/);
+  assert.throws(() => archive.check(), /changed/);
+});
+
+for (const phase of ["header", "payload"]) {
+  test(`worker cancellation during the large entry ${phase} leaves other readers live`, async t => {
+    const server = serve(t, sample());
+    const archive = await openPowerPointSource(url, new AbortController().signal);
+    const worker = new AbortController();
+    const waiting = Promise.withResolvers();
+    server.hold = (span, response, signal) => {
+      const payload = span.end - span.start + 1 === archive.parts.get("unused.bin").compressed;
+      if (payload !== (phase === "payload")) return response;
+      waiting.resolve();
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), {once: true}));
+    };
+    const pending = archive.readForTransfer("unused.bin", worker.signal);
+    await waiting.promise;
+    worker.abort();
+    await assert.rejects(pending, {name: "AbortError"});
+    server.hold = null;
+    assert.equal((await archive.readForTransfer("unused.bin")).length, 512 * 1024);
+  });
+}
+
+test("replacement discovered during a large entry header prevents its payload request", async t => {
+  const server = serve(t, sample());
+  const archive = await openPowerPointSource(url);
+  const gate = Promise.withResolvers();
+  server.hold = (_span, response) => gate.promise.then(() => response);
+  const pending = archive.readForTransfer("unused.bin");
+  server.hold = null;
+  server.version = '"replacement"';
+  await assert.rejects(archive.read("other.xml"), /changed/);
+  const count = server.requests.length;
+  gate.resolve();
+  await assert.rejects(pending, /changed/);
+  assert.equal(server.requests.length, count);
+});
+
+test("a cached small transfer rechecks cancellation before copying", async t => {
+  serve(t, sample());
+  const controller = new AbortController();
+  const archive = await openPowerPointSource(url, controller.signal);
+  await archive.read("selected.xml");
+  const pending = archive.readForTransfer("selected.xml");
+  controller.abort();
+  await assert.rejects(pending, {name: "AbortError"});
 });
 
 test("a library poster reads its slide without transferring the rest of the deck", async t => {

@@ -200,6 +200,8 @@ if (process.type === "renderer") {
     await frame();
     await frame();
     check(publications().length === before && latest(1, "pptx-smoke-deck-b"), "Stale deck navigation accepted");
+    // Presentation stays fitted even when the editor has a numeric zoom.
+    window._pptxMediaViewer.viewer.store.set({zoom: 1.25});
     for (const [width, height] of [[1000, 800], [640, 960], [1280, 720]]) {
       before = publications().length;
       await window.pptxSmoke.resize(width, height);

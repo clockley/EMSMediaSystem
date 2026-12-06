@@ -2,6 +2,8 @@ import { fetchPowerPointBytes, isEmsMediaUrl } from "./ems-media-url.mjs";
 
 // The ZIP end record can be followed by a 65,535-byte comment.
 const TAIL_BYTES = 22 + 65535;
+// Read large members straight into a transferable response buffer.
+const DIRECT_TRANSFER_BYTES = 256 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const viewOf = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -102,7 +104,7 @@ export async function openPowerPointSource(urlPromise, signal) {
   if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
   // Legacy .ppt uses an OLE container and must reach the package as a complete file.
   if (!/\.pptx$/i.test(new URL(url).pathname)) return fetchPowerPointBytes(url, signal);
-  const request = range => fetch(url, { signal, cache: "no-store", headers: { Range: range } });
+  const request = (range, readSignal = signal) => fetch(url, { signal: readSignal, cache: "no-store", headers: { Range: range } });
   const response = await request("bytes=-" + TAIL_BYTES);
   if (response.status === 200) return response.arrayBuffer();
   const {start, size} = await checkedRange(response);
@@ -114,10 +116,10 @@ export async function openPowerPointSource(urlPromise, signal) {
   const directory = endRecord(tail, size);
   if (!version || !directory) return full();
 
-  async function range(first, last) {
-    signal?.throwIfAborted();
+  async function range(first, last, readSignal = signal) {
+    readSignal?.throwIfAborted();
     if (first >= start && last < size) return tail.subarray(first - start, last - start + 1);
-    const res = await request(`bytes=${first}-${last}`);
+    const res = await request(`bytes=${first}-${last}`, readSignal);
     await checkedRange(res, {first, last, size, version});
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length !== last - first + 1) throw new Error("Incomplete PowerPoint entry");
@@ -127,10 +129,10 @@ export async function openPowerPointSource(urlPromise, signal) {
   const parts = indexDirectory(directoryBytes, directory);
   if (!parts) return full();
 
-  async function readPart(part) {
+  async function readPart(part, direct = false, readSignal = signal) {
     // The local header may contain a different extra field from the directory.
     const headerLength = 30 + part.nameLength;
-    const initial = await range(part.offset, part.offset + headerLength + part.compressed - 1);
+    const initial = await range(part.offset, part.offset + headerLength + (direct ? 0 : part.compressed) - 1, readSignal);
     const header = viewOf(initial);
     if (header.getUint32(0, true) !== 0x04034b50 || header.getUint16(6, true) !== part.flags ||
         header.getUint16(8, true) !== part.method || header.getUint16(26, true) !== part.nameLength ||
@@ -145,6 +147,10 @@ export async function openPowerPointSource(urlPromise, signal) {
     const extra = header.getUint16(28, true);
     const first = part.offset + headerLength + extra;
     if (first + part.compressed > part.end) throw new Error("Invalid PowerPoint entry length");
+    if (direct) {
+      if (failure) throw failure;
+      return range(first, first + part.compressed - 1, readSignal);
+    }
     if (!extra || !part.compressed) return initial.subarray(headerLength);
     const prefix = initial.subarray(headerLength + extra);
     if (!prefix.length) return range(first, first + part.compressed - 1);
@@ -156,11 +162,39 @@ export async function openPowerPointSource(urlPromise, signal) {
 
   const cache = new Map();
   let failure;
+  function fail(error) {
+    cache.clear();
+    failure ??= error;
+    throw failure;
+  }
   return {
     parts, byteLength: size, url, version,
     check() {
       signal?.throwIfAborted();
       if (failure) throw failure;
+    },
+    async readForTransfer(name, workerSignal) {
+      this.check();
+      workerSignal?.throwIfAborted();
+      const part = parts.get(name);
+      // A member this large cannot be backed by the shared ZIP tail.
+      if (part?.compressed >= DIRECT_TRANSFER_BYTES) {
+        try {
+          const readSignal = signal && workerSignal ? AbortSignal.any([signal, workerSignal]) : signal ?? workerSignal;
+          const owned = await readPart(part, true, readSignal);
+          workerSignal?.throwIfAborted();
+          this.check();
+          return owned;
+        } catch (error) {
+          // Cancelling one worker must leave the shared viewer archive usable.
+          if (workerSignal?.aborted && (error === workerSignal.reason || error?.name === "AbortError")) throw error;
+          fail(error);
+        }
+      }
+      const bytes = await this.read(name);
+      this.check();
+      workerSignal?.throwIfAborted();
+      return bytes.slice();
     },
     read(name) {
       this.check();
@@ -168,12 +202,7 @@ export async function openPowerPointSource(urlPromise, signal) {
         // A different request may have detected replacement while this one was pending.
         this.check();
         return bytes;
-      }).catch(error => {
-        // A failed archive cannot serve any of its previously fetched parts.
-        cache.clear();
-        failure ??= error;
-        throw failure;
-      }));
+      }).catch(fail));
       return cache.get(name);
     },
   };

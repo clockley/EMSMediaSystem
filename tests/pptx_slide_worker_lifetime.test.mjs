@@ -166,3 +166,36 @@ test("archive read cancellation crosses the worker port distinctly from an I/O e
     worker.dispose();
   }
 });
+
+for (const teardown of ["dispose", "lost session port"]) {
+  test(`${teardown} cancels an active range transfer after worker startup`, {timeout: 2000}, async t => {
+    const started = Promise.withResolvers();
+    let session;
+    workers(t, port => {
+      session = port;
+      port.onmessage = ({data}) => {
+        if (data.type !== "open") return;
+        port.postMessage({id: data.id, ready: true});
+        data.port.postMessage({id: 1, name: "picture"});
+        t.after(() => data.port.close());
+      };
+    });
+    const deck = openSlideWorker(undefined, {
+      byteLength: 1, parts: [],
+      readForTransfer(_name, signal) {
+        started.resolve(signal);
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), {once: true}));
+      },
+    }, "playback");
+    try {
+      await deck.ready;
+      const signal = await started.promise;
+      const cancelled = new Promise(resolve => signal.addEventListener("abort", resolve, {once: true}));
+      if (teardown === "dispose") deck.dispose();
+      else session.close();
+      await cancelled;
+    } finally {
+      deck.dispose();
+    }
+  });
+}

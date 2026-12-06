@@ -1,7 +1,7 @@
 const WORKER_TIMEOUT_MS = 30_000;
 const workerKey = Symbol.for("ems.pptx.slideWorker");
 
-function connect() {
+function connect(onFailure) {
   // Playback frames are short lived. The containing renderer owns the worker.
   const owner = globalThis.parent ?? globalThis;
   let shared = owner[workerKey];
@@ -20,6 +20,7 @@ function connect() {
   let closed = false;
   function fail(error) {
     failure ??= error;
+    onFailure?.();
     for (const reply of pending.values()) reply.reject(failure);
   }
   function retireWorker(error) {
@@ -133,14 +134,15 @@ export function documentSlideAssets({warm = false, signal} = {}) {
 }
 
 export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize) {
-  const client = connect();
+  const reads = new AbortController();
   let port;
+  const client = connect(closeReader);
   let delivered = false;
-  function dispose(reason) {
+  function closeReader() {
+    reads.abort();
     archive = undefined;
     port?.close();
     port = undefined;
-    client.dispose(reason);
   }
   async function open() {
     let result;
@@ -148,16 +150,23 @@ export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize) {
     if (archive) {
       const channel = new MessageChannel();
       port = channel.port1;
+      port.addEventListener("close", closeReader, {once: true});
       port.onmessage = async ({data: {id, name}}) => {
         try {
-          const part = await archive.read(name);
+          let bytes;
+          if (archive.readForTransfer) {
+            bytes = await archive.readForTransfer(name, reads.signal);
+          } else {
+            // Other providers may share their cached buffer with the viewer.
+            const part = await archive.read(name);
+            if (!port) return;
+            bytes = ArrayBuffer.isView(part)
+              ? new Uint8Array(part.buffer, part.byteOffset, part.byteLength).slice()
+              : new Uint8Array(part.slice(0));
+          }
           if (!port) return;
-          // A range provider may cache either a view or an ArrayBuffer.
-          // Only transfer an owned copy, including for cross-frame buffers.
-          const copy = ArrayBuffer.isView(part)
-            ? new Uint8Array(part.buffer, part.byteOffset, part.byteLength).slice()
-            : new Uint8Array(part.slice(0));
-          port.postMessage({id, bytes: copy}, [copy.buffer]);
+          archive.check?.();
+          port.postMessage({id, bytes}, [bytes.buffer]);
         } catch (error) {
           port?.postMessage({id, error: String(error), aborted: error?.name === "AbortError"});
         }
@@ -170,6 +179,7 @@ export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize) {
   }
   const ready = open();
   bytes = undefined;
+  const dispose = client.dispose;
   ready.catch(dispose);
   return {
     ready,
