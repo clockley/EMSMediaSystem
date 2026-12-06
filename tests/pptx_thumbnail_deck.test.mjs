@@ -138,16 +138,16 @@ test("slides referencing the same media path keep their own resolved media URLs"
   }
 });
 
-test("a second slide finishes while the primary handler is busy, and a failed worker retries locally", async t => {
+test("one worker parses successive slides and a failed slide retries locally", async t => {
   const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
-  const gate = Promise.withResolvers();
   const messages = [];
   let terminated = false;
   class ParserWorker {
     postMessage(message) {
       messages.push(message);
       queueMicrotask(() => {
-        if (message.index === 2) this.onerror({ message: "worker failed" });
+        if (message.type === "open") this.onmessage({data: {ready: true}});
+        else if (message.index === 2) this.onerror({ message: "worker failed" });
         else this.onmessage({ data: { loaded: { slide: { elements: [] }, mediaDataUrls: new Map() } } });
       });
     }
@@ -160,7 +160,6 @@ test("a second slide finishes while the primary handler is busy, and a failed wo
   const local = [];
   deck.handler.loadAdditionalSlides = async ([index]) => {
     local.push(index);
-    await gate.promise;
     return load([index]);
   };
   try {
@@ -171,30 +170,28 @@ test("a second slide finishes while the primary handler is busy, and a failed wo
     controller.abort();
     await assert.rejects(cancelled, { name: "AbortError" });
     await duplicate;
-    assert.equal(messages.length, 1);
+    assert.deepEqual(messages.map(m => m.type), ["open", "parse", "parse"]);
     assert.equal(messages[0].bytes, bytes);
     const retry = deck.getSlide(2);
-    gate.resolve();
     await Promise.all([first, retry]);
-    assert.deepEqual(messages[1], {index: 2, width: 0});
-    assert.deepEqual(local, [0, 2]);
+    assert.deepEqual(messages[3], {type: "parse", index: 2, width: 0});
+    assert.deepEqual(local, [2]);
   } finally {
-    gate.resolve();
     await deck.dispose();
   }
   assert.ok(terminated);
 });
 
-test("disposing with a busy handler, a silent worker and a queued slide settles every reader", {timeout: 3000}, async t => {
+test("disposing during local fallback settles queued readers and revokes late URLs", {timeout: 3000}, async t => {
   const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
   const sent = Promise.withResolvers();
   let terminations = 0;
-  class SilentWorker {
-    postMessage() { sent.resolve(); }
+  class FailedWorker {
+    postMessage() { queueMicrotask(() => this.onerror({message: "open failed"})); }
     terminate() { terminations++; }
   }
   t.after(() => { delete globalThis.Worker; });
-  globalThis.Worker = SilentWorker;
+  globalThis.Worker = FailedWorker;
   const deck = await openThumbnailPresentation(bytes);
   const release = Promise.withResolvers();
   const path = "ppt/media/late";
@@ -204,7 +201,7 @@ test("disposing with a busy handler, a silent worker and a queued slide settles 
     parsed[0].elements.push({ type: "media", mediaType: "audio", mediaPath: path });
     return parsed;
   };
-  deck.handler.getMediaArrayBuffer = () => release.promise;
+  deck.handler.getMediaArrayBuffer = () => { sent.resolve(); return release.promise; };
   const disposeHandler = t.mock.method(deck.handler, "dispose");
   const create = t.mock.method(URL, "createObjectURL");
   const revoke = t.mock.method(URL, "revokeObjectURL");
@@ -240,6 +237,7 @@ test("a silent parser times out and retries locally while its cancelled duplicat
   }
   globalThis.Worker = SilentWorker;
   t.after(() => { delete globalThis.Worker; });
+  t.mock.timers.enable({apis: ["setTimeout"]});
   const deck = await openThumbnailPresentation(bytes);
   const gate = Promise.withResolvers();
   const load = deck.handler.loadAdditionalSlides.bind(deck.handler);
@@ -249,14 +247,12 @@ test("a silent parser times out and retries locally while its cancelled duplicat
     await gate.promise;
     return load([index]);
   };
-  t.mock.timers.enable({apis: ["setTimeout"]});
   try {
     const first = deck.getSlide(0);
     const controller = new AbortController();
     const cancelled = deck.getSlide(1, controller.signal);
     const duplicate = deck.getSlide(1);
     await Promise.resolve();
-    t.mock.timers.tick(100);
     await sent.promise;
     controller.abort();
     await assert.rejects(cancelled, {name: "AbortError"});

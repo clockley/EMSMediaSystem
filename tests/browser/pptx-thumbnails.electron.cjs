@@ -137,6 +137,21 @@ async function main() {
   const sizes = await win.webContents.executeJavaScript(`(async () => {
     const {openPptxBitmapDeck, pptxSlideBitmap} = await import('../../../src/shared/pptx-bitmap-cache.mjs');
     const frame = document.querySelector('iframe').contentWindow;
+    const Worker = frame.Worker;
+    const parser = {created: 0, opened: 0, parsed: 0, terminated: 0};
+    frame.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options);
+        if (options?.name !== 'ems-pptx-slide-parser') return;
+        parser.created++;
+        this.addEventListener('message', ({data}) => {
+          if (data.ready) parser.opened++;
+          if (data.loaded?.slide) parser.parsed++;
+        });
+        const terminate = this.terminate.bind(this);
+        this.terminate = () => { parser.terminated++; terminate(); };
+      }
+    };
     const before = frame.getPptxThumbnailDeckCacheStats();
     const controller = new AbortController();
     const handle = await openPptxBitmapDeck(new Uint8Array(${JSON.stringify([...photoDeck])}), controller.signal);
@@ -162,6 +177,19 @@ async function main() {
     } catch (error) { if (error.name !== "EncodingError") throw error; }
     const stats = frame.getPptxThumbnailDeckCacheStats();
     if (stats.loads !== before.loads + 1 || stats.activeLeases || stats.cachedDecks) throw new Error(JSON.stringify(stats));
+    if (parser.created !== 1 || parser.opened !== 1 || parser.parsed < 2 || parser.terminated !== 1)
+      throw new Error('Thumbnail parser lifetime ' + JSON.stringify(parser));
+    const {openPowerPointSource} = await import('../../../src/shared/pptx-range-reader.mjs');
+    const archive = await openPowerPointSource(${JSON.stringify(posterUrl)});
+    const parsed = parser.parsed;
+    const ranged = await frame.openThumbnailDeck(archive);
+    try {
+      await frame.renderPptxSlideBitmap(ranged.handle, 0, 240);
+    } finally { frame.closeThumbnailDeck(ranged.handle); }
+    await Promise.resolve(); // Final release schedules deck disposal on its open promise.
+    frame.Worker = Worker;
+    if (parser.created !== 2 || parser.opened !== 2 || parser.parsed <= parsed || parser.terminated !== 2)
+      throw new Error('Range-backed parser lifetime ' + JSON.stringify(parser));
     return sizes;
   })()`);
   assert.deepEqual(sizes, [[240, 135], [480, 270], [240, 135]]);
@@ -247,11 +275,53 @@ async function main() {
   console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
   assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
   if (process.argv.includes("--stress")) {
+    await win.webContents.executeJavaScript(`(async () => {
+      const frame = document.querySelector('iframe').contentWindow;
+      const OriginalWorker = frame.Worker;
+      const refs = window.closedDeckReferences = [];
+      const urls = window.closedDeckImageUrls = [];
+      frame.Worker = class extends OriginalWorker {
+        constructor(url, options) {
+          super(url, options);
+          if (options?.name === 'ems-pptx-slide-parser') refs.push(new WeakRef(this));
+        }
+        postMessage(message, ...args) {
+          if (message.type === 'open' && message.bytes) refs.push(new WeakRef(message.bytes.buffer));
+          return super.postMessage(message, ...args);
+        }
+      };
+      try {
+        for (let i = 0; i < 12; i++) {
+          const bytes = Uint8Array.from(${JSON.stringify([...photoDeck])});
+          const {handle} = await frame.openThumbnailDeck(bytes);
+          try {
+            if (i % 2 === 0) {
+              const mounted = await frame.mountPptxSlideThumbnail(handle, 0, 240);
+              try {
+                refs.push(new WeakRef(mounted.element));
+                const url = mounted.element.querySelector('img').currentSrc;
+                if (!url.startsWith('blob:')) throw new Error('Expected a worker image URL');
+                const response = await fetch(url);
+                if (!(await response.blob()).size) throw new Error('Empty live worker image');
+                urls.push(url);
+              } finally { mounted.dispose(); }
+            }
+          } finally { frame.closeThumbnailDeck(handle); }
+        }
+      } finally { frame.Worker = OriginalWorker; }
+      if (refs.length !== 30) throw new Error('Missing deck leak probes');
+    })()`);
     win.webContents.debugger.attach();
     try {
       await win.webContents.debugger.sendCommand("HeapProfiler.collectGarbage");
       const released = await win.webContents.executeJavaScript("window.posterReferences.every(ref => ref.deref() === undefined)");
       assert.ok(released, "Closed poster retained its range archive or cached slide bytes");
+      assert.ok(await win.webContents.executeJavaScript("window.closedDeckReferences.every(ref => ref.deref() === undefined)"),
+        "Closed deck retained a parser worker, source buffer, or mounted slide");
+      const liveUrls = await win.webContents.executeJavaScript(`Promise.all(window.closedDeckImageUrls.map(async url => {
+        try { await fetch(url); return url; } catch { return null; }
+      })).then(results => results.filter(Boolean))`);
+      assert.deepEqual(liveUrls, [], "Closed deck retained worker image URLs");
     } finally {
       win.webContents.debugger.detach();
     }
