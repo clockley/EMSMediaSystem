@@ -1,22 +1,19 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
 const packageMetadata = require("../package.json");
-const installerConfig = require(
-  "../build-scripts/versioned-windows-installer.cjs",
-);
-
 test("Windows installer identity and visible names include the release version", () => {
   const { version } = packageMetadata;
   const identifierVersion = version.replace(/[^0-9A-Za-z.-]/g, "-");
+  const configPath = packageMetadata.build.extends.slice("file:".length);
+  execFileSync("make", [configPath], { cwd: fileURLToPath(new URL("..", import.meta.url)) });
+  const installerConfig = require(`../${configPath}`);
 
-  assert.equal(
-    packageMetadata.build.extends,
-    "file:build-scripts/versioned-windows-installer.cjs",
-  );
   assert.equal(
     installerConfig.win.appId,
     `com.ejaxmediasystem.app.${identifierVersion}`,

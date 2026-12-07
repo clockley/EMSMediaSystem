@@ -15,3 +15,5 @@ docs/*
 # Offline song search assets fetched by the build from the pinned model revision.
 /models/model_int8.onnx
 /models/tokenizer.json
+/sidecars/aero-peek/bin/
+/sidecars/aero-peek/obj/

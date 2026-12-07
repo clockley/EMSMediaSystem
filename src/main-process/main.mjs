@@ -43,6 +43,8 @@ import {
   stat,
   writeFile,
 } from "fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "crypto";
 import { isIP } from "net";
 import path from "path";
@@ -1624,6 +1626,40 @@ function handleGetMediaWindowBounds() {
   return boundsPayload(mediaWindow.getContentBounds?.() || mediaWindow.getBounds());
 }
 
+const execFileAsync = promisify(execFile);
+
+async function configureAudiencePeek(audienceWindow) {
+  if (process.platform !== "win32" || audienceWindow.isDestroyed()) return;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  audienceWindow.once("closed", cancel);
+  try {
+    const handle = audienceWindow.getNativeWindowHandle();
+    let hwnd;
+    if (handle.length === 8) hwnd = handle.readBigUInt64LE();
+    else if (handle.length === 4) hwnd = BigInt(handle.readUInt32LE());
+    else throw new Error("Unexpected HWND size");
+    if (!hwnd) throw new Error("Invalid audience HWND");
+
+    const resourcesRoot = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "derived");
+    const helper = path.join(resourcesRoot, "bin", "AeroPeekHelper.exe");
+    const { stdout } = await execFileAsync(helper, [hwnd.toString(), String(process.pid), "1"], {
+      shell: false, windowsHide: true, timeout: 2000, maxBuffer: 4096, signal: controller.signal,
+    });
+    if (controller.signal.aborted) return;
+    const result = JSON.parse(stdout);
+    for (const key of ["excludedHresult", "disallowedHresult"]) {
+      const hr = result[key];
+      if (!Number.isInteger(hr)) throw new Error("Invalid Aero Peek helper response");
+      if (hr < 0) console.warn(`Audience Aero Peek ${key}: 0x${(hr >>> 0).toString(16).padStart(8, "0")}`);
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) console.warn("Audience Aero Peek configuration failed", error.message);
+  } finally {
+    audienceWindow.removeListener("closed", cancel);
+  }
+}
+
 async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
   const create = async () => {
     const targetSelection = resolveDisplaySelection(displayIndex);
@@ -1681,6 +1717,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
     };
 
     const createdMediaWindow = new BrowserWindow(finalWindowOptions);
+    void configureAudiencePeek(createdMediaWindow);
     if (pptxTriggers?.length) {
       createdMediaWindow.webContents.ipc.handle("pptx-opening-triggers", () => pptxTriggers);
     }

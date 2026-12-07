@@ -62,7 +62,7 @@
     "youtubei.js": "^18.3.0"
   },
   "build": {
-    "extends": "file:build-scripts/versioned-windows-installer.cjs",
+    "extends": "file:derived/windows-installer.json",
     "appId": "com.ejaxmediasystem.app",
     "productName": "EMS Media System",
     "afterPack": "build-scripts/after-pack.cjs",
@@ -78,6 +78,7 @@
       "index.prod.html",
       "derived/**/*",
       "!derived/bin/**/*",
+      "!derived/windows-installer.json",
       "!derived/bible/**/*",
       "!derived/**/*.wasm",
       "!derived/src/Bible.min.mjs",
@@ -95,6 +96,13 @@
       "!dist"
     ],
     "win": {
+      "extraResources": [
+        {
+          "from": "derived/bin",
+          "to": "bin",
+          "filter": ["AeroPeekHelper.exe", "AeroPeekHelper.exe.config"]
+        }
+      ],
       "target": [
         "nsis"
       ],
@@ -108,6 +116,7 @@
       "category": "Audio"
     },
     "nsis": {
+      "include": "build-scripts/versioned-windows-installer.nsh",
       "oneClick": false,
       "perMachine": false,
       "allowElevation": true,
@@ -146,7 +155,8 @@
       },
       {
         "from": "derived/bin",
-        "to": "bin"
+        "to": "bin",
+        "filter": ["**/*", "!AeroPeekHelper.exe*"]
       },
       {
         "from": "derived/bible",

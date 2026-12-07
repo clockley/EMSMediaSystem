@@ -291,7 +291,7 @@ dev: app-dev bible
 dev-paid: app-dev bible-paid
 	@echo "$(COLOR_GREEN)$(TICK) Paid development build complete!$(COLOR_RESET)"
 
-app: check-deps $(DERIVED_DIR) $(APP_RESOURCES)
+app: check-deps $(DERIVED_DIR)/windows-installer.json aero-peek-helper $(APP_RESOURCES)
 	@echo "$(COLOR_GREEN)$(TICK) Built source artifacts$(COLOR_RESET)"
 
 app-dev: check-deps $(DERIVED_DIR) $(APP_DEV_RESOURCES)
@@ -919,3 +919,40 @@ help:
 	@echo "  $(COLOR_GREEN)test-js$(COLOR_RESET)   - Run the JavaScript test suite"
 	@echo "  $(COLOR_GREEN)test-go$(COLOR_RESET)   - Run every Go sidecar test module"
 	@echo "  $(COLOR_GREEN)help$(COLOR_RESET)      - Show this help message"
+
+# Generate the version-specific electron-builder settings from the package version.
+INSTALLER_VERSION = $(shell $(NODE) -p "require('./package.json').version")
+INSTALLER_ID_VERSION = $(subst +,-,$(INSTALLER_VERSION))
+INSTALLER_NAME = EMS Media System $(INSTALLER_VERSION)
+
+define WINDOWS_INSTALLER_CONFIG
+{
+  "win": {
+    "appId": "com.ejaxmediasystem.app.$(INSTALLER_ID_VERSION)",
+    "executableName": "$(INSTALLER_NAME)",
+    "fileAssociations": [{
+      "ext": "emproj",
+      "name": "EMS.MediaSystem.$(INSTALLER_ID_VERSION).Project",
+      "description": "EMS Media System Project",
+      "role": "Editor"
+    }]
+  },
+  "nsis": {
+    "shortcutName": "$(INSTALLER_NAME)",
+    "uninstallDisplayName": "$(INSTALLER_NAME)"
+  }
+}
+endef
+
+$(DERIVED_DIR)/windows-installer.json: package.json Makefile | $(DERIVED_DIR)
+	$(file >$@,$(WINDOWS_INSTALLER_CONFIG))
+	@echo "Generated $@"
+
+.PHONY: aero-peek-helper
+aero-peek-helper:
+	"$(DOTNET)" publish sidecars/aero-peek/AeroPeekHelper.csproj -c Release \
+		-p:CopyOutputSymbolsToPublishDirectory=false -o "$(CURDIR)/$(DERIVED_DIR)/bin"
+
+ifeq ($(WINDOWS), 1)
+app-dev: aero-peek-helper
+endif
