@@ -133,7 +133,7 @@ test("main.css has no self-referential custom property cycles", () => {
 
 test("main process registers an audio-only picker dialog", () => {
   assert.match(mainSource, /ipcMain\.handle\("show-background-audio-dialog", handleShowBackgroundAudioDialog\)/);
-  assert.match(mainSource, /async function handleShowBackgroundAudioDialog\(event\)/);
+  assert.match(mainSource, /async function handleShowBackgroundAudioDialog\(event, storageMode\)/);
   const handler = mainSource.slice(
     mainSource.indexOf("async function handleShowBackgroundAudioDialog"),
     mainSource.indexOf("async function handleShowMediaSourceDialog"),
@@ -146,4 +146,40 @@ test("main process registers an audio-only picker dialog", () => {
 test("renderer bootstrap installs the background audio controls", () => {
   assert.match(rendererSource, /from "\.\/app-background-audio\.mjs"/);
   assert.match(rendererSource, /installEvents\(\);\n  installBackgroundAudioControls\(\);/);
+});
+
+test("closing during a packed soundtrack change flushes the committed selection", async () => {
+  const { createSerializedAsyncQueue } = await import("../src/shared/async-operation-ownership.mjs");
+  const source = readFileSync(path.join(root, "src/control-window/app-project-session.mjs"), "utf8");
+  const projectQueue = createSerializedAsyncQueue();
+  const edit = source.slice(source.indexOf("const editProjectBackgroundAudio ="), source.indexOf("const requestProjectSave ="));
+  const ownership = source.slice(source.indexOf("function forCurrentProject("), source.indexOf("// Autosave IPC writes"));
+  for (const saved of [true, false]) {
+    let finishSave;
+    let saving;
+    const started = new Promise(resolve => { saving = resolve; });
+    const snapshot = { path: "old.ogg", name: "Old" };
+    const state = {
+      projectOpenQueue: projectQueue,
+      projectSessionRevision: 0,
+      currentProjectPath: "service.emproj",
+      currentProjectStorageMode: "packed",
+      currentProjectNeedsSaveAs: false,
+      projectBackgroundAudio: snapshot,
+      invoke: async () => ({ filePath: "new.ogg", name: "New" }),
+      saveCurrentProjectInStorageMode: () => new Promise(resolve => { finishSave = resolve; saving(); }),
+      flushAutosaveOnClose: () => state.projectBackgroundAudio.path,
+      loadBackgroundAudioTrack() {},
+      scheduleAutosaveProjectState() {},
+      showGnomeToast() {},
+    };
+    const actions = vm.runInNewContext(ownership + edit + "({ editProjectBackgroundAudio, flushAfterProjectOperations })", state);
+    const change = actions.editProjectBackgroundAudio(true);
+    await started;
+    const close = actions.flushAfterProjectOperations();
+    assert.equal(state.projectBackgroundAudio, snapshot);
+    finishSave(saved);
+    await change;
+    assert.equal(await close, saved ? "new.ogg" : "old.ogg");
+  }
 });

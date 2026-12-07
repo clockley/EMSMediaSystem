@@ -95,6 +95,7 @@ import {
   updateDynUI,
   updatePreviewCueUI,
 } from "./app-renderer.mjs";
+import { clearBackgroundAudio, loadBackgroundAudioTrack } from "./app-background-audio.mjs";
 import { createSerializedAsyncQueue } from "../shared/async-operation-ownership.mjs";
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
 import {
@@ -119,6 +120,7 @@ let currentProjectPath = "";
 let currentProjectNeedsSaveAs = false;
 
 let currentProjectStorageMode = "working";
+let projectBackgroundAudio = null;
 
 let currentProjectGuid = generateProjectGuid();
 
@@ -289,14 +291,14 @@ function queueItemCanKeepOldMediaVersion(item) {
   return queueItemHasSafeSnapshotPin(item);
 }
 
-async function saveCurrentProjectInStorageMode({ quiet = false } = {}) {
+async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio = projectBackgroundAudio } = {}) {
   if (!currentProjectPath) {
     scheduleAutosaveProjectState();
     return false;
   }
   try {
     await syncCurrentPptxSlideForProjectSnapshot();
-    const data = JSON.stringify(buildProjectStateSnapshot(), null, 2);
+    const data = JSON.stringify({ ...buildProjectStateSnapshot(), backgroundAudio }, null, 2);
     const result = await invoke("write-project-file", {
       filePath: currentProjectPath,
       data,
@@ -489,6 +491,7 @@ function buildProjectStateSnapshot(opts = {}) {
       created: projectCreated,
     },
     projectStorageMode: currentProjectStorageMode,
+    backgroundAudio: projectBackgroundAudio,
     projectScriptureText: projectScriptureTextFromOverrides(projectScriptureOverrides),
     projectThemes: projectThemeDefaults,
     projectOutputHold: buildProjectOutputHoldSnapshot(),
@@ -501,7 +504,7 @@ function buildProjectStateSnapshot(opts = {}) {
 }
 
 function projectSessionIsActive() {
-  return Boolean(currentProjectPath) || mediaQueue.length > 0;
+  return Boolean(currentProjectPath || projectBackgroundAudio) || mediaQueue.length > 0;
 }
 
 function projectSwitchBlockedByLiveOutput() {
@@ -599,6 +602,12 @@ function applyProjectStateSnapshot(state, opts = {}) {
           ? state.project.created
           : new Date().toISOString();
     currentProjectStorageMode = state.projectStorageMode === "packed" ? "packed" : "working";
+    projectBackgroundAudio = state.backgroundAudio?.path ? state.backgroundAudio : null;
+    if (projectBackgroundAudio) {
+      void loadBackgroundAudioTrack(projectBackgroundAudio.path, projectBackgroundAudio.name, false);
+    } else {
+      clearBackgroundAudio();
+    }
     if (opts.deferMainActivation !== true) {
       await syncActiveProjectPathToMain(nextProjectPath);
     }
@@ -1222,6 +1231,26 @@ function firstDroppedProjectPath(dataTransfer) {
   return null;
 }
 
+const editProjectBackgroundAudio = forCurrentProject(async (choose) => {
+  let track = null;
+  if (choose) {
+    const result = await invoke("show-background-audio-dialog", currentProjectStorageMode);
+    if (!result?.filePath || result.canceled) return;
+    track = { path: result.filePath, name: result.name };
+  }
+  if (currentProjectStorageMode === "packed" && currentProjectPath && !currentProjectNeedsSaveAs) {
+    if (!await saveCurrentProjectInStorageMode({ quiet: true, backgroundAudio: track })) {
+      showGnomeToast("Could not save background audio to the project");
+      return;
+    }
+  }
+  projectBackgroundAudio = track;
+  if (track) void loadBackgroundAudioTrack(track.path, track.name);
+  else clearBackgroundAudio();
+  scheduleAutosaveProjectState();
+});
+
+const flushAfterProjectOperations = () => projectOpenQueue.run(flushAutosaveOnClose);
 const requestProjectSave = forCurrentProject(saveProject);
 const requestProjectSaveAs = forCurrentProject(saveProjectAsDialog);
 const requestStorageModeSave = forCurrentProject(saveCurrentProjectInStorageMode);
@@ -1244,9 +1273,10 @@ export {
   currentProjectGuid,
   currentProjectPath,
   currentProjectStorageMode,
+  editProjectBackgroundAudio,
   requestPortableExport as exportPortableProjectDialog,
   firstDroppedProjectPath,
-  flushAutosaveOnClose,
+  flushAfterProjectOperations as flushAutosaveOnClose,
   liveSourceSnapshotFields,
   openProjectByPath,
   openProjectDialog,

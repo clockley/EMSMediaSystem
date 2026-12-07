@@ -59,7 +59,8 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
   const beforeQuit = source.slice(source.indexOf('app.on("before-quit"'), source.indexOf('app.on("activate"'));
   assert.match(beforeQuit, /const cleanupTasks = \[cleanupMediaStagingDir\(\), settings\.flush\(\)\]/);
-  assert.match(beforeQuit, /Promise\.allSettled\(cleanupTasks\)\.finally\(\(\) => \{\s*app\.quit\(\)/);
+  assert.ok(beforeQuit.indexOf("win.close()") < beforeQuit.indexOf("cleanupMediaStagingDir()"));
+  assert.match(beforeQuit, /Promise\.allSettled\(cleanupTasks\)\.finally\(\(\) => \{\s*quitCleanupComplete = true;\s*app\.quit\(\)/);
 });
 
 test("project files are committed only after renderer application succeeds", async () => {

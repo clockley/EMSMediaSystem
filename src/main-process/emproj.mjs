@@ -38,7 +38,7 @@ const SONG_URI_PREFIX = "song://";
 const LEGACY_SLIDE_URI_PREFIX = "slide://";
 const IMAGE_EXT = new Set([".bmp", ".gif", ".jpg", ".jpeg", ".png", ".webp", ".svg", ".ico"]);
 const VIDEO_EXT = new Set([".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv"]);
-const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus", ".wma"]);
+const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus", ".wma"]);
 const PRESENTATION_EXT = new Set([".pptx", ".ppt"]);
 const SCRIPTURE_FONT_FAMILY = "'CMG Sans'";
 const SCRIPTURE_BODY_FONT_SIZE = 66;
@@ -1311,6 +1311,30 @@ export async function loadEmprojSnapshot(projectPath) {
   }
 }
 
+async function copyStableMedia(source, destination, info) {
+  // A non-CoW filesystem can copy while another process rewrites the source.
+  for (let attempt = 0; ; attempt++) {
+    await copyFile(source, destination, constants.COPYFILE_FICLONE);
+    const after = await stat(source);
+    if (fileIdentityMatches(after, info)) return after;
+    if (attempt > 0) throw new Error(`Media changed while saving: ${source}`);
+    info = after;
+  }
+}
+
+export async function importProjectBackgroundAudio(snapshot, source) {
+  const root = extractedProjectRootBySnapshot.get(snapshot);
+  if (!activeExtractedProjectRoots.has(root)) throw new Error("Project media directory is unavailable");
+  const destination = path.join(root, randomUUID() + path.extname(source));
+  try {
+    await copyStableMedia(source, destination, await stat(source));
+    return destination;
+  } catch (error) {
+    await rm(destination, { force: true });
+    throw error;
+  }
+}
+
 async function readEmprojSnapshotInto(projectPath, extractRoot) {
   const zipfile = await openZip(projectPath);
   let archiveComment = null;
@@ -1453,6 +1477,9 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
     const projectAsset = assetById.get(projectAssetId);
     return projectAsset ? resolveAssetPath(projectAsset, extractedMediaPaths) : "";
   }
+
+  const audioAsset = assetById.get(queueJson.backgroundAudioAssetId);
+  const backgroundAudioPath = resolveAssetPath(audioAsset, extractedMediaPaths);
 
   function hydrateProjectBackground(background) {
     if (!background || typeof background !== "object") return;
@@ -1757,6 +1784,9 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
           ? manifestJson.project.modified
           : undefined,
     },
+    backgroundAudio: backgroundAudioPath
+      ? { path: backgroundAudioPath, name: audioAsset.originalName || basenameAny(backgroundAudioPath) }
+      : null,
     currentMode: 0,
     currentQueueIndex: -1,
     previewCueIndex: -1,
@@ -1924,15 +1954,7 @@ async function saveEmprojSnapshotUnlocked(
     fileIndex.set(key, entry);
     if (bundle && info) {
       const captured = path.join(captureDir, assetId);
-      // copyFile can fall back to an ordinary copy on non-CoW filesystems.
-      // Retry a racing rewrite once before publishing any of its bytes.
-      for (let attempt = 0; ; attempt++) {
-        await copyFile(source, captured, constants.COPYFILE_FICLONE);
-        const after = await stat(source);
-        if (fileIdentityMatches(after, info)) break;
-        if (attempt > 0) throw new Error(`Media changed while saving: ${filePath}`);
-        info = after;
-      }
+      info = await copyStableMedia(source, captured, info);
       record.modifiedTime = statModifiedTime(info);
       let fingerprint;
       try {
@@ -2306,7 +2328,15 @@ async function saveEmprojSnapshotUnlocked(
     },
   );
 
+  const audio = snapshot?.backgroundAudio;
+  const backgroundAudioAsset = await registerAssetForPath(audio?.path, {
+    originalName: audio?.name,
+  }, { cue: true });
+  if (packMedia && audio?.path && !backgroundAudioAsset?.bundled) {
+    throw new Error("Cannot bundle missing background audio");
+  }
   const queueJson = {
+    backgroundAudioAssetId: backgroundAudioAsset?.assetId,
     id: "queue_main",
     name: "EMS Project",
     loopQueue: false,

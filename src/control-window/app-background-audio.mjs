@@ -21,7 +21,8 @@ the Free Software Foundation, either version 3 of the License, or
  * state onto the DOM, and every event handler is "update state, then render".
  */
 
-import { invoke, isPlayInterruptedError, pathToMediaUrl, showGnomeToast } from "./app-renderer.mjs";
+import { editProjectBackgroundAudio } from "./app-project-session.mjs";
+import { isPlayInterruptedError, pathToMediaUrl, showGnomeToast } from "./app-renderer.mjs";
 
 const BACKGROUND_AUDIO_VOLUME_KEY = "ems.backgroundAudio.volume";
 const BACKGROUND_AUDIO_LOOP_KEY = "ems.backgroundAudio.loop";
@@ -133,13 +134,11 @@ function ensureBackgroundAudioElement() {
     audio.addEventListener(type, renderBackgroundAudioUi);
   }
   audio.addEventListener("error", () => {
-    // `audio.error` is reset by every media load algorithm run, so a stale
-    // error event from an aborted previous source (src already replaced)
-    // cannot clear the newer track.
+    // A playback error leaves the project selection available for retry or replacement.
     if (!backgroundAudioState.sourcePath || !audio.error) return;
     backgroundAudioState.trackLoading = false;
     showGnomeToast("Background audio could not be played");
-    clearBackgroundAudio();
+    renderBackgroundAudioUi();
   });
   backgroundAudioState.audio = audio;
   return audio;
@@ -149,13 +148,18 @@ function ensureBackgroundAudioElement() {
 /* State transitions                                                   */
 /* ------------------------------------------------------------------ */
 
-async function loadBackgroundAudioTrack(filePath) {
+async function loadBackgroundAudioTrack(filePath, trackName, autoplay = true) {
   const audio = ensureBackgroundAudioElement();
   const token = ++backgroundAudioState.loadToken;
   backgroundAudioState.sourcePath = filePath;
-  backgroundAudioState.trackName = backgroundTrackNameFromPath(filePath);
+  backgroundAudioState.trackName = trackName || backgroundTrackNameFromPath(filePath);
   backgroundAudioState.trackLoading = true;
   audio.src = pathToMediaUrl(filePath);
+  if (!autoplay) {
+    audio.pause();
+    renderBackgroundAudioUi();
+    return;
+  }
   renderBackgroundAudioUi();
   try {
     await audio.play();
@@ -176,11 +180,10 @@ async function chooseBackgroundAudioTrack() {
   if (backgroundAudioState.chooseDialogOpen) return;
   backgroundAudioState.chooseDialogOpen = true;
   try {
-    const result = await invoke("show-background-audio-dialog");
-    if (!result || result.canceled || !result.filePath) return;
-    await loadBackgroundAudioTrack(result.filePath);
+    await editProjectBackgroundAudio(true);
   } catch (err) {
     console.error("Background audio file dialog failed:", err);
+    showGnomeToast("Could not load background audio");
   } finally {
     backgroundAudioState.chooseDialogOpen = false;
   }
@@ -328,7 +331,9 @@ function installBackgroundAudioControls() {
     void chooseBackgroundAudioTrack();
   });
   document.getElementById("bgAudioPlayPauseBtn")?.addEventListener("click", toggleBackgroundAudioPlayback);
-  document.getElementById("bgAudioClearBtn")?.addEventListener("click", clearBackgroundAudio);
+  document.getElementById("bgAudioClearBtn")?.addEventListener("click", () => {
+    void editProjectBackgroundAudio(false);
+  });
 
   document.getElementById("bgAudioVolumeSlider")?.addEventListener("input", (event) => {
     setBackgroundAudioVolume(Number.parseInt(event.target.value, 10) / 100);

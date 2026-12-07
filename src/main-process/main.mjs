@@ -69,6 +69,7 @@ import { importThemeAsset, resolveManagedThemeAsset } from "../shared/theme-asse
 import { isWindowOnConnectedDisplay, isWindowTiled } from "../shared/window-layout.min.mjs";
 import settings from "./settings.min.mjs";
 import {
+  importProjectBackgroundAudio,
   loadEmprojSnapshot,
   saveEmprojSnapshot,
   cleanupExtractedProjectMedia,
@@ -176,6 +177,7 @@ const SWITCHER_CONNECTIONS_KEY = "switcherConnections";
 const ACTIVE_THEME_ID_KEY = "activeThemeId";
 let allowMainWindowClose = false;
 let quitCleanupStarted = false;
+let quitCleanupComplete = false;
 const TIME_REMAINING_PORT_CHANNEL = "timeRemaining-port";
 const pendingProjectOpens = [];
 const bibleRpcClient = new BibleRpcClient({
@@ -4276,7 +4278,7 @@ async function handleShowMediaFilesDialog(event) {
   return { canceled: false, filePaths: result.filePaths };
 }
 
-async function handleShowBackgroundAudioDialog(event) {
+async function handleShowBackgroundAudioDialog(event, storageMode) {
   const mainWindow = BrowserWindow.fromWebContents(event.sender);
   if (!mainWindow || mainWindow.isDestroyed()) {
     return { canceled: true, filePath: "" };
@@ -4292,8 +4294,15 @@ async function handleShowBackgroundAudioDialog(event) {
   if (result.canceled || !result.filePaths?.length) {
     return { canceled: true, filePath: "" };
   }
-  await rememberMediaFolder(result.filePaths[0]);
-  return { canceled: false, filePath: result.filePaths[0] };
+  const source = result.filePaths[0];
+  const name = path.basename(source);
+  await rememberMediaFolder(source);
+  if (storageMode === "packed") {
+    // Keep playback and later saves independent of the picked file.
+    const filePath = await importProjectBackgroundAudio(activeProjectSnapshot, source);
+    return { canceled: false, filePath, name };
+  }
+  return { canceled: false, filePath: source, name };
 }
 
 async function handleShowMediaSourceDialog(event) {
@@ -5030,7 +5039,7 @@ async function handleWriteProjectFile(_, payload) {
   });
   const projectGuid = normalizeProjectGuid(result?.projectGuid) || projectGuidFromSnapshot(snapshot);
   if (activateProject) {
-    activeProjectSnapshot = snapshot;
+    // The snapshot from open owns this session's extracted media until the next open.
     activeProjectPath = filePath;
     activeProjectGuid = projectGuid;
     snapshot.projectPath = filePath;
@@ -5038,16 +5047,22 @@ async function handleWriteProjectFile(_, payload) {
     if (typeof result?.projectCreated === "string") {
       snapshot.projectCreated = result.projectCreated;
     }
-    await getStagingIndex().removeProjectsAtPathExcept(filePath, activeProjectGuid)
-      .then(async (cleanupResult) => {
-        for (const snapshotId of cleanupResult.eligibleSnapshotIds || []) {
-          await deleteStagedSnapshotsById(mediaStagingDir(), snapshotId);
-        }
-      });
-    await reconcileStagingFromSnapshot(snapshot, { detectProtected: false });
-    await writeSettings({ lastOpenedProjectPath: filePath });
+    try {
+      const cleanup = await getStagingIndex().removeProjectsAtPathExcept(filePath, activeProjectGuid);
+      for (const snapshotId of cleanup.eligibleSnapshotIds || []) {
+        await deleteStagedSnapshotsById(mediaStagingDir(), snapshotId);
+      }
+      await reconcileStagingFromSnapshot(snapshot, { detectProtected: false });
+    } catch (error) {
+      console.error("Failed to reconcile staging after saving a project:", error);
+    }
+    await writeSettings({ lastOpenedProjectPath: filePath }).catch(error => {
+      console.error("Failed to remember the saved project path:", error);
+    });
   }
-  await rememberProjectFolder(filePath);
+  await rememberProjectFolder(filePath).catch(error => {
+    console.error("Failed to remember the project folder:", error);
+  });
   return {
     ok: true,
     filePath,
@@ -7360,9 +7375,15 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
-  if (quitCleanupStarted) return;
-  quitCleanupStarted = true;
+  if (quitCleanupComplete) return;
   event.preventDefault();
+  if (quitCleanupStarted) return;
+  if (win && !win.isDestroyed()) {
+    // Its closed handler resumes quitting after the renderer flushes the project.
+    win.close();
+    return;
+  }
+  quitCleanupStarted = true;
   bibleRpcClient.close();
   atemService.stop();
   mediaWatcher.closeAll();
@@ -7379,6 +7400,7 @@ app.on("before-quit", (event) => {
   }
   pendingProjectLoadsBySender.clear();
   void Promise.allSettled(cleanupTasks).finally(() => {
+    quitCleanupComplete = true;
     app.quit();
   });
 });

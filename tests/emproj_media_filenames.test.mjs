@@ -13,6 +13,7 @@ import yazl from "yazl";
 
 import {
   cleanupExtractedProjectMedia,
+  importProjectBackgroundAudio,
   loadEmprojSnapshot,
   saveEmprojSnapshot,
 } from "../src/main-process/emproj.mjs";
@@ -296,4 +297,71 @@ test("a working cue stays linked when the same media is embedded as a logo", asy
   assert.equal(restored.mediaQueue[0].path, source);
   assert.notEqual(restored.projectOutputHold.logoPath, source);
   assert.equal(await readFile(restored.projectOutputHold.logoPath, "utf8"), "logo");
+});
+
+test("background audio stays linked in working projects and travels with packed projects", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-background-audio-"));
+  const projectPath = path.join(root, "service.emproj");
+  const source = path.join(root, "Prelude.mp3");
+  const backgroundAudio = { path: source, name: "Prelude.mp3" };
+  const snapshot = { mediaQueue: [], backgroundAudio };
+  const load = async () => {
+    const loaded = await loadEmprojSnapshot(projectPath);
+    t.after(() => cleanupExtractedProjectMedia(loaded));
+    return loaded;
+  };
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(source, "original audio");
+
+  await saveEmprojSnapshot(projectPath, snapshot, {}, { packMedia: false });
+  assert.deepEqual((await load()).backgroundAudio, backgroundAudio);
+  assert.ok(!(await readZipEntries(projectPath)).some(entry => entry.path.startsWith("media/")));
+
+  await saveEmprojSnapshot(projectPath, snapshot, {}, { packMedia: true });
+  await rm(source);
+  const packed = await load();
+  assert.equal(packed.backgroundAudio.name, backgroundAudio.name);
+  assert.equal(await readFile(packed.backgroundAudio.path, "utf8"), "original audio");
+
+  await saveEmprojSnapshot(projectPath, packed, {}, { packMedia: true });
+  assert.equal((await load()).backgroundAudio.name, "Prelude.mp3");
+  await assert.rejects(saveEmprojSnapshot(projectPath, snapshot, {}, { packMedia: true }), /missing media/);
+  assert.equal(await readFile((await load()).backgroundAudio.path, "utf8"), "original audio");
+
+  await writeFile(source, "replacement audio");
+  const imported = await importProjectBackgroundAudio(packed, source);
+  await rm(source);
+  await saveEmprojSnapshot(projectPath, {
+    ...packed,
+    backgroundAudio: { path: imported, name: "Prelude.mp3" },
+  }, {}, { packMedia: true });
+  assert.equal(await readFile((await load()).backgroundAudio.path, "utf8"), "replacement audio");
+
+  await saveEmprojSnapshot(projectPath, { ...packed, backgroundAudio: null }, {}, { packMedia: true });
+  assert.equal((await load()).backgroundAudio, null);
+  assert.ok(!(await readZipEntries(projectPath)).some(entry => entry.path.startsWith("media/")));
+});
+
+test("a repeatedly rewritten soundtrack cannot leave a partial packed import", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ems-audio-import-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const project = path.join(dir, "service.emproj");
+  const source = path.join(dir, "song.mp3");
+  await writeFile(source, "first");
+  await saveEmprojSnapshot(project, { mediaQueue: [] }, {}, { packMedia: true });
+  const loaded = await loadEmprojSnapshot(project);
+  t.after(() => cleanupExtractedProjectMedia(loaded));
+  const copy = fsPromises.copyFile;
+  let destination;
+  let copies = 0;
+  const mock = t.mock.method(fsPromises, "copyFile", async (from, to, flags) => {
+    await copy(from, to, flags);
+    destination = to;
+    await writeFile(from, "changed".repeat(++copies));
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  await assert.rejects(importProjectBackgroundAudio(loaded, source), /Media changed/);
+  assert.equal(copies, 2);
+  await assert.rejects(readFile(destination), { code: "ENOENT" });
 });
