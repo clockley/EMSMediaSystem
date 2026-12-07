@@ -1178,6 +1178,7 @@ test("hold recovery defers releasing audience hold until takeQueueItemLive compl
       document: { getElementById: () => null },
       itc: 0,
       audiencePlaybackCoordinator: {
+        beginTakeRequest: () => () => true,
         activePlaybackId: () => "",
         stagedPlaybackId: () => "",
       },

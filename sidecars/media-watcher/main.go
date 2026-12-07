@@ -185,6 +185,7 @@ type watchSummary struct {
 }
 
 type fileSignature struct {
+	Missing      bool
 	SizeBytes    int64
 	MtimeMs      int64
 	ModifiedTime string
@@ -526,7 +527,6 @@ func (server *watchServer) setWatches(items []watchItem, options watchOptions) w
 		}
 	}
 
-	debounce := time.Duration(server.options.DebounceMs) * time.Millisecond
 	for eventKey, target := range targets {
 		if existing, observed := server.observedByKey[eventKey]; !observed {
 			if target.Baseline != nil {
@@ -544,10 +544,7 @@ func (server *watchServer) setWatches(items []watchItem, options watchOptions) w
 		if _, keep := targets[eventKey]; !keep {
 			continue
 		}
-		key := eventKey
-		server.timers[key] = time.AfterFunc(debounce, func() {
-			server.runPathCheck(key, generation, "resumed")
-		})
+		server.armCheckLocked(eventKey, generation, "resumed")
 	}
 	server.restartPollingLocked(generation)
 	return watchSummary{
@@ -630,6 +627,7 @@ func (server *watchServer) handleFsEvent(event fsnotify.Event) {
 	eventDirKey := comparablePathKey(filepath.Dir(eventPath))
 
 	server.mu.RLock()
+	generation := server.generation
 	targets := append([]watchTarget(nil), server.targetsByDir[eventDirKey]...)
 	server.mu.RUnlock()
 	if len(targets) == 0 {
@@ -642,7 +640,7 @@ func (server *watchServer) handleFsEvent(event fsnotify.Event) {
 			continue
 		}
 		scheduled[target.EventKey] = struct{}{}
-		server.scheduleTargetCheck(target.EventKey, "fsnotify", eventPath, event.Op.String())
+		server.scheduleTargetCheck(target.EventKey, generation, "fsnotify", eventPath, event.Op.String())
 	}
 	if len(scheduled) > 0 && !eventMayAffectAnyTargetInDir(event) {
 		return
@@ -655,7 +653,7 @@ func (server *watchServer) handleFsEvent(event fsnotify.Event) {
 			if !eventRelatesToTarget(eventPath, target.OriginalPath) {
 				continue
 			}
-			server.scheduleTargetCheck(target.EventKey, "fsnotify-related", eventPath, event.Op.String())
+			server.scheduleTargetCheck(target.EventKey, generation, "fsnotify-related", eventPath, event.Op.String())
 		}
 	}
 }
@@ -674,21 +672,36 @@ func (server *watchServer) targetSnapshot(eventKey string, generation uint64) (w
 	return target, true
 }
 
-func (server *watchServer) scheduleTargetCheck(eventKey, detectedBy, eventPath, op string) {
-	server.mu.Lock()
-	target, ok := server.targetsByKey[eventKey]
-	if !ok {
-		server.mu.Unlock()
-		return
-	}
-	generation := server.generation
-	debounce := time.Duration(server.options.DebounceMs) * time.Millisecond
+func (server *watchServer) armCheckLocked(eventKey string, generation uint64, detectedBy string) {
 	if existing := server.timers[eventKey]; existing != nil {
 		existing.Stop()
 	}
-	server.timers[eventKey] = time.AfterFunc(debounce, func() {
-		server.runPathCheck(eventKey, generation, detectedBy)
+	var timer *time.Timer
+	timer = time.AfterFunc(time.Duration(server.options.DebounceMs)*time.Millisecond, func() {
+		// Read timer under the lock used to install it, even for a zero delay.
+		server.mu.Lock()
+		if server.timers[eventKey] != timer {
+			server.mu.Unlock()
+			return
+		}
+		delete(server.timers, eventKey)
+		target, options, ok := server.beginPathCheckLocked(eventKey, generation)
+		server.mu.Unlock()
+		if ok {
+			server.inspectPath(target, generation, options, detectedBy)
+		}
 	})
+	server.timers[eventKey] = timer
+}
+
+func (server *watchServer) scheduleTargetCheck(eventKey string, generation uint64, detectedBy, eventPath, op string) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	target, ok := server.targetsByKey[eventKey]
+	if !ok || server.generation != generation {
+		return
+	}
+	server.armCheckLocked(eventKey, generation, detectedBy)
 	payload := watchChanged{
 		OriginalPath: target.OriginalPath,
 		QueueItemIDs: append([]string(nil), target.QueueItemIDs...),
@@ -697,14 +710,10 @@ func (server *watchServer) scheduleTargetCheck(eventKey, detectedBy, eventPath, 
 		Op:           op,
 		DetectedBy:   detectedBy,
 	}
-	server.mu.Unlock()
 	server.notify("watch.changed", payload)
 }
 
-func (server *watchServer) beginPathCheck(eventKey string, generation uint64) (watchTarget, watchOptions, bool) {
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	delete(server.timers, eventKey)
+func (server *watchServer) beginPathCheckLocked(eventKey string, generation uint64) (watchTarget, watchOptions, bool) {
 	if generation != server.generation {
 		return watchTarget{}, watchOptions{}, false
 	}
@@ -734,7 +743,7 @@ func (server *watchServer) finishPathCheck(eventKey string, generation uint64) {
 	currentGeneration := server.generation == generation
 	server.mu.Unlock()
 	if queued && currentGeneration && stillWatched {
-		server.scheduleTargetCheck(eventKey, "queued", "", "")
+		server.scheduleTargetCheck(eventKey, generation, "queued", "", "")
 	}
 }
 
@@ -745,13 +754,16 @@ func (server *watchServer) observedSignature(eventKey string) (fileSignature, bo
 	return signature, ok
 }
 
-func (server *watchServer) setObservedSignatureForGeneration(eventKey string, generation uint64, signature fileSignature) bool {
+func (server *watchServer) seedObservedSignature(eventKey string, generation uint64, signature fileSignature) bool {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 	if server.generation != generation {
 		return false
 	}
 	if _, ok := server.targetsByKey[eventKey]; !ok {
+		return false
+	}
+	if _, observed := server.observedByKey[eventKey]; observed {
 		return false
 	}
 	server.observedByKey[eventKey] = signature
@@ -804,7 +816,7 @@ func (server *watchServer) commitNonReadyForGeneration(eventKey string, generati
 		return false
 	}
 	if payload.Status == "missing" {
-		delete(server.observedByKey, eventKey)
+		server.observedByKey[eventKey] = fileSignature{Missing: true}
 	}
 	currentTarget.QueueItemIDs = append([]string(nil), currentTarget.QueueItemIDs...)
 	server.notifyChanged(currentTarget, payload)
@@ -812,18 +824,15 @@ func (server *watchServer) commitNonReadyForGeneration(eventKey string, generati
 }
 
 func metadataMatches(a, b fileSignature) bool {
-	return a.SizeBytes == b.SizeBytes && a.MtimeMs == b.MtimeMs
+	return a.Missing == b.Missing && a.SizeBytes == b.SizeBytes && a.MtimeMs == b.MtimeMs
 }
 
 func signatureMatches(a, b fileSignature) bool {
 	return metadataMatches(a, b) && a.FileHash != "" && b.FileHash != "" && a.FileHash == b.FileHash
 }
 
-func (server *watchServer) runPathCheck(eventKey string, generation uint64, detectedBy string) {
-	target, options, ok := server.beginPathCheck(eventKey, generation)
-	if !ok {
-		return
-	}
+func (server *watchServer) inspectPath(target watchTarget, generation uint64, options watchOptions, detectedBy string) {
+	eventKey := target.EventKey
 	defer server.finishPathCheck(eventKey, generation)
 
 	signature, status, reason := server.inspectStableFile(target, generation, options)
@@ -968,7 +977,12 @@ func hashLocalFileWithRetry(filePath string, options watchOptions) (string, erro
 	return "", lastErr
 }
 
-func (server *watchServer) notifyStabilizing(target watchTarget, reason string) {
+func (server *watchServer) notifyStabilizing(target watchTarget, generation uint64, reason string) {
+	server.mu.RLock()
+	defer server.mu.RUnlock()
+	if generation != server.generation {
+		return
+	}
 	server.notifyChanged(target, watchChanged{
 		Status:      "stabilizing",
 		ErrorReason: reason,
@@ -989,7 +1003,7 @@ func (server *watchServer) waitForStableFile(target watchTarget, generation uint
 			if os.IsNotExist(err) {
 				return fileSignature{}, "missing", "missing"
 			}
-			server.notifyStabilizing(target, err.Error())
+			server.notifyStabilizing(target, generation, err.Error())
 			time.Sleep(interval)
 			continue
 		}
@@ -1031,7 +1045,7 @@ func (server *watchServer) inspectStableFile(target watchTarget, generation uint
 			return fileSignature{}, "error", err.Error()
 		}
 		if !metadataMatches(signature, after) {
-			server.notifyStabilizing(target, "changed during hash")
+			server.notifyStabilizing(target, generation, "changed during hash")
 			continue
 		}
 		signature.FileHash = digest
@@ -1081,8 +1095,8 @@ func (server *watchServer) pollOnce(generation uint64) {
 		signature, err := statLocalFileWithRetry(target.OriginalPath, options)
 		if err != nil {
 			if os.IsNotExist(err) {
-				if _, observed := server.observedSignature(target.EventKey); observed || target.Baseline != nil || target.PinnedFileHash != "" || target.PinnedSizeBytes != nil {
-					server.scheduleTargetCheck(target.EventKey, "poll", "", "")
+				if previous, observed := server.observedSignature(target.EventKey); !observed || !previous.Missing {
+					server.scheduleTargetCheck(target.EventKey, generation, "poll", "", "")
 				}
 				continue
 			}
@@ -1091,18 +1105,18 @@ func (server *watchServer) pollOnce(generation uint64) {
 		previous, observed := server.observedSignature(target.EventKey)
 		if !observed {
 			if target.PinnedSizeBytes != nil && *target.PinnedSizeBytes != signature.SizeBytes {
-				server.scheduleTargetCheck(target.EventKey, "poll", "", "")
+				server.scheduleTargetCheck(target.EventKey, generation, "poll", "", "")
 				continue
 			}
 			if target.PinnedFileHash != "" && (target.PinnedSizeBytes == nil || *target.PinnedSizeBytes == signature.SizeBytes) {
 				signature.FileHash = target.PinnedFileHash
 				signature.FileHashAlg = mediaFileHashAlg
 			}
-			server.setObservedSignatureForGeneration(target.EventKey, generation, signature)
+			server.seedObservedSignature(target.EventKey, generation, signature)
 			continue
 		}
 		if !metadataMatches(previous, signature) {
-			server.scheduleTargetCheck(target.EventKey, "poll", "", "")
+			server.scheduleTargetCheck(target.EventKey, generation, "poll", "", "")
 		}
 	}
 }

@@ -1706,6 +1706,7 @@ function installIPCHandler() {
         }
         await Promise.resolve();
       }
+      if (!audiencePlaybackCoordinator.matchesActivePlayback(endEvent)) return;
       if (
         userStopPresentationPending ||
         (attempt > 0 && !isActiveMediaWindow()) ||
@@ -1744,13 +1745,7 @@ function installIPCHandler() {
       setSharedRendererState({ mediaPlaybackEndedPending: true });
       try {
         const slipstreamed = await trySlipstreamNextQueueItem();
-        if (slipstreamed) {
-          // Keep the renderer's cache aligned with reality: this transition keeps
-          // the projection BrowserWindow alive, so the app should remain in
-          // "active media window" state.
-          setSharedRendererState({ isActiveMediaWindowCache: true });
-          return;
-        }
+        if (slipstreamed) return;
         if (queueSlipstreamTransitionInProgress) {
           releaseMediaWindowEnd(endEvent, claimedEpoch);
           if (activeQueueSlipstreamPromise) {
@@ -1761,6 +1756,13 @@ function installIPCHandler() {
       } catch (err) {
         console.error("Slipstream transition failed, falling back to close:", err);
       }
+      if (
+        !mediaPlaybackEndedPending ||
+        claimedEpoch !== liveMediaWindowEpoch ||
+        !audiencePlaybackCoordinator.matchesExpectedPlayback(endEvent) ||
+        audiencePlaybackCoordinator.pendingCloseItem() ||
+        userStopPresentationPending
+      ) return;
       send("close-media-window", 0);
       return;
     }

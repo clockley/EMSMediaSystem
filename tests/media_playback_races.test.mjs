@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
+import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 import { createMediaWatchIdentityRegistry } from "../src/shared/media-watch-identity.mjs";
 
 const [runtimeSource, playbackSource, mediaLoopSource, scheduleSource] = await Promise.all([
@@ -54,6 +55,7 @@ test("a delayed file change marks the original cue after two copies trade places
   const context = {
     mediaQueue: queue,
     mediaWatchIdentity: registry,
+    latestPreflightByItem: new WeakMap(),
     selectedQueueAnchorIndex: -1,
     mediaUpdatePayloadQueueItemIds: (payload) => new Set(payload.queueItemIds),
     normalizeMediaPathForCompare: (path) => path,
@@ -236,4 +238,137 @@ test("an obsolete queue start failure leaves a newer take's state alone", async 
 
   assert.equal(await oldStart, false);
   assert.equal(patches.length, beforeSupersession);
+});
+
+test("selecting or taking a reconnected file rechecks the selected item before playback", async () => {
+  const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const preflight = functionSource(mediaLoopSource, "async function refreshMissingFlagsAndWarn(", "function loopCtlHandler(");
+  const preview = functionSource(renderer, "async function onQueueItemActivate(", "function revealSchedulePreviewForLibraryPath(");
+  const take = functionSource(playbackSource, "async function takeQueueItemLive(", "async function stopQueuePresentationUserClosed(");
+
+  for (const action of ["onQueueItemActivate", "takeQueueItemLive"]) {
+    const item = { path: "/drive/video.mp4", missing: true, pendingMediaUpdate: { status: "missing" } };
+    const mediaQueue = [item, { path: "/other.mp4" }];
+    let target;
+    const context = vm.createContext({
+      mediaQueue, latestPreflightByItem: new WeakMap(), audiencePlaybackCoordinator: new PlaybackTransitionCoordinator(),
+      queueItemPreflightCheckPayload: ({ path }) => ({ path }),
+      invoke: async (channel, items) => {
+        assert.equal(channel, "preflight-check-media");
+        assert.deepEqual(Array.from(items, (i) => i.path), [item.path]);
+        mediaQueue.reverse();
+        return [{ path: item.path, status: "ok", currentModifiedTime: "2026-12-01T00:00:00Z" }];
+      },
+      isQueueItemBible: () => false, isQueueItemSong: () => false, isQueueItemDeck: () => false,
+      renderQueue() {}, scheduleAutosaveProjectState() {},
+      isScheduleItemCurrentlyPlayable: (entry) => !entry.missing,
+      pendingQueueSwitchIndex: null, queueSlipstreamTransitionInProgress: false,
+      nextPreviewLoadToken: () => 1, isCurrentPreviewLoad: () => true,
+      isAudienceLogoHoldActive: () => true, isActiveMediaWindow: () => true,
+      prepareQueueItemUnderLogoHold(index) { target = mediaQueue[index]; },
+    });
+    await vm.runInContext(preflight + preview + take + action + "(0)", context);
+    assert.equal(target, item);
+    assert.equal(item.missing, false);
+    assert.equal(item.pendingMediaUpdate, undefined);
+  }
+});
+
+test("an unavailable preview cue cannot block the next playable Auto item", async () => {
+  const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const boundary = functionSource(renderer, "function nextQueueBoundaryIndex(", "function rememberLivePreviewMirrorMuteState(");
+  const slipstream = functionSource(playbackSource, "async function trySlipstreamNextQueueItem(", "function handleRemoteMediaWindowTimeTick(");
+  const advance = functionSource(playbackSource, "async function advanceQueueAfterMediaWindowClosed(", "async function slipstreamQueueItemAtIndex(");
+  for (const action of ["trySlipstreamNextQueueItem", "advanceQueueAfterMediaWindowClosed"]) {
+    const mediaQueue = [{}, { missing: true }, { autoAdvance: true }];
+    let target;
+    const context = vm.createContext({
+      mediaQueue, currentQueueIndex: 0,
+      queueSlipstreamTransitionInProgress: false, isAdvancingQueue: false,
+      currentPreviewCue: () => ({ index: 1, item: mediaQueue[1], startTime: 12 }),
+      isScheduleItemCurrentlyPlayable: (item) => !item.missing,
+      nextPlayableQueueIndexAfter: () => 2,
+      shouldAutoTransitionToIndex: (index) => mediaQueue[index]?.autoAdvance === true,
+      queueItemCueStartTime: () => 0, loopEnabledForLiveMedia: () => false,
+      slipstreamQueueItemAtIndex(index) { target = index; return true; },
+      playCurrentQueueItem() { target = context.currentQueueIndex; return true; },
+      audiencePlaybackCoordinator: {
+        begin: (item) => item, owns: () => true, indexOf: (item) => mediaQueue.indexOf(item), complete() {},
+      },
+      tracePlayback() {}, renderQueue() {}, setSelectedQueueAnchor() {}, updateDynUI() {}, syncPreviewAudioTrackState() {},
+      setSharedRendererState: (patch) => Object.assign(context, patch),
+      setTimeout: (cb) => cb(),
+    });
+    await vm.runInContext(boundary + advance + slipstream + action + "()", context);
+    assert.equal(target, 2);
+  }
+});
+
+test("a late preflight cannot clear a newer missing result", async () => {
+  const item = { path: "/drive/clip.mp4", missing: true };
+  const first = deferred();
+  const second = deferred();
+  const checks = [first, second];
+  const context = vm.createContext({
+    item, mediaQueue: [item], latestPreflightByItem: new WeakMap(),
+    queueItemPreflightCheckPayload: ({ path }) => ({ path }),
+    isQueueItemBible: () => false, isQueueItemSong: () => false, isQueueItemDeck: () => false,
+    invoke: () => checks.shift().promise,
+    renderQueue() {}, scheduleAutosaveProjectState() {},
+  });
+  vm.runInContext(functionSource(mediaLoopSource, "async function refreshMissingFlagsAndWarn(", "function loopCtlHandler("), context);
+  const older = context.refreshMissingFlagsAndWarn({ item, warn: false });
+  const newer = context.refreshMissingFlagsAndWarn({ item, warn: false });
+  second.resolve([{ path: item.path, status: "missing" }]);
+  await newer;
+  first.resolve([{ path: item.path, status: "ok" }]);
+  await older;
+  assert.equal(item.missing, true);
+});
+
+test("taking another item or stopping while a missing file is checked supersedes the old take", async () => {
+  const take = functionSource(playbackSource, "async function takeQueueItemLive(", "async function stopQueuePresentationUserClosed(");
+  for (const action of ["stop", "take"]) {
+    const check = deferred();
+    const item = { missing: true };
+    const coordinator = new PlaybackTransitionCoordinator();
+    const context = vm.createContext({
+      mediaQueue: [item, {}], audiencePlaybackCoordinator: coordinator,
+      refreshMissingFlagsAndWarn: () => check.promise,
+      isScheduleItemCurrentlyPlayable: () => true,
+      isAudienceLogoHoldActive: () => true, isActiveMediaWindow: () => true,
+      pendingQueueSwitchIndex: null, queueSlipstreamTransitionInProgress: false,
+      prepareQueueItemUnderLogoHold: (index) => assert.equal(index, 1),
+    });
+    vm.runInContext(functionSource(mediaLoopSource, "async function recheckMissingItemForTake(", "function loopCtlHandler(") + take, context);
+    const pending = context.takeQueueItemLive(0);
+    if (action === "take") await context.takeQueueItemLive(1);
+    else coordinator.cancel();
+    item.missing = false;
+    check.resolve();
+    await pending;
+  }
+});
+
+test("switching the next item to Manual during the close delay pauses at that item", async () => {
+  const advance = functionSource(playbackSource, "async function advanceQueueAfterMediaWindowClosed(", "async function slipstreamQueueItemAtIndex(");
+  let elapsed;
+  let pausedAt;
+  const item = { autoAdvance: true };
+  const context = vm.createContext({
+    mediaQueue: [{}, item], currentQueueIndex: 0, isAdvancingQueue: false,
+    audiencePlaybackCoordinator: new PlaybackTransitionCoordinator(),
+    tracePlayback() {}, updateDynUI() {}, loopEnabledForLiveMedia: () => false,
+    setSharedRendererState: (patch) => Object.assign(context, patch),
+    nextQueueBoundaryIndex: () => 1, shouldAutoTransitionToIndex: () => item.autoAdvance,
+    pauseQueuePresentationAtBoundary: (index) => { pausedAt = index; },
+    setTimeout: (cb) => { elapsed = cb; },
+  });
+  vm.runInContext(advance, context);
+  const pending = context.advanceQueueAfterMediaWindowClosed();
+  item.autoAdvance = false;
+  elapsed();
+  await pending;
+  assert.equal(pausedAt, 1);
+  assert.equal(context.isAdvancingQueue, false);
 });

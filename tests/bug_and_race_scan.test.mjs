@@ -53,6 +53,7 @@ test("MediaWatcher notifies renderer when stabilizing check settles unchanged an
   const context = {
     mediaQueue: [item],
     mediaWatchIdentity: registry,
+    latestPreflightByItem: new WeakMap(),
     selectedQueueAnchorIndex: -1,
     mediaUpdatePayloadQueueItemIds: (payload) =>
       payload.queueItemIds ? new Set(payload.queueItemIds) : null,
@@ -365,6 +366,21 @@ test("media-playback-ended overlapping a failed slipstream still closes or advan
   });
   assert.deepEqual(sent, [], "slipstream auto-advance succeeded without closing window");
   assert.equal(context.consumedMediaWindowEndEpoch, 4);
+
+  // A replacement can commit while a failing automatic transition unwinds.
+  // Its window must survive the old clip's fallback close.
+  context.trySlipstreamNextQueueItem = async () => {
+    coordinator.activatePlayback("replacement");
+    context.liveMediaWindowEpoch++;
+    return false;
+  };
+  coordinator.activatePlayback("outgoing");
+  context.liveMediaWindowEpoch++;
+  await handlers.get("media-playback-ended")(null, {
+    mediaFile: context.mediaFile, playbackId: "outgoing",
+  });
+  assert.deepEqual(sent, []);
+  assert.equal(coordinator.activePlaybackId(), "replacement");
 });
 
 test("watcher ready waits for the first handshake even after the child is assigned", async () => {

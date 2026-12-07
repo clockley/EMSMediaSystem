@@ -78,6 +78,7 @@ import {
   videoWrapper,
 } from "./app-renderer.mjs";
 
+const latestPreflightByItem = new WeakMap();
 const mediaLoopByPath = new Map();
 const mediaWatchIdentity = createMediaWatchIdentityRegistry();
 
@@ -559,6 +560,7 @@ function markQueueItemMediaUpdate(payload) {
     if (normalizeMediaPathForCompare(liveSource.originalPath || item.path) !== originalPath) {
       return;
     }
+    if (payload.status !== "stabilizing") latestPreflightByItem.delete(item);
     if (payload.status === "unchanged") {
       if (
         item.pendingMediaUpdate &&
@@ -621,7 +623,8 @@ function markQueueItemMediaUpdate(payload) {
 async function approvePendingMediaUpdate(index, expectedItem = mediaQueue[index]) {
   const item = expectedItem;
   if (!item || mediaQueue.indexOf(item) < 0) return false;
-  if (!item?.pendingMediaUpdate) return false;
+  const pendingUpdate = item.pendingMediaUpdate;
+  if (!pendingUpdate) return false;
   const payload = mediaPinPayloadForItem(item);
   if (!payload) return false;
   try {
@@ -631,6 +634,7 @@ async function approvePendingMediaUpdate(index, expectedItem = mediaQueue[index]
       showGnomeToast("The selected schedule item is no longer available");
       return false;
     }
+    if (item.pendingMediaUpdate !== pendingUpdate || item.path !== payload.path) return false;
     if (!applyPinnedMediaSource(item, pinned, { clearPendingMediaUpdate: true })) return false;
     renderQueue();
     scheduleAutosaveProjectState();
@@ -689,6 +693,7 @@ async function ensurePendingMediaUpdateApproved(index, expectedItem = mediaQueue
   if (!item || mediaQueue.indexOf(item) < 0) return false;
   if (!queueItemNeedsPendingUpdateApproval(item)) return true;
   const name = item.name || item.path || "This media item";
+  const pendingUpdate = item.pendingMediaUpdate;
   const accepted = await showRendererConfirm(
     `${name} changed outside EMS. EMS cannot keep the old linked version pinned for this item on the current system.\n\nReload the changed file before taking it live?`,
     {
@@ -696,7 +701,7 @@ async function ensurePendingMediaUpdateApproved(index, expectedItem = mediaQueue
       confirmLabel: "Reload",
     },
   );
-  if (!accepted) return false;
+  if (!accepted || item.pendingMediaUpdate !== pendingUpdate) return false;
   const currentIndex = mediaQueue.indexOf(item);
   if (currentIndex < 0) {
     showGnomeToast("The selected schedule item is no longer available");
@@ -709,7 +714,8 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
   const warn = opts?.warn !== false;
   if (!Array.isArray(mediaQueue) || mediaQueue.length === 0) return;
   let embeddedPreflightStateCleared = false;
-  for (const item of mediaQueue) {
+  const items = opts.item ? [opts.item] : mediaQueue;
+  for (const item of items) {
     // Bible passages, songs, and native slide decks carry their presentation
     // content inside the project. Their original library/source path is not a
     // runtime dependency and must never make the schedule appear incomplete.
@@ -739,8 +745,8 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
     renderQueue();
     scheduleAutosaveProjectState();
   }
-  const fileItems = mediaQueue
-    .map((item, index) => ({ item, index }))
+  const fileItems = items
+    .map((item) => ({ item, missing: item.missing, pendingUpdate: item.pendingMediaUpdate }))
     .filter(
       ({ item }) =>
         !isQueueItemBible(item) &&
@@ -751,6 +757,8 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
     );
   if (fileItems.length === 0) return;
   const preflightItems = fileItems.map(({ item }) => queueItemPreflightCheckPayload(item));
+  const request = {};
+  for (const { item } of fileItems) latestPreflightByItem.set(item, request);
   let results = [];
   try {
     results = await invoke("preflight-check-media", preflightItems);
@@ -763,11 +771,25 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
   const changedItemTargets = [];
   const unverifiableItems = [];
   let baselineStamped = false;
-  fileItems.forEach(({ item, index }, i) => {
+  fileItems.forEach(({ item, missing, pendingUpdate }, i) => {
     const result = results?.[i] || {};
     const preflightItem = preflightItems[i] || {};
     const checkedPath = result.path || preflightItem.path || item.path;
     const status = result.status;
+    const index = mediaQueue.indexOf(item);
+    if (
+      index < 0 ||
+      !status ||
+      latestPreflightByItem.get(item) !== request ||
+      item.missing !== missing ||
+      (item.pendingMediaUpdate !== pendingUpdate &&
+        !(missing && item.pendingMediaUpdate?.status === "stabilizing")) ||
+      queueItemPreflightCheckPayload(item).path !== preflightItem.path
+    ) return;
+    if (item.missing && status !== "missing") {
+      baselineStamped = true;
+      if (pendingUpdate?.status === "missing") delete item.pendingMediaUpdate;
+    }
     item.missing = status === "missing";
     item.changedSinceSave = status === "changed";
     if (status === "missing") {
@@ -808,7 +830,7 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
         reason: liveSource?.reason,
       };
       changedItems.push(changedItem);
-      changedItemTargets.push({ changedItem, item });
+      changedItemTargets.push({ changedItem, item, pendingUpdate: item.pendingMediaUpdate });
     } else if (status === "unverifiable") {
       // First sighting with no stored baseline. Adopt the current state as the
       // baseline so future changes are detectable. This does not assert the
@@ -859,9 +881,9 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
         missingItems: missingFiles,
         actionMode,
       });
-      for (const { changedItem, item } of changedItemTargets) {
+      for (const { changedItem, item, pendingUpdate } of changedItemTargets) {
         const index = mediaQueue.indexOf(item);
-        if (!queueIndexInRange(index)) continue;
+        if (!queueIndexInRange(index) || item.pendingMediaUpdate !== pendingUpdate) continue;
         if (action === "reload" || !changedItem.canKeepOld) {
           await approvePendingMediaUpdate(index, item);
           continue;
@@ -873,6 +895,16 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
       console.error("Failed to show preflight dialog:", err);
     }
   }
+}
+
+async function recheckMissingItemForTake(item, ownsRequest) {
+  await refreshMissingFlagsAndWarn({ item, warn: false });
+  if (!mediaQueue.includes(item) || !ownsRequest()) return false;
+  if (item.missing) {
+    showGnomeToast("The selected media file is missing");
+    return false;
+  }
+  return true;
 }
 
 function loopCtlHandler(event) {
@@ -914,6 +946,7 @@ export {
   queueItemSupportsLoop,
   queueItemUsesPackagedMedia,
   queueLoopTarget,
+  recheckMissingItemForTake,
   refreshMissingFlagsAndWarn,
   resolveQueueItemMediaPath,
   resolveQueueMediaPathByPath,

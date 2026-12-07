@@ -57,6 +57,7 @@ import {
   queueIndexMatchesCurrentLiveOutput,
   queueItemCueStartTime,
   queueItemSupportsCueStartTime,
+  recheckMissingItemForTake,
   resetAudienceOutputHold,
   restoreLiveBibleText,
   restoreLiveSongText,
@@ -323,7 +324,14 @@ async function releaseOutputHoldsForRecovery() {
 async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
+  const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
+  if (item.missing) {
+    if (!(await recheckMissingItemForTake(item, ownsRequest))) return;
+    index = mediaQueue.indexOf(item);
+    if (index < 0 || !ownsRequest()) return;
+  }
   if (!(await ensurePendingMediaUpdateApproved(index, item))) return;
+  if (!ownsRequest()) return;
   index = mediaQueue.indexOf(item);
   if (index < 0) {
     showGnomeToast("The selected schedule item is no longer available");
@@ -333,11 +341,13 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
     queueIndexIsCurrentLivePresentation(index) ||
     queueIndexMatchesCurrentLiveOutput(index);
   if (!isCurrentLiveItem && !(await confirmLiveSwitchAccepted(item))) return;
+  if (!ownsRequest()) return;
 
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
   const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
   try {
+    if (!ownsRequest()) return false;
     const currentIndex = mediaQueue.indexOf(item);
     if (currentIndex < 0) {
       showGnomeToast("The selected schedule item is no longer available");

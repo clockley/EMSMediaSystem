@@ -26,11 +26,11 @@ func TestPathChecksFromDifferentGenerationsDoNotClobberEachOther(t *testing.T) {
 	server.targetsByKey[eventKey] = watchTarget{EventKey: eventKey, OriginalPath: eventKey}
 	server.generation = 1
 
-	if _, _, ok := server.beginPathCheck(eventKey, 1); !ok {
+	if _, _, ok := server.beginPathCheckLocked(eventKey, 1); !ok {
 		t.Fatal("first-generation check did not start")
 	}
 	server.generation = 2
-	if _, _, ok := server.beginPathCheck(eventKey, 2); !ok {
+	if _, _, ok := server.beginPathCheckLocked(eventKey, 2); !ok {
 		t.Fatal("new-generation check was blocked by stale in-flight work")
 	}
 
@@ -356,7 +356,7 @@ func TestReplacingWatchesPreservesPendingSaveAndReportsUpdatedQueueItems(t *test
 	if err := os.WriteFile(mediaPath, []byte("after-external-save"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server.scheduleTargetCheck(eventKey, "fsnotify", mediaPath, "WRITE")
+	server.scheduleTargetCheck(eventKey, server.generation, "fsnotify", mediaPath, "WRITE")
 
 	// Replace the watch set while the debounce/stability check is still pending.
 	server.setWatches([]watchItem{
@@ -450,7 +450,7 @@ func TestSameSizeAndMtimeWriteAfterPollBaselineStillReportsReady(t *testing.T) {
 	server.mu.RLock()
 	gen := server.generation
 	server.mu.RUnlock()
-	server.runPathCheck(comparablePathKey(mediaPath), gen, "fsnotify")
+	runPathCheck(t, server, comparablePathKey(mediaPath), gen, "fsnotify")
 
 	for _, line := range out.Lines() {
 		var msg struct {
@@ -546,4 +546,84 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestPollReportsFileReturningWithoutDirectoryEvent(t *testing.T) {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out syncedBuffer
+	server := newWatchServer(watcher, &out)
+	defer server.close()
+	dir := filepath.Join(t.TempDir(), "removable")
+	path := filepath.Join(dir, "clip.mp4")
+	size := int64(4)
+	opts := defaultWatchOptions()
+	opts.PollIntervalMs = 0
+	opts.StabilityIntervalMs = 1
+	opts.DebounceMs = 1
+	server.setWatches([]watchItem{{QueueItemID: "clip", OriginalPath: path, PinnedSizeBytes: &size}}, opts)
+	key := comparablePathKey(path)
+	runPathCheck(t, server, key, server.generation, "poll")
+	if previous, ok := server.observedSignature(key); !ok || !previous.Missing {
+		t.Fatal("missing observation was lost")
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("clip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server.pollOnce(server.generation)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, line := range out.Lines() {
+			var event struct{ Params watchChanged }
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Params.Status == "ready" && event.Params.FileHash != "" && event.Params.OriginalPath == path {
+				return
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("no verified recovery for returning media: %v", out.Lines())
+}
+
+func runPathCheck(t *testing.T, server *watchServer, key string, generation uint64, detectedBy string) {
+	t.Helper()
+	server.mu.Lock()
+	target, options, ok := server.beginPathCheckLocked(key, generation)
+	server.mu.Unlock()
+	if !ok {
+		t.Fatal("could not start file check")
+	}
+	server.inspectPath(target, generation, options, detectedBy)
+}
+
+func TestStalePollCannotNotifyReplacementWatchOrOverwriteMissingObservation(t *testing.T) {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out syncedBuffer
+	server := newWatchServer(watcher, &out)
+	defer server.close()
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	opts := defaultWatchOptions()
+	opts.PollIntervalMs = 0
+	server.setWatches([]watchItem{{QueueItemID: "old", OriginalPath: path}}, opts)
+	old := server.generation
+	server.setWatches([]watchItem{{QueueItemID: "new", OriginalPath: path}}, opts)
+	key := comparablePathKey(path)
+	server.scheduleTargetCheck(key, old, "poll", "", "")
+	if len(out.Lines()) != 0 || server.hasPendingOrInFlightCheck(key, server.generation) {
+		t.Fatal("obsolete poll scheduled a check on the replacement watch")
+	}
+	server.commitNonReadyForGeneration(key, server.generation, watchChanged{Status: "missing"})
+	if server.seedObservedSignature(key, server.generation, fileSignature{SizeBytes: 4}) {
+		t.Fatal("delayed initial stat replaced a verified missing observation")
+	}
 }

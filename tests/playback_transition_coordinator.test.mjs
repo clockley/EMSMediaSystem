@@ -742,7 +742,7 @@ test("control preview accepts the selected playback state during audience activa
   const inFlightGuard = automaticSlipstream.indexOf(
     "if (queueSlipstreamTransitionInProgress) return false",
   );
-  const newAttempt = automaticSlipstream.indexOf("const attemptTransition");
+  const newAttempt = automaticSlipstream.indexOf("return slipstreamQueueItemAtIndex");
   assert.ok(inFlightGuard >= 0 && inFlightGuard < newAttempt);
 
   assert.match(controlMediaSource, /matchesExpectedPlayback\(playbackState\)/);

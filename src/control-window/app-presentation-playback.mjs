@@ -170,6 +170,7 @@ import {
   queueItemNeedsPendingUpdateApproval,
   queueItemSupportsCueStartTime,
   queueSlipstreamTransitionInProgress,
+  recheckMissingItemForTake,
   refreshPreviewControlsForCurrentMedia,
   refreshStageNotesForLiveItem,
   removeFilenameFromTitlebar,
@@ -967,6 +968,13 @@ async function reopenAudienceWindowForTransition(transitionToken, startTime = 0)
 
 async function takeQueueItemLive(index, startTime = 0, opts = {}) {
   if (index < 0 || index >= mediaQueue.length) return;
+  const requestedItem = mediaQueue[index];
+  const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
+  if (requestedItem.missing) {
+    if (!(await recheckMissingItemForTake(requestedItem, ownsRequest))) return;
+    index = mediaQueue.indexOf(requestedItem);
+    if (index < 0 || !ownsRequest()) return;
+  }
   if (!isScheduleItemCurrentlyPlayable(mediaQueue[index])) {
     const next = nextPlayableQueueIndexAfter(index);
     if (next < 0) {
@@ -976,7 +984,6 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
     return takeQueueItemLive(next, startTime, opts);
   }
   if (pendingQueueSwitchIndex !== null || queueSlipstreamTransitionInProgress) return;
-  const requestedItem = mediaQueue[index];
   if (
     !opts.skipLogoHoldPrep &&
     isAudienceLogoHoldActive() &&
@@ -986,6 +993,7 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
     return;
   }
   if (!(await ensurePendingMediaUpdateApproved(index, requestedItem))) return;
+  if (!ownsRequest()) return;
   index = mediaQueue.indexOf(requestedItem);
   if (index < 0) {
     showGnomeToast("The selected schedule item is no longer available");
@@ -1191,10 +1199,9 @@ function claimMediaWindowEnd(payload) {
 }
 
 function releaseMediaWindowEnd(payload, epoch = liveMediaWindowEpoch) {
-  audiencePlaybackCoordinator.releasePlaybackEnd(payload);
-  if (consumedMediaWindowEndEpoch === epoch) {
-    setSharedRendererState({ consumedMediaWindowEndEpoch: -1 });
-  }
+  if (epoch !== liveMediaWindowEpoch || consumedMediaWindowEndEpoch !== epoch ||
+      !audiencePlaybackCoordinator.releasePlaybackEnd(payload)) return;
+  setSharedRendererState({ consumedMediaWindowEndEpoch: -1 });
   setSharedRendererState({ mediaPlaybackEndedPending: false });
 }
 
@@ -1790,53 +1797,17 @@ async function advanceQueueAfterMediaWindowClosed() {
     updateDynUI();
     setSharedRendererState({ isActiveMediaWindowCache: false });
 
-    const cue = currentPreviewCue();
-    if (cue) {
-      if (!shouldAutoTransitionToIndex(cue.index)) {
-        await pauseQueuePresentationAtBoundary(cue.index);
-        return;
-      }
-      const transitionToken = audiencePlaybackCoordinator.begin(cue.item, {
-        startTime: cue.startTime,
-      });
-      await new Promise((r) => setTimeout(r, 100));
-      if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-      const targetIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
-      if (targetIndex < 0) return;
-      setSharedRendererState({ currentQueueIndex: targetIndex });
-      setSelectedQueueAnchor(targetIndex);
-      renderQueue();
-      setSharedRendererState({ isPlaying: true });
-      syncPreviewAudioTrackState();
-      updateDynUI();
-      const started = await playCurrentQueueItem({
-        preservePreviewSeek: false,
-        startTime: cue.startTime,
-        transitionToken,
-      });
-      if (!started) {
-        if (audiencePlaybackCoordinator.owns(transitionToken)) {
-          audiencePlaybackCoordinator.cancel();
-        }
-        return;
-      }
-      if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-      const committedIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
-      if (committedIndex < 0) return;
-      setSharedRendererState({ currentQueueIndex: committedIndex });
-      clearCueAfterTake(committedIndex);
-      audiencePlaybackCoordinator.complete(transitionToken);
-      return;
-    }
-
+    const requestRevision = audiencePlaybackCoordinator.requestRevision;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (requestRevision !== audiencePlaybackCoordinator.requestRevision) return;
     const nextIndex = nextQueueBoundaryIndex();
     if (nextIndex >= 0 && shouldAutoTransitionToIndex(nextIndex)) {
       const item = mediaQueue[nextIndex];
+      const cue = currentPreviewCue();
+      const startTime = cue?.index === nextIndex ? cue.startTime : queueItemCueStartTime(item);
       const transitionToken = audiencePlaybackCoordinator.begin(item, {
-        startTime: queueItemCueStartTime(item),
+        startTime,
       });
-      await new Promise((r) => setTimeout(r, 100));
-      if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
       const targetIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
       if (targetIndex < 0) return;
       setSharedRendererState({ currentQueueIndex: targetIndex });
@@ -1847,7 +1818,7 @@ async function advanceQueueAfterMediaWindowClosed() {
       updateDynUI();
       const started = await playCurrentQueueItem({
         preservePreviewSeek: false,
-        startTime: queueItemCueStartTime(item),
+        startTime,
         transitionToken,
       });
       if (!started) {
@@ -1860,6 +1831,7 @@ async function advanceQueueAfterMediaWindowClosed() {
       const committedIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
       if (committedIndex < 0) return;
       setSharedRendererState({ currentQueueIndex: committedIndex });
+      if (cue?.item === item) clearCueAfterTake(committedIndex);
       audiencePlaybackCoordinator.complete(transitionToken);
       return;
     }
@@ -2309,38 +2281,16 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
 }
 
 async function trySlipstreamNextQueueItem() {
-  // A natural-end IPC from the outgoing clip can arrive while an operator- or
-  // cue-driven slipstream is already activating the replacement. That event
-  // belongs to the transition in flight; starting another attempt would make
-  // attemptTransition cancel the valid transition and strand its preview.
+  // The slipstream owns cleanup of its transition token, including failures.
   if (queueSlipstreamTransitionInProgress) return false;
-  const attemptTransition = async (index, options) => {
-    try {
-      const transitioned = await slipstreamQueueItemAtIndex(index, options);
-      if (!transitioned) audiencePlaybackCoordinator.cancel();
-      return transitioned;
-    } catch (error) {
-      audiencePlaybackCoordinator.cancel();
-      throw error;
-    }
-  };
-  const cue = currentPreviewCue();
-  if (cue) {
-    if (!shouldAutoTransitionToIndex(cue.index)) {
-      return false;
-    }
-    return attemptTransition(cue.index, {
-      startTime: cue.startTime,
-      clearCue: true,
-    });
-  }
   const nextIndex = nextQueueBoundaryIndex();
-  if (!shouldAutoTransitionToIndex(nextIndex)) {
-    return false;
+  if (!shouldAutoTransitionToIndex(nextIndex)) return false;
+  const cue = currentPreviewCue();
+  if (cue?.index === nextIndex) {
+    return slipstreamQueueItemAtIndex(nextIndex, { startTime: cue.startTime, clearCue: true });
   }
-  const nextItem = mediaQueue[nextIndex];
-  return attemptTransition(nextIndex, {
-    startTime: queueItemCueStartTime(nextItem),
+  return slipstreamQueueItemAtIndex(nextIndex, {
+    startTime: queueItemCueStartTime(mediaQueue[nextIndex]),
   });
 }
 

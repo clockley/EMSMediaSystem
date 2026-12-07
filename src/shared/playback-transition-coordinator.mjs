@@ -16,6 +16,17 @@ the Free Software Foundation, either version 3 of the License, or
 class PlaybackTransitionCoordinator {
   #generation = 0;
 
+  #requestRevision = 0;
+
+  beginTakeRequest() {
+    const request = ++this.#requestRevision;
+    return () => request === this.#requestRevision;
+  }
+
+  get requestRevision() {
+    return this.#requestRevision;
+  }
+
   #transition = null;
 
   #onTaken = null;
@@ -36,6 +47,7 @@ class PlaybackTransitionCoordinator {
     if (!item || typeof item !== "object") {
       throw new TypeError("A playback transition requires a queue item");
     }
+    this.#requestRevision += 1;
     this.#generation += 1;
     const token = Object.freeze({
       generation: this.#generation,
@@ -111,6 +123,7 @@ class PlaybackTransitionCoordinator {
   }
 
   cancel() {
+    this.#requestRevision += 1;
     this.#generation += 1;
     this.#transition = null;
     this.#pendingClose = null;

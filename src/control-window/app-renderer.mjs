@@ -767,6 +767,7 @@ import {
   queueItemMediaCacheBust,
   queueItemNeedsPendingUpdateApproval,
   queueItemUsesPackagedMedia,
+  recheckMissingItemForTake,
   refreshMissingFlagsAndWarn,
   resolveQueueItemMediaPath,
   scheduleMediaWatchSync,
@@ -3342,6 +3343,13 @@ async function confirmLiveSwitchAccepted(targetItem) {
 
 async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
   if (index < 0 || index >= mediaQueue.length) return;
+  const item = mediaQueue[index];
+  const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
+  if (item.missing) {
+    if (!(await recheckMissingItemForTake(item, ownsRequest))) return;
+    index = mediaQueue.indexOf(item);
+    if (index < 0 || !ownsRequest()) return;
+  }
   if (!isScheduleItemCurrentlyPlayable(mediaQueue[index])) {
     const next = nextPlayableQueueIndexAfter(index);
     if (next < 0) {
@@ -3350,8 +3358,8 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
     }
     return switchQueueItemLiveWithConfirmation(next, startTime);
   }
-  const item = mediaQueue[index];
   if (!(await ensurePendingMediaUpdateApproved(index, item))) return;
+  if (!ownsRequest()) return;
   index = mediaQueue.indexOf(item);
   if (index < 0) {
     showGnomeToast("The selected schedule item is no longer available");
@@ -3378,7 +3386,7 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
   if (!presentationActive) {
     return takeQueueItemLive(index, itemStart);
   }
-  if (!(await confirmLiveSwitchAccepted(item))) return;
+  if (!(await confirmLiveSwitchAccepted(item)) || !ownsRequest()) return;
 
   index = mediaQueue.indexOf(item);
   if (index < 0) {
@@ -3390,6 +3398,13 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
 
 async function onQueueItemActivate(index) {
   if (index < 0 || index >= mediaQueue.length) return;
+  const selectedItem = mediaQueue[index];
+  if (selectedItem.missing) {
+    const token = nextPreviewLoadToken();
+    await refreshMissingFlagsAndWarn({ item: selectedItem, warn: false });
+    index = mediaQueue.indexOf(selectedItem);
+    if (index < 0 || !isCurrentPreviewLoad(token)) return;
+  }
   if (isAudienceLogoHoldActive() && isActiveMediaWindow()) {
     await prepareQueueItemUnderLogoHold(index);
     return;
@@ -4410,6 +4425,7 @@ export {
   projectThemeDefaults,
   queueItemLiveSource,
   queueItemUsesPackagedMedia,
+  recheckMissingItemForTake,
   refreshMissingFlagsAndWarn,
   restoreOperatingMode,
   scheduleMediaWatchSync,
