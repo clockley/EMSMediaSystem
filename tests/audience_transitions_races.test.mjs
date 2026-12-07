@@ -312,7 +312,11 @@ test("every UI transition effect maps to a WebGL shader effect and runs a timed 
       assert.equal(typeof reveal, "function");
       reveal();
       env.flushPaint([env.foreground]);
+      env.passes.length = 0;
+      env.flushPaint([]);
+      assert.deepEqual(env.passes, [], `${effect} waits for the animation frame when its inputs are unchanged`);
       env.stepFrame(200);
+      assert.deepEqual(env.passes, [{offscreen: false, blend: true}], `${effect} presents in one pass`);
       const mid = env.renders.at(-1);
       assert.equal(mid.effect, AUDIENCE_TRANSITION_EFFECT_INDEX[effect]);
       assert.ok(mid.incomingWeight > 0 && mid.incomingWeight < 1, `${effect} should blend mid-transition`);

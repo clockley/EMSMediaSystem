@@ -137,7 +137,7 @@ if (process.type === "renderer") {
     window.setContentSize(320, 180);
     await window.loadFile(fixture);
     const compositor = pathToFileURL(path.join(root, "derived/src/media-window/audience-transitions.min.mjs")).href;
-    const midpoint = await web.executeJavaScript(`(async () => {
+    const sampled = await web.executeJavaScript(`(async () => {
       const {createAudienceTransitions} = await import(${JSON.stringify(compositor)});
       const transitions = await createAudienceTransitions(e => { throw e; });
       const gl = audienceProgram.getContext("webgl2") || audienceProgram.getContext("webgl");
@@ -157,9 +157,36 @@ if (process.type === "renderer") {
       nextFrame(now);
       const pixel = new Uint8Array(4);
       gl.readPixels(audienceProgram.width >> 1, audienceProgram.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-      return Array.from(pixel);
+      now += 500;
+      nextFrame(now);
+      const takeColor = async (effect, color) => {
+        const show = transitions.begin({effect, durationMs:1000, easing:"linear"});
+        audienceForeground.style.background = color;
+        const paint = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+        show();
+        await paint;
+      };
+      await takeColor("dissolve", "blue");
+      now += 500;
+      nextFrame(now);
+      const readPatch = () => {
+        const bytes = new Uint8Array(32 * 32 * 4);
+        gl.readPixels(10, 20, 32, 32, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+        return bytes;
+      };
+      const mask = readPatch();
+      await takeColor("fade", "lime");
+      const frozen = readPatch();
+      return {
+        midpoint: Array.from(pixel),
+        red: mask.some((v, i) => i % 4 === 0 && v === 255),
+        blue: mask.some((v, i) => i % 4 === 2 && v === 255),
+        preserved: mask.every((v, i) => v === frozen[i]),
+      };
     })()`);
-    assert.deepEqual(midpoint, [255, 0, 0, 255], "Moving red between layers must preserve red throughout the dissolve");
+    assert.deepEqual(sampled.midpoint, [255, 0, 0, 255], "Moving red between layers must preserve red throughout the dissolve");
+    assert.ok(sampled.red && sampled.blue, "Dissolve midpoint contains both sources");
+    assert.ok(sampled.preserved, "Interrupting a dissolve preserves its displayed pixel mask");
     window.destroy();
   }
   app.on("window-all-closed", () => {});

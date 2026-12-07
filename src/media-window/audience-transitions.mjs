@@ -27,6 +27,7 @@ uniform float incomingWeight;
 uniform float outgoingWeight;
 uniform float bgProgress;
 uniform float effect;
+uniform highp float dissolveOriginY;
 uniform float lockBackground;
 uniform bool sharedBackground;
 uniform bool showHold;
@@ -89,7 +90,10 @@ void main() {
       incoming = (incoming - 0.5) * 2.0;
     }
   } else if (effect == 11.0) {
-    float noise = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
+    // The same slide pixel must keep its threshold when an interrupted
+    // transition is redrawn into a vertically inverted capture target.
+    highp vec2 pixel = floor(vec2(gl_FragCoord.x, abs(dissolveOriginY - gl_FragCoord.y)));
+    float noise = fract(sin(dot(pixel, vec2(12.9898, 78.233))) * 43758.5453);
     incoming = incoming > noise ? 1.0 : 0.0;
     outgoingW = 1.0 - incoming;
     if (bgMix < 1.0) { bgMix = incoming; }
@@ -215,7 +219,7 @@ function createWebGLBackend(canvas) {
   const blend = link(glBlendShader, [
     "background", "foreground", "hold", "outgoing", "outgoingBackground",
   ], [
-    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground", "showHold", "sharedBackground",
+    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "dissolveOriginY", "lockBackground", "showHold", "sharedBackground",
   ]);
   const live = link(glLiveShader, ["background", "foreground", "hold"], ["showHold"]);
   const copy = link(glCopyShader, ["source"], ["premultiplySource"]);
@@ -319,6 +323,7 @@ function createWebGLBackend(canvas) {
         // The blend uniforms and bound textures still describe the last draw.
         // Freeze it before a new take can replace any of its sources.
         beginPass(blend, framebuffers.displayed, 0);
+        gl.uniform1f(blend.dissolveOriginY, 0);
         drawPass();
         needsBlendSnapshot = false;
       }
@@ -354,10 +359,8 @@ function createWebGLBackend(canvas) {
       }
     },
     render(incomingWeight, outgoingWeight, bgProgress, effect, lock, sharedBackground) {
-      // Dissolve seeds its noise from framebuffer coordinates, so keep its
-      // original y-down pass. Other effects can present the blend directly.
-      const dissolve = effect === effectIndex.dissolve;
-      beginPass(blend, dissolve ? framebuffers.displayed : null, dissolve ? 0 : 1);
+      beginPass(blend, null, 1);
+      if (effect === effectIndex.dissolve) gl.uniform1f(blend.dissolveOriginY, canvas.height);
       bindTexture(0, textures.background);
       bindTexture(1, textures.foreground);
       gl.uniform1i(blend.showHold, Number(showHold));
@@ -372,12 +375,7 @@ function createWebGLBackend(canvas) {
       gl.uniform1i(blend.sharedBackground, Number(sharedBackground));
       drawPass();
       frozenBlend = false;
-      needsBlendSnapshot = !dissolve;
-      if (!dissolve) return;
-      beginPass(copy, null, 1);
-      bindTexture(0, textures.displayed);
-      gl.uniform1f(copy.premultiplySource, 0);
-      drawPass();
+      needsBlendSnapshot = true;
     },
   };
 }
@@ -828,6 +826,8 @@ export async function createAudienceTransitions(onError) {
         if (backend.uploadLayer(layer, name)) uploaded = true;
         dirtyPlanes.delete(name);
       }
+      // The animation callback already advances a painted take between input changes.
+      if (take?.painted && !uploaded) return;
       if (take) take.painted = true;
       // The worker reply draws the new foreground. Avoid submitting the old
       // picture again unless the background or hold plane actually changed.
