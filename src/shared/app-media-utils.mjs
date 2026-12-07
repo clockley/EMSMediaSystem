@@ -101,6 +101,7 @@ export const SLIDE_TRANSITION_EFFECT_LABELS = Object.freeze({
   "wipe-down": "Wipe Down",
   "fade-through-black": "Fade Through Black",
   dissolve: "Dissolve",
+  "luminance-dissolve": "Luminance Dissolve",
   [SLIDE_TRANSITION_ZOOM]: "Zoom",
 });
 const slideTransitionEasings = new Set([

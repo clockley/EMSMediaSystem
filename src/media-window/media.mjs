@@ -3836,7 +3836,8 @@ function applyTextBackgroundVideoState(safeMessage) {
 }
 
 function sharesTextBackground(message) {
-  if (!message || !isText) return false;
+  // lastMessage and the video element can already describe a pending take.
+  if (!message || !isText || audienceTransitions?.hasUnpaintedBackground) return false;
   if (message.backgroundVideo && message.backgroundVideo === textPresentationState.backgroundVideo) {
     return true;
   }

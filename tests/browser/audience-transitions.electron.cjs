@@ -129,6 +129,37 @@ if (process.type === "renderer") {
     assert(await web.executeJavaScript('audienceProgram.contains(textCanvas)'));
     await web.executeJavaScript("contextLoss.restoreContext()");
     await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "WebGL context restored");
+    const fixture = path.join(directory, "locked-luminance.html");
+    await fs.writeFile(fixture, `<style>
+      canvas, canvas>div {position:absolute; inset:0; width:100%; height:100%}
+    </style><div id="audienceBackground" style="background:black"></div>
+    <div id="audienceForeground" style="background:red"></div>`);
+    window.setContentSize(320, 180);
+    await window.loadFile(fixture);
+    const compositor = pathToFileURL(path.join(root, "derived/src/media-window/audience-transitions.min.mjs")).href;
+    const midpoint = await web.executeJavaScript(`(async () => {
+      const {createAudienceTransitions} = await import(${JSON.stringify(compositor)});
+      const transitions = await createAudienceTransitions(e => { throw e; });
+      const gl = audienceProgram.getContext("webgl2") || audienceProgram.getContext("webgl");
+      // Drive a middle frame synchronously to sample the drawing buffer before presentation.
+      let now = performance.now(), nextFrame;
+      performance.now = () => now;
+      window.requestAnimationFrame = callback => { nextFrame = callback; return 1; };
+      const reveal = transitions.begin({effect:"luminance-dissolve", durationMs:1000, easing:"linear"},
+        {lockBackground:true, sharedLiveBackground:false});
+      audienceForeground.style.background = "transparent";
+      audienceBackground.style.background = "red";
+      const painted = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      reveal();
+      await painted;
+      // At the center, an outgoing red pixel crosses its luminance threshold around 66%.
+      now += 660;
+      nextFrame(now);
+      const pixel = new Uint8Array(4);
+      gl.readPixels(audienceProgram.width >> 1, audienceProgram.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      return Array.from(pixel);
+    })()`);
+    assert.deepEqual(midpoint, [255, 0, 0, 255], "Moving red between layers must preserve red throughout the dissolve");
     window.destroy();
   }
   app.on("window-all-closed", () => {});

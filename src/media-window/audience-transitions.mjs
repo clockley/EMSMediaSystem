@@ -28,9 +28,17 @@ uniform float outgoingWeight;
 uniform float bgProgress;
 uniform float effect;
 uniform float lockBackground;
+uniform bool sharedBackground;
+uniform bool showHold;
 varying vec2 uv;
 vec4 premultiply(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 vec4 over(vec4 front, vec4 back) { return front + (1.0 - front.a) * back; }
+float luminanceReveal(vec3 outgoingColor, float progress) {
+  float luma = dot(outgoingColor, vec3(0.2126, 0.7152, 0.0722));
+  // Highlights clear first. A diagonal sweep carries the reveal across flat colors.
+  float threshold = mix(1.0 - luma, dot(uv, vec2(0.75, 0.25)), 0.32);
+  return smoothstep(threshold - 0.12, threshold + 0.12, progress * 1.25 - 0.125);
+}
 void main() {
   float incoming = clamp(incomingWeight, 0.0, 1.0);
   float outgoingW = outgoingWeight;
@@ -91,8 +99,15 @@ void main() {
   vec4 fg = inside ? premultiply(texture2D(foreground, dest)) : vec4(0.0);
   vec4 old = oldInside ? texture2D(outgoing, oldUv) : vec4(0.0);
   if (lockBackground == 1.0) {
-    vec4 fgBlend = clamp(old * outgoingW + fg * incoming, 0.0, 1.0);
     vec4 curBg = premultiply(texture2D(background, uv));
+    vec4 hlUv = showHold ? premultiply(texture2D(hold, uv)) : vec4(0.0);
+    if (effect == 12.0) {
+      vec4 oldBg = sharedBackground ? curBg : texture2D(outgoingBackground, uv);
+      vec4 oldFrame = over(old, oldBg);
+      float reveal = luminanceReveal(sharedBackground ? old.rgb : oldFrame.rgb, incoming);
+      gl_FragColor = over(hlUv, mix(oldFrame, over(fg, curBg), reveal));
+      return;
+    }
     vec4 bgBlend = curBg;
     if (bgMix < 1.0) {
       vec4 oldBg = texture2D(outgoingBackground, uv);
@@ -102,12 +117,16 @@ void main() {
           : mix(vec4(0.0, 0.0, 0.0, 1.0), curBg, (bgMix - 0.5) * 2.0))
         : mix(oldBg, curBg, bgMix);
     }
-    vec4 hlUv = premultiply(texture2D(hold, uv));
+    vec4 fgBlend = clamp(old * outgoingW + fg * incoming, 0.0, 1.0);
     gl_FragColor = over(hlUv, over(fgBlend, bgBlend));
   } else {
     vec4 bg = inside ? premultiply(texture2D(background, dest)) : vec4(0.0);
-    vec4 hl = inside ? premultiply(texture2D(hold, dest)) : vec4(0.0);
+    vec4 hl = showHold && inside ? premultiply(texture2D(hold, dest)) : vec4(0.0);
     vec4 incomingFrame = over(hl, over(fg, bg));
+    if (effect == 12.0) {
+      incoming = luminanceReveal(old.rgb, incoming);
+      outgoingW = 1.0 - incoming;
+    }
     vec4 blended = clamp(old * outgoingW + incomingFrame * incoming, 0.0, 1.0);
     gl_FragColor = effect == 10.0 ? over(blended, vec4(0.0, 0.0, 0.0, 1.0)) : blended;
   }
@@ -161,6 +180,7 @@ export const AUDIENCE_TRANSITION_EFFECT_INDEX = Object.freeze({
   "wipe-down": 9,
   "fade-through-black": 10,
   dissolve: 11,
+  "luminance-dissolve": 12,
 });
 const effectIndex = AUDIENCE_TRANSITION_EFFECT_INDEX;
 const FIRST_FRAME_WAIT_MS = 1500;
@@ -195,7 +215,7 @@ function createWebGLBackend(canvas) {
   const blend = link(glBlendShader, [
     "background", "foreground", "hold", "outgoing", "outgoingBackground",
   ], [
-    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground",
+    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "lockBackground", "showHold", "sharedBackground",
   ]);
   const live = link(glLiveShader, ["background", "foreground", "hold"], ["showHold"]);
   const copy = link(glCopyShader, ["source"], ["premultiplySource"]);
@@ -210,6 +230,7 @@ function createWebGLBackend(canvas) {
   let textures = null;
   let framebuffers = null;
   let needsBlendSnapshot = false;
+  let frozenBlend = false;
   let showHold = false;
   function beginPass(program, framebuffer, flipY) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
@@ -292,7 +313,8 @@ function createWebGLBackend(canvas) {
       gl.bindTexture(gl.TEXTURE_2D, textures.foreground);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, bitmap);
     },
-    captureOutgoing(lock, fromLivePlanes) {
+    captureOutgoing(lock, fromLivePlanes, sharedLiveBackground) {
+      if (!fromLivePlanes && frozenBlend) return;
       if (needsBlendSnapshot) {
         // The blend uniforms and bound textures still describe the last draw.
         // Freeze it before a new take can replace any of its sources.
@@ -305,13 +327,19 @@ function createWebGLBackend(canvas) {
         drawLive(framebuffers.outgoing, 0);
         return;
       }
-      // The blend shader reads premultiplied outgoing pixels. `displayed`
-      // already is; straight-alpha foreground/background captures premultiply here.
+      if (!lock) {
+        // The snapshot is already premultiplied. Rotate its render target into
+        // the outgoing slot so an interrupted take needs no full-frame copy.
+        [textures.outgoing, textures.displayed] = [textures.displayed, textures.outgoing];
+        [framebuffers.outgoing, framebuffers.displayed] = [framebuffers.displayed, framebuffers.outgoing];
+        frozenBlend = true;
+        return;
+      }
       beginPass(copy, framebuffers.outgoing, 0);
-      bindTexture(0, lock ? textures.foreground : textures.displayed);
-      gl.uniform1f(copy.premultiplySource, lock ? 1 : 0);
+      bindTexture(0, textures.foreground);
+      gl.uniform1f(copy.premultiplySource, 1);
       drawPass();
-      if (lock) {
+      if (!sharedLiveBackground) {
         beginPass(copy, framebuffers.outgoingBackground, 0);
         bindTexture(0, textures.background);
         gl.uniform1f(copy.premultiplySource, 1);
@@ -325,14 +353,15 @@ function createWebGLBackend(canvas) {
         throw new Error(`WebGL transition rendering failed: 0x${error.toString(16)}`);
       }
     },
-    render(incomingWeight, outgoingWeight, bgProgress, effect, lock) {
+    render(incomingWeight, outgoingWeight, bgProgress, effect, lock, sharedBackground) {
       // Dissolve seeds its noise from framebuffer coordinates, so keep its
       // original y-down pass. Other effects can present the blend directly.
       const dissolve = effect === effectIndex.dissolve;
       beginPass(blend, dissolve ? framebuffers.displayed : null, dissolve ? 0 : 1);
       bindTexture(0, textures.background);
       bindTexture(1, textures.foreground);
-      bindTexture(2, textures.hold);
+      gl.uniform1i(blend.showHold, Number(showHold));
+      if (showHold) bindTexture(2, textures.hold);
       bindTexture(3, textures.outgoing);
       bindTexture(4, textures.outgoingBackground);
       gl.uniform1f(blend.incomingWeight, incomingWeight);
@@ -340,7 +369,9 @@ function createWebGLBackend(canvas) {
       gl.uniform1f(blend.bgProgress, bgProgress);
       gl.uniform1f(blend.effect, effect);
       gl.uniform1f(blend.lockBackground, Number(lock));
+      gl.uniform1i(blend.sharedBackground, Number(sharedBackground));
       drawPass();
+      frozenBlend = false;
       needsBlendSnapshot = !dissolve;
       if (!dissolve) return;
       beginPass(copy, null, 1);
@@ -608,7 +639,7 @@ export async function createAudienceTransitions(onError) {
           clearTimeout(liveTimeout);
           busy = false;
           backend.uploadForeground(bitmap);
-          draw(performance.now());
+          draw();
           if (pending) source.requestPaint();
         } catch (error) { fail(error); }
         finally { bitmap.close(); }
@@ -680,22 +711,21 @@ export async function createAudienceTransitions(onError) {
     } catch (error) { stop(error); }
   });
 
-  function draw(now) {
+  function draw() {
     cancelAnimationFrame(frame);
     if (stopped || lost || !sized || (take && !take.painted)) return;
     try {
+      const now = performance.now();
       const elapsed = take ? now - (take.start ??= now) : 0;
       const rawProgress = take?.durationMs
         ? Math.max(0, Math.min(1, elapsed / take.durationMs))
         : 1;
-      if (!take) {
+      if (rawProgress === 1) {
         backend.renderLive();
         fromLivePlanes = true;
       } else {
-        const weights = rawProgress < 1
-          ? evaluateTransitionWeights(rawProgress, take)
-          : { incoming: 1, outgoing: 0 };
-        const bgProgress = take.sharedLiveBackground || rawProgress >= 1
+        const weights = evaluateTransitionWeights(rawProgress, take);
+        const bgProgress = take.sharedLiveBackground
           ? 1
           : evaluateTransitionWeights(rawProgress, {}).incoming;
         backend.render(
@@ -704,6 +734,7 @@ export async function createAudienceTransitions(onError) {
           bgProgress,
           effectIndex[take.effect] || 0,
           !!take.lock,
+          take.sharedLiveBackground,
         );
         fromLivePlanes = false;
       }
@@ -761,7 +792,7 @@ export async function createAudienceTransitions(onError) {
       if (livePptx) startPptxRaster(width, height);
       let uploaded = false;
       for (const [layer, name] of planeEntries) {
-        if (!resized && (!take || take.painted) && !dirtyPlanes.has(name)) continue;
+        if (!dirtyPlanes.has(name)) continue;
         if (liveRaster && name === "foreground") continue;
         if (backend.uploadLayer(layer, name)) uploaded = true;
         dirtyPlanes.delete(name);
@@ -769,7 +800,7 @@ export async function createAudienceTransitions(onError) {
       if (take) take.painted = true;
       // The worker reply draws the new foreground. Avoid submitting the old
       // picture again unless the background or hold plane actually changed.
-      if (!liveRaster || uploaded) draw(performance.now());
+      if (!liveRaster || uploaded) draw();
     } catch (error) { stop(error); }
   };
   const timeout = setTimeout(() => stop(new Error("WebGL audience output did not render its first frame")), FIRST_FRAME_WAIT_MS);
@@ -784,19 +815,20 @@ export async function createAudienceTransitions(onError) {
     const reveal = () => {
       if (stopped || take !== next) return;
       next.ready = true;
-      markAllDirty();
       canvas.requestPaint();
     };
     reveal.cancel = () => {
       if (stopped || take !== next) return;
       take = null;
-      markAllDirty();
       canvas.requestPaint();
     };
     return reveal;
   }
 
   return {
+    get hasUnpaintedBackground() {
+      return Boolean(take && !take.painted && !take.sharedLiveBackground);
+    },
     preparePptxPictures(host, urls) {
       if (stopped || pptx?.firstElementChild !== host || failedWarmups.has(host)) return;
       picturesByHost.set(host, urls);
@@ -856,7 +888,7 @@ export async function createAudienceTransitions(onError) {
       const sharedLiveBackground = Boolean(opts.sharedLiveBackground && lock);
       if (durationMs > 0) {
         try {
-          backend.captureOutgoing(lock, fromLivePlanes);
+          backend.captureOutgoing(lock, fromLivePlanes, sharedLiveBackground);
         } catch (error) {
           stop(error);
           return;

@@ -260,11 +260,11 @@ function createMockWebGLTransitionEnv() {
     canvas.onpaint?.(changedElements ? { changedElements } : {});
   }
 
-  function stepFrame(deltaMs) {
+  function stepFrame(deltaMs, timestampLag = 0) {
     now += deltaMs;
     const pending = [...rafs.entries()];
     rafs.clear();
-    for (const [, cb] of pending) cb(now);
+    for (const [, cb] of pending) cb(now - timestampLag);
   }
 
   return {
@@ -317,7 +317,7 @@ test("every UI transition effect maps to a WebGL shader effect and runs a timed 
       assert.equal(mid.effect, AUDIENCE_TRANSITION_EFFECT_INDEX[effect]);
       assert.ok(mid.incomingWeight > 0 && mid.incomingWeight < 1, `${effect} should blend mid-transition`);
       env.stepFrame(250);
-      assert.equal(env.renders.at(-1).incomingWeight, 1);
+      assert.deepEqual(env.passes.at(-1), { offscreen: false, blend: false }, "finish on the live planes");
     }
   } finally {
     env.restoreGlobals();
@@ -342,15 +342,60 @@ test("live animation frames draw once and superseded takes retain the last visib
     assert.deepEqual(env.passes, [{ offscreen: false, blend: true }]);
     env.passes.length = 0;
     transitions.begin({ effect: "zoom", durationMs: 400 });
-    assert.equal(env.passes.filter(pass => pass.offscreen && pass.blend).length, 1);
+    assert.deepEqual(env.passes, [{ offscreen: true, blend: true }]);
     env.passes.length = 0;
     transitions.begin({ effect: "fade", durationMs: 400 }, true)();
-    assert.equal(env.passes.some(pass => pass.blend), false, "reuse the frozen frame until reveal");
+    assert.deepEqual(env.passes, [], "reuse the frozen frame until reveal");
     env.flushPaint([env.foreground]);
     assert.equal(env.renders.at(-1).lockBackground, 0);
   } finally {
     env.restoreGlobals();
   }
+});
+
+test("shared-background takes capture only the foreground and upload pending changes once", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  const transitions = await init;
+  env.passes.length = 0;
+  env.uploads.length = 0;
+
+  const reveal = transitions.begin({ effect: "luminance-dissolve", durationMs: 400 }, true);
+  assert.deepEqual(env.passes, [{ offscreen: true, blend: false }]);
+  env.flushPaint([env.foreground]);
+  env.flushPaint([env.foreground]);
+  assert.deepEqual(env.uploads, []);
+  reveal();
+  env.flushPaint([]);
+  assert.deepEqual(env.uploads, ["audienceForeground"]);
+
+  env.flushPaint([env.background]);
+  assert.deepEqual(env.uploads, ["audienceForeground", "audienceBackground"]);
+  env.stepFrame(400);
+  env.passes.length = 0;
+  transitions.begin({ effect: "fade", durationMs: 400 }, {lockBackground: true});
+  assert.equal(env.passes.length, 2, "changing backgrounds still need both outgoing planes");
+});
+
+test("a delayed animation frame cannot rewind a blend after a paint", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  const transitions = await init;
+  transitions.begin({ effect: "luminance-dissolve", durationMs: 400 })();
+  assert.equal(transitions.hasUnpaintedBackground, true);
+  env.flushPaint([env.foreground]);
+  assert.equal(transitions.hasUnpaintedBackground, false);
+  env.setNow(200);
+  env.flushPaint([env.background]);
+  const painted = env.renders.at(-1).incomingWeight;
+  env.stepFrame(5, 20);
+  assert.ok(env.renders.at(-1).incomingWeight >= painted);
 });
 
 async function createPptxRasterTestEnv(t) {
@@ -1127,10 +1172,18 @@ test("text background media waits for decode on new background URLs while shared
     transition: { effect: "fade", durationMs: 350 },
   });
   assert.deepEqual(events, ["begin:lock=false", "probe:file:///bg.jpg"]);
+  // A second slide can request that same URL before it has ever appeared.
+  context.audienceTransitions.hasUnpaintedBackground = true;
+  context.applyTextMessage({
+    type: "song", bodyText: "Replacement verse", currentSlideId: "replacement",
+    backgroundImage: "file:///bg.jpg", transition: { effect: "fade", durationMs: 350 },
+  });
+  assert.deepEqual(events.slice(2), ["begin:lock=false", "probe:file:///bg.jpg"]);
   imgDecode.resolve();
   await imgDecode.promise;
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(events, ["begin:lock=false", "probe:file:///bg.jpg", "reveal"]);
+  assert.deepEqual(events.slice(4), ["reveal", "reveal"]);
+  context.audienceTransitions.hasUnpaintedBackground = false;
 
   // Slide 2 shares the same background image -> locks background and reveals synchronously!
   events.length = 0;
