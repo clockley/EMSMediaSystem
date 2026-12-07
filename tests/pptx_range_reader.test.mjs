@@ -254,3 +254,20 @@ test("invalid range headers release the unread response stream", async t => {
   await assert.rejects(openPowerPointSource(url), /range response/);
   assert.equal(cancelled, 2);
 });
+
+test("a long-lived deck evicts older compressed data and shares concurrent rereads", async t => {
+  const entry = [new Uint8Array(6 * 1024 * 1024), {level: 0}];
+  const server = serve(t, zipSync({"a.bin": entry, "b.bin": entry, "c.bin": entry}));
+  const archive = await openPowerPointSource(url);
+  await archive.read("a.bin");
+  await archive.read("b.bin");
+  await archive.read("a.bin"); // Keep A while making room for C.
+  await archive.read("c.bin");
+  const before = server.requests.length;
+  await archive.read("a.bin");
+  assert.equal(server.requests.length, before);
+  const reread = archive.read("b.bin");
+  assert.equal(archive.read("b.bin"), reread);
+  assert.equal((await reread).byteLength, entry[0].length);
+  assert.equal(server.requests.length, before + 1);
+});

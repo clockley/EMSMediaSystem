@@ -398,11 +398,11 @@ test("a delayed animation frame cannot rewind a blend after a paint", async t =>
   assert.ok(env.renders.at(-1).incomingWeight >= painted);
 });
 
-async function createPptxRasterTestEnv(t) {
+async function createPptxRasterTestEnv(t, { pptxAtStartup = false } = {}) {
   const env = createMockWebGLTransitionEnv();
   env.installGlobals();
   t.after(env.restoreGlobals);
-  const pptx = {style: {display: "flex"}, firstElementChild: {}};
+  const pptx = {style: {display: "none"}, firstElementChild: {}};
   const getPlane = document.getElementById;
   document.getElementById = id => id === "pptxCanvas" ? pptx : getPlane(id);
   env.canvas.captureElementImage = () => {};
@@ -441,17 +441,45 @@ async function createPptxRasterTestEnv(t) {
     terminate() { this.terminated = true; }
   };
   const init = createAudienceTransitions(assert.fail);
-  env.flushPaint();
-  const transitions = await init;
-  assert.ok(env.isPaintQueued(), "resume the raster worker even when the slide stays static");
+  if (!pptxAtStartup) env.flushPaint();
+  pptx.style.display = "flex";
   document.createElement = () => {
     const source = makeSource();
     sources.push(source);
     return source;
   };
   env.flushPaint();
-  return {env, transitions, pptx, sources, workers, getStaged: () => staged};
+  return {env, init, transitions: pptxAtStartup ? undefined : await init, pptx, sources, workers, getStaged: () => staged};
 }
+
+test("a late first worker reply cannot prevent startup fallback or overwrite its frame", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const {env, init, sources, workers} = await createPptxRasterTestEnv(t, {pptxAtStartup: true});
+  sources[0].onpaint({});
+  t.mock.timers.tick(1500);
+  assert.ok(workers[0].terminated);
+  let closed = 0;
+  workers[0].onmessage({data: {bitmap: {close() { closed++; }}}});
+  env.flushPaint();
+  await init;
+  assert.equal(closed, 1);
+  assert.ok(env.uploads.includes("audienceForeground"));
+});
+
+test("collapsing the viewport releases the queued bitmap and resumes at the restored size", async t => {
+  const {env, transitions, pptx, sources, workers} = await createPptxRasterTestEnv(t);
+  sources[0].onpaint({});
+  let closed = 0;
+  workers[0].onmessage({data: {bitmap: {close() { closed++; }}}});
+  env.canvas.clientWidth = 0;
+  env.flushPaint();
+  assert.equal(closed, 1);
+  assert.ok(workers[0].terminated && sources[0].removed);
+  env.canvas.clientWidth = 1920;
+  env.flushPaint([]);
+  assert.equal(workers.length, 2);
+  transitions.releasePptxHost(pptx.firstElementChild);
+});
 
 test("live frames are submitted and displayed while the warmup worker is busy", async t => {
   const {env, transitions, pptx, sources, workers, getStaged} = await createPptxRasterTestEnv(t);
@@ -472,6 +500,7 @@ test("live frames are submitted and displayed while the warmup worker is busy", 
   live.onpaint({changedElements: [env.foreground]});
   assert.equal(liveWorker.snapshots, 1);
   reply();
+  env.flushPaint([]);
   live.onpaint({changedElements: []});
   assert.equal(liveWorker.snapshots, 2);
   reply();
@@ -504,6 +533,50 @@ test("rapid background cuts release replaced PowerPoint workers, canvases and la
   transitions.releasePptxHost(pptx.firstElementChild);
   assert.equal(closed, 20);
   assert.ok(workers.every(worker => worker.terminated));
+});
+
+test("PowerPoint takes commit the incoming planes only after their worker bitmap is ready", async t => {
+  const {env, transitions, pptx, sources, workers} = await createPptxRasterTestEnv(t);
+  let closed = 0;
+  const deliver = () => workers.at(-1).onmessage({data: {bitmap: {close() { closed++; }}}});
+  for (const reveal of [() => transitions.cut(), () => transitions.begin({effect: "fade", durationMs: 300})()]) {
+    reveal();
+    const uploads = env.uploads.length;
+    const draws = env.passes.length;
+    env.flushPaint();
+    sources.at(-1).onpaint({});
+    deliver();
+    assert.equal(env.passes.length, draws);
+    assert.equal(env.uploads.length, uploads);
+    env.flushPaint([]);
+    assert.ok(env.passes.length > draws);
+    assert.ok(!env.uploads.slice(uploads).includes("audienceForeground"));
+  }
+  transitions.cut();
+  env.flushPaint();
+  sources.at(-1).onpaint({});
+  deliver();
+  transitions.releasePptxHost(pptx.firstElementChild);
+  assert.equal(closed, 3, "teardown closes even a bitmap queued for program paint");
+  assert.ok(workers.every(worker => worker.terminated));
+});
+
+test("a rejected first bitmap closes once and retries the reveal on the main canvas", async t => {
+  const {env, transitions, sources, workers} = await createPptxRasterTestEnv(t);
+  transitions.cut();
+  env.flushPaint();
+  sources.at(-1).onpaint({});
+  let closed = 0;
+  workers.at(-1).onmessage({data: {bitmap: {close() { closed++; }}}});
+  env.canvas.getContext("webgl2").texSubImage2D = () => { throw new Error("upload failed"); };
+  const uploads = env.uploads.length;
+  env.flushPaint([]);
+  assert.equal(closed, 1);
+  assert.ok(workers.at(-1).terminated);
+  assert.ok(env.isPaintQueued());
+  env.flushPaint([]);
+  assert.ok(env.uploads.slice(uploads).includes("audienceForeground"));
+  assert.equal(transitions.hasUnpaintedBackground, false);
 });
 
 test("a late warmup reply cannot request another picture for a replaced deck", async t => {
@@ -577,6 +650,7 @@ test("a failed warmup leaves the same live worker rendering", async t => {
   assert.equal(workers[0].snapshots, 1);
   const draws = env.passes.length;
   workers[0].onmessage({data: {bitmap: {close() {}}}});
+  env.flushPaint([]);
   assert.ok(env.passes.length > draws);
   transitions.releasePptxHost(pptx.firstElementChild);
 });

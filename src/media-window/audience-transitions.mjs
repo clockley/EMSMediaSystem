@@ -572,6 +572,7 @@ export async function createAudienceTransitions(onError) {
     if (!liveRaster) return;
     const {source, worker, warmup} = liveRaster;
     warmup?.dispose();
+    liveRaster.firstBitmap?.close();
     liveRaster = undefined;
     clearTimeout(liveTimeout);
     source.onpaint = null;
@@ -608,7 +609,8 @@ export async function createAudienceTransitions(onError) {
       foreground.before(source);
       source.moveBefore(foreground, null);
       let busy = false, pending = false;
-      liveRaster = {source, worker, isCurrent, host};
+      const raster = {source, worker, isCurrent, host, awaitingFirst: true};
+      liveRaster = raster;
       function isCurrent() {
         if (liveRaster?.worker !== worker) return false;
         if (pptx.style.display === "flex" && pptx.firstElementChild === host) return true;
@@ -634,15 +636,41 @@ export async function createAudienceTransitions(onError) {
       };
       worker.onmessage = ({data: {bitmap, error}}) => {
         if (!bitmap) return fail(error);
+        if (!isCurrent()) {
+          bitmap.close();
+          return;
+        }
+        clearTimeout(liveTimeout);
+        if (raster.awaitingFirst) {
+          // Commit all three planes together in the next program paint. Keep
+          // capture busy until then so at most one bitmap needs ownership.
+          raster.firstBitmap = bitmap;
+          canvas.requestPaint();
+          return;
+        }
         try {
-          if (!isCurrent()) return;
-          clearTimeout(liveTimeout);
           busy = false;
           backend.uploadForeground(bitmap);
           draw();
           if (pending) source.requestPaint();
         } catch (error) { fail(error); }
         finally { bitmap.close(); }
+      };
+      raster.commitFirst = () => {
+        const bitmap = raster.firstBitmap;
+        raster.firstBitmap = undefined;
+        try {
+          backend.uploadForeground(bitmap);
+        } catch (error) {
+          fail(error);
+          return false;
+        } finally {
+          bitmap.close();
+        }
+        raster.awaitingFirst = false;
+        busy = false;
+        if (pending) source.requestPaint();
+        return true;
       };
       source.onpaint = event => {
         if (!isCurrent()) return;
@@ -744,13 +772,9 @@ export async function createAudienceTransitions(onError) {
         verified = true;
         resolveFirstFrame();
       }
-      const resumeRaster = (!presented || take) && rawProgress === 1 &&
-        pptx?.style.display === "flex" && !failedRasters.has(pptx.firstElementChild);
       presented = true;
       if (rawProgress < 1) frame = requestAnimationFrame(draw);
       else take = null;
-      // A static slide may never invalidate again after a resize or reveal.
-      if (resumeRaster) canvas.requestPaint();
     } catch (error) { stop(error); }
   }
 
@@ -766,12 +790,15 @@ export async function createAudienceTransitions(onError) {
     try {
       const width = Math.round(canvas.clientWidth * devicePixelRatio);
       const height = Math.round(canvas.clientHeight * devicePixelRatio);
-      if (!width || !height) return;
+      if (!width || !height) {
+        releaseRasterWorker();
+        return;
+      }
       const resized = !sized || width !== canvas.width || height !== canvas.height;
-      const livePptx = !resized && !take && presented && pptx?.style.display === "flex";
+      const livePptx = pptx?.style.display === "flex";
       // Restoring a drawable changes its paint record. Request a new paint
       // before sampling the plane at its new parent or viewport size.
-      if (liveRaster && (!livePptx || liveRaster.host !== pptx.firstElementChild)) {
+      if (liveRaster && (resized || !livePptx || liveRaster.host !== pptx.firstElementChild)) {
         releaseRasterWorker();
         markAllDirty();
         canvas.requestPaint();
@@ -791,6 +818,10 @@ export async function createAudienceTransitions(onError) {
       }
       if (livePptx) startPptxRaster(width, height);
       let uploaded = false;
+      if (liveRaster?.awaitingFirst) {
+        if (!liveRaster.firstBitmap || !liveRaster.commitFirst()) return;
+        uploaded = true;
+      }
       for (const [layer, name] of planeEntries) {
         if (!dirtyPlanes.has(name)) continue;
         if (liveRaster && name === "foreground") continue;
@@ -803,7 +834,16 @@ export async function createAudienceTransitions(onError) {
       if (!liveRaster || uploaded) draw();
     } catch (error) { stop(error); }
   };
-  const timeout = setTimeout(() => stop(new Error("WebGL audience output did not render its first frame")), FIRST_FRAME_WAIT_MS);
+  const firstFrameExpired = () => stop(new Error("WebGL audience output did not render its first frame"));
+  let timeout = setTimeout(() => {
+    // The worker has a longer watchdog than startup. Give its synchronous
+    // fallback a paint before reporting that the whole compositor failed.
+    if (!liveRaster?.awaitingFirst) return firstFrameExpired();
+    failedRasters.add(liveRaster.host);
+    releaseRasterWorker();
+    canvas.requestPaint();
+    timeout = setTimeout(firstFrameExpired, FIRST_FRAME_WAIT_MS);
+  }, FIRST_FRAME_WAIT_MS);
   try {
     canvas.requestPaint();
     await firstFrame;
@@ -819,6 +859,7 @@ export async function createAudienceTransitions(onError) {
     };
     reveal.cancel = () => {
       if (stopped || take !== next) return;
+      releaseRasterWorker();
       take = null;
       canvas.requestPaint();
     };

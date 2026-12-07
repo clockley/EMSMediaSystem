@@ -751,21 +751,23 @@ for (const worker of [false, true]) test(`teardown discards a late slide from th
   vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
   await context.window.openPptxPlayback(archive, 0, undefined, { audience: true });
   await resolving.promise;
+  assert.equal(viewer.canReusePlaybackFrame(), worker, "only a local parser borrows the viewer handler");
   const requests = [viewer.ensureDeckSlide(1), viewer.ensureDeckSlide(3)];
   viewer.destroy();
   viewer.destroy();
   await Promise.all(requests);
   assert.equal(terminations, worker ? 1 : 0);
-  assert.equal(destroys, 0);
+  assert.equal(destroys, worker ? 1 : 0);
   assets.resolve();
   await disposed.promise;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(destroys, 1);
   assert.deepEqual(revoked, worker ? [] : ["blob:late"]);
   assert.equal(state.slides[1].id, "ems-pending-1");
 });
 
 for (const audience of [true, false]) test(
-  `early navigation uses the ${audience ? "open audience handler" : "preview worker"} and recovers from worker failure`,
+  `early ${audience ? "audience" : "preview"} navigation uses the worker and recovers from worker failure`,
   { timeout: 2000 }, async () => {
   const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
   const state = { currentSlide: 0, slides: [{ id: "opening" }] };
@@ -809,19 +811,14 @@ for (const audience of [true, false]) test(
   try {
     await opened.promise;
     const first = viewer.ensureDeckSlide(3);
-    if (!audience) {
-      await new Promise(resolve => setImmediate(resolve));
-      assert.deepEqual(events, []);
-      ready.resolve();
-    }
-    await first;
-    const firstRead = audience ? "local 3" : "worker 3";
-    assert.deepEqual(events, [firstRead]);
-    const jump = viewer.ensureDeckSlide(4);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, []);
     ready.resolve();
-    await jump;
+    await first;
+    assert.deepEqual(events, ["worker 3"]);
+    await viewer.ensureDeckSlide(4);
     await viewer.ensureDeckSlide(1);
-    assert.deepEqual(events, [firstRead, "worker 4", "worker 1", "retire", "local 1"]);
+    assert.deepEqual(events, ["worker 3", "worker 4", "worker 1", "retire", "local 1"]);
     assert.equal(state.slides[4].id, "requested");
     assert.equal(state.slides[1].id, "neighbor");
     assert.equal(state.mediaDataUrls.get("sound"), "blob:worker");

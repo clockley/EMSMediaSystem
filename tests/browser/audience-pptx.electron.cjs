@@ -39,6 +39,7 @@ if (process.type === "renderer") {
   // to #bigPlayer. A DOM node cannot be copied through contextBridge.
   contextBridge.exposeInMainWorld("pptxSmoke", {
     messages: () => messages,
+    collectGarbage: () => ipcRenderer.invoke("pptx-smoke:gc"),
     workerLoads: () => ipcRenderer.invoke("pptx-smoke:worker-loads"),
     pixel: (x, y) => ipcRenderer.invoke("pptx-smoke:pixel", x, y),
     emit(channel, payload) {
@@ -261,9 +262,14 @@ if (process.type === "renderer") {
     await bounds("replacement-deck-slide-0", 0, "pptx-smoke-deck-b", "EMS Smoke B slide 1");
     check(await window.pptxSmoke.workerLoads() === 1, "Slipstream reused the slide parser worker");
     results.push("startup and replacement share one parser worker");
+    const outgoingViewer = new WeakRef(window._pptxMediaViewer.viewer);
+    const previousDocument = window._pptxMediaViewer.frame.contentDocument;
     const buildId = "pptx-smoke-builds";
     await window.emsApplySlipstream({ isPptx: true, mediaFile: builds, playbackId: buildId, pptxStartClicks: 1 });
     const buildViewer = window._pptxMediaViewer;
+    check(buildViewer.frame.contentDocument === previousDocument, "Consecutive decks reuse the evaluated playback document");
+    await window.pptxSmoke.collectGarbage();
+    check(!outgoingViewer.deref(), "Reused document released the outgoing viewer");
     const visibleShapes = () => [...buildViewer.viewer.renderer.presentationPlayback.elementStates.values()]
       .filter(state => state.visible).length;
     check(buildViewer.clickCount === 1 && visibleShapes() === 1, "late audience restored one shape");
@@ -434,6 +440,7 @@ if (process.type === "renderer") {
     // can stall indefinitely. Subscribe first, but navigate concurrently.
     const runtimeEnabled = win.webContents.debugger.sendCommand("Runtime.enable");
     smokeSession = win.webContents.session;
+    ipcMain.handle("pptx-smoke:gc", () => win.webContents.debugger.sendCommand("HeapProfiler.collectGarbage"));
     let workerLoads = 0;
     ipcMain.handle("pptx-smoke:worker-loads", () => workerLoads);
     smokeSession.webRequest.onCompleted(details => {

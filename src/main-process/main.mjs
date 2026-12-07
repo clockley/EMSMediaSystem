@@ -1543,6 +1543,74 @@ function fullscreenWindowBoundsForDisplay(display) {
   };
 }
 
+// Temporary audience DevTools. Uncomment this block and the call in
+// applyMediaWindowPresentationMode, plus the devTools override below.
+/*
+const audienceDevToolsEnabled = new WeakSet();
+const AUDIENCE_DEVTOOLS_CURSOR_CSS = "html, body, body * { cursor: default !important; }";
+
+function raiseAudienceDevTools(targetWindow) {
+  if (!targetWindow || targetWindow.isDestroyed()) return;
+  const contents = targetWindow.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  const devContents = contents.devToolsWebContents;
+  if (!devContents || devContents.isDestroyed()) return;
+  const devWindow = BrowserWindow.fromWebContents(devContents);
+  if (!devWindow || devWindow.isDestroyed()) return;
+  const audienceDisplay = screen.getDisplayMatching(targetWindow.getBounds());
+  const hostDisplay = screen.getAllDisplays().find((display) => display.id !== audienceDisplay.id) || audienceDisplay;
+  const area = hostDisplay.workArea;
+  devWindow.setBounds({
+    x: area.x + 48,
+    y: area.y + 48,
+    width: Math.min(1200, Math.max(640, area.width - 96)),
+    height: Math.min(860, Math.max(480, area.height - 96)),
+  });
+  devWindow.setAlwaysOnTop(true, "screen-saver");
+  devWindow.show();
+  devWindow.moveTop();
+  devWindow.focus();
+}
+
+function enableAudienceDevTools(targetWindow) {
+  if (!isDevMode || !targetWindow || targetWindow.isDestroyed()) return;
+  targetWindow.setIgnoreMouseEvents(false);
+  const contents = targetWindow.webContents;
+  if (!contents || contents.isDestroyed()) return;
+  const showCursor = () => {
+    if (contents.isDestroyed()) return;
+    contents.insertCSS(AUDIENCE_DEVTOOLS_CURSOR_CSS).catch(() => {});
+    contents.executeJavaScript(`(() => {
+      let style = document.getElementById("ems-dev-cursor");
+      if (!style) {
+        style = document.createElement("style");
+        style.id = "ems-dev-cursor";
+        document.documentElement.appendChild(style);
+      }
+      style.textContent = ${JSON.stringify(AUDIENCE_DEVTOOLS_CURSOR_CSS)};
+    })()`).catch(() => {});
+  };
+  if (!audienceDevToolsEnabled.has(targetWindow)) {
+    audienceDevToolsEnabled.add(targetWindow);
+    contents.on("did-finish-load", () => {
+      if (targetWindow.isDestroyed() || contents.isDestroyed()) return;
+      showCursor();
+      if (!contents.isDevToolsOpened()) {
+        console.log("[audience] opening DevTools");
+        targetWindow.webContents.openDevTools({ mode: "detach", activate: true });
+      }
+      setTimeout(() => raiseAudienceDevTools(targetWindow), 200);
+    });
+    contents.on("devtools-opened", () => raiseAudienceDevTools(targetWindow));
+  }
+  showCursor();
+  if (!contents.isLoading() && !contents.isDevToolsOpened()) {
+    console.log("[audience] opening DevTools");
+    contents.openDevTools({ mode: "detach", activate: true });
+  }
+}
+*/
+
 function applyMediaWindowPresentationMode(targetWindow) {
   // Keep an opaque native surface behind renderer transitions so Windows never
   // composites the desktop through a fading or not-yet-painted media frame.
@@ -1550,6 +1618,7 @@ function applyMediaWindowPresentationMode(targetWindow) {
   targetWindow.setFullScreen(true);
   targetWindow.setAlwaysOnTop(true, "screen-saver");
   targetWindow.setIgnoreMouseEvents(false);
+  // enableAudienceDevTools(targetWindow);
 }
 
 function hasActiveAlerts() {
@@ -1706,6 +1775,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       ...fullscreenWindowBoundsForDisplay(targetSelection.display),
       webPreferences: {
         ...incomingPrefs,
+        // devTools: isDevMode ? true : incomingPrefs.devTools,
         // Electron 45's sandbox preload reader rejects otherwise valid paths
         // containing `..`. Own this path in main rather than accepting a
         // renderer-built control-window/../media-window path over IPC.
@@ -1762,7 +1832,6 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
 
     try {
       applyMediaWindowPresentationMode(createdMediaWindow);
-      //mediaWindow.openDevTools()
       await createdMediaWindow.loadFile("derived/src/media-window/media.prod.html");
       if (createdMediaWindow.isDestroyed() || mediaWindow !== createdMediaWindow) {
         throw new Error("Audience output closed while it was loading");

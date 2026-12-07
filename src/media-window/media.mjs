@@ -1068,6 +1068,7 @@ function disposePptxMediaLoad(load) {
   if (!load) return;
   // Detach before destroy: even a renderer that finishes after cancellation
   // can now only paint into its own obsolete host, never the replacement.
+  load.releaseOpeningTriggers?.();
   load.host.remove();
   audienceTransitions?.releasePptxHost(load.host);
   load.upcomingPictures = null;
@@ -1121,18 +1122,27 @@ async function activatePptxTarget(data) {
 }
 
 async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, triggers = []) {
-  teardownPptxViewer();
-  if (!isPptx) return false;
-  installPptxIpcHandlers();
   const pptxCanvas = document.getElementById("pptxCanvas");
-  if (!pptxCanvas) return false;
+  if (!isPptx || !pptxCanvas) {
+    teardownPptxViewer();
+    return false;
+  }
+  installPptxIpcHandlers();
   const host = document.createElement("div");
   Object.assign(host.style, {
     width: "100%", height: "100%", display: "flex",
     alignItems: "center", justifyContent: "center", overflow: "hidden",
   });
   host.style.visibility = "hidden";
-  pptxCanvas.replaceChildren(host);
+  // Transfer directly between connected hosts. If import or activation is
+  // cancelled, removing the incoming host also releases its unclaimed frame.
+  pptxCanvas.append(host);
+  let replacementFrame;
+  if (pptxMediaLoad?.ready) {
+    try { replacementFrame = pptxMediaLoad.viewer.prepareReplacementFrame(host); }
+    catch (error) { console.warn("Could not reuse the PowerPoint playback frame", error); }
+  }
+  teardownPptxViewer();
   pptxCanvas.style.display = "flex";
   const load = {
     generation: pptxMediaGeneration,
@@ -1144,12 +1154,16 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
     queue: createSerializedAsyncQueue(),
     slideRevision: 0, slideIndex: index, clicks, triggers, transition,
   };
+  // Navigation and teardown can both supersede the startup IPC reply.
+  const supersededTriggers = Promise.withResolvers();
+  load.releaseOpeningTriggers = supersededTriggers.resolve;
+  const openingTriggers = Promise.race([triggers, supersededTriggers.promise]);
   pptxMediaLoad = load;
   try {
     const openViewer = async () => {
       const { PptxPlayback } = await import("../shared/pptx-playback.mjs");
       if (!ownsPptxMediaLoad(load)) return;
-      const openingFrame = document.getElementById("openingPptxFrame");
+      const openingFrame = replacementFrame ?? document.getElementById("openingPptxFrame");
       openingFrame?.removeAttribute("id");
       load.viewer = new PptxPlayback(host, openingFrame, {
         audience: true,
@@ -1168,8 +1182,9 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
       await load.viewer.open(ipcRenderer.invoke("powerpoint-url", load.file), load.slideIndex);
     };
     // The host stays hidden until both the deck and the compositor are ready.
-    const [, , openingTriggers] = await Promise.all([openViewer(), window._emsAudienceTransitionsInit, triggers]);
-    if (!load.slideRevision) load.triggers = openingTriggers;
+    const [, , initialTriggers] = await Promise.all([openViewer(), window._emsAudienceTransitionsInit, openingTriggers]);
+    load.releaseOpeningTriggers = null;
+    if (!load.slideRevision) load.triggers = initialTriggers;
     if (!ownsPptxMediaLoad(load)) return false;
     if (load.upcomingPictures) {
       audienceTransitions?.preparePptxPictures(host, load.upcomingPictures);
@@ -2578,7 +2593,10 @@ async function showPptxSlideInMediaWindow(index, transition = null, clicks = 0, 
   load.triggers = triggers;
   load.transition = transition;
   const revision = ++load.slideRevision;
-  if (!load.ready) return false;
+  if (!load.ready) {
+    load.releaseOpeningTriggers?.();
+    return false;
+  }
   const viewer = load.viewer;
   const ownsSlide = () => ownsPptxMediaLoad(load) && load.slideRevision === revision;
   load.latestRender = load.queue.run(async () => {

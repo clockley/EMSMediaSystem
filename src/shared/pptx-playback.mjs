@@ -201,7 +201,7 @@ export class PptxPlayback {
 
   setBackgroundOnly(active) {
     this.backgroundOnly = active === true;
-    this.frame.contentDocument?.documentElement.classList.toggle("pptx-background-only", this.backgroundOnly);
+    this.frame?.contentDocument?.documentElement.classList.toggle("pptx-background-only", this.backgroundOnly);
   }
 
   setTextCleared(cleared) {
@@ -213,11 +213,27 @@ export class PptxPlayback {
     return changed;
   }
 
+  prepareReplacementFrame(nextHost) {
+    if (!this.audience || !this.viewer?.canReusePlaybackFrame() || !this.frame.isConnected) return;
+    // Keep the evaluated module graph, but release the deck, its URLs and media
+    // before a new playback can claim the document.
+    this.viewer.destroy();
+    this.viewer = null;
+    this.abort.abort();
+    const frame = this.frame;
+    frame.contentDocument.getElementById("slide").replaceChildren();
+    frame.hidden = true;
+    nextHost.moveBefore(frame, null);
+    frame.pptxDocumentReady = Promise.resolve();
+    this.frame = null;
+    return frame;
+  }
+
   destroy() {
     this.abort.abort();
     try { this.viewer?.destroy(); } finally {
       this.viewer = null;
-      this.frame.remove();
+      this.frame?.remove();
     }
   }
 }

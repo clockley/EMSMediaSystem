@@ -4,6 +4,7 @@ import { fetchPowerPointBytes, isEmsMediaUrl } from "./ems-media-url.mjs";
 const TAIL_BYTES = 22 + 65535;
 // Read large members straight into a transferable response buffer.
 const DIRECT_TRANSFER_BYTES = 256 * 1024;
+const CACHE_BYTES = 16 * 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const viewOf = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
@@ -160,10 +161,13 @@ export async function openPowerPointSource(urlPromise, signal) {
     return bytes;
   }
 
+  const pending = new Map();
   const cache = new Map();
+  let cachedBytes = 0;
   let failure;
   function fail(error) {
     cache.clear();
+    cachedBytes = 0;
     failure ??= error;
     throw failure;
   }
@@ -198,12 +202,30 @@ export async function openPowerPointSource(urlPromise, signal) {
     },
     read(name) {
       this.check();
-      if (!cache.has(name)) cache.set(name, readPart(parts.get(name)).then(bytes => {
+      const cached = cache.get(name);
+      if (cached) {
+        cache.delete(name);
+        cache.set(name, cached);
+        return Promise.resolve(cached);
+      }
+      if (pending.has(name)) return pending.get(name);
+      const read = readPart(parts.get(name)).then(bytes => {
         // A different request may have detected replacement while this one was pending.
         this.check();
+        const size = bytes.buffer.byteLength;
+        if (size <= CACHE_BYTES) {
+          while (cachedBytes + size > CACHE_BYTES || cache.size >= 512) {
+            const oldest = cache.keys().next().value;
+            cachedBytes -= cache.get(oldest).buffer.byteLength;
+            cache.delete(oldest);
+          }
+          cache.set(name, bytes);
+          cachedBytes += size;
+        }
         return bytes;
-      }).catch(fail));
-      return cache.get(name);
+      }).catch(fail).finally(() => pending.delete(name));
+      pending.set(name, read);
+      return read;
     },
   };
 }

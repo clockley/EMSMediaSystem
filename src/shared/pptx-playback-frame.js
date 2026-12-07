@@ -431,6 +431,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     const morphPictures = createMorphPictureWarmup(onPreparePictures);
     let pictureWarmupTimer;
     let parsingIndex;
+    let readingWithHandler = false;
     let closed = false;
     if (total === 1) disposeWorker();
     let useWorker = false;
@@ -447,6 +448,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
           console.warn("PowerPoint worker failed, retrying in the viewer:", error);
         }
       }
+      readingWithHandler = true;
       const additional = await handler.loadAdditionalSlides([deckIndex]);
       if (!closed) return resolveSlideAssets(handler, additional, blobUrls);
     }
@@ -486,9 +488,15 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       if (!waiters.has(deckIndex)) waiters.set(deckIndex, Promise.withResolvers());
       return waiters.get(deckIndex).promise;
     };
+    // Only the local fallback borrows the viewer’s handler. A pending worker
+    // reply can be discarded without keeping the old document alive.
+    viewer.canReusePlaybackFrame = () => !closed && !readingWithHandler;
     viewer.destroy = () => {
       if (closed) return;
       closed = true;
+      // The viewer removes its chrome but leaves the presentation toolbar's
+      // document mousemove listener and hide timer attached on destroy.
+      viewer.lifecycle?.chrome.presentationToolbar.dispose();
       clearTimeout(pictureWarmupTimer);
       morphPictures.dispose();
       assets.dispose();
@@ -502,7 +510,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       revokeBlobUrls(slideBlobUrls);
       slideBlobUrls.length = 0;
       // The viewer owns the handler. Let an active read finish before it disposes it.
-      if (parsingIndex === undefined) originalDestroy();
+      if (!readingWithHandler) originalDestroy();
     };
     signal?.removeEventListener("abort", disposeWorker);
     signal?.addEventListener("abort", viewer.destroy, { once: true });
@@ -556,21 +564,13 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
           if (closed) return;
           const openingPaint = waitForOpeningPaint(navigationRequested.promise);
           if (audience) await openingPaint;
-          let openingWorker = false;
           if (!closed && remaining.size && typeof Worker === "function") {
             try {
               worker ??= openSlideWorker(archive ? undefined : buffer, archive, "playback", metafilePreviewSize);
-              openingWorker = true;
-              const ready = worker.ready.then(() => {
-                useWorker = !closed;
-              }, error => {
-                if (!closed) console.warn("PowerPoint worker could not start:", error);
-              }).finally(() => {
-                openingWorker = false;
-                demand?.resolve();
-              });
-              // Keep early preview clicks off the control renderer during worker startup.
-              if (!audience) await ready;
+              // A click during startup takes the first worker slot. Parsing it
+              // locally would compete with live paint and duplicate worker setup.
+              await worker.ready;
+              useWorker = !closed;
             } catch (error) {
               if (!closed) console.warn("PowerPoint worker could not start:", error);
             }
@@ -582,9 +582,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
             // The viewer can select a pending slide directly (for example, a custom show jump).
             const selected = viewer.store.get().currentSlide;
             if (deckIndex === undefined && remaining.has(selected)) deckIndex = selected;
-            // The viewer's handler is already open. It can serve a live jump
-            // while the worker initializes. Speculative reads wait for the worker.
-            if (deckIndex === undefined && !openingWorker) {
+            if (deckIndex === undefined) {
               // A detached stage still takes synchronous DOM work. Let the
               // worker fetch adjacent slides while the authored effect plays,
               // then build their stages when the overlay leaves the document.
@@ -666,7 +664,8 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
             } finally {
               parsingIndex = undefined;
               revokeBlobUrls(blobUrls);
-              if (closed) originalDestroy();
+              if (closed && readingWithHandler) originalDestroy();
+              readingWithHandler = false;
               finishWait(deckIndex);
             }
             // Fast entry reads may finish entirely within microtasks. Let input,

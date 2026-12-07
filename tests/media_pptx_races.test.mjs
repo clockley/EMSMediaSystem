@@ -30,6 +30,7 @@ class Element {
   get clientWidth() { return this.parentNode?.clientWidth ?? 1920; }
   get clientHeight() { return this.parentNode?.clientHeight ?? 1080; }
   get firstElementChild() { return this.children[0] ?? null; }
+  append(child) { this.children.push(child); child.parentNode = this; }
   replaceChildren(...children) {
     for (const child of this.children) child.parentNode = null;
     this.children = children;
@@ -99,6 +100,7 @@ function harness(openingFrame) {
       await this.operation("render", index);
       this.position = { index, clicks, live, triggers };
     }
+    prepareReplacementFrame(host) { return hooks.transfer?.(host); }
     destroy() {
       this.destroyed += 1;
       this.host.replaceChildren();
@@ -207,6 +209,23 @@ function hold(h, phase, predicate = () => true) {
   };
   return { started: started.promise, resolve: gate.resolve, reject: gate.reject };
 }
+
+test("a superseded deck releases its transferred frame while the viewer import is pending", async () => {
+  const h = harness();
+  await h.ready();
+  const frame = new Element();
+  h.hooks.transfer = host => { host.append(frame); return frame; };
+  const importing = hold(h, "import");
+  const pending = h.load(1);
+  await importing.started;
+  const incomingHost = frame.parentNode;
+  assert.equal(incomingHost.parentNode, h.canvas);
+  h.context.teardownPptxViewer();
+  assert.equal(incomingHost.parentNode, null);
+  importing.resolve();
+  assert.equal(await pending, false);
+  assert.equal(h.viewers.length, 1);
+});
 
 test("an active clear-text layer is given to the PowerPoint viewer before it opens", async () => {
   const h = harness();
@@ -499,10 +518,24 @@ test("a live position during startup supersedes the pending opening triggers bef
   const triggers = [{ after: 1, shapeId: "card3" }];
   await h.show(2, null, 1, true, triggers);
   gate.resolve();
-  opening.resolve([{ after: 0, shapeId: "card1" }]);
   await loading;
+  opening.reject(new Error("obsolete trigger reply"));
   assert.deepEqual(h.viewers[0].position, { index: 2, clicks: 1, live: false, triggers });
   assert.deepEqual(h.publications().map(msg => msg.slideIndex), [2]);
+});
+
+test("teardown releases startup while its opening trigger reply is outstanding", async () => {
+  const h = harness();
+  const opening = deferred();
+  const gate = hold(h, "open");
+  const loading = h.load(0, null, 0, opening.promise);
+  await gate.started;
+  gate.resolve();
+  await new Promise(setImmediate);
+  h.context.teardownPptxViewer();
+  assert.equal(await loading, false);
+  opening.reject(new Error("late IPC failure"));
+  assert.deepEqual(h.publications(), []);
 });
 
 test("a trigger received during the first render commits before audience-ready", async () => {
