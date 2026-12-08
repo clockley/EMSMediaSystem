@@ -12,6 +12,20 @@ test("motion blur is a selectable transition", () => {
   });
 });
 
+test("water ripple is a selectable transition", () => {
+  assert.deepEqual(normalizeSlideTransition({ effect: "water-ripple", durationMs: 800 }), {
+    effect: "water-ripple",
+    durationMs: 800,
+  });
+});
+
+test("glass shatter is a selectable transition", () => {
+  assert.deepEqual(normalizeSlideTransition({ effect: "glass-shatter", durationMs: 700 }), {
+    effect: "glass-shatter",
+    durationMs: 700,
+  });
+});
+
 test("slides inherit the current global transition, including its factory default", () => {
   assert.deepEqual(slideTransitionForPlayback(), { effect: "fade", durationMs: 350 });
   assert.deepEqual(slideTransitionForPlayback(undefined, globalTransition), globalTransition);

@@ -92,6 +92,8 @@ export const SLIDE_TRANSITION_EFFECT_LABELS = Object.freeze({
   [SLIDE_TRANSITION_NONE]: "Off",
   [SLIDE_TRANSITION_FADE]: "Fade",
   "motion-blur": "Motion Blur",
+  "glass-shatter": "Glass Shatter",
+  "water-ripple": "Water Ripple",
   [SLIDE_TRANSITION_SLIDE_LEFT]: "Push Left",
   [SLIDE_TRANSITION_SLIDE_RIGHT]: "Push Right",
   "slide-up": "Push Up",

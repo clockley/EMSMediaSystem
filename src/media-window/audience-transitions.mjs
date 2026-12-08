@@ -31,6 +31,7 @@ uniform highp float dissolveOriginY;
 uniform float lockBackground;
 uniform bool sharedBackground;
 uniform bool showHold;
+uniform float aspect;
 varying vec2 uv;
 vec4 premultiply(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 vec4 over(vec4 front, vec4 back) { return front + (1.0 - front.a) * back; }
@@ -47,6 +48,85 @@ vec4 sampleMotion(highp vec2 coord, bool outgoingPlane, bool foregroundOnly) {
   vec4 frame = over(fg, premultiply(texture2D(background, coord)));
   if (showHold && lockBackground != 1.0) frame = over(premultiply(texture2D(hold, coord)), frame);
   return frame;
+}
+vec2 shardJitter(vec2 id) {
+  vec3 p = fract(vec3(id.xyx) * vec3(0.1031, 0.11369, 0.13787));
+  p += dot(p, p.yzx + 19.19);
+  return fract((p.xx + p.yz) * p.zy);
+}
+// One 3x3 search places every pixel on a moving, tilted shard. xy is the
+// outgoing sample, z is coverage, w is the glass shade. Gaps are the miss.
+vec4 shatterHit(highp vec2 point, float flight, float shrink, float aspectRatio) {
+  highp float cellSize = 0.15;
+  highp vec2 scaled = vec2(point.x * aspectRatio, point.y);
+  highp vec2 cell = floor(scaled / cellSize);
+  highp float bestD = 1000.0;
+  highp float secondD = 1000.0;
+  highp vec2 bestFeature = scaled;
+  highp vec2 bestMoved = scaled;
+  float bestRoll = 0.0;
+  float bestPitch = 0.0;
+  float bestYaw = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      highp vec2 id = cell + vec2(float(x), float(y));
+      vec2 jitter = shardJitter(id);
+      vec2 spin = shardJitter(id + vec2(8.2, 2.6));
+      float delay = jitter.x * 0.28;
+      float shardFlight = clamp((flight - delay) / (1.0 - delay), 0.0, 1.0);
+      highp vec2 feature = (id + 0.08 + 0.84 * jitter) * cellSize;
+      highp vec2 slide = (spin - 0.5) * cellSize * 0.72 * shardFlight;
+      slide.y -= cellSize * 0.38 * shardFlight;
+      float roll = (jitter.y - 0.5) * 1.7 * shardFlight;
+      float pitch = (spin.y - 0.5) * 1.15 * shardFlight;
+      float yaw = (spin.x - 0.5) * 1.05 * shardFlight;
+      highp vec2 moved = feature + slide;
+      highp vec2 delta = scaled - moved;
+      float dist = dot(delta, delta);
+      if (dist < bestD) {
+        secondD = bestD;
+        bestD = dist;
+        bestFeature = feature;
+        bestMoved = moved;
+        bestRoll = roll;
+        bestPitch = pitch;
+        bestYaw = yaw;
+      } else if (dist < secondD) {
+        secondD = dist;
+      }
+    }
+  }
+  float tilt = max(0.5, cos(bestPitch) * cos(bestYaw));
+  float limit = secondD * shrink * shrink * tilt;
+  highp vec2 delta = scaled - bestMoved;
+  float sr = sin(bestRoll);
+  float cr = cos(bestRoll);
+  delta = vec2(cr * delta.x + sr * delta.y, -sr * delta.x + cr * delta.y);
+  delta.x /= max(0.5, cos(bestYaw));
+  delta.y /= max(0.5, cos(bestPitch));
+  highp vec2 rest = bestFeature + delta;
+  float shade = 0.84 + 0.16 * tilt;
+  float edge = smoothstep(0.8, 1.0, sqrt(bestD / max(limit, 0.0001)));
+  float glass = min(1.16, shade + edge * 0.14);
+  float hit = bestD <= limit ? 1.0 : 0.0;
+  return vec4(rest.x / max(aspectRatio, 0.001), rest.y, hit, glass);
+}
+// Analytical slope of three traveling waves. One offset warps every plane,
+// so a live video background ripples in this same pass.
+highp vec2 rippleOffset(highp vec2 point, float progress, float aspectRatio) {
+  highp vec2 p = vec2(point.x * aspectRatio, point.y);
+  float phase = progress * 26.0;
+  float w1 = p.x * 17.0 + p.y * 6.5 + phase;
+  float w2 = p.x * -5.5 + p.y * 19.0 - phase * 1.37;
+  float w3 = p.x * 10.0 - p.y * 8.0 + phase * 0.71;
+  float c1 = cos(w1);
+  float c2 = cos(w2);
+  float c3 = cos(w3);
+  highp vec2 grad = vec2(17.0, 6.5) * (c1 * 0.52) + vec2(-5.5, 19.0) * (c2 * 0.31) + vec2(10.0, -8.0) * (c3 * 0.17);
+  float envelope = sin(progress * 3.14159265);
+  highp vec2 delta = grad * (envelope * 0.00215);
+  delta.x /= max(aspectRatio, 0.001);
+  return delta;
 }
 float luminanceReveal(vec3 outgoingColor, float progress) {
   float luma = dot(outgoingColor, vec3(0.2126, 0.7152, 0.0722));
@@ -85,6 +165,43 @@ void main() {
     if (foregroundOnly) blended = over(blended, premultiply(texture2D(background, uv)));
     if (lockBackground == 1.0 && showHold) blended = over(premultiply(texture2D(hold, uv)), blended);
     gl_FragColor = blended;
+    return;
+  }
+  if (effect == 14.0) {
+    bool foregroundOnly = lockBackground == 1.0 && sharedBackground;
+    vec4 color;
+    if (incoming <= 0.04) {
+      color = sampleMotion(uv, true, foregroundOnly);
+    } else if (incoming >= 0.96) {
+      color = sampleMotion(uv, false, foregroundOnly);
+    } else {
+      float flight = smoothstep(0.04, 1.0, incoming);
+      float shrink = 1.0 - smoothstep(0.12, 0.96, incoming);
+      vec4 mapped = shatterHit(uv, flight, shrink, max(aspect, 0.001));
+      vec4 shard = sampleMotion(mapped.xy, true, foregroundOnly);
+      vec4 revealed = sampleMotion(uv, false, foregroundOnly);
+      shard.rgb = min(shard.rgb * mapped.w, vec3(shard.a));
+      color = mapped.z > 0.5 ? shard : revealed;
+    }
+    if (foregroundOnly) color = over(color, premultiply(texture2D(background, uv)));
+    if (lockBackground == 1.0 && showHold) color = over(premultiply(texture2D(hold, uv)), color);
+    gl_FragColor = color;
+    return;
+  }
+  if (effect == 15.0) {
+    bool foregroundOnly = lockBackground == 1.0 && sharedBackground;
+    float envelope = sin(incoming * 3.14159265);
+    highp vec2 warped = uv;
+    vec4 oldColor;
+    vec4 newColor;
+    vec4 color;
+    if (envelope > 0.02) warped += rippleOffset(uv, incoming, max(aspect, 0.001));
+    oldColor = sampleMotion(warped, true, foregroundOnly);
+    newColor = sampleMotion(warped, false, foregroundOnly);
+    color = clamp(oldColor * outgoingW + newColor * incoming, 0.0, 1.0);
+    if (foregroundOnly) color = over(color, premultiply(texture2D(background, warped)));
+    if (lockBackground == 1.0 && showHold) color = over(premultiply(texture2D(hold, uv)), color);
+    gl_FragColor = color;
     return;
   }
   if (isPush) {
@@ -225,6 +342,8 @@ export const AUDIENCE_TRANSITION_EFFECT_INDEX = Object.freeze({
   dissolve: 11,
   "luminance-dissolve": 12,
   "motion-blur": 13,
+  "glass-shatter": 14,
+  "water-ripple": 15,
 });
 const effectIndex = AUDIENCE_TRANSITION_EFFECT_INDEX;
 const FIRST_FRAME_WAIT_MS = 1500;
@@ -259,7 +378,7 @@ function createWebGLBackend(canvas) {
   const blend = link(glBlendShader, [
     "background", "foreground", "hold", "outgoing", "outgoingBackground",
   ], [
-    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "dissolveOriginY", "lockBackground", "showHold", "sharedBackground",
+    "incomingWeight", "outgoingWeight", "bgProgress", "effect", "dissolveOriginY", "lockBackground", "showHold", "sharedBackground", "aspect",
   ]);
   const live = link(glLiveShader, ["background", "foreground", "hold"], ["showHold"]);
   const copy = link(glCopyShader, ["source"], ["premultiplySource"]);
@@ -411,6 +530,7 @@ function createWebGLBackend(canvas) {
       gl.uniform1f(blend.outgoingWeight, outgoingWeight);
       gl.uniform1f(blend.bgProgress, bgProgress);
       gl.uniform1f(blend.effect, effect);
+      gl.uniform1f(blend.aspect, canvas.width / Math.max(1, canvas.height));
       gl.uniform1f(blend.lockBackground, Number(lock));
       gl.uniform1i(blend.sharedBackground, Number(sharedBackground));
       drawPass();

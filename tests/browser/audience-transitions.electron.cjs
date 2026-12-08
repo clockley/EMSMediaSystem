@@ -195,13 +195,71 @@ if (process.type === "renderer") {
         gl.readPixels(x, audienceProgram.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
         return Array.from(sample);
       };
+      const motionNear = readAt(0.5 - 0.008);
+      const motionFar = readAt(0.2);
+      audienceForeground.style.background = "linear-gradient(90deg, #ff0000 0 50%, #0000ff 50% 100%)";
+      audienceBackground.style.background = "#000000";
+      const shatterCut = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      transitions.cut();
+      await shatterCut;
+      const showShatter = transitions.begin({effect:"glass-shatter", durationMs:1000, easing:"linear"});
+      audienceForeground.style.background = "#00ff00";
+      const shatterPaint = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      showShatter();
+      await shatterPaint;
+      now += 500;
+      nextFrame(now);
+      const shatter = {red: 0, blue: 0, green: 0};
+      for (let gy = 0; gy < 5; gy++) {
+        for (let gx = 0; gx < 8; gx++) {
+          const sx = Math.round((gx + 0.5) / 8 * (audienceProgram.width - 1));
+          const sy = Math.round((gy + 0.5) / 5 * (audienceProgram.height - 1));
+          const sample = new Uint8Array(4);
+          gl.readPixels(sx, sy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+          const [r, g, b] = sample;
+          if (r > g + 40 && r > b + 40 && r > 120) shatter.red++;
+          else if (b > r + 40 && b > g + 40 && b > 120) shatter.blue++;
+          else if (g > r + 40 && g > b + 40 && g > 120) shatter.green++;
+        }
+      }
+      audienceForeground.style.background = "linear-gradient(90deg, #ff0000 0 50%, #0000ff 50% 100%)";
+      audienceBackground.style.background = "#000000";
+      const rippleCut = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      transitions.cut();
+      await rippleCut;
+      const showRipple = transitions.begin({effect:"water-ripple", durationMs:1000, easing:"linear"});
+      const ripplePaint = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      showRipple();
+      await ripplePaint;
+      now += 500;
+      nextFrame(now);
+      const readColumn = (u) => {
+        const x = Math.min(audienceProgram.width - 1, Math.max(0, Math.round(audienceProgram.width * u)));
+        const blues = [];
+        for (let i = 0; i < 8; i++) {
+          const y = Math.round((i + 0.5) / 8 * (audienceProgram.height - 1));
+          const sample = new Uint8Array(4);
+          gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+          blues.push(sample[2]);
+        }
+        return blues;
+      };
+      const rippleNear = readColumn(0.5 - 0.007);
+      const rippleFar = readColumn(0.18);
+      now += 200;
+      nextFrame(now);
+      const rippleLater = readColumn(0.5 - 0.007);
       return {
         midpoint: Array.from(pixel),
         red: mask.some((v, i) => i % 4 === 0 && v === 255),
         blue: mask.some((v, i) => i % 4 === 2 && v === 255),
         preserved: mask.every((v, i) => v === frozen[i]),
-        motionNear: readAt(0.5 - 0.008),
-        motionFar: readAt(0.2),
+        motionNear,
+        motionFar,
+        shatter,
+        rippleNear,
+        rippleFar,
+        rippleLater,
       };
     })()`);
     assert.deepEqual(sampled.midpoint, [255, 0, 0, 255], "Moving red between layers must preserve red throughout the dissolve");
@@ -209,6 +267,13 @@ if (process.type === "renderer") {
     assert.ok(sampled.preserved, "Interrupting a dissolve preserves its displayed pixel mask");
     assert.ok(sampled.motionNear[2] > sampled.motionFar[2] + 15, `Motion blur should bleed blue across the edge: near ${sampled.motionNear} far ${sampled.motionFar}`);
     assert.ok(sampled.motionFar[2] < 8, `Motion blur should stay red away from the edge: ${sampled.motionFar}`);
+    assert.ok(sampled.shatter.red > 0 && sampled.shatter.blue > 0 && sampled.shatter.green > 0,
+      `Glass shatter should keep red and blue shards and open green gaps: ${JSON.stringify(sampled.shatter)}`);
+    const rippleSpread = Math.max(...sampled.rippleNear) - Math.min(...sampled.rippleNear);
+    const rippleDrift = sampled.rippleNear.reduce((sum, value, index) => sum + Math.abs(value - sampled.rippleLater[index]), 0);
+    assert.ok(rippleSpread > 30, `Water ripple should bend the edge: ${sampled.rippleNear.join(",")}`);
+    assert.ok(Math.max(...sampled.rippleFar) < 12, `Water ripple should leave the far field red: ${sampled.rippleFar.join(",")}`);
+    assert.ok(rippleDrift > 24, `Water ripple should keep moving: ${sampled.rippleLater.join(",")}`);
     window.destroy();
   }
   app.on("window-all-closed", () => {});
