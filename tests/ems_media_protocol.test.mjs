@@ -458,6 +458,34 @@ test("path registry supports deferred prewarm promotion and registration callbac
   assert.equal(prewarmed.length, 1);
   assert.equal(registeredEvents.length, 3);
   assert.deepEqual(registry.entries(), [[clipPath, url1]]);
+  assert.deepEqual(registry.recentEntries(), [[clipPath, url1]]);
+
+  const ringRegistry = createEmsMediaPathRegistry({
+    accessToken: TOKEN,
+    recentCapacity: 3,
+  });
+  const p1 = path.join(tmpDir, "r1.mp4");
+  const p2 = path.join(tmpDir, "r2.mp4");
+  const p3 = path.join(tmpDir, "r3.mp4");
+  const p4 = path.join(tmpDir, "r4.mp4");
+  const u1 = ringRegistry.registerPath(p1);
+  const u2 = ringRegistry.registerPath(p2);
+  // Consecutive duplicate does not evict older ring slots.
+  assert.equal(ringRegistry.registerPath(p2), u2);
+  const u3 = ringRegistry.registerPath(p3);
+  // Alternating between already-present ring members must not duplicate or evict p1.
+  ringRegistry.registerPath(p2);
+  ringRegistry.registerPath(p3);
+  ringRegistry.registerPath(p2);
+  assert.deepEqual(ringRegistry.recentEntries(), [[p1, u1], [p2, u2], [p3, u3]]);
+  assert.deepEqual(ringRegistry.recentEntries(Number.NaN), []);
+  assert.deepEqual(ringRegistry.recentEntries(Infinity), [[p1, u1], [p2, u2], [p3, u3]]);
+  const u4 = ringRegistry.registerPath(p4);
+  assert.deepEqual(ringRegistry.recentEntries(), [[p2, u2], [p3, u3], [p4, u4]]);
+  assert.deepEqual(ringRegistry.recentEntries(2), [[p3, u3], [p4, u4]]);
+  // Re-cueing p1 wraps the ring cleanly in O(1).
+  assert.equal(ringRegistry.registerPath(p1), u1);
+  assert.deepEqual(ringRegistry.recentEntries(), [[p3, u3], [p4, u4], [p1, u1]]);
 });
 
 test("nativeFileFetch streams large unpatched video ranges and skips stss-overlapping ranges", async () => {

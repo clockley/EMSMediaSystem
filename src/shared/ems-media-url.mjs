@@ -223,3 +223,72 @@ export function installEmsMediaCrossOriginPolicy(globalObject = globalThis) {
   crossOriginPolicyInstalled.add(MediaElement);
   return true;
 }
+
+/**
+ * Strict worst-case O(1) LRU cache backed by a Map + circular doubly-linked
+ * sentinel list. Cache hits relink pointers in place without Map tombstones or
+ * rehashing, and full-capacity evictions reuse the evicted node allocation.
+ */
+export function createEmsMediaLruCache(capacity = 4096) {
+  const maxEntries = Number.isFinite(capacity) ? Math.max(0, Math.trunc(capacity)) : 0;
+  const map = new Map();
+  const root = { key: undefined, value: undefined, prev: null, next: null };
+  root.prev = root;
+  root.next = root;
+
+  const appendMru = (node) => {
+    const last = root.prev;
+    node.prev = last;
+    node.next = root;
+    last.next = node;
+    root.prev = node;
+  };
+
+  const moveToMru = (node) => {
+    if (root.prev === node) return;
+    node.prev.next = node.next;
+    node.next.prev = node.prev;
+    appendMru(node);
+  };
+
+  return Object.freeze({
+    get size() {
+      return map.size;
+    },
+    has(key) {
+      return map.has(key);
+    },
+    get(key) {
+      const node = map.get(key);
+      if (!node) return undefined;
+      moveToMru(node);
+      return node.value;
+    },
+    set(key, value) {
+      if (maxEntries <= 0) return;
+      let node = map.get(key);
+      if (node) {
+        node.value = value;
+        moveToMru(node);
+        return;
+      }
+      if (map.size >= maxEntries) {
+        const evicted = root.next;
+        map.delete(evicted.key);
+        evicted.key = key;
+        evicted.value = value;
+        moveToMru(evicted);
+        map.set(key, evicted);
+        return;
+      }
+      node = { key, value, prev: null, next: null };
+      appendMru(node);
+      map.set(key, node);
+    },
+    clear() {
+      map.clear();
+      root.prev = root;
+      root.next = root;
+    },
+  });
+}

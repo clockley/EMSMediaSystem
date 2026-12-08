@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   EMS_MEDIA_URL_PREFIX,
+  createEmsMediaLruCache,
   fetchPowerPointBytes,
   installEmsMediaCrossOriginPolicy,
   isEmsMediaEligiblePath,
@@ -216,4 +217,47 @@ test("large PPTX byte reads preserve content and reject incorrect response lengt
     else await assert.rejects(read, declared === size ? /exceeded/ : /ended before/);
     assert.equal(body.locked, false);
   }
+});
+
+test("createEmsMediaLruCache maintains strict O(1) doubly-linked LRU order across promotions and evictions", () => {
+  const nanCache = createEmsMediaLruCache(Number.NaN);
+  nanCache.set("a", "1");
+  assert.equal(nanCache.size, 0, "NaN capacity fails safe to 0 instead of becoming unbounded");
+
+  const zero = createEmsMediaLruCache(0);
+  zero.set("a", "1");
+  assert.equal(zero.size, 0);
+  assert.equal(zero.get("a"), undefined);
+
+  const single = createEmsMediaLruCache(1);
+  single.set("a", "1");
+  assert.equal(single.get("a"), "1");
+  single.set("b", "2");
+  assert.equal(single.size, 1);
+  assert.equal(single.get("a"), undefined);
+  assert.equal(single.get("b"), "2");
+
+  const lru = createEmsMediaLruCache(3);
+  lru.set("a", "1");
+  lru.set("b", "2");
+  lru.set("c", "3");
+  assert.equal(lru.size, 3);
+  // Promote "a" via get; "b" is now oldest.
+  assert.equal(lru.get("a"), "1");
+  // has() must not promote "b".
+  assert.equal(lru.has("b"), true);
+  lru.set("d", "4");
+  assert.equal(lru.get("b"), undefined, "oldest entry b evicted");
+  assert.equal(lru.get("c"), "3"); // order now: a (oldest), d, c (newest)
+  // Promote "a" via set update; "d" becomes oldest.
+  lru.set("a", "1-updated");
+  lru.set("e", "5");
+  assert.equal(lru.get("d"), undefined, "d evicted after a was updated");
+  assert.equal(lru.get("a"), "1-updated");
+  assert.equal(lru.get("c"), "3");
+  assert.equal(lru.get("e"), "5");
+
+  lru.clear();
+  assert.equal(lru.size, 0);
+  assert.equal(lru.get("a"), undefined);
 });

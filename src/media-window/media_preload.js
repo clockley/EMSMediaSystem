@@ -23,15 +23,62 @@ const TIME_REMAINING_PAYLOAD = [0, 0, 0, ""];
 const TIME_REMAINING_PAYLOAD_NO_FILE = [0, 0, 0];
 
 const MAX_EMS_MEDIA_URL_CACHE = 4096;
-const emsMediaUrlCache = new Map();
+
+function createO1LruCache(capacity) {
+  const maxEntries = Number.isFinite(capacity) ? Math.max(0, Math.trunc(capacity)) : 0;
+  const map = new Map();
+  const root = { key: undefined, value: undefined, prev: null, next: null };
+  root.prev = root;
+  root.next = root;
+  const appendMru = (node) => {
+    const last = root.prev;
+    node.prev = last;
+    node.next = root;
+    last.next = node;
+    root.prev = node;
+  };
+  const moveToMru = (node) => {
+    if (root.prev === node) return;
+    node.prev.next = node.next;
+    node.next.prev = node.prev;
+    appendMru(node);
+  };
+  return {
+    get(key) {
+      const node = map.get(key);
+      if (!node) return undefined;
+      moveToMru(node);
+      return node.value;
+    },
+    set(key, value) {
+      if (maxEntries <= 0) return;
+      let node = map.get(key);
+      if (node) {
+        node.value = value;
+        moveToMru(node);
+        return;
+      }
+      if (map.size >= maxEntries) {
+        const evicted = root.next;
+        map.delete(evicted.key);
+        evicted.key = key;
+        evicted.value = value;
+        moveToMru(evicted);
+        map.set(key, evicted);
+        return;
+      }
+      node = { key, value, prev: null, next: null };
+      appendMru(node);
+      map.set(key, node);
+    },
+  };
+}
+
+const emsMediaUrlCache = createO1LruCache(MAX_EMS_MEDIA_URL_CACHE);
 
 function rememberEmsMediaUrl(filePath, url) {
   if (typeof filePath !== "string" || typeof url !== "string" || !filePath || !url) return;
-  if (emsMediaUrlCache.has(filePath)) emsMediaUrlCache.delete(filePath);
   emsMediaUrlCache.set(filePath, url);
-  while (emsMediaUrlCache.size > MAX_EMS_MEDIA_URL_CACHE) {
-    emsMediaUrlCache.delete(emsMediaUrlCache.keys().next().value);
-  }
 }
 
 function cacheEmsMediaEntries(entries) {
@@ -147,10 +194,7 @@ contextBridge.exposeInMainWorld("electron", {
   emsMediaUrlForPath: (filePath) => {
     if (typeof filePath !== "string" || filePath.length === 0) return "";
     const cached = emsMediaUrlCache.get(filePath);
-    if (cached !== undefined) {
-      rememberEmsMediaUrl(filePath, cached);
-      return cached;
-    }
+    if (cached !== undefined) return cached;
     const registered = ipcRenderer.sendSync("ems-media-register-path", filePath) || "";
     if (registered) rememberEmsMediaUrl(filePath, registered);
     return registered;

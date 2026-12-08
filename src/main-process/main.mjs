@@ -426,10 +426,15 @@ app.commandLine.appendSwitch("disable-ipv6");
 // keep native paths out of URLs and limit the handler to registered resources.
 registerEmsMediaSchemePrivileges(protocol);
 let emsMediaBroadcastReady = false;
-function broadcastEmsMediaEntries(entries) {
+function broadcastEmsMediaEntries(entries, excludeSender = null) {
   if (!emsMediaBroadcastReady || !Array.isArray(entries) || entries.length === 0) return;
   for (const targetWindow of [win, mediaWindow, lowerThirdWindow]) {
-    if (targetWindow && !targetWindow.isDestroyed() && !targetWindow.webContents.isDestroyed()) {
+    if (
+      targetWindow
+      && !targetWindow.isDestroyed()
+      && !targetWindow.webContents.isDestroyed()
+      && targetWindow.webContents !== excludeSender
+    ) {
       try {
         targetWindow.webContents.send("ems-media-registered", entries);
       } catch {}
@@ -445,7 +450,8 @@ const emsMediaPathRegistry = createEmsMediaPathRegistry({
     if (options?.batch) return;
     const pairs = [[filePath, url]];
     if (candidate && candidate !== filePath) pairs.push([candidate, url]);
-    broadcastEmsMediaEntries(pairs);
+    const excludeSender = options?.excludeSender ?? null;
+    queueMicrotask(() => broadcastEmsMediaEntries(pairs, excludeSender));
   },
 });
 
@@ -1967,7 +1973,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
     if (typeof emsMediaPathRegistry !== "undefined") {
       createdMediaWindow.webContents?.once?.("did-finish-load", () => {
         if (createdMediaWindow.isDestroyed() || createdMediaWindow.webContents?.isDestroyed?.()) return;
-        const recentEntries = emsMediaPathRegistry.entries().slice(-256);
+        const recentEntries = emsMediaPathRegistry.recentEntries(256);
         if (recentEntries.length > 0) {
           try {
             createdMediaWindow.webContents.send("ems-media-registered", recentEntries);
@@ -6486,7 +6492,7 @@ function setIPC() {
     let url = "";
     if (isOwnedRenderer) {
       try {
-        url = emsMediaPathRegistry.registerPath(filePath) || "";
+        url = emsMediaPathRegistry.registerPath(filePath, { excludeSender: sender }) || "";
       } catch (err) {
         console.error("ems-media path registration failed:", err);
       }

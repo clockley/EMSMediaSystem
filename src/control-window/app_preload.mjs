@@ -17,6 +17,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { contextBridge, ipcRenderer, webUtils } from "electron/renderer";
 import { FadeOut, attachCubicWaveShaper } from "../shared/audioFx.min.mjs";
+import { createEmsMediaLruCache } from "../shared/ems-media-url.min.mjs";
 
 let isInitialized = false;
 let initPromise = null;
@@ -49,15 +50,11 @@ function handleTimeRemainingMessage(messageEvent) {
 }
 
 const MAX_EMS_MEDIA_URL_CACHE = 4096;
-const emsMediaUrlCache = new Map();
+const emsMediaUrlCache = createEmsMediaLruCache(MAX_EMS_MEDIA_URL_CACHE);
 
 function rememberEmsMediaUrl(filePath, url) {
   if (typeof filePath !== "string" || typeof url !== "string" || !filePath || !url) return;
-  if (emsMediaUrlCache.has(filePath)) emsMediaUrlCache.delete(filePath);
   emsMediaUrlCache.set(filePath, url);
-  while (emsMediaUrlCache.size > MAX_EMS_MEDIA_URL_CACHE) {
-    emsMediaUrlCache.delete(emsMediaUrlCache.keys().next().value);
-  }
 }
 
 function cacheEmsMediaEntries(entries) {
@@ -320,10 +317,7 @@ contextBridge.exposeInMainWorld("electron", {
   emsMediaUrlForPath: (filePath) => {
     if (typeof filePath !== "string" || filePath.length === 0) return "";
     const cached = emsMediaUrlCache.get(filePath);
-    if (cached !== undefined) {
-      rememberEmsMediaUrl(filePath, cached);
-      return cached;
-    }
+    if (cached !== undefined) return cached;
     const registered = ipcRenderer.sendSync("ems-media-register-path", filePath) || "";
     if (registered) rememberEmsMediaUrl(filePath, registered);
     return registered;

@@ -107,16 +107,34 @@ export function createEmsMediaPathRegistry({
   platform = process.platform,
   prewarm = false,
   onRegister = null,
+  recentCapacity = 256,
 } = {}) {
   const pathToId = new Map();
   const idToPath = new Map();
   const inFlightPrewarms = new Set();
+  const ringCapacity = Number.isFinite(recentCapacity) ? Math.max(0, Math.trunc(recentCapacity)) : 0;
+  const recentRing = new Array(ringCapacity);
+  const inRing = new Set();
+  let recentWriteIndex = 0;
+  let recentCount = 0;
   const impl = platform === "win32" ? path.win32 : path.posix;
   const prewarmFn = typeof prewarm === "function"
     ? prewarm
     : prewarm === true
       ? prewarmMp4SyncSamples
       : null;
+
+  const recordRecentEntry = (filePath, url) => {
+    if (ringCapacity <= 0 || !url || inRing.has(filePath)) return;
+    if (recentCount === ringCapacity) {
+      inRing.delete(recentRing[recentWriteIndex][0]);
+    } else {
+      recentCount += 1;
+    }
+    recentRing[recentWriteIndex] = [filePath, url];
+    inRing.add(filePath);
+    recentWriteIndex = (recentWriteIndex + 1) % ringCapacity;
+  };
 
   const registerPath = (candidate, options = undefined) => {
     if (typeof candidate !== "string" || candidate.length === 0) return "";
@@ -132,6 +150,7 @@ export function createEmsMediaPathRegistry({
       idToPath.set(mediaId, filePath);
     }
     const url = registeredMediaIdToEmsMediaUrl(mediaId, impl.basename(filePath), accessToken);
+    recordRecentEntry(filePath, url);
     const allowPrewarm = options?.prewarm !== undefined ? Boolean(options.prewarm) : Boolean(prewarmFn);
     if (allowPrewarm && prewarmFn && !inFlightPrewarms.has(filePath) && EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath)) {
       inFlightPrewarms.add(filePath);
@@ -162,8 +181,23 @@ export function createEmsMediaPathRegistry({
       filePath,
       registeredMediaIdToEmsMediaUrl(mediaId, impl.basename(filePath), accessToken),
     ]);
+  const recentEntries = (limit = ringCapacity) => {
+    if (ringCapacity <= 0 || recentCount === 0) return [];
+    const normalizedLimit = limit === Infinity
+      ? recentCount
+      : Number.isFinite(limit)
+        ? Math.trunc(limit)
+        : 0;
+    const count = Math.max(0, Math.min(recentCount, normalizedLimit));
+    const out = new Array(count);
+    const start = (recentWriteIndex + ringCapacity - count) % ringCapacity;
+    for (let i = 0; i < count; i++) {
+      out[i] = recentRing[(start + i) % ringCapacity];
+    }
+    return out;
+  };
 
-  return Object.freeze({ accessToken, registerPath, pathForId, pathForUrl, entries });
+  return Object.freeze({ accessToken, registerPath, pathForId, pathForUrl, entries, recentEntries });
 }
 
 // ---------------------------------------------------------------------------
