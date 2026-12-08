@@ -44,6 +44,18 @@ export const EMS_MEDIA_POWERPOINT_EXTENSION_RE = /\.pptx?$/i;
 // letter: an all-digit host would be canonicalized as an IPv4 address.
 const ACCESS_TOKEN_RE = /^[a-z][a-z0-9]{15,127}$/;
 const MEDIA_ID_RE = /^[a-z0-9_-]{16,128}$/i;
+const bufferIdentities = new WeakMap();
+
+export function powerPointBufferIdentity(buffer) {
+  return buffer && typeof buffer === "object" ? bufferIdentities.get(buffer) ?? null : null;
+}
+
+export function tagPowerPointBufferIdentity(buffer, url, version) {
+  if (buffer && typeof buffer === "object" && version) {
+    bufferIdentities.set(buffer, { url, version });
+  }
+  return buffer;
+}
 
 export function isValidEmsMediaAccessToken(token) {
   return typeof token === "string" && ACCESS_TOKEN_RE.test(token);
@@ -66,20 +78,21 @@ export async function fetchPowerPointBytes(urlPromise, signal, expectedVersion) 
   if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
   const response = await fetch(url, { signal, cache: "no-store" });
   if (!response.ok) throw new Error(`Presentation could not be read (HTTP ${response.status})`);
-  if (expectedVersion && response.headers.get("etag") !== expectedVersion) {
+  const version = response.headers.get("etag");
+  if (expectedVersion && version !== expectedVersion) {
     await response.body?.cancel();
     throw new Error("Presentation changed during playback");
   }
   const size = Number(response.headers.get("content-length"));
   if (!Number.isSafeInteger(size) || size < 4 * 1024 * 1024 || !response.body) {
-    return response.arrayBuffer();
+    return tagPowerPointBufferIdentity(await response.arrayBuffer(), url, version);
   }
   let reader;
   try {
     reader = response.body.getReader({ mode: "byob" });
   } catch (error) {
     // Some fetch implementations expose a default stream instead of a byte stream.
-    if (error instanceof TypeError) return response.arrayBuffer();
+    if (error instanceof TypeError) return tagPowerPointBufferIdentity(await response.arrayBuffer(), url, version);
     throw error;
   }
   try {
@@ -95,7 +108,7 @@ export async function fetchPowerPointBytes(urlPromise, signal, expectedVersion) 
     }
     const end = await reader.read(new Uint8Array(1));
     if (!end.done) throw new Error("Presentation exceeded its declared length");
-    return buffer;
+    return tagPowerPointBufferIdentity(buffer, url, version);
   } catch (error) {
     await reader.cancel(error).catch(() => {});
     throw error;

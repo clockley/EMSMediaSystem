@@ -58,6 +58,7 @@ if (process.type === "renderer") {
     const url = pathToFileURL(file).href;
     await text("First", "red", 0);
     await waitForPixel((r, g, b) => r > 245 && g < 5 && b < 5, "First scripture");
+    assert(await web.executeJavaScript('audienceProgram._emsOffscreenWorker === true'));
     assert(await web.executeJavaScript('audienceProgram.width === Math.round(innerWidth * devicePixelRatio)'));
     const { createOutputCommand } = await import(pathToFileURL(path.join(root, "src/shared/output-compositor.mjs")));
     web.send("audience-output-command", createOutputCommand({ commandId: "message", sessionId: "transition-test",
@@ -118,8 +119,8 @@ if (process.type === "renderer") {
     assert(await web.executeJavaScript(`audienceProgram.width === Math.round(innerWidth * devicePixelRatio)
       && audienceProgram.height === Math.round(innerHeight * devicePixelRatio)`));
     await web.executeJavaScript(`new Promise(resolve => {
-      const gl = audienceProgram.getContext("webgl2") || audienceProgram.getContext("webgl");
-      window.contextLoss = gl.getExtension("WEBGL_lose_context");
+      window.contextLoss = audienceProgram._emsContextLoss
+        ?? (audienceProgram.getContext("webgl2") || audienceProgram.getContext("webgl")).getExtension("WEBGL_lose_context");
       audienceProgram.addEventListener("webglcontextlost", () => resolve(true), { once: true });
       contextLoss.loseContext();
     })`);
@@ -139,7 +140,7 @@ if (process.type === "renderer") {
     const compositor = pathToFileURL(path.join(root, "derived/src/media-window/audience-transitions.min.mjs")).href;
     const sampled = await web.executeJavaScript(`(async () => {
       const {createAudienceTransitions} = await import(${JSON.stringify(compositor)});
-      const transitions = await createAudienceTransitions(e => { throw e; });
+      const transitions = await createAudienceTransitions(e => { throw e; }, { offscreen: false, planeWorkers: false });
       const gl = audienceProgram.getContext("webgl2") || audienceProgram.getContext("webgl");
       // Drive a middle frame synchronously to sample the drawing buffer before presentation.
       let now = performance.now(), nextFrame;

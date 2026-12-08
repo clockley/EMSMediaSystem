@@ -1,3 +1,5 @@
+import { isDeferredPowerPointUrlSource, nativePowerPointRangeDescriptor } from "./pptx-range-reader.mjs";
+
 const WORKER_TIMEOUT_MS = 30_000;
 const workerKey = Symbol.for("ems.pptx.slideWorker");
 
@@ -133,21 +135,40 @@ export function documentSlideAssets({warm = false, signal} = {}) {
   };
 }
 
-export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize) {
+export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize, initialSlide) {
+  let initialBytes = bytes;
+  bytes = undefined;
   const reads = new AbortController();
   let port;
   const client = connect(closeReader);
   let delivered = false;
   function closeReader() {
     reads.abort();
+    initialBytes = undefined;
     archive = undefined;
     port?.close();
     port = undefined;
   }
   async function open() {
     let result;
-    const message = {type: "open", purpose, ...(metafilePreviewSize && {metafilePreviewSize})};
-    if (archive) {
+    const message = {
+      type: "open",
+      purpose,
+      ...(metafilePreviewSize && {metafilePreviewSize}),
+      ...(Number.isInteger(initialSlide) && {initialSlide}),
+    };
+    const native = archive && nativePowerPointRangeDescriptor(archive);
+    if (isDeferredPowerPointUrlSource(archive)) {
+      result = await client.request({...message, url: archive.emsMediaUrl});
+    } else if (native) {
+      result = await client.request({
+        ...message,
+        url: native.url,
+        version: native.version,
+        parts: native.parts,
+        byteLength: native.byteLength,
+      });
+    } else if (archive) {
       const channel = new MessageChannel();
       port = channel.port1;
       port.addEventListener("close", closeReader, {once: true});
@@ -173,12 +194,14 @@ export function openSlideWorker(bytes, archive, purpose, metafilePreviewSize) {
       };
       result = await client.request({...message, parts: archive.parts, byteLength: archive.byteLength, port: channel.port2}, [channel.port2]);
     } else {
-      result = await client.request({...message, bytes});
+      const payloadBytes = initialBytes;
+      initialBytes = undefined;
+      result = await client.request({...message, bytes: payloadBytes});
     }
     if (!result?.ready) throw new Error("Slide parser worker failed to open");
+    return result;
   }
   const ready = open();
-  bytes = undefined;
   const dispose = client.dispose;
   ready.catch(dispose);
   return {

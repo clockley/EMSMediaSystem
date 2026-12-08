@@ -212,7 +212,7 @@ if (process.type === "renderer") {
     const program = document.getElementById("audienceProgram");
     if (program) {
       const foreground = document.getElementById("audienceForeground");
-      await until(() => foreground.parentElement !== program && program.contains(foreground), "worker capture canvas");
+      await until(() => program._emsOffscreenWorker || (foreground.parentElement !== program && program.contains(foreground)), "worker capture canvas");
       // A DOM commit alone does not prove that the worker presented the frame.
       const deadline = performance.now() + 5000;
       for (;;) {

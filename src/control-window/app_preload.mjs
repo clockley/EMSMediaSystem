@@ -58,6 +58,26 @@ ipcRenderer.on("timeRemaining-port", (event) => {
   timeRemainingPort.start?.();
 });
 
+ipcRenderer.on("pptx-thumbnail-port", (event, data) => {
+  const port = event.ports?.[0];
+  if (!port) return;
+  window.postMessage(
+    { emsPptxThumbnailPort: String(data?.requestId || "") },
+    "*",
+    [port],
+  );
+});
+
+ipcRenderer.on("pptx-thumbnail-port-error", (_event, data) => {
+  window.postMessage(
+    {
+      emsPptxThumbnailPortError: String(data?.requestId || ""),
+      message: String(data?.message || "PowerPoint thumbnail service failed"),
+    },
+    "*",
+  );
+});
+
 async function initialize() {
   if (isInitialized) return;
   if (!initPromise) {
@@ -273,6 +293,8 @@ contextBridge.exposeInMainWorld("electron", {
   // Synchronously registers a local video and returns its opaque ems-media URL.
   // pathToMediaUrl is deliberately synchronous throughout the renderer.
   emsMediaUrlForPath: (filePath) => ipcRenderer.sendSync("ems-media-register-path", filePath),
+  connectPptxThumbnailService: (requestId) =>
+    ipcRenderer.send("pptx-thumbnail-connect", { requestId: String(requestId || "") }),
   bibleAPI,
   songsAPI,
   slidesAPI,

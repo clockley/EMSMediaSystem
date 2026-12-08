@@ -127,6 +127,7 @@ import {
 } from "./media-protocol.min.mjs";
 import { EMS_MEDIA_POWERPOINT_EXTENSION_RE, isEmsMediaUrl } from "../shared/ems-media-url.min.mjs";
 import { configureConfidenceCaptureRuntime } from "./confidence-capture-runtime.min.mjs";
+import { createPptxThumbnailWindowService } from "./pptx-thumbnail-window.min.mjs";
 import { installSystemAppearance } from "./system-appearance.min.mjs";
 const nativeConfidenceCaptureEnabled = configureConfidenceCaptureRuntime({
   platform: process.platform,
@@ -153,6 +154,7 @@ let lastKnownDisplayState = null;
 let wasDisplayDisconnected = false;
 let aboutWindow = null;
 let helpWindow = null;
+let pptxThumbnailService = null;
 let queueSwitchDialogWindow = null;
 /** IPC channel for queue-switch modal responses. */
 const QUEUE_SWITCH_DIALOG_IPC_CHANNEL = "queue-switch-dialog-response";
@@ -692,6 +694,7 @@ function createWindow() {
 
   win.on("closed", () => {
     win = null;
+    pptxThumbnailService?.destroy();
     app.quit();
   });
 
@@ -7453,6 +7456,7 @@ app.on("before-quit", (event) => {
     return;
   }
   quitCleanupStarted = true;
+  pptxThumbnailService?.destroy();
   bibleRpcClient.close();
   atemService.stop();
   mediaWatcher.closeAll();
@@ -7509,6 +7513,17 @@ app.whenReady().then(async () => {
   });
   await installEmsMediaProtocol(session.defaultSession, emsMediaProtocolHandler);
   await installEmsMediaProtocol(mediaPresentationSession, emsMediaProtocolHandler);
+  pptxThumbnailService = createPptxThumbnailWindowService({
+    BrowserWindow,
+    MessageChannelMain,
+    ipcMain,
+    session,
+    installEmsMediaProtocol,
+    emsMediaProtocolHandler,
+    derivedSrcDir,
+    isAllowedSender: (sender) =>
+      sender === win?.webContents || sender === stageWindow?.webContents,
+  });
 
   // Many googlevideo URLs expect a YouTube Referer; hls.js / dash.js XHRs
   // do not send one by default.

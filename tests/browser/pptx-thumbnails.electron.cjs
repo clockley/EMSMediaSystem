@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
-const { app, BrowserWindow, nativeImage, protocol, session } = require("electron");
+const { app, BrowserWindow, MessageChannelMain, ipcMain, nativeImage, protocol, session } = require("electron");
 const { unzipSync, zipSync, strToU8, strFromU8 } = require("fflate");
 const root = path.resolve(__dirname, "../..");
 let directory;
@@ -169,7 +169,7 @@ async function main() {
       abandoned = pptxSlideBitmap({key: 'closing-rail', deckHandle: handle, slideIndex: 1});
     } finally { controller.abort(); }
     if (await abandoned) throw new Error("Closed preview published a late bitmap");
-    if (!firstBitmap.url.startsWith('data:image/webp;base64,')) throw new Error('Expected inline WebP');
+    if (!firstBitmap.url.startsWith('blob:')) throw new Error('Expected blob WebP URL');
     const stats = frame.getPptxThumbnailDeckCacheStats();
     if (stats.loads !== before.loads + 1 || stats.activeLeases || stats.cachedDecks) throw new Error(JSON.stringify(stats));
     if (created !== 1 || parser.created !== created || commands.filter(x => x === 'parse').length < 2)
@@ -350,6 +350,74 @@ async function main() {
   const railColors = colorCounts(await win.webContents.capturePage({ x: 0, y: 0, width: 240, height: 135 }, { stayHidden: true }));
   console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
   assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
+
+  // End-to-end out-of-process hidden BrowserWindow thumbnail service verification:
+  const { createPptxThumbnailWindowService } = await import("../../derived/src/main-process/pptx-thumbnail-window.min.mjs");
+  const protocolHandler = createEmsMediaProtocolHandler({
+    accessToken: registry.accessToken,
+    pathForMediaId: registry.pathForId,
+  });
+  let clientWin;
+  const service = createPptxThumbnailWindowService({
+    BrowserWindow,
+    MessageChannelMain,
+    ipcMain,
+    session,
+    installEmsMediaProtocol,
+    emsMediaProtocolHandler: protocolHandler,
+    derivedSrcDir: path.join(root, "derived/src"),
+    isAllowedSender: (sender) => sender === clientWin?.webContents,
+  });
+  clientWin = new BrowserWindow({
+    show: false,
+    width: 640,
+    height: 480,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+      preload: path.join(root, "derived/src/stage-window/stage_preload.min.js"),
+    },
+  });
+  try {
+    await clientWin.loadFile(path.join(root, "derived/src/shared/pptx-playback.prod.html"));
+    const remoteResult = await clientWin.webContents.executeJavaScript(`(async () => {
+      const { openPptxBitmapDeck, pptxSlideBitmap, renderPptxSlidePng } = await import('./pptx-bitmap-cache.min.mjs');
+      const { createDeferredPowerPointUrlSource } = await import('./pptx-range-reader.min.mjs');
+      const source = createDeferredPowerPointUrlSource(${JSON.stringify(posterUrl)});
+      const poster = await renderPptxSlidePng({ key: 'oop-poster', bytes: source, slideIndex: 0, cssWidth: 240 });
+      const ctrl = new AbortController();
+      const handle = await openPptxBitmapDeck(source, ctrl.signal);
+      const bmp = await pptxSlideBitmap({ key: 'oop-rail', deckHandle: handle, slideIndex: 0, cssWidth: 240 });
+      const blobOk = bmp?.url?.startsWith('blob:') && (await (await fetch(bmp.url)).blob()).size > 0;
+      return {
+        iframes: document.querySelectorAll('iframe').length,
+        bytes: [...poster.bytes],
+        blobOk,
+      };
+    })()`, true);
+    assert.equal(remoteResult.iframes, 0, "Client window must not create a local thumbnail iframe");
+    assert.equal(remoteResult.blobOk, true, "Out-of-process deck bitmap must produce a valid blob: WebP URL");
+    const remoteColors = colorCounts(await decodeThumbnail(remoteResult.bytes));
+    assert.ok(remoteColors.red > 100 && remoteColors.blue > 100 && remoteColors.green > 10, JSON.stringify(remoteColors));
+    const thumbWin = service.getWindow();
+    assert.ok(thumbWin && !thumbWin.isDestroyed());
+    const clientPid = clientWin.webContents.getOSProcessId();
+    const thumbPid = thumbWin.webContents.getOSProcessId();
+    console.log("THUMBNAIL_SMOKE_OOP_PIDS", JSON.stringify({ clientPid, thumbPid }));
+    assert.notEqual(thumbPid, clientPid, "Hidden thumbnail BrowserWindow must run in an isolated OS renderer process");
+
+    // Closing the client window without aborting ctrl must deterministically release its remote deck handle:
+    clientWin.destroy();
+    await new Promise((r) => setTimeout(r, 50));
+    const afterDisconnect = await thumbWin.webContents.executeJavaScript("window.getPptxThumbnailConcurrency()");
+    assert.equal(afterDisconnect.openDeckHandles, 0, "Client window close must release remote deck handles");
+  } finally {
+    if (clientWin && !clientWin.isDestroyed()) clientWin.destroy();
+    service.destroy();
+  }
+
   console.log("THUMBNAIL_SMOKE_PASS");
 }
 

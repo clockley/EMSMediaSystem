@@ -1,4 +1,5 @@
 import { MetafilePool } from "./pptx-metafile-pool.mjs";
+import { createWorkerRangeArchive, openPowerPointSource } from "./pptx-range-reader.mjs";
 import { pictureUrl } from "ooxml-core/opc";
 
 // The ZIP parser can report cancellations to the browser console. Create the
@@ -81,7 +82,12 @@ self.onmessage = ({data: {port}}) => {
   const slideOwners = new Map();
   let thumbnail = false;
   let playbackOwner;
-  const opening = {signal: controller.signal, priority: 2};
+  const createUrl = (bytes, mimeType = "image/png") => {
+    const url = URL.createObjectURL(new Blob([bytes], {type: mimeType}));
+    blobUrls.push(url);
+    return url;
+  };
+  const opening = {signal: controller.signal, priority: 2, createUrl};
   async function render(bytes, mime, width, height, owner = opening) {
     if (mime !== "metafile") return;
     try {
@@ -111,11 +117,27 @@ self.onmessage = ({data: {port}}) => {
       const url = data.mime === "metafile"
         ? await render(data.bytes, data.mime, data.width, data.height)
         : pictureUrl(new Uint8Array(data.bytes), data.mime);
-      if (url?.startsWith("blob:")) blobUrls.push(url);
+      if (data.mime !== "metafile" && url?.startsWith("blob:")) blobUrls.push(url);
       return {url};
     }
     if (data.type === "open") {
-      if (data.port) archive = rangeArchive(data);
+      let inputBytes = data.bytes;
+      if (data.port) {
+        archive = rangeArchive(data);
+      } else if (data.url && data.parts) {
+        archive = createWorkerRangeArchive({
+          url: data.url,
+          version: data.version,
+          byteLength: data.byteLength,
+          parts: data.parts,
+          signal: controller.signal,
+        });
+      } else if (data.url) {
+        const opened = await openPowerPointSource(data.url, controller.signal);
+        if (closed) throw deckClosed;
+        if (typeof opened?.read === "function") archive = opened;
+        else inputBytes = opened;
+      }
       const [{PptxHandler}, parser] = await Promise.all([
         import("ooxml-core/pptx"), import("./pptx-slide-parser.mjs"),
       ]);
@@ -123,7 +145,10 @@ self.onmessage = ({data: {port}}) => {
       const {playbackLoadOptions, thumbnailLoadOptions} = parser;
       parseDeckSlide = parser.parseDeckSlide;
       handler = new PptxHandler();
-      const options = {...(data.purpose === "playback" ? playbackLoadOptions : thumbnailLoadOptions)};
+      thumbnail = data.purpose === "thumbnail";
+      const hasInitialSlide = !thumbnail && Number.isInteger(data.initialSlide);
+      const options = {...(thumbnail ? thumbnailLoadOptions : playbackLoadOptions)};
+      if (hasInitialSlide) options.slideIndices = [Math.max(0, data.initialSlide)];
       options.metafilePreviewSize = data.metafilePreviewSize;
       options.readSelectedEntry = (entry, alreadyRead, limits) => {
         if (/\.tiff?$/i.test(entry.name)) {
@@ -132,16 +157,156 @@ self.onmessage = ({data: {port}}) => {
         }
         return playbackLoadOptions.readSelectedEntry(entry, alreadyRead, limits);
       };
-      thumbnail = data.purpose === "thumbnail";
-      const background = {signal: controller.signal, priority: 0};
-      options.renderPicture = (bytes, mime, w, h) => render(bytes, mime, w, h, playbackOwner ?? background);
+      const background = {signal: controller.signal, priority: 0, createUrl};
+      const openOwner = hasInitialSlide ? opening : background;
+      options.renderPicture = (bytes, mime, w, h) => render(bytes, mime, w, h, playbackOwner ?? openOwner);
       if (archive) options.rangeArchive = archive;
-      await handler.load(data.bytes ?? Uint8Array.of(80, 75, 3, 4).buffer, options);
+      const buffer = inputBytes ?? Uint8Array.of(80, 75, 3, 4).buffer;
+      const parsed = await handler.load(buffer, options);
+      if (closed) throw deckClosed;
       if (documentError) throw documentError;
-      return {ready: true};
+      const ranged = Boolean(archive);
+      const byteLength = archive?.byteLength ?? buffer.byteLength;
+      if (thumbnail) {
+        if (handler.thumbnailNeedsDocument?.()) {
+          throw new Error("PowerPoint thumbnail needs a document");
+        }
+        const {resolveTableStyleImageUrls} = await import("ooxml-ui/pptx/loader");
+        const tableStyleMap = await resolveTableStyleImageUrls(
+          parsed.tableStyleMap,
+          path => handler.getImageData(path),
+        );
+        if (closed) throw deckClosed;
+        if (documentError) throw documentError;
+        return {
+          ready: true,
+          ranged,
+          inputBytes: byteLength,
+          deck: {
+            totalSlideCount: parsed.totalSlideCount ?? parsed.slides?.length ?? 0,
+            canvasSize: {
+              width: parsed.width ?? 960,
+              height: parsed.height ?? 540,
+            },
+            headerFooter: parsed.headerFooter ?? {},
+            customProperties: parsed.customProperties ?? [],
+            firstSlideNumber: parsed.firstSlideNumber,
+            theme: parsed.theme,
+            colorScheme: parsed.theme?.colorScheme,
+            fontScheme: parsed.theme?.fontScheme,
+            formatScheme: parsed.theme?.formatScheme,
+            tableStyleMap,
+          },
+        };
+      }
+      if (!hasInitialSlide) return {ready: true, ranged, inputBytes: byteLength};
+      const totalSlideCount = parsed.totalSlideCount ?? parsed.slides?.length ?? 0;
+      let actualSlide = Math.max(0, data.initialSlide);
+      let initialSlides = parsed.slides ?? [];
+      if (!initialSlides.length && totalSlideCount > 0) {
+        actualSlide = Math.min(totalSlideCount - 1, actualSlide);
+        initialSlides = await handler.loadAdditionalSlides([actualSlide]);
+      }
+      const {resolveSlideAssets, resolveTableStyleImageUrls} = await import("ooxml-ui/pptx/loader");
+      const urls = [];
+      try {
+        let resolvedSlides = initialSlides;
+        let mediaDataUrls = new Map();
+        if (initialSlides.length) {
+          const resolved = await resolveSlideAssets(handler, initialSlides, urls);
+          resolvedSlides = resolved.slides;
+          mediaDataUrls = resolved.mediaDataUrls;
+        }
+        const tableStyleMap = await resolveTableStyleImageUrls(
+          parsed.tableStyleMap,
+          path => handler.getImageData(path),
+        );
+        for (const url of urls) blobUrls.push(url);
+        urls.length = 0;
+        if (closed) throw deckClosed;
+        const embeddedFonts = [];
+        for (const font of parsed.embeddedFonts ?? []) {
+          await font.load?.().catch(() => null);
+          embeddedFonts.push({
+            ...font,
+            dataUrl: font.dataUrl ?? "",
+            rawFontData: font.rawFontData,
+            format: font.format,
+          });
+        }
+        if (closed) throw deckClosed;
+        if (documentError) throw documentError;
+        if (totalSlideCount <= 1) {
+          archive?.close?.();
+          archive = undefined;
+        }
+        const slideSize =
+          typeof parsed.widthEmu === "number" &&
+          typeof parsed.heightEmu === "number" &&
+          parsed.widthEmu > 0 &&
+          parsed.heightEmu > 0
+            ? {widthEmu: parsed.widthEmu, heightEmu: parsed.heightEmu, type: parsed.slideSizeType}
+            : undefined;
+        const notesCanvasSize =
+          typeof parsed.notesWidth === "number" &&
+          typeof parsed.notesHeight === "number" &&
+          parsed.notesWidth > 0 &&
+          parsed.notesHeight > 0
+            ? {width: parsed.notesWidth, height: parsed.notesHeight}
+            : undefined;
+        return {
+          ready: true,
+          ranged,
+          inputBytes: byteLength,
+          deck: {
+            totalSlideCount,
+            initialSlideIndex: actualSlide,
+            slides: resolvedSlides,
+            sections: parsed.sections ?? [],
+            presentationProperties: parsed.presentationProperties ?? {},
+            viewProperties: parsed.viewProperties,
+            headerFooter: parsed.headerFooter ?? {},
+            firstSlideNumber: parsed.firstSlideNumber,
+            coreProperties: parsed.coreProperties,
+            appProperties: parsed.appProperties,
+            customProperties: parsed.customProperties ?? [],
+            customShows: parsed.customShows ?? [],
+            modernCommentAuthors: parsed.modernCommentAuthors ?? [],
+            commentAuthors: parsed.commentAuthors ?? [],
+            embeddedFonts,
+            signatures: parsed.signatures,
+            isPasswordProtected: parsed.isPasswordProtected ?? false,
+            canvasSize: {
+              width: parsed.width ?? 960,
+              height: parsed.height ?? 540,
+            },
+            mediaDataUrls,
+            colorScheme: parsed.theme?.colorScheme,
+            fontScheme: parsed.theme?.fontScheme,
+            formatScheme: parsed.theme?.formatScheme,
+            themeName: parsed.theme?.name,
+            tagCollections: parsed.tags ?? [],
+            tableStyleMap,
+            tableStylesDefaultId: parsed.tableStylesDefaultId,
+            slideMasters: parsed.slideMasters ?? [],
+            themeOptions: parsed.themeOptions ?? [],
+            notesMaster: parsed.notesMaster,
+            notesCanvasSize,
+            handoutMaster: parsed.handoutMaster,
+            hasMacros: parsed.hasMacros ?? false,
+            modifyVerifier: parsed.modifyVerifier,
+            warnings: parsed.warnings ?? [],
+            slideSize,
+          },
+        };
+      } catch (error) {
+        for (const url of urls) URL.revokeObjectURL(url);
+        throw error;
+      }
     }
+    if (!handler) throw new Error("Presentation is not open");
     const key = JSON.stringify([data.index, data.width]);
-    const owner = {signal: controller.signal, priority: data.priority ?? 0};
+    const owner = {signal: controller.signal, priority: data.priority ?? 0, createUrl};
     slideOwners.set(key, owner);
     // Playback parses one slide at a time. Its queued pictures share the slide priority.
     if (!thumbnail) playbackOwner = owner;

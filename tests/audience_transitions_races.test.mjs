@@ -441,7 +441,12 @@ async function createPptxRasterTestEnv(t, { pptxAtStartup = false } = {}) {
   globalThis.Worker = class {
     snapshots = 0;
     constructor() { workers.push(this); }
-    postMessage({snapshot}) { if (snapshot) this.snapshots++; }
+    postMessage(msg) {
+      if (msg?.snapshot) {
+        this.snapshots++;
+        this.lastId = msg.id;
+      }
+    }
     terminate() { this.terminated = true; }
   };
   const init = createAudienceTransitions(assert.fail);
@@ -520,23 +525,32 @@ test("live frames are submitted and displayed while the warmup worker is busy", 
   assert.ok(sources.every(source => source.removed && source.onpaint === null));
 });
 
-test("rapid background cuts release replaced PowerPoint workers, canvases and late bitmaps", async t => {
+test("rapid background cuts reuse persistent raster workers and discard pre-cut bitmaps", async t => {
   const {env, transitions, pptx, sources, workers} = await createPptxRasterTestEnv(t);
   transitions.preparePptxPictures(pptx.firstElementChild, ["blob:next"]);
+  assert.equal(workers.length, 2);
+  const [liveSource] = sources;
+  const [liveWorker] = workers;
   let closed = 0;
   for (let i = 0; i < 20; i++) {
-    const oldWorker = workers.at(-2);
+    liveSource.onpaint({});
+    const staleId = liveWorker.lastId;
     transitions.cut();
-    assert.ok(workers.every(worker => worker.terminated));
-    assert.ok(sources.every(source => source.removed && source.onpaint === null));
-    oldWorker.onmessage({data: {bitmap: {close() { closed++; }}}});
-    env.flushPaint();
-    env.flushPaint();
-    assert.equal(workers.filter(worker => !worker.terminated).length, 2);
+    assert.equal(workers.length, 2, "cuts must reuse persistent same-resolution workers");
+    assert.ok(workers.every(worker => !worker.terminated));
+    assert.ok(sources.every(source => !source.removed));
+    liveWorker.onmessage({data: {id: staleId, bitmap: {close() { closed++; }}}});
+    assert.equal(transitions.hasUnpaintedBackground, true, "stale pre-cut bitmap must not satisfy new take");
+    liveSource.onpaint({});
+    liveWorker.onmessage({data: {id: liveWorker.lastId, bitmap: {close() { closed++; }}}});
+    env.flushPaint([]);
+    assert.equal(transitions.hasUnpaintedBackground, false);
   }
   transitions.releasePptxHost(pptx.firstElementChild);
-  assert.equal(closed, 20);
+  assert.equal(closed, 40);
+  assert.equal(workers.length, 2);
   assert.ok(workers.every(worker => worker.terminated));
+  assert.ok(sources.every(source => source.removed && source.onpaint === null));
 });
 
 test("PowerPoint takes commit the incoming planes only after their worker bitmap is ready", async t => {
@@ -1404,4 +1418,278 @@ test("hold recovery defers releasing audience hold until takeQueueItemLive compl
     if (prevDocument === undefined) delete globalThis.document;
     else globalThis.document = prevDocument;
   }
+});
+
+test("textCanvas and static planes rasterize via persistent plane workers unless an active video is present", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const textCanvas = { style: { display: "flex" } };
+  const pptx = { style: { display: "none" }, firstElementChild: null };
+  const activeVideos = {
+    audienceBackground: [],
+    audienceForeground: [],
+    audienceHold: [],
+  };
+  for (const plane of [env.background, env.foreground, env.hold]) {
+    plane.before = () => {};
+    plane.querySelectorAll = (sel) => (sel === "video" ? activeVideos[plane.id] : []);
+  }
+  env.hold.childElementCount = 1;
+  env.hold.firstElementChild = { hidden: true };
+  const getPlane = document.getElementById;
+  document.getElementById = (id) => {
+    if (id === "textCanvas") return textCanvas;
+    if (id === "pptxCanvas") return pptx;
+    return getPlane(id);
+  };
+  env.canvas.captureElementImage = () => ({});
+  const sources = [];
+  const workers = [];
+  const originalWorker = globalThis.Worker;
+  t.after(() => {
+    if (originalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = originalWorker;
+  });
+  globalThis.Worker = class {
+    constructor(_url, opts) {
+      this.name = opts?.name;
+      workers.push(this);
+    }
+    postMessage(msg) {
+      this.lastId = msg?.id;
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+  let bitmapUploads = 0;
+  env.canvas.getContext("webgl2").texSubImage2D = () => {
+    bitmapUploads++;
+  };
+
+  const init = createAudienceTransitions(assert.fail, { offscreen: false });
+  document.createElement = () => {
+    const source = {
+      before() {},
+      style: {},
+      setAttribute() {},
+      moveBefore() {},
+      requestPaint() {},
+      transferControlToOffscreen: () => ({}),
+      captureElementImage: () => ({}),
+      remove() {
+        this.removed = true;
+      },
+    };
+    sources.push(source);
+    return source;
+  };
+  env.flushPaint();
+  // Static background and foreground (#textCanvas) spawn persistent plane raster workers;
+  // empty hold skips worker startup while hidden.
+  assert.equal(workers.length, 2);
+  for (let i = 0; i < sources.length; i++) {
+    sources[i].onpaint({});
+    workers[i].onmessage({ data: { id: workers[i].lastId, bitmap: { close() {} } } });
+  }
+  env.flushPaint([]);
+  const transitions = await init;
+  assert.equal(bitmapUploads, 2);
+  assert.deepEqual(env.uploads, [], "static text/background planes must avoid main-thread texElementSubImage2D");
+
+  // Transition between two text slides reuses the exact same 2 workers:
+  const reveal = transitions.begin({ effect: "fade", durationMs: 300 });
+  reveal();
+  env.flushPaint();
+  assert.equal(workers.length, 2);
+  for (let i = 0; i < 2; i++) {
+    sources[i].onpaint({});
+    workers[i].onmessage({ data: { id: workers[i].lastId, bitmap: { close() {} } } });
+  }
+  env.flushPaint([]);
+  assert.equal(bitmapUploads, 4);
+  assert.deepEqual(env.uploads, []);
+
+  // Adding a playing <video> to audienceBackground releases only the background raster worker
+  // and switches audienceBackground to zero-copy texElementSubImage2D while keeping foreground off-thread:
+  activeVideos.audienceBackground = [{ hidden: false, style: {}, src: "ems-media://clip.mp4" }];
+  const videoReveal = transitions.begin({ effect: "fade", durationMs: 300 });
+  videoReveal();
+  env.flushPaint(); // releases background plane worker & schedules repaint
+  assert.equal(workers[0].terminated, true);
+  assert.equal(workers[1].terminated, undefined);
+  env.flushPaint();
+  sources[1].onpaint({});
+  workers[1].onmessage({ data: { id: workers[1].lastId, bitmap: { close() {} } } });
+  env.flushPaint([]);
+  assert.deepEqual(env.uploads, ["audienceBackground"]);
+  env.stepFrame(300);
+});
+
+test("OffscreenCanvas WebGL compositor mode delegates rendering, transitions and context recovery to worker", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  let transferred = 0;
+  const dispatched = [];
+  env.canvas.transferControlToOffscreen = () => {
+    transferred++;
+    return { isOffscreen: true };
+  };
+  env.canvas.captureElementImage = (layer) => ({ layerId: layer.id, close() {} });
+  env.canvas.dispatchEvent = (evt) => {
+    dispatched.push(evt.type);
+    return true;
+  };
+
+  const workerMessages = [];
+  let compositorWorker = null;
+  const originalWorker = globalThis.Worker;
+  t.after(() => {
+    if (originalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = originalWorker;
+  });
+  globalThis.Worker = class {
+    constructor(url, opts) {
+      this.url = String(url);
+      this.opts = opts;
+      compositorWorker = this;
+    }
+    postMessage(msg) {
+      workerMessages.push(msg);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+
+  let reportedError = null;
+  const init = createAudienceTransitions((err) => {
+    reportedError = err;
+  });
+  assert.equal(transferred, 1);
+  assert.equal(env.canvas._emsOffscreenWorker, true);
+  assert.equal(workerMessages[0].type, "init");
+
+  env.flushPaint();
+  const firstPaint = workerMessages.find((m) => m.type === "paint");
+  assert.ok(firstPaint, "main thread must send ElementImage snapshots to WebGL worker");
+  assert.deepEqual(env.uploads, [], "main thread must not execute WebGL uploads");
+
+  compositorWorker.onmessage({ data: { type: "firstFrame" } });
+  const transitions = await init;
+
+  const reveal = transitions.begin({ effect: "fade", durationMs: 500 });
+  assert.equal(transitions.hasUnpaintedBackground, true);
+  const beginMsg = workerMessages.find((m) => m.type === "begin");
+  assert.ok(beginMsg, "begin must trigger outgoing capture in worker");
+  reveal();
+  env.flushPaint([env.foreground]);
+  const blendPaint = workerMessages.at(-1);
+  assert.equal(blendPaint.type, "paint");
+  assert.equal(blendPaint.take.effect, "fade");
+  assert.equal(blendPaint.take.durationMs, 500);
+  assert.equal(transitions.hasUnpaintedBackground, false);
+  compositorWorker.onmessage({ data: { type: "settled", id: blendPaint.take.id } });
+
+  // Cancelling an unrevealed take clears worker blend state instead of leaving a paused blend frozen:
+  const unrevealed = transitions.begin({ effect: "fade", durationMs: 500 });
+  unrevealed.cancel();
+  const cancelMsg = workerMessages.at(-1);
+  assert.deepEqual(cancelMsg, { type: "pause", clearTake: true });
+
+  // Context loss & restore bridged cleanly from worker:
+  compositorWorker.onmessage({ data: { type: "contextlost" } });
+  assert.ok(dispatched.includes("webglcontextlost"));
+  assert.match(reportedError?.message || "", /WebGL context lost/);
+  compositorWorker.onmessage({ data: { type: "contextrestored" } });
+  assert.ok(dispatched.includes("webglcontextrestored"));
+  assert.equal(env.isPaintQueued(), true);
+});
+
+test("sendRemainingTime halts requestAnimationFrame when paused, ended, slipstreamed, or torn down", () => {
+  const rafCallbacks = new Map();
+  let nextId = 1;
+  let now = 100;
+  const listeners = new Map();
+  const ticks = [];
+  const video = {
+    paused: false,
+    ended: false,
+    duration: 120,
+    currentTime: 10,
+    pause() {
+      this.paused = true;
+    },
+    addEventListener(type, fn) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+  };
+  Object.preventExtensions(video); // Match contextBridge-wrapped window.api.video in media_preload.js
+  const emit = (type) => {
+    for (const fn of listeners.get(type) ?? []) fn();
+  };
+  const context = vm.createContext({
+    video,
+    streamActsAsLiveEdge: false,
+    isText: false,
+    isImg: false,
+    isPptx: false,
+    isLowerThirdOutput: false,
+    mediaFile: "/clip.mp4",
+    playbackSyncPhase: "stable",
+    audiencePlaybackId: "play-1",
+    audienceSessionId: "sess-1",
+    videoSourceGeneration: 1,
+    performance: { now: () => now },
+    Date: { now: () => 1000 + now },
+    requestAnimationFrame(fn) {
+      const id = nextId++;
+      rafCallbacks.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      rafCallbacks.delete(id);
+    },
+    sendTimeRemainingTick: (duration, current) => ticks.push({ duration, current }),
+    ipcRenderer: { send() {} },
+    teardownStreamingPlayers() {},
+    setProjectionVideoSource() {},
+    setProjectionVideoVisible() {},
+  });
+  vm.runInContext(
+    `${extractFunction(mediaSource, "teardownVideoElement")}\n${extractFunction(mediaSource, "sendRemainingTime")}`,
+    context,
+  );
+
+  context.sendRemainingTime(video);
+  assert.equal(rafCallbacks.size, 1, "active video schedules one animation frame");
+  const step = () => {
+    const [[id, fn]] = [...rafCallbacks.entries()];
+    rafCallbacks.delete(id);
+    fn();
+  };
+  step();
+  assert.equal(ticks.length, 1);
+  assert.equal(rafCallbacks.size, 1);
+
+  // Pausing immediately cancels the pending rAF loop:
+  video.paused = true;
+  emit("pause");
+  assert.equal(rafCallbacks.size, 0, "paused video must not leave an idle rAF loop running");
+
+  // Playing resumes the loop:
+  video.paused = false;
+  now += 50;
+  emit("play");
+  assert.equal(rafCallbacks.size, 1);
+  step();
+  assert.equal(ticks.length, 2);
+
+  // Slipstreaming to text/PPTX stops the loop on the very next frame or teardownVideoElement():
+  context.teardownVideoElement();
+  assert.equal(rafCallbacks.size, 0, "teardownVideoElement must cancel remaining-time rAF immediately");
 });

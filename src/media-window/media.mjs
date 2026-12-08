@@ -989,6 +989,7 @@ function teardownStreamingPlayers() {
 
 /** Stop the <video> element and fully detach its current source. */
 function teardownVideoElement() {
+  globalThis._emsStopRemainingTime?.();
   teardownStreamingPlayers();
   try {
     video?.pause();
@@ -2636,26 +2637,39 @@ function installPptxIpcHandlers() {
 
 function sendRemainingTime(video) {
   let lastTime = 0; // Last time the message was sent
+  let frameId = 0;
   const interval = 1000 / 30; // Set the interval for 30 updates per second
-
+  const shouldRun = () =>
+    Boolean(
+      video &&
+        !video.paused &&
+        !video.ended &&
+        !streamActsAsLiveEdge &&
+        !isText &&
+        !isImg &&
+        !isPptx,
+    );
+  const stop = () => {
+    if (!frameId) return;
+    cancelAnimationFrame(frameId);
+    frameId = 0;
+  };
   const send = () => {
+    frameId = 0;
+    if (!shouldRun()) return;
     const currentTime = performance.now();
     // Update only if at least 33.33 milliseconds have passed. Skip live-edge
     // streams: this loop is installed once for the window's lifetime, so a
     // slipstream into a true live stream must not start emitting bogus
     // (Infinity-duration) remaining-time updates.
-    if (
-      currentTime - lastTime > interval &&
-      !video.paused &&
-      !streamActsAsLiveEdge
-    ) {
+    if (currentTime - lastTime > interval) {
       const duration = video.duration;
       const playbackTime = video.currentTime;
       const timestamp = Date.now() + (currentTime - performance.now());
       sendTimeRemainingTick(duration, playbackTime, timestamp, mediaFile);
       // The control preview receives these clock samples over its existing
       // port. The stage has its own silent local player and PID follower.
-      if (!isText && !isImg && !isPptx && !isLowerThirdOutput) {
+      if (!isLowerThirdOutput) {
         ipcRenderer.send("stage-local-playback", {
           currentTime: playbackTime, playing: true, syncPhase: playbackSyncPhase,
           playbackId: audiencePlaybackId, audienceSessionId,
@@ -2664,9 +2678,20 @@ function sendRemainingTime(video) {
       }
       lastTime = currentTime;
     }
-    requestAnimationFrame(send);
+    frameId = requestAnimationFrame(send);
   };
-  requestAnimationFrame(send);
+  const start = () => {
+    if (!frameId && shouldRun()) {
+      frameId = requestAnimationFrame(send);
+    }
+  };
+  globalThis._emsStopRemainingTime = stop;
+  video.addEventListener?.("play", start);
+  video.addEventListener?.("playing", start);
+  video.addEventListener?.("pause", stop);
+  video.addEventListener?.("ended", stop);
+  video.addEventListener?.("emptied", stop);
+  start();
 }
 
 function pauseMediaSessionHandler() {

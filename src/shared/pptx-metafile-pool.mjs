@@ -1,7 +1,20 @@
-// Cache only completed PNG data URLs. Each render size has distinct pixels.
-// A conservative two bytes per character also bounds two-byte JS strings.
+// Cache completed binary PNG buffers (or legacy data URLs in mock tests).
+// Each render size has distinct pixels.
 const MAX_CACHE_BYTES = 16 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 64;
+
+function cachedEntryBytes(entry) {
+  if (entry instanceof Uint8Array) return entry.byteLength;
+  if (entry?.bytes instanceof Uint8Array) return entry.bytes.byteLength;
+  return typeof entry === "string" ? entry.length * 2 : 0;
+}
+
+function materializeMetafileUrl(entry, owner) {
+  if (entry === null || typeof entry === "string") return entry;
+  const {bytes, mimeType = "image/png"} = entry;
+  if (typeof owner?.createUrl === "function") return owner.createUrl(bytes, mimeType);
+  return URL.createObjectURL(new Blob([bytes], {type: mimeType}));
+}
 
 // A slot owns exactly one synchronous replay. Terminating a busy slot cancels
 // that replay without disturbing the other deck sessions using this pool.
@@ -71,14 +84,24 @@ export class MetafilePool {
         if (cached !== undefined) {
           this.completed.delete(job.key);
           this.completed.set(job.key, cached);
-          this.finish(slot, job, {url: cached});
+          this.finish(slot, job, {cached});
           return;
         }
       }
       const worker = slot.worker ??= this.createWorker(slot.index);
       worker.onmessage = ({data}) => {
-        if (typeof data?.url === "string" || data?.url === null) this.finish(slot, job, {url: data.url});
-        else this.finish(slot, job, {error: new Error(data?.error || "Invalid metafile worker reply")});
+        if (data?.bytes instanceof ArrayBuffer || ArrayBuffer.isView(data?.bytes)) {
+          const png = ArrayBuffer.isView(data.bytes)
+            ? new Uint8Array(data.bytes.buffer, data.bytes.byteOffset, data.bytes.byteLength)
+            : new Uint8Array(data.bytes);
+          this.finish(slot, job, {entry: {bytes: png, mimeType: data.mimeType || "image/png"}});
+        } else if (data && "bytes" in data && data.bytes === null) {
+          this.finish(slot, job, {url: null});
+        } else if (typeof data?.url === "string" || data?.url === null) {
+          this.finish(slot, job, {url: data.url});
+        } else {
+          this.finish(slot, job, {error: new Error(data?.error || "Invalid metafile worker reply")});
+        }
       };
       worker.onerror = event => {
         // The parser handles this job's fallback. Do not bubble the nested
@@ -107,7 +130,22 @@ export class MetafilePool {
       }
     }
     if ("error" in result) job.reject(result.error);
-    else {
+    else if ("cached" in result) {
+      job.resolve(materializeMetafileUrl(result.cached, job.owner));
+    } else if ("entry" in result) {
+      const {entry} = result;
+      const size = cachedEntryBytes(entry);
+      if (job.key && !this.completed.has(job.key) && size > 0 && size <= MAX_CACHE_BYTES) {
+        this.completed.set(job.key, entry);
+        this.cacheBytes += size;
+        while (this.cacheBytes > MAX_CACHE_BYTES || this.completed.size > MAX_CACHE_ENTRIES) {
+          const oldest = this.completed.keys().next().value;
+          this.cacheBytes -= cachedEntryBytes(this.completed.get(oldest));
+          this.completed.delete(oldest);
+        }
+      }
+      job.resolve(materializeMetafileUrl(entry, job.owner));
+    } else {
       const {url} = result;
       // A concurrent miss may already have published this exact rendering.
       if (job.key && !this.completed.has(job.key) && url?.startsWith("data:image/png;") && url.length * 2 <= MAX_CACHE_BYTES) {
@@ -115,7 +153,7 @@ export class MetafilePool {
         this.cacheBytes += url.length * 2;
         while (this.cacheBytes > MAX_CACHE_BYTES || this.completed.size > MAX_CACHE_ENTRIES) {
           const oldest = this.completed.keys().next().value;
-          this.cacheBytes -= this.completed.get(oldest).length * 2;
+          this.cacheBytes -= cachedEntryBytes(this.completed.get(oldest));
           this.completed.delete(oldest);
         }
       }

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import { documentSlideAssets, openSlideWorker } from "../src/shared/pptx-slide-worker.mjs";
+import { createDeferredPowerPointUrlSource, openPowerPointSource } from "../src/shared/pptx-range-reader.mjs";
+import { parseByteRange } from "../src/main-process/media-protocol.mjs";
+import { strToU8, zipSync } from "fflate";
 
 function workers(t, attach) {
   const instances = [];
@@ -199,3 +202,44 @@ for (const teardown of ["dispose", "lost session port"]) {
     }
   });
 }
+
+test("native ems-media range archives and deferred URLs pass URL metadata directly without main-thread port proxying", async t => {
+  const file = zipSync({
+    "ppt/presentation.xml": [strToU8("<p:presentation/>"), { level: 0 }],
+    "padding.bin": [new Uint8Array(70_000), { level: 0 }],
+  });
+  const url = "ems-media://testtoken01234567/0123456789abcdef/deck.pptx";
+  t.mock.method(globalThis, "fetch", (_u, { headers }) => {
+    const span = parseByteRange(headers?.Range, file.length);
+    return new Response(file.slice(span.start, span.end + 1), {
+      status: 206,
+      headers: { ETag: '"v1"', "Content-Range": `bytes ${span.start}-${span.end}/${file.length}` },
+    });
+  });
+  const archive = await openPowerPointSource(url);
+  const openMessages = [];
+  workers(t, port => {
+    port.onmessage = ({ data }) => {
+      if (data.type === "open") {
+        openMessages.push(data);
+        port.postMessage({ id: data.id, ready: true });
+      }
+    };
+  });
+  const w1 = openSlideWorker(undefined, archive, "playback", undefined, 0);
+  const w2 = openSlideWorker(undefined, createDeferredPowerPointUrlSource(url), "playback", undefined, 2);
+  try {
+    await Promise.all([w1.ready, w2.ready]);
+    assert.equal(openMessages.length, 2);
+    assert.equal(openMessages[0].port, undefined, "native archive must not proxy entries over main-thread MessageChannel");
+    assert.equal(openMessages[0].url, url);
+    assert.equal(openMessages[0].version, '"v1"');
+    assert.equal(openMessages[0].initialSlide, 0);
+    assert.equal(openMessages[1].port, undefined);
+    assert.equal(openMessages[1].url, url);
+    assert.equal(openMessages[1].initialSlide, 2);
+  } finally {
+    w1.dispose();
+    w2.dispose();
+  }
+});

@@ -1,4 +1,9 @@
-import { fetchPowerPointBytes, isEmsMediaUrl } from "./ems-media-url.mjs";
+import {
+  fetchPowerPointBytes,
+  isEmsMediaUrl,
+  powerPointBufferIdentity,
+  tagPowerPointBufferIdentity,
+} from "./ems-media-url.mjs";
 
 // The ZIP end record can be followed by a 65,535-byte comment.
 const TAIL_BYTES = 22 + 65535;
@@ -7,6 +12,33 @@ const DIRECT_TRANSFER_BYTES = 256 * 1024;
 const CACHE_BYTES = 16 * 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const viewOf = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+const nativeArchiveMethods = new WeakSet();
+
+export function createDeferredPowerPointUrlSource(url) {
+  return { emsMediaUrl: url };
+}
+
+export function isDeferredPowerPointUrlSource(value) {
+  return Boolean(value && typeof value === "object" && isEmsMediaUrl(value.emsMediaUrl));
+}
+
+export function nativePowerPointRangeDescriptor(archive) {
+  if (!archive || typeof archive !== "object") return null;
+  if (!nativeArchiveMethods.has(archive.read) || !nativeArchiveMethods.has(archive.readForTransfer)) {
+    return null;
+  }
+  try {
+    archive.check?.();
+  } catch {
+    return null;
+  }
+  return {
+    url: archive.url,
+    version: archive.version,
+    byteLength: archive.byteLength,
+    parts: archive.parts,
+  };
+}
 
 function endRecord(tail, size) {
   const view = viewOf(tail);
@@ -99,38 +131,22 @@ async function checkedRange(response, expected) {
   }
 }
 
-export async function openPowerPointSource(urlPromise, signal) {
-  const url = await urlPromise;
-  signal?.throwIfAborted();
-  if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
-  // Legacy .ppt uses an OLE container and must reach the package as a complete file.
-  if (!/\.pptx$/i.test(new URL(url).pathname)) return fetchPowerPointBytes(url, signal);
-  const request = (range, readSignal = signal) => fetch(url, { signal: readSignal, cache: "no-store", headers: { Range: range } });
-  const response = await request("bytes=-" + TAIL_BYTES);
-  if (response.status === 200) return response.arrayBuffer();
-  const {start, size} = await checkedRange(response);
-  const version = response.headers.get("etag");
-  const tail = new Uint8Array(await response.arrayBuffer());
-  if (tail.length !== size - start) throw new Error("Truncated PowerPoint ZIP tail");
-  if (!start) return tail.buffer;
-  const full = () => fetchPowerPointBytes(url, signal, version);
-  const directory = endRecord(tail, size);
-  if (!version || !directory) return full();
+function buildRangeArchive({ url, version, size, parts, signal, tail = null, start = size }) {
+  const request = (byteRange, readSignal = signal) =>
+    fetch(url, { signal: readSignal, cache: "no-store", headers: { Range: byteRange } });
 
   async function range(first, last, readSignal = signal) {
     readSignal?.throwIfAborted();
-    if (first >= start && last < size) return tail.subarray(first - start, last - start + 1);
+    if (tail && first >= start && last < size) return tail.subarray(first - start, last - start + 1);
     const res = await request(`bytes=${first}-${last}`, readSignal);
-    await checkedRange(res, {first, last, size, version});
+    await checkedRange(res, { first, last, size, version });
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length !== last - first + 1) throw new Error("Incomplete PowerPoint entry");
     return bytes;
   }
-  const directoryBytes = await range(directory.start, directory.start + directory.length - 1);
-  const parts = indexDirectory(directoryBytes, directory);
-  if (!parts) return full();
 
   async function readPart(part, direct = false, readSignal = signal) {
+    if (!part) throw new Error("Missing PowerPoint ZIP entry");
     // The local header may contain a different extra field from the directory.
     const headerLength = 30 + part.nameLength;
     const initial = await range(part.offset, part.offset + headerLength + (direct ? 0 : part.compressed) - 1, readSignal);
@@ -171,8 +187,14 @@ export async function openPowerPointSource(urlPromise, signal) {
     failure ??= error;
     throw failure;
   }
-  return {
+  const archive = {
     parts, byteLength: size, url, version,
+    close() {
+      cache.clear();
+      pending.clear();
+      cachedBytes = 0;
+      tail = null;
+    },
     check() {
       signal?.throwIfAborted();
       if (failure) throw failure;
@@ -212,15 +234,15 @@ export async function openPowerPointSource(urlPromise, signal) {
       const read = readPart(parts.get(name)).then(bytes => {
         // A different request may have detected replacement while this one was pending.
         this.check();
-        const size = bytes.buffer.byteLength;
-        if (size <= CACHE_BYTES) {
-          while (cachedBytes + size > CACHE_BYTES || cache.size >= 512) {
+        const entrySize = bytes.buffer.byteLength;
+        if (entrySize <= CACHE_BYTES) {
+          while (cachedBytes + entrySize > CACHE_BYTES || cache.size >= 512) {
             const oldest = cache.keys().next().value;
             cachedBytes -= cache.get(oldest).buffer.byteLength;
             cache.delete(oldest);
           }
           cache.set(name, bytes);
-          cachedBytes += size;
+          cachedBytes += entrySize;
         }
         return bytes;
       }).catch(fail).finally(() => pending.delete(name));
@@ -228,14 +250,65 @@ export async function openPowerPointSource(urlPromise, signal) {
       return read;
     },
   };
+  nativeArchiveMethods.add(archive.read);
+  nativeArchiveMethods.add(archive.readForTransfer);
+  return archive;
+}
+
+export function createWorkerRangeArchive({ url, version, byteLength, parts, signal }) {
+  return buildRangeArchive({ url, version, size: byteLength, parts, signal });
+}
+
+export async function openPowerPointSource(urlPromise, signal) {
+  const url = await urlPromise;
+  signal?.throwIfAborted();
+  if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
+  // Legacy .ppt uses an OLE container and must reach the package as a complete file.
+  if (!/\.pptx$/i.test(new URL(url).pathname)) return fetchPowerPointBytes(url, signal);
+  const request = (byteRange, readSignal = signal) => fetch(url, { signal: readSignal, cache: "no-store", headers: { Range: byteRange } });
+  const response = await request("bytes=-" + TAIL_BYTES);
+  if (response.status === 200) {
+    return tagPowerPointBufferIdentity(await response.arrayBuffer(), url, response.headers.get("etag"));
+  }
+  const {start, size} = await checkedRange(response);
+  const version = response.headers.get("etag");
+  const tail = new Uint8Array(await response.arrayBuffer());
+  if (tail.length !== size - start) throw new Error("Truncated PowerPoint ZIP tail");
+  if (!start) return tagPowerPointBufferIdentity(tail.buffer, url, version);
+  const full = () => fetchPowerPointBytes(url, signal, version);
+  const directory = endRecord(tail, size);
+  if (!version || !directory) return full();
+
+  let directoryBytes;
+  if (directory.start >= start && directory.start + directory.length - 1 < size) {
+    directoryBytes = tail.subarray(directory.start - start, directory.start + directory.length - start);
+  } else {
+    const first = directory.start;
+    const last = directory.start + directory.length - 1;
+    const res = await request(`bytes=${first}-${last}`, signal);
+    await checkedRange(res, { first, last, size, version });
+    directoryBytes = new Uint8Array(await res.arrayBuffer());
+    if (directoryBytes.length !== directory.length) throw new Error("Incomplete PowerPoint entry");
+  }
+  const parts = indexDirectory(directoryBytes, directory);
+  if (!parts) return full();
+
+  return buildRangeArchive({ url, version, size, parts, signal, tail, start });
 }
 
 export function samePowerPointSource(previous, current) {
-  if (!previous || !current || previous.byteLength !== current.byteLength) return false;
+  if (!previous || !current) return false;
+  if (isDeferredPowerPointUrlSource(previous) || isDeferredPowerPointUrlSource(current)) return false;
+  if (previous.byteLength !== current.byteLength) return false;
   if (previous.read || current.read) {
     if (!previous.read || !current.read || previous.url !== current.url || previous.version !== current.version) return false;
     try { previous.check(); current.check(); return true; }
     catch { return false; }
+  }
+  const prevId = powerPointBufferIdentity(previous);
+  const currId = powerPointBufferIdentity(current);
+  if (prevId && currId) {
+    return prevId.url === currId.url && prevId.version === currId.version;
   }
   const a = new Uint8Array(previous);
   const b = new Uint8Array(current);

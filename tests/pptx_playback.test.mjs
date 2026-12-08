@@ -827,3 +827,103 @@ for (const audience of [true, false]) test(
   }
   assert.equal(events.at(-1), "dispose");
 });
+
+test("playback hydrates opening deck and initial slide directly from worker without main-thread loadFile or duplicate open", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+  const { describeFontEmbedding, resolveAuthoredCustomShowId } = await import("ooxml-ui/pptx");
+  const state = { currentSlide: 0, slides: [], deckLoad: 0 };
+  let loadFileCalls = 0;
+  let openWorkerCalls = 0;
+  let assignedHandler = null;
+  const workerParsed = [];
+  const worker = {
+    ready: Promise.resolve({
+      ready: true,
+      ranged: true,
+      inputBytes: 8192,
+      deck: {
+        totalSlideCount: 3,
+        initialSlideIndex: 1,
+        slides: [{ id: "worker-opening-1", elements: [] }],
+        canvasSize: { width: 1280, height: 720 },
+        embeddedFonts: [{ name: "DeckFont", rawFontData: Uint8Array.of(1, 2, 3), format: "truetype" }],
+      },
+    }),
+    async parse(index) {
+      workerParsed.push(index);
+      return { slide: { id: `worker-slide-${index}`, elements: [] }, mediaDataUrls: new Map() };
+    },
+    promote() {},
+    retire() {},
+    dispose() {},
+  };
+  const viewer = {
+    loading: {
+      setHandler(h) {
+        assignedHandler = h;
+      },
+    },
+    async loadFile() {
+      loadFileCalls++;
+    },
+    getSlideCount: () => state.slides.length,
+    getHandler: () => assignedHandler,
+    store: {
+      get: () => state,
+      set(patch) {
+        Object.assign(state, patch);
+      },
+    },
+    renderer: { prepareSlide() {} },
+    destroy() {
+      assignedHandler?.dispose();
+    },
+  };
+  const context = {
+    ...deckSlides,
+    describeFontEmbedding,
+    resolveAuthoredCustomShowId,
+    window: {},
+    document: { addEventListener() {}, getElementById: () => ({ querySelectorAll: () => [] }) },
+    HTMLMediaElement: class {},
+    innerWidth: 1280,
+    innerHeight: 720,
+    screen: { width: 1920, height: 1080 },
+    devicePixelRatio: 1,
+    performance,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame: setImmediate,
+    cancelAnimationFrame: clearImmediate,
+    Worker: class {},
+    openSlideWorker(_bytes, raw, purpose, _size, initialSlide) {
+      openWorkerCalls++;
+      assert.equal(raw.emsMediaUrl, "ems-media://test/deck.pptx");
+      assert.equal(purpose, "playback");
+      assert.equal(initialSlide, 1);
+      return worker;
+    },
+    scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) },
+    createPptxViewer: () => viewer,
+    SelectedSlideSource: class {},
+    readSelectedEntry,
+    partitionTemplateElements: slides => ({ slides, templateElementsBySlideId: {} }),
+    revokeBlobUrls() {},
+    console: { warn() {} },
+  };
+  context.documentSlideAssets = documentSlideAssets;
+  vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+  await context.window.openPptxPlayback({ emsMediaUrl: "ems-media://test/deck.pptx" }, 1, undefined, { audience: true });
+  try {
+    assert.equal(loadFileCalls, 0, "main-thread viewer.loadFile must be skipped when worker hydrates opening deck");
+    assert.equal(openWorkerCalls, 1, "worker must be opened only once");
+    assert.equal(state.currentSlide, 1);
+    assert.equal(state.slides[1].id, "worker-opening-1");
+    assert.equal(typeof state.embeddedFonts[0].load, "function");
+    await viewer.ensureDeckSlide(2);
+    assert.equal(state.slides[2].id, "worker-slide-2");
+    assert.equal(openWorkerCalls, 1);
+  } finally {
+    viewer.destroy();
+  }
+});

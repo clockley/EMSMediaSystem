@@ -387,3 +387,54 @@ test("promoting a second slide also promotes its pending shared EMF", async () =
   assert.equal(reads, 1);
   assert.equal(pending.size, 0);
 });
+
+test("preferWorkerOpen hydrates thumbnail deck metadata in worker without main-thread zip inflation", async t => {
+  const bytes = await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url));
+  let openCount = 0;
+  installWorker(t, class {
+    postMessage(message) {
+      if (message.type === "open") {
+        openCount++;
+        queueMicrotask(() => this.onmessage({
+          data: {
+            ready: true,
+            deck: {
+              totalSlideCount: 3,
+              canvasSize: { width: 960, height: 540 },
+              headerFooter: {},
+              customProperties: [],
+            },
+          },
+        }));
+      } else if (message.index === 0) {
+        queueMicrotask(() => this.onmessage({
+          data: { loaded: { slide: { id: "worker-thumb-0", elements: [] }, mediaDataUrls: new Map() } },
+        }));
+      } else {
+        queueMicrotask(() => this.onerror({ message: "simulate fallback on slide 1" }));
+      }
+    }
+    terminate() {}
+  });
+  // Pass an invalid 4-byte placeholder for slide 0 first to prove main-thread loadPresentation did NOT run:
+  const placeholderDeck = await openThumbnailPresentation(new Uint8Array([1, 2, 3, 4]), undefined, {
+    preferWorkerOpen: true,
+  });
+  try {
+    assert.equal(openCount, 1);
+    assert.equal(placeholderDeck.slides.length, 3);
+    const s0 = await placeholderDeck.getSlide(0);
+    assert.equal(s0.slide.id, "worker-thumb-0");
+  } finally {
+    await placeholderDeck.dispose();
+  }
+
+  // Also verify lazy local fallback works if a subsequent slide fails in the worker:
+  const fallbackDeck = await openThumbnailPresentation(bytes, undefined, { preferWorkerOpen: true });
+  try {
+    const s1 = await fallbackDeck.getSlide(1);
+    assert.ok(s1.slide.elements.length > 0);
+  } finally {
+    await fallbackDeck.dispose();
+  }
+});

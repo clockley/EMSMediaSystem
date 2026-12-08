@@ -1,7 +1,30 @@
 const { contextBridge, ipcRenderer } = require("electron/renderer");
 
+ipcRenderer.on("pptx-thumbnail-port", (event, data) => {
+  const port = event.ports?.[0];
+  if (!port) return;
+  window.postMessage(
+    { emsPptxThumbnailPort: String(data?.requestId || "") },
+    "*",
+    [port],
+  );
+});
+
+ipcRenderer.on("pptx-thumbnail-port-error", (_event, data) => {
+  window.postMessage(
+    {
+      emsPptxThumbnailPortError: String(data?.requestId || ""),
+      message: String(data?.message || "PowerPoint thumbnail service failed"),
+    },
+    "*",
+  );
+});
+
 contextBridge.exposeInMainWorld("stageOutput", Object.freeze({
   sessionId: process.argv.find((arg) => arg.startsWith("__stage-session="))?.split("=")[1] || "",
+  connectPptxThumbnailService(requestId) {
+    ipcRenderer.send("pptx-thumbnail-connect", { requestId: String(requestId || "") });
+  },
   onCommand(callback) {
     if (typeof callback !== "function") return () => {};
     const listener = (_event, command) => callback(command);

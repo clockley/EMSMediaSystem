@@ -1,8 +1,9 @@
 import { documentSlideAssets, openSlideWorker } from "./pptx-slide-worker.mjs";
+import { openPowerPointSource } from "./pptx-range-reader.mjs";
 import { readSelectedEntry } from "./pptx-selected-entry.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
-import { SelectedSlideSource, resolveSlideAssets, revokeBlobUrls } from "ooxml-ui/pptx/dom";
-import { collectImagePaths, partitionTemplateElements, PresentationAnimationController, finishAnimationGroupSteps } from "ooxml-ui/pptx";
+import { SelectedSlideSource, loadPresentation, resolveSlideAssets, revokeBlobUrls } from "ooxml-ui/pptx/dom";
+import { collectImagePaths, describeFontEmbedding, finishAnimationGroupSteps, partitionTemplateElements, PresentationAnimationController, resolveAuthoredCustomShowId } from "ooxml-ui/pptx";
 import { deckWithOpeningSlide, isPendingDeckSlide, remainingSlideOrder } from "./pptx-deck-slides.mjs";
 
 // The vanilla viewer creates its timeline synchronously when replaying a slide.
@@ -156,6 +157,89 @@ function prepareOpeningSlideImages(handler, archive, progress) {
       return image.decode();
     }).catch(() => {});
   }
+}
+
+function warmResolvedOpeningSlideImages(slides) {
+  let started = 0;
+  function visit(elements) {
+    for (const element of elements ?? []) {
+      if (started >= 4) return;
+      if (element.type === "group") visit(element.children);
+      if (
+        (element.type === "picture" || element.type === "image") &&
+        typeof element.imageData === "string" &&
+        element.imageData.startsWith("blob:")
+      ) {
+        started++;
+        try {
+          const image = new Image();
+          image.src = element.imageData;
+          void image.decode().catch(() => {});
+        } catch {}
+      }
+    }
+  }
+  for (const slide of slides ?? []) visit(slide?.elements);
+}
+
+function hydrateViewerFromWorkerDeck(viewer, deck, lazyHandler) {
+  for (const font of deck.embeddedFonts ?? []) {
+    Object.defineProperties(font, {
+      load: {
+        value: () => Promise.resolve(font.rawFontData?.length || font.dataUrl ? font : null),
+        configurable: true,
+      },
+      isLoaded: { value: true, configurable: true },
+    });
+  }
+  const part = partitionTemplateElements(deck.slides ?? []);
+  warmResolvedOpeningSlideImages(part.slides);
+  viewer.loading.setHandler(lazyHandler);
+  viewer.store.set({
+    slides: part.slides,
+    templateElementsBySlideId: part.templateElementsBySlideId,
+    sections: deck.sections ?? [],
+    presentationProperties: deck.presentationProperties ?? {},
+    viewProperties: deck.viewProperties,
+    headerFooter: deck.headerFooter ?? {},
+    firstSlideNumber: deck.firstSlideNumber,
+    coreProperties: deck.coreProperties,
+    appProperties: deck.appProperties,
+    customProperties: deck.customProperties ?? [],
+    customShows: deck.customShows ?? [],
+    activeCustomShowId:
+      resolveAuthoredCustomShowId(deck.presentationProperties ?? {}, deck.customShows ?? []) ?? null,
+    modernCommentAuthors: deck.modernCommentAuthors ?? [],
+    commentAuthors: deck.commentAuthors ?? [],
+    embeddedFonts: deck.embeddedFonts ?? [],
+    embedFonts: describeFontEmbedding((deck.embeddedFonts ?? []).map(f => f.name)).initialEnabled,
+    signatures: deck.signatures,
+    isPasswordProtected: deck.isPasswordProtected ?? false,
+    slideMasters: deck.slideMasters ?? [],
+    themeOptions: deck.themeOptions ?? [],
+    notesMaster: deck.notesMaster,
+    notesCanvasSize: deck.notesCanvasSize,
+    handoutMaster: deck.handoutMaster,
+    handoutSlidesPerPage: deck.handoutMaster?.slidesPerPage ?? 4,
+    hasMacros: deck.hasMacros ?? false,
+    modifyVerifier: deck.modifyVerifier,
+    canvasSize: deck.canvasSize,
+    slideSize: deck.slideSize,
+    mediaDataUrls: deck.mediaDataUrls ?? new Map(),
+    colorScheme: deck.colorScheme,
+    fontScheme: deck.fontScheme,
+    formatScheme: deck.formatScheme,
+    themeName: deck.themeName,
+    tagCollections: deck.tagCollections ?? [],
+    tableStyleMap: deck.tableStyleMap,
+    tableStylesDefaultId: deck.tableStylesDefaultId,
+    tableStylesToDelete: [],
+    currentSlide: 0,
+    loading: false,
+    error: null,
+    fontProgress: null,
+    deckLoad: (viewer.store.get().deckLoad ?? 0) + 1,
+  });
 }
 
 // The detached stage is built after the current transition. Decode the next
@@ -384,7 +468,10 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     width: Math.ceil((innerWidth || screen.width) * devicePixelRatio),
     height: Math.ceil((innerHeight || screen.height) * devicePixelRatio),
   };
-  const assets = documentSlideAssets({warm: true, signal});
+  const canHydrateFromWorker =
+    typeof Worker === "function" && typeof viewer.loading?.setHandler === "function";
+  let assets = canHydrateFromWorker ? null : documentSlideAssets({warm: true, signal});
+  const ensureAssets = () => (assets ??= documentSlideAssets({warm: false, signal}));
   const initialized = performance.now();
   let worker;
   const disposeWorker = () => {
@@ -393,35 +480,152 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
   };
 
   try {
-    const bytes = await source;
+    let rawSource = await source;
     signal?.throwIfAborted();
     const received = performance.now();
-    const archive = typeof bytes?.read === "function" ? bytes : null;
+    const deferredUrl =
+      rawSource && typeof rawSource === "object" && typeof rawSource.emsMediaUrl === "string"
+        ? rawSource
+        : null;
+    let archive = !deferredUrl && typeof rawSource?.read === "function" ? rawSource : null;
     // The viewer sniffs a binary signature before handing the indexed archive to its handler.
-    const buffer = archive ? Uint8Array.of(80, 75, 3, 4).buffer : normalizeBuffer(bytes);
+    let buffer = deferredUrl || archive ? Uint8Array.of(80, 75, 3, 4).buffer : normalizeBuffer(rawSource);
+    rawSource = null;
     const normalized = performance.now();
 
-    // For a conventional multi-slide range archive, overlap the worker's deck
-    // open with the viewer's. Other layouts use the manifest count below.
-    if (!audience && typeof Worker === "function" && archive?.parts?.has("ppt/slides/slide2.xml")) {
+    let hydratedFromWorker = false;
+    let rangedDeck = Boolean(archive);
+    let inputBytes = archive?.byteLength ?? (deferredUrl ? 0 : buffer.byteLength);
+    let effectiveIndex = index;
+    let total = 0;
+
+    let localFallbackPromise = null;
+    let localFallbackDeck = null;
+    let fallbackBytes = deferredUrl || archive ? null : buffer;
+    let fallbackArchive = archive;
+    let fallbackUrl = deferredUrl?.emsMediaUrl ?? null;
+
+    const ensureLocalFallbackHandler = async () => {
+      if (localFallbackDeck) return localFallbackDeck.handler;
+      localFallbackPromise ??= (async () => {
+        if (fallbackUrl && !fallbackArchive && !fallbackBytes) {
+          const resolved = await openPowerPointSource(fallbackUrl, signal);
+          fallbackArchive = typeof resolved?.read === "function" ? resolved : null;
+          fallbackBytes = fallbackArchive
+            ? Uint8Array.of(80, 75, 3, 4).buffer
+            : normalizeBuffer(resolved);
+        }
+        const fallbackSource = new SelectedSlideSource(
+          fallbackArchive ? Uint8Array.of(80, 75, 3, 4).buffer : fallbackBytes,
+          {
+            ...ensureAssets().options,
+            metafilePreviewSize,
+            slideIndices: [],
+            readSelectedEntry,
+            rangeArchive: fallbackArchive,
+          },
+        );
+        const loadedDeck = await loadPresentation(fallbackSource, { allowExternalImages: false });
+        localFallbackDeck = loadedDeck;
+        return loadedDeck.handler;
+      })();
+      return localFallbackPromise;
+    };
+
+    const lazyHandler = {
+      loadAdditionalSlides: async (indices) => (await ensureLocalFallbackHandler()).loadAdditionalSlides(indices),
+      getImageData: async (...args) => (await ensureLocalFallbackHandler()).getImageData(...args),
+      save: (slides) => localFallbackDeck?.handler.save(slides) ?? null,
+      dispose() {
+        fallbackBytes = null;
+        fallbackArchive = null;
+        fallbackUrl = null;
+        if (localFallbackDeck) {
+          try {
+            localFallbackDeck.handler.dispose();
+          } finally {
+            revokeBlobUrls(localFallbackDeck.blobUrls);
+            localFallbackDeck.blobUrls.length = 0;
+            localFallbackDeck = null;
+          }
+        } else if (localFallbackPromise) {
+          localFallbackPromise.then(() => {
+            if (!localFallbackDeck) return;
+            try {
+              localFallbackDeck.handler.dispose();
+            } finally {
+              revokeBlobUrls(localFallbackDeck.blobUrls);
+              localFallbackDeck.blobUrls.length = 0;
+              localFallbackDeck = null;
+            }
+          }, () => {});
+        }
+      },
+    };
+
+    if (canHydrateFromWorker) {
       try {
-        worker = openSlideWorker(undefined, archive, "playback", metafilePreviewSize);
-        signal?.addEventListener("abort", disposeWorker, {once: true});
+        worker = openSlideWorker(
+          deferredUrl || archive ? undefined : buffer,
+          deferredUrl ?? archive,
+          "playback",
+          metafilePreviewSize,
+          index,
+        );
+        signal?.addEventListener("abort", disposeWorker, { once: true });
+        const opened = await worker.ready;
+        signal?.throwIfAborted();
+        archive?.check();
+        signal?.throwIfAborted();
+        if (opened?.deck) {
+          hydrateViewerFromWorkerDeck(viewer, opened.deck, lazyHandler);
+          hydratedFromWorker = true;
+          rangedDeck = Boolean(opened.ranged);
+          inputBytes = opened.inputBytes ?? inputBytes;
+          total = opened.deck.totalSlideCount ?? viewer.getSlideCount();
+          effectiveIndex = opened.deck.initialSlideIndex ?? index;
+        } else {
+          disposeWorker();
+        }
       } catch (error) {
-        console.warn("PowerPoint preview worker could not start:", error);
+        signal?.removeEventListener("abort", disposeWorker);
+        disposeWorker();
+        signal?.throwIfAborted();
+        console.warn("PowerPoint opening worker fallback:", error);
       }
     }
-    const opening = new SelectedSlideSource(buffer, {
-      ...assets.options, metafilePreviewSize, slideIndices: [index], readSelectedEntry, rangeArchive: archive,
-    }, archive && ((handler, progress) => prepareOpeningSlideImages(handler, archive, progress)));
-    await viewer.loadFile(opening);
-    signal?.throwIfAborted();
-    archive?.check();
-    signal?.throwIfAborted();
+
+    if (!hydratedFromWorker) {
+      if (deferredUrl) {
+        const resolved = await openPowerPointSource(deferredUrl.emsMediaUrl, signal);
+        signal?.throwIfAborted();
+        archive = typeof resolved?.read === "function" ? resolved : null;
+        buffer = archive ? Uint8Array.of(80, 75, 3, 4).buffer : normalizeBuffer(resolved);
+        rangedDeck = Boolean(archive);
+        inputBytes = archive?.byteLength ?? buffer.byteLength;
+      }
+      // For a conventional multi-slide range archive, overlap the worker's deck
+      // open with the viewer's. Other layouts use the manifest count below.
+      if (!audience && typeof Worker === "function" && archive?.parts?.has("ppt/slides/slide2.xml")) {
+        try {
+          worker = openSlideWorker(undefined, archive, "playback", metafilePreviewSize);
+          signal?.addEventListener("abort", disposeWorker, {once: true});
+        } catch (error) {
+          console.warn("PowerPoint preview worker could not start:", error);
+        }
+      }
+      const opening = new SelectedSlideSource(buffer, {
+        ...ensureAssets().options, metafilePreviewSize, slideIndices: [index], readSelectedEntry, rangeArchive: archive,
+      }, archive && ((handler, progress) => prepareOpeningSlideImages(handler, archive, progress)));
+      await viewer.loadFile(opening);
+      signal?.throwIfAborted();
+      archive?.check();
+      signal?.throwIfAborted();
+      total = opening.totalSlideCount ?? viewer.getSlideCount();
+    }
 
     const loaded = performance.now();
     const handler = viewer.getHandler();
-    const total = opening.totalSlideCount ?? viewer.getSlideCount();
 
     if (!handler || !total) {
       throw new Error(viewer.store.get().error || "Presentation contains no slides");
@@ -433,8 +637,8 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     let parsingIndex;
     let readingWithHandler = false;
     let closed = false;
-    if (total === 1) disposeWorker();
-    let useWorker = false;
+    if (total === 1 && !hydratedFromWorker) disposeWorker();
+    let useWorker = hydratedFromWorker;
     async function parseSlide(deckIndex, blobUrls) {
       if (useWorker) {
         try {
@@ -449,8 +653,9 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         }
       }
       readingWithHandler = true;
-      const additional = await handler.loadAdditionalSlides([deckIndex]);
-      if (!closed) return resolveSlideAssets(handler, additional, blobUrls);
+      const activeHandler = hydratedFromWorker ? await ensureLocalFallbackHandler() : handler;
+      const additional = await activeHandler.loadAdditionalSlides([deckIndex]);
+      if (!closed) return resolveSlideAssets(activeHandler, additional, blobUrls);
     }
     const navigationRequested = Promise.withResolvers();
     let demand;
@@ -499,7 +704,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       viewer.lifecycle?.chrome.presentationToolbar.dispose();
       clearTimeout(pictureWarmupTimer);
       morphPictures.dispose();
-      assets.dispose();
+      assets?.dispose();
       disposeWorker();
       signal?.removeEventListener("abort", viewer.destroy);
       navigationRequested.resolve();
@@ -509,8 +714,13 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       slideFailures.clear();
       revokeBlobUrls(slideBlobUrls);
       slideBlobUrls.length = 0;
+      buffer = null;
+      archive = null;
       // The viewer owns the handler. Let an active read finish before it disposes it.
-      if (!readingWithHandler) originalDestroy();
+      if (!readingWithHandler) {
+        lazyHandler.dispose();
+        originalDestroy();
+      }
     };
     signal?.removeEventListener("abort", disposeWorker);
     signal?.addEventListener("abort", viewer.destroy, { once: true });
@@ -523,13 +733,15 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
     };
     if (total > viewer.getSlideCount()) {
       Object.assign(presentation, {
-        slides: deckWithOpeningSlide(total, index, state.slides[0]),
-        currentSlide: index,
+        slides: deckWithOpeningSlide(total, effectiveIndex, state.slides[0]),
+        currentSlide: effectiveIndex,
       });
+    } else if (hydratedFromWorker && viewer.getSlideCount() === 1) {
+      presentation.currentSlide = 0;
     }
 
     if (total > 1) {
-      const remaining = new Set(remainingSlideOrder(total, index).filter(position =>
+      const remaining = new Set(remainingSlideOrder(total, effectiveIndex).filter(position =>
         isPendingDeckSlide((presentation.slides ?? state.slides)[position])));
       let neighbors;
       let toPrepare;
@@ -566,7 +778,12 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
           if (audience) await openingPaint;
           if (!closed && remaining.size && typeof Worker === "function") {
             try {
-              worker ??= openSlideWorker(archive ? undefined : buffer, archive, "playback", metafilePreviewSize);
+              worker ??= openSlideWorker(
+                deferredUrl || archive ? undefined : buffer,
+                deferredUrl ?? archive,
+                "playback",
+                metafilePreviewSize,
+              );
               // A click during startup takes the first worker slot. Parsing it
               // locally would compete with live paint and duplicate worker setup.
               await worker.ready;
@@ -616,7 +833,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
                   }
                 }
                 continue;
-              } else if (!archive && remaining.size) {
+              } else if (!rangedDeck && remaining.size) {
                 deckIndex = remaining.values().next().value;
               }
             }
@@ -654,7 +871,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
                   deckIndex === viewer.store.get().currentSlide + 1 && part.slides[0].transition?.type === "morph") {
                 morphPictures.prefetch(part.slides[0]);
               }
-              if (mediaDataUrls !== latest.mediaDataUrls && (archive || !remaining.size)) {
+              if (mediaDataUrls !== latest.mediaDataUrls && (rangedDeck || !remaining.size)) {
                 toPrepare = new Set(neighbors);
               }
             } catch (error) {
@@ -664,7 +881,10 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
             } finally {
               parsingIndex = undefined;
               revokeBlobUrls(blobUrls);
-              if (closed && readingWithHandler) originalDestroy();
+              if (closed && readingWithHandler) {
+                lazyHandler.dispose();
+                originalDestroy();
+              }
               readingWithHandler = false;
               finishWait(deckIndex);
             }
@@ -686,9 +906,9 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       start: started,
       end: presented,
       detail: {
-        slideIndex: index,
+        slideIndex: effectiveIndex,
         slideCount: viewer.getSlideCount(),
-        inputBytes: archive?.byteLength ?? buffer.byteLength,
+        inputBytes,
         initializationMs: initialized - started,
         waitForBytesMs: received - initialized,
         normalizationMs: normalized - received,
@@ -702,7 +922,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
   } catch (error) {
     signal?.removeEventListener("abort", disposeWorker);
     disposeWorker();
-    assets.dispose();
+    assets?.dispose();
     viewer.destroy();
     throw error;
   }

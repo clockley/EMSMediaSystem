@@ -6,6 +6,8 @@ import {
 import { createDefaultRegistry, createEl, disposePptxRenderStage, renderSlideStage } from "ooxml-ui/pptx/dom";
 import { createTranslator } from "ooxml-ui/pptx/i18n";
 import viewerCss from "pptx-vanilla-viewer/styles.css";
+import { powerPointBufferIdentity } from "./ems-media-url.mjs";
+import { isDeferredPowerPointUrlSource } from "./pptx-range-reader.mjs";
 import { openThumbnailPresentation } from "./pptx-thumbnail-deck.mjs";
 
 const WORKER_COUNT = 4;
@@ -403,20 +405,34 @@ const decks = new Set();
 let reuseDecks = true;
 let deckLoads = 0, deckHits = 0;
 
-function equalBytes(a, b) {
+const SAMPLE_EDGE_BYTES = 64;
+
+function sameEdgeSample(a, b) {
   if (a.byteLength !== b.byteLength) return false;
-  // Compare bytes, not filenames or mutable buffer identities. Use 32-bit
-  // views for the common aligned case; handle sliced input and tails safely.
-  let i = 0;
-  if ((a.byteOffset % 4) === 0 && (b.byteOffset % 4) === 0) {
-    const n = Math.floor(a.byteLength / 4);
-    const x = new Uint32Array(a.buffer, a.byteOffset, n);
-    const y = new Uint32Array(b.buffer, b.byteOffset, n);
-    for (let j = 0; j < n; j++) if (x[j] !== y[j]) return false;
-    i = n * 4;
+  const edge = Math.min(SAMPLE_EDGE_BYTES, a.byteLength);
+  for (let i = 0; i < edge; i++) {
+    if (a[i] !== b[i]) return false;
   }
-  for (; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  const tailStart = Math.max(edge, a.byteLength - SAMPLE_EDGE_BYTES);
+  for (let i = tailStart; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
   return true;
+}
+
+function bufferIdentityOf(source) {
+  const direct = powerPointBufferIdentity(source);
+  if (direct) return direct;
+  if (ArrayBuffer.isView(source) && source.byteOffset === 0 && source.byteLength === source.buffer.byteLength) {
+    return powerPointBufferIdentity(source.buffer);
+  }
+  return null;
+}
+
+function digestOfEntry(entry) {
+  if (!(entry.source instanceof Uint8Array)) return Promise.resolve(null);
+  entry.digestPromise ??= crypto.subtle.digest("SHA-256", entry.source).then(buf => new Uint8Array(buf).toHex());
+  return entry.digestPromise;
 }
 
 async function disposeDeck(deck) {
@@ -441,7 +457,15 @@ function retireDeck(entry) {
   decks.delete(entry);
   if (entry.refs || entry.disposing) return;
   entry.disposing = true;
+  entry.source = null;
+  entry.digestPromise = null;
   entry.controller.abort(deckReleased);
+  if (entry.sharedParent) {
+    const parent = entry.sharedParent;
+    entry.sharedParent = null;
+    releaseDeck(parent);
+    return;
+  }
   const cleanup = entry.promise.then(disposeDeck, () => {}).catch(error => console.warn("[PPTX] Deck cleanup", error));
   entry.cleanup = cleanup;
   deckDisposals.add(cleanup);
@@ -457,22 +481,63 @@ function releaseDeck(entry) {
 
 function retainDeck(source) {
   if (closed) throw new Error("Thumbnail worker pool closed");
-  const archive = typeof source?.read === "function";
-  const local = archive ? source : bytesInThisRealm(source);
-  let entry = [...decks].find(e => archive
-    ? e.source === local
-    : e.source instanceof Uint8Array && equalBytes(e.source, local));
+  const deferredUrl = isDeferredPowerPointUrlSource(source);
+  const archive = !deferredUrl && typeof source?.read === "function";
+  const local = deferredUrl || archive ? source : bytesInThisRealm(source);
+  const identity = !deferredUrl && !archive ? bufferIdentityOf(source) : null;
+  let entry = [...decks].find(e => {
+    if (deferredUrl) return isDeferredPowerPointUrlSource(e.source) && e.source.emsMediaUrl === local.emsMediaUrl;
+    if (archive) {
+      return e.source === local ||
+        Boolean(local.url && local.version && e.source?.url === local.url && e.source?.version === local.version);
+    }
+    if (!(e.source instanceof Uint8Array) || e.source.byteLength !== local.byteLength) return false;
+    if (identity && e.identity) {
+      return identity.url === e.identity.url && identity.version === e.identity.version;
+    }
+    if (local.byteLength <= SAMPLE_EDGE_BYTES * 2) {
+      return sameEdgeSample(e.source, local);
+    }
+    return false;
+  });
   if (entry) {
     deckHits++;
   } else {
+    const candidates = !deferredUrl && !archive
+      ? [...decks].filter(e => e.source instanceof Uint8Array && sameEdgeSample(e.source, local))
+      : [];
     // Snapshot once on a miss so caller mutations cannot poison the cache.
-    const deckSource = archive ? local : local.slice();
-    entry = { id: ++nextDeckId, source: deckSource, controller: new AbortController(), refs: 0, lastUsed: performance.now(), retired: false, disposing: false };
+    const deckSource = deferredUrl || archive ? local : local.slice();
+    entry = {
+      id: ++nextDeckId,
+      source: deckSource,
+      identity,
+      digestPromise: null,
+      sharedParent: null,
+      controller: new AbortController(),
+      refs: 0,
+      lastUsed: performance.now(),
+      retired: false,
+      disposing: false,
+    };
     // Insert the pending promise synchronously: simultaneous slides share it.
-    entry.promise = Promise.resolve().then(() => {
+    entry.promise = (async () => {
+      if (candidates.length && typeof crypto?.subtle?.digest === "function") {
+        const digest = await digestOfEntry(entry);
+        entry.controller.signal.throwIfAborted();
+        for (const candidate of candidates) {
+          if (candidate === entry || candidate.retired || candidate.disposing) continue;
+          if ((await digestOfEntry(candidate)) === digest && !candidate.retired && !candidate.disposing) {
+            candidate.refs++;
+            entry.sharedParent = candidate;
+            deckHits++;
+            return candidate.promise;
+          }
+        }
+      }
       deckLoads++;
-      return openThumbnailPresentation(deckSource, entry.controller.signal);
-    });
+      return openThumbnailPresentation(deckSource, entry.controller.signal, { preferWorkerOpen: true });
+    })();
     decks.add(entry);
     entry.promise.catch(() => retireDeck(entry));
   }
@@ -843,10 +908,14 @@ window.getPptxThumbnailConcurrency = () => ({
 });
 
 // Dedicated renderer teardown. Do not call while intending to reuse this module.
+const activeClientCleanups = new Set();
+const clientCleanupsById = new Map();
+
 window.disposePptxThumbnailWorkers = function () {
   if (closed) return;
   closed = true;
   shutdown.abort(new DOMException("Thumbnail renderer closed", "AbortError"));
+  for (const cleanupClient of [...activeClientCleanups]) cleanupClient();
   for (const release of [...mountedReleases]) release();
   clearTimeout(recoveryTimer);
   parserPool?.close();
@@ -899,3 +968,131 @@ window.generatePptxThumbnailDeck = async function (bytes, {width = 128, signal, 
     if (entry?.cleanup) await entry.cleanup;
   }
 };
+
+function attachThumbnailClientPort(port, clientId = "") {
+  const clientHandles = new Set();
+  const inFlight = new Map();
+  let portClosed = false;
+
+  function cleanupClient() {
+    if (portClosed) return;
+    portClosed = true;
+    activeClientCleanups.delete(cleanupClient);
+    if (clientId && clientCleanupsById.get(clientId) === cleanupClient) {
+      clientCleanupsById.delete(clientId);
+    }
+    for (const ctrl of inFlight.values()) {
+      ctrl.abort(new DOMException("Thumbnail client closed", "AbortError"));
+    }
+    inFlight.clear();
+    for (const handle of clientHandles) {
+      try { window.closeThumbnailDeck(handle); } catch {}
+    }
+    clientHandles.clear();
+    try { port.close(); } catch {}
+  }
+
+  activeClientCleanups.add(cleanupClient);
+  if (clientId) clientCleanupsById.set(clientId, cleanupClient);
+
+  port.addEventListener?.("close", cleanupClient, { once: true });
+  port.onmessageerror = cleanupClient;
+  port.onmessage = async ({ data }) => {
+    if (portClosed || !data || typeof data.type !== "string") return;
+    if (data.type === "ping") {
+      port.postMessage({ id: data.id, ok: true });
+      return;
+    }
+    if (data.type === "abort") {
+      const ctrl = inFlight.get(data.id);
+      if (ctrl) {
+        inFlight.delete(data.id);
+        ctrl.abort(new DOMException("Cancelled", "AbortError"));
+      }
+      return;
+    }
+    if (data.type === "closeDeck") {
+      if (clientHandles.delete(data.handle)) {
+        try { window.closeThumbnailDeck(data.handle); } catch {}
+      }
+      return;
+    }
+    if (data.type === "openDeck") {
+      const ctrl = new AbortController();
+      inFlight.set(data.id, ctrl);
+      try {
+        const source = typeof data.url === "string" ? { emsMediaUrl: data.url } : data.bytes;
+        const opened = await window.openThumbnailDeck(source, { signal: ctrl.signal });
+        if (portClosed || ctrl.signal.aborted) {
+          window.closeThumbnailDeck(opened.handle);
+          return;
+        }
+        clientHandles.add(opened.handle);
+        port.postMessage({ id: data.id, handle: opened.handle, slideCount: opened.slideCount });
+      } catch (error) {
+        if (!portClosed) {
+          port.postMessage({
+            id: data.id,
+            error: String(error?.message ?? error),
+            aborted: ctrl.signal.aborted || error?.name === "AbortError",
+          });
+        }
+      } finally {
+        if (inFlight.get(data.id) === ctrl) inFlight.delete(data.id);
+      }
+      return;
+    }
+    if (data.type === "render") {
+      const ctrl = new AbortController();
+      inFlight.set(data.id, ctrl);
+      try {
+        const source =
+          typeof data.deckHandle === "string"
+            ? data.deckHandle
+            : typeof data.url === "string"
+              ? { emsMediaUrl: data.url }
+              : data.bytes;
+        const result = await window.renderPptxSlideBitmap(
+          source,
+          data.slideIndex,
+          data.cssWidth,
+          data.ppi,
+          { signal: ctrl.signal },
+        );
+        if (portClosed || ctrl.signal.aborted) return;
+        const out = result.bytes;
+        const buffer =
+          out.byteOffset === 0 && out.byteLength === out.buffer.byteLength
+            ? out.buffer
+            : out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength);
+        port.postMessage(
+          { id: data.id, buffer, width: result.width, height: result.height },
+          [buffer],
+        );
+      } catch (error) {
+        if (!portClosed) {
+          port.postMessage({
+            id: data.id,
+            error: String(error?.message ?? error),
+            aborted: ctrl.signal.aborted || error?.name === "AbortError",
+          });
+        }
+      } finally {
+        if (inFlight.get(data.id) === ctrl) inFlight.delete(data.id);
+      }
+    }
+  };
+  port.start?.();
+}
+
+window.addEventListener("message", (event) => {
+  if (event.source !== window || !event.data) return;
+  if (event.data.emsPptxThumbnailClientDisconnect) {
+    const fn = clientCleanupsById.get(String(event.data.clientId || ""));
+    fn?.();
+    return;
+  }
+  if (!event.data.emsPptxThumbnailClient) return;
+  const port = event.ports?.[0];
+  if (port) attachThumbnailClientPort(port, String(event.data.clientId || ""));
+});

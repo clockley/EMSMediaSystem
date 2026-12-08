@@ -1,4 +1,5 @@
 import { loadPresentation, SelectedSlideSource, revokeBlobUrls } from "ooxml-ui/pptx/dom";
+import { isDeferredPowerPointUrlSource, openPowerPointSource } from "./pptx-range-reader.mjs";
 import { parseDeckSlide, thumbnailLoadOptions } from "./pptx-slide-parser.mjs";
 import { documentSlideAssets, openSlideWorker } from "./pptx-slide-worker.mjs";
 
@@ -11,31 +12,118 @@ function collectZoomTargets(elements, targets) {
   }
 }
 
-export async function openThumbnailPresentation(bytes, openingSignal) {
+export async function openThumbnailPresentation(bytes, openingSignal, { preferWorkerOpen = false } = {}) {
   openingSignal?.throwIfAborted();
-  let archive = typeof bytes?.read === "function" ? bytes : null;
-  const documentAssets = documentSlideAssets({signal: openingSignal});
-  const options = {...thumbnailLoadOptions, ...documentAssets.options};
-  const source = archive
-    ? new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {...options, rangeArchive: archive})
-    : new SelectedSlideSource(bytes, options);
-  const deck = await loadPresentation(source, {allowExternalImages: false}).catch(error => {
-    documentAssets.dispose();
-    throw error;
-  });
+  let deferredUrl = isDeferredPowerPointUrlSource(bytes) ? bytes : null;
+  let archive = !deferredUrl && typeof bytes?.read === "function" ? bytes : null;
+  let documentAssets = null;
+  const ensureDocumentAssets = () => (documentAssets ??= documentSlideAssets({signal: openingSignal}));
+  let localDeck = null;
+  let localDeckPromise = null;
+  let worker;
+  let workerMeta = null;
+
+  async function loadLocalDeck() {
+    if (localDeck) return localDeck;
+    localDeckPromise ??= (async () => {
+      if (deferredUrl && !archive && bytes === deferredUrl) {
+        const resolved = await openPowerPointSource(deferredUrl.emsMediaUrl, openingSignal);
+        openingSignal?.throwIfAborted();
+        if (typeof resolved?.read === "function") archive = resolved;
+        else bytes = resolved;
+      }
+      const options = {...thumbnailLoadOptions, ...ensureDocumentAssets().options};
+      const source = archive
+        ? new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {...options, rangeArchive: archive})
+        : new SelectedSlideSource(bytes, options);
+      const loaded = await loadPresentation(source, {allowExternalImages: false}).catch(error => {
+        documentAssets?.dispose();
+        throw error;
+      });
+      loaded._totalSlideCount = source.totalSlideCount ?? loaded.slides.length;
+      localDeck = loaded;
+      return loaded;
+    })();
+    return localDeckPromise;
+  }
+
+  if (preferWorkerOpen && typeof Worker === "function") {
+    await Promise.resolve();
+    openingSignal?.throwIfAborted();
+    let candidateWorker;
+    const abortCandidate = () => candidateWorker?.dispose(openingSignal?.reason);
+    try {
+      candidateWorker = openSlideWorker(
+        deferredUrl || archive ? undefined : bytes,
+        deferredUrl ?? archive,
+        "thumbnail",
+      );
+      openingSignal?.addEventListener("abort", abortCandidate, {once: true});
+      const opened = await candidateWorker.ready;
+      openingSignal?.throwIfAborted();
+      if (opened?.deck) {
+        worker = candidateWorker;
+        workerMeta = opened.deck;
+      } else {
+        candidateWorker.dispose();
+      }
+    } catch {
+      candidateWorker?.dispose();
+      openingSignal?.throwIfAborted();
+    } finally {
+      openingSignal?.removeEventListener("abort", abortCandidate);
+    }
+  }
+
+  let deck;
+  let totalSlideCount;
+  if (workerMeta) {
+    totalSlideCount = workerMeta.totalSlideCount;
+    const lazyBlobUrls = [];
+    const lazyHandler = {
+      loadAdditionalSlides: async (indices) => (await loadLocalDeck()).handler.loadAdditionalSlides(indices),
+      getMediaArrayBuffer: async (...args) => (await loadLocalDeck()).handler.getMediaArrayBuffer(...args),
+      getImageData: async (...args) => (await loadLocalDeck()).handler.getImageData(...args),
+      dispose() {
+        localDeck?.handler.dispose();
+      },
+    };
+    deck = {
+      ...workerMeta,
+      handler: lazyHandler,
+      blobUrls: lazyBlobUrls,
+    };
+  } else {
+    deck = await loadLocalDeck();
+    totalSlideCount = deck._totalSlideCount;
+  }
+
   function disposeHandler() {
-    try { deck.handler.dispose(); }
+    const activeDeck = localDeck ?? deck;
+    try { activeDeck?.handler?.dispose(); }
     finally {
-      revokeBlobUrls(deck.blobUrls);
-      deck.blobUrls.length = 0;
+      if (localDeck && localDeck !== deck) {
+        revokeBlobUrls(localDeck.blobUrls);
+        localDeck.blobUrls.length = 0;
+      }
+      if (deck?.blobUrls) {
+        revokeBlobUrls(deck.blobUrls);
+        deck.blobUrls.length = 0;
+      }
     }
   }
   if (openingSignal?.aborted) {
+    worker?.dispose(openingSignal.reason);
     disposeHandler();
     openingSignal.throwIfAborted();
   }
-  const primary = {parse: (index, width) => parseDeckSlide(deck.handler, index, deck.blobUrls, width)};
-  const slides = new Array(source.totalSlideCount);
+  const primary = {
+    async parse(index, width) {
+      const fallbackDeck = localDeck ?? (workerMeta ? await loadLocalDeck() : deck);
+      return parseDeckSlide(fallbackDeck.handler, index, fallbackDeck.blobUrls, width);
+    },
+  };
+  const slides = new Array(totalSlideCount);
   const slidesByWidth = new Map([[0, slides]]);
   const assets = new Map();
   const pending = new Map();
@@ -43,8 +131,7 @@ export async function openThumbnailPresentation(bytes, openingSignal) {
   let primaryRun;
   let closed;
   let cleanup;
-  let worker;
-  if (source.totalSlideCount && typeof Worker === "function" && !deck.handler.thumbnailNeedsDocument()) {
+  if (!worker && totalSlideCount && typeof Worker === "function" && !localDeck?.handler?.thumbnailNeedsDocument?.()) {
     try {
       worker = openSlideWorker(archive ? undefined : bytes, archive, "thumbnail");
     } catch {
@@ -142,7 +229,7 @@ export async function openThumbnailPresentation(bytes, openingSignal) {
       worker = undefined;
       parser = undefined;
       archive = undefined;
-      documentAssets.dispose();
+      documentAssets?.dispose();
       for (const job of pending.values()) {
         for (const reader of job.readers) reader.reject(closed);
       }
@@ -151,10 +238,11 @@ export async function openThumbnailPresentation(bytes, openingSignal) {
       assets.clear();
       for (const variant of slidesByWidth.values()) variant.length = 0;
       slidesByWidth.clear();
+      deferredUrl = null;
       bytes = undefined;
       // The local decoder can still allocate URLs after its readers leave.
       // Release the handler and its URLs together once that parse has settled.
-      cleanup = Promise.resolve(primaryRun).then(disposeHandler);
+      cleanup = Promise.allSettled([primaryRun, localDeckPromise]).then(disposeHandler);
       return cleanup;
     },
     async getSlide(index, signal, width = 0, priority = 0) {

@@ -1,4 +1,4 @@
-import { openPowerPointSource } from "../shared/pptx-range-reader.mjs";
+import { createDeferredPowerPointUrlSource, openPowerPointSource } from "../shared/pptx-range-reader.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { pptxBitmapKey, renderPptxSlidePng, thumbnailDataUrl } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
@@ -139,13 +139,21 @@ function posterCacheKey(item, thumbnail) {
 }
 
 function rememberPosterUrl(key, url) {
+  const previous = posterCache.get(key);
+  if (previous && previous !== url && typeof previous === "string" && previous.startsWith("blob:") && typeof URL !== "undefined") {
+    try { URL.revokeObjectURL(previous); } catch {}
+  }
   posterCache.set(key, url);
   presentationPosterKeys.add(key);
 }
 
 function forgetPosterUrl(key) {
+  const previous = posterCache.get(key);
   posterCache.delete(key);
   presentationPosterKeys.delete(key);
+  if (typeof previous === "string" && previous.startsWith("blob:") && typeof URL !== "undefined") {
+    try { URL.revokeObjectURL(previous); } catch {}
+  }
 }
 
 function releasePosters() {
@@ -190,7 +198,12 @@ async function renderPresentationCardThumbnail({ thumbnail, item }, signal) {
   const stillThisCard = () => !signal?.aborted && thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
   let source;
   try {
-    source = await openPowerPointSource(bridge.invoke("powerpoint-url", item.localPath), signal);
+    if (typeof window !== "undefined" && typeof window.electron?.connectPptxThumbnailService === "function") {
+      const url = await bridge.invoke("powerpoint-url", item.localPath);
+      source = url ? createDeferredPowerPointUrlSource(url) : null;
+    } else {
+      source = await openPowerPointSource(bridge.invoke("powerpoint-url", item.localPath), signal);
+    }
   } catch {
     return;
   }
@@ -213,7 +226,12 @@ async function renderPresentationCardThumbnail({ thumbnail, item }, signal) {
     return;
   }
   const url = thumbnailDataUrl(png.bytes);
-  if (!stillThisCard()) return;
+  if (!stillThisCard()) {
+    if (typeof url === "string" && url.startsWith("blob:") && typeof URL !== "undefined") {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    return;
+  }
   rememberPosterUrl(cacheKey, url);
   paintLibraryPoster(thumbnail, url);
 }

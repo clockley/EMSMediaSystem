@@ -217,3 +217,31 @@ test("many small renders and oversized PNGs respect both cache limits", async ()
   assert.deepEqual([...pool.completed.values()], Array.from({length: 64}, (_, i) => prefix + (36 + i)));
   assert.equal(pool.cacheBytes, [...pool.completed.values()].reduce((sum, url) => sum + url.length * 2, 0));
 });
+
+test("binary metafile worker transfers cache compact PNG bytes and mint per-owner blob URLs without base64", async () => {
+  let renders = 0;
+  const pool = new MetafilePool(2, () => ({
+    async postMessage(message, transfer) {
+      const owned = structuredClone(message, { transfer });
+      renders++;
+      const pngBytes = Uint8Array.of(137, 80, 78, 71, owned.width).buffer;
+      this.onmessage({ data: { bytes: pngBytes, mimeType: "image/png" } });
+    },
+    terminate() {},
+  }));
+  const minted = [];
+  const makeOwner = (tag) => ({
+    signal: new AbortController().signal,
+    createUrl(bytes, mime) {
+      const url = `blob:${tag}:${mime}:${bytes.byteLength}:${bytes[4]}`;
+      minted.push(url);
+      return url;
+    },
+  });
+  const u1 = await pool.render(Uint8Array.of(1, 2, 3), 64, 48, makeOwner("deckA"));
+  const u2 = await pool.render(Uint8Array.of(1, 2, 3), 64, 48, makeOwner("deckB"));
+  assert.equal(renders, 1, "second owner must hit binary PNG cache without re-rendering");
+  assert.equal(u1, "blob:deckA:image/png:5:64");
+  assert.equal(u2, "blob:deckB:image/png:5:64");
+  assert.equal(pool.cacheBytes, 5, "cache must store raw binary PNG bytes rather than UTF-16 base64");
+});

@@ -34,6 +34,7 @@ async function prepareThumbnailAssets(handler, parsed, urls, width, replay) {
     const owners = new Set([replay.owner]);
     const owner = {
       signal: replay.owner.signal,
+      createUrl: replay.owner.createUrl,
       get priority() {
         let highest = 0;
         for (const slide of owners) highest = Math.max(highest, slide.priority);

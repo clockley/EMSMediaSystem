@@ -90,7 +90,18 @@ function retainDeckSource(deckKey) {
   let entry = cachedDeckSource(deckKey);
   if (!entry) {
     const controller = new AbortController();
-    const promise = openPowerPointSource(api.getNextPptxUrl(deckKey), controller.signal);
+    const promise = typeof api.connectPptxThumbnailService === "function"
+      ? Promise.resolve(api.getNextPptxUrl(deckKey)).then((url) => {
+          controller.signal.throwIfAborted();
+          if (!url) throw new Error("Presentation could not be located");
+          return {
+            emsMediaUrl: url,
+            check() {
+              controller.signal.throwIfAborted();
+            },
+          };
+        })
+      : openPowerPointSource(api.getNextPptxUrl(deckKey), controller.signal);
     entry = { id: ++nextSourceId, promise, controller, users: 0 };
     promise.then(source => { entry.source = source; }, () => {
       if (deckSources.get(deckKey) === entry) deckSources.delete(deckKey);

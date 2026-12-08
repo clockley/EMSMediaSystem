@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPptxBitmapCache, thumbnailPpi } from "../src/shared/pptx-bitmap-cache.mjs";
+import { createPptxBitmapCache, thumbnailDataUrl, thumbnailPpi } from "../src/shared/pptx-bitmap-cache.mjs";
+import { createPptxThumbnailWindowService, PPTX_THUMBNAIL_PARTITION } from "../src/main-process/pptx-thumbnail-window.mjs";
+import { createDeferredPowerPointUrlSource } from "../src/shared/pptx-range-reader.mjs";
 
 function deferred() {
   let resolve;
@@ -13,6 +15,9 @@ test("thumbnail ppi stays small for a card and capped for a large pane", () => {
   assert.equal(thumbnailPpi(320, 2), 48);
   assert.equal(thumbnailPpi(4000, 2), 96);
   assert.equal(thumbnailPpi(10, 1), 12);
+  const blobUrl = thumbnailDataUrl(Uint8Array.of(82, 73, 70, 70));
+  assert.ok(blobUrl.startsWith("blob:"), "thumbnailDataUrl must create a blob URL instead of synchronous base64");
+  URL.revokeObjectURL(blobUrl);
 });
 
 test("one slide bitmap is shared, then revoked when the cache closes or evicts it", async () => {
@@ -247,3 +252,218 @@ test("a thumbnail reader can cancel independently of its deck handle", () => wit
   assert.equal(await draw(1), "ready");
   owner.abort();
 }));
+
+test("createPptxThumbnailWindowService isolates thumbnails in a dedicated partition BrowserWindow", async () => {
+  const createdWindows = [];
+  const ipcHandlers = new Map();
+  let installedSession = null;
+  let partitionedName = "";
+  const mockSession = {
+    fromPartition(name, opts) {
+      partitionedName = `${name}:${Boolean(opts?.cache)}`;
+      return { id: "thumb-session" };
+    },
+  };
+  class MockBrowserWindow {
+    destroyed = false;
+    handlers = new Map();
+    wcHandlers = new Map();
+    posted = [];
+    webContents = {
+      on: (ev, cb) => this.wcHandlers.set(ev, cb),
+      postMessage: (ch, data, ports) => this.posted.push({ ch, data, ports }),
+    };
+    constructor(opts) {
+      this.opts = opts;
+      createdWindows.push(this);
+    }
+    on(ev, cb) {
+      this.handlers.set(ev, cb);
+    }
+    isDestroyed() {
+      return this.destroyed;
+    }
+    destroy() {
+      this.destroyed = true;
+      this.handlers.get("closed")?.();
+    }
+    async loadFile(filePath) {
+      this.loadedFile = filePath;
+    }
+  }
+  class MockMessageChannelMain {
+    constructor() {
+      this.port1 = { side: "client" };
+      this.port2 = { side: "service" };
+    }
+  }
+  const allowedSender = {
+    isDestroyed: () => false,
+    posted: [],
+    sent: [],
+    postMessage(ch, data, ports) {
+      this.posted.push({ ch, data, ports });
+    },
+    send(ch, data) {
+      this.sent.push({ ch, data });
+    },
+  };
+  const deniedSender = {
+    isDestroyed: () => false,
+    sent: [],
+    send(ch, data) {
+      this.sent.push({ ch, data });
+    },
+  };
+  const service = createPptxThumbnailWindowService({
+    BrowserWindow: MockBrowserWindow,
+    MessageChannelMain: MockMessageChannelMain,
+    ipcMain: {
+      on: (ch, fn) => ipcHandlers.set(ch, fn),
+      removeListener: (ch) => ipcHandlers.delete(ch),
+    },
+    session: mockSession,
+    installEmsMediaProtocol: async (sess) => {
+      installedSession = sess;
+    },
+    emsMediaProtocolHandler: () => {},
+    derivedSrcDir: "/app/derived/src",
+    isAllowedSender: (s) => s !== deniedSender,
+  });
+
+  await ipcHandlers.get("pptx-thumbnail-connect")({ sender: deniedSender }, { requestId: "r-denied" });
+  assert.equal(createdWindows.length, 0);
+  assert.equal(deniedSender.sent[0].ch, "pptx-thumbnail-port-error");
+
+  // Concurrent cold-start connects must share a single hidden BrowserWindow:
+  const secondSender = {
+    isDestroyed: () => false,
+    posted: [],
+    sent: [],
+    destroyListeners: [],
+    once(ev, cb) {
+      if (ev === "destroyed") this.destroyListeners.push(cb);
+    },
+    removeListener() {},
+    postMessage(ch, data, ports) {
+      this.posted.push({ ch, data, ports });
+    },
+    send(ch, data) {
+      this.sent.push({ ch, data });
+    },
+  };
+  await Promise.all([
+    ipcHandlers.get("pptx-thumbnail-connect")({ sender: allowedSender }, { requestId: "r-1" }),
+    ipcHandlers.get("pptx-thumbnail-connect")({ sender: secondSender }, { requestId: "r-2" }),
+  ]);
+  assert.equal(partitionedName, `${PPTX_THUMBNAIL_PARTITION}:false`);
+  assert.equal(installedSession?.id, "thumb-session");
+  assert.equal(createdWindows.length, 1, "concurrent cold-start requests must spawn only one hidden window");
+  assert.equal(createdWindows[0].opts.show, false);
+  assert.ok(!createdWindows[0].opts.webPreferences.preload.includes(".."));
+  assert.equal(createdWindows[0].posted[0].ch, "pptx-thumbnail-client");
+  assert.equal(allowedSender.posted[0].ch, "pptx-thumbnail-port");
+  assert.equal(allowedSender.posted[0].data.requestId, "r-1");
+  assert.equal(secondSender.posted[0].data.requestId, "r-2");
+
+  // Destroying a client sender notifies the hidden thumbnail window to release that client's deck handles:
+  const disconnectNotifications = [];
+  createdWindows[0].webContents.send = (ch, data) => disconnectNotifications.push({ ch, data });
+  for (const fn of secondSender.destroyListeners) fn();
+  assert.equal(disconnectNotifications.length, 1);
+  assert.equal(disconnectNotifications[0].ch, "pptx-thumbnail-client-disconnect");
+
+  service.destroy();
+  assert.equal(createdWindows[0].isDestroyed(), true);
+  assert.equal(ipcHandlers.has("pptx-thumbnail-connect"), false);
+});
+
+test("pptx-bitmap-cache routes deck opens, renders, and cancellations over out-of-process MessagePort without creating an iframe", async () => {
+  const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  const windowListeners = new Set();
+  const serviceMessages = [];
+  let servicePort = null;
+  let clientPort = null;
+  let iframesCreated = 0;
+
+  globalThis.document = {
+    createElement() {
+      iframesCreated++;
+      throw new Error("must not create local iframe when remote thumbnail service is available");
+    },
+  };
+  globalThis.window = {
+    addEventListener(type, fn) {
+      if (type === "message") windowListeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "message") windowListeners.delete(fn);
+    },
+    electron: {
+      connectPptxThumbnailService(requestId) {
+        const ch = new MessageChannel();
+        clientPort = ch.port1;
+        servicePort = ch.port2;
+        servicePort.onmessage = ({ data }) => {
+          serviceMessages.push(data);
+          if (data.type === "openDeck") {
+            servicePort.postMessage({ id: data.id, handle: "remote-deck:1", slideCount: 4 });
+          } else if (data.type === "render" && data.slideIndex === 0) {
+            const buf = Uint8Array.of(82, 73, 70, 70).buffer;
+            servicePort.postMessage({ id: data.id, buffer: buf, width: 1280, height: 720 }, [buf]);
+          }
+          // slideIndex === 1 intentionally held to test abort propagation
+        };
+        queueMicrotask(() => {
+          for (const fn of [...windowListeners]) {
+            fn({
+              source: globalThis.window,
+              data: { emsPptxThumbnailPort: requestId },
+              ports: [clientPort],
+            });
+          }
+        });
+      },
+    },
+  };
+
+  const module = await import(`../src/shared/pptx-bitmap-cache.mjs?remote-test=${Math.random()}`);
+  try {
+    const deckCtrl = new AbortController();
+    const urlSource = createDeferredPowerPointUrlSource("ems-media://token0123456789ab/0123456789abcdef/deck.pptx");
+    const handle = await module.openPptxBitmapDeck(urlSource, deckCtrl.signal);
+    assert.equal(handle, "remote-deck:1");
+    assert.equal(iframesCreated, 0);
+    assert.equal(serviceMessages[0].url, "ems-media://token0123456789ab/0123456789abcdef/deck.pptx");
+
+    const rendered = await module.renderPptxSlidePng({ key: "rail", deckHandle: handle, slideIndex: 0, cssWidth: 240 });
+    assert.deepEqual([...rendered.bytes], [82, 73, 70, 70]);
+    assert.equal(rendered.width, 1280);
+
+    const readerCtrl = new AbortController();
+    const pendingSlide = module.renderPptxSlidePng({
+      key: "rail",
+      deckHandle: handle,
+      slideIndex: 1,
+      signal: readerCtrl.signal,
+    });
+    await new Promise((r) => setImmediate(r));
+    readerCtrl.abort();
+    await assert.rejects(pendingSlide, { name: "AbortError" });
+    await new Promise((r) => setImmediate(r));
+    assert.ok(serviceMessages.some((m) => m.type === "abort"), "abort must propagate over MessagePort");
+
+    deckCtrl.abort();
+    await new Promise((r) => setImmediate(r));
+    assert.ok(serviceMessages.some((m) => m.type === "closeDeck" && m.handle === "remote-deck:1"));
+  } finally {
+    module.releasePptxBitmaps();
+    servicePort?.close();
+    clientPort?.close();
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});

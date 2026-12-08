@@ -2,6 +2,8 @@
 // thumbnail frame; this module only retains the thumbnail URL, and only while a
 // caller still wants that exact slide.
 
+import { isDeferredPowerPointUrlSource, nativePowerPointRangeDescriptor } from "./pptx-range-reader.mjs";
+
 const URL_CACHE_LIMIT = 80;
 const pngInflight = new Map();
 // Each document owns a viewer instance and serialization queue. A mounted
@@ -100,14 +102,199 @@ function openThumbnailFrame(operation) {
   return promise;
 }
 
+let remotePortSeq = 0;
+
+function getRemoteServiceConnector() {
+  if (typeof window === "undefined") return null;
+  const connect =
+    window.electron?.connectPptxThumbnailService ??
+    window.stageOutput?.connectPptxThumbnailService ??
+    null;
+  return typeof connect === "function" ? connect : null;
+}
+
+function canSerializeSourceForRemote(source) {
+  if (typeof source === "string") return true;
+  if (isDeferredPowerPointUrlSource(source)) return true;
+  if (nativePowerPointRangeDescriptor(source)) return true;
+  if (typeof source?.read === "function") return false;
+  return source instanceof ArrayBuffer || ArrayBuffer.isView(source);
+}
+
+function serializeSourceForRemote(source) {
+  if (typeof source === "string") return { deckHandle: source };
+  if (isDeferredPowerPointUrlSource(source)) return { url: source.emsMediaUrl };
+  const native = nativePowerPointRangeDescriptor(source);
+  if (native) return { url: native.url };
+  if (ArrayBuffer.isView(source)) {
+    return { bytes: new Uint8Array(source.buffer, source.byteOffset, source.byteLength) };
+  }
+  if (source instanceof ArrayBuffer) {
+    return { bytes: new Uint8Array(source) };
+  }
+  throw new TypeError("Presentation bytes are required");
+}
+
+function openRemoteThumbnailService(connect) {
+  const existing = frames.get("remoteBitmap");
+  if (existing) return existing.promise;
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const requestId = `pptx-thumb-port-${++remotePortSeq}`;
+  let port = null;
+  let nextRpcId = 0;
+  const pendingRpc = new Map();
+
+  const detachWindowListener = () => {
+    window.removeEventListener("message", onWindowMessage);
+  };
+  const failStartup = (error) => {
+    clearTimeout(timer);
+    detachWindowListener();
+    if (frames.get("remoteBitmap") === handle) frames.delete("remoteBitmap");
+    try { port?.close(); } catch {}
+    reject(error);
+  };
+  const timer = setTimeout(
+    () => failStartup(new Error("PowerPoint thumbnail service timed out")),
+    15000,
+  );
+  const handle = {
+    promise,
+    cancel: () => failStartup(new Error("PowerPoint thumbnails are closed")),
+  };
+  frames.set("remoteBitmap", handle);
+
+  function closePort(reason = new Error("PowerPoint thumbnails are closed")) {
+    if (frames.get("remoteBitmap") === handle) frames.delete("remoteBitmap");
+    for (const entry of pendingRpc.values()) {
+      entry.detach?.();
+      entry.reject(reason);
+    }
+    pendingRpc.clear();
+    try { port?.close(); } catch {}
+    port = null;
+  }
+
+  function rpcCall(payload, signal) {
+    if (closed) return Promise.reject(new Error("PowerPoint thumbnails are closed"));
+    if (!port) return Promise.reject(new Error("PowerPoint thumbnail service disconnected"));
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException("Cancelled", "AbortError"));
+    }
+    const id = ++nextRpcId;
+    return new Promise((res, rej) => {
+      const onAbort = () => {
+        if (!pendingRpc.delete(id)) return;
+        try { port?.postMessage({ type: "abort", id }); } catch {}
+        rej(signal.reason ?? new DOMException("Cancelled", "AbortError"));
+      };
+      const detach = () => signal?.removeEventListener("abort", onAbort);
+      pendingRpc.set(id, { resolve: res, reject: rej, detach });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        port.postMessage({ ...payload, id });
+      } catch (error) {
+        pendingRpc.delete(id);
+        detach();
+        rej(error);
+      }
+    });
+  }
+
+  function onWindowMessage(event) {
+    if (event.source !== window || !event.data) return;
+    if (event.data.emsPptxThumbnailPortError === requestId) {
+      failStartup(new Error(event.data.message || "PowerPoint thumbnail service failed"));
+      return;
+    }
+    if (event.data.emsPptxThumbnailPort !== requestId) return;
+    const receivedPort = event.ports?.[0];
+    if (!receivedPort) {
+      failStartup(new Error("PowerPoint thumbnail service did not return a port"));
+      return;
+    }
+    clearTimeout(timer);
+    detachWindowListener();
+    if (closed) {
+      try { receivedPort.close(); } catch {}
+      failStartup(new Error("PowerPoint thumbnails are closed"));
+      return;
+    }
+    port = receivedPort;
+    port.onmessage = ({ data }) => {
+      const entry = pendingRpc.get(data?.id);
+      if (!entry) return;
+      pendingRpc.delete(data.id);
+      entry.detach?.();
+      if (data.error) {
+        entry.reject(
+          data.aborted
+            ? new DOMException(data.error, "AbortError")
+            : new Error(data.error),
+        );
+        return;
+      }
+      entry.resolve(data);
+    };
+    port.onmessageerror = () => closePort(new Error("PowerPoint thumbnail service message failed"));
+    port.addEventListener?.("close", () => closePort(new Error("PowerPoint thumbnail service closed")), { once: true });
+    port.start?.();
+
+    handle.openDeck = async (bytes, { signal } = {}) => {
+      const reply = await rpcCall({ type: "openDeck", ...serializeSourceForRemote(bytes) }, signal);
+      return { handle: reply.handle, slideCount: reply.slideCount };
+    };
+    handle.closeDeck = (deckHandle) => {
+      try { port?.postMessage({ type: "closeDeck", handle: deckHandle }); } catch {}
+    };
+    handle.render = async (source, slideIndex, cssWidth, ppi, options) => {
+      const signal = typeof ppi === "object" && ppi ? ppi.signal : options?.signal;
+      const numericPpi = typeof ppi === "number" ? ppi : undefined;
+      const reply = await rpcCall(
+        {
+          type: "render",
+          ...serializeSourceForRemote(source),
+          slideIndex,
+          cssWidth,
+          ppi: numericPpi,
+        },
+        signal,
+      );
+      return {
+        bytes: new Uint8Array(reply.buffer),
+        width: reply.width,
+        height: reply.height,
+      };
+    };
+    handle.cancel = () => closePort(new Error("PowerPoint thumbnails are closed"));
+    resolve(handle);
+  }
+
+  window.addEventListener("message", onWindowMessage);
+  try {
+    connect(requestId);
+  } catch (error) {
+    failStartup(error);
+  }
+  return promise;
+}
+
+function openBitmapBackend(source) {
+  const connect = getRemoteServiceConnector();
+  if (connect && canSerializeSourceForRemote(source)) {
+    return openRemoteThumbnailService(connect);
+  }
+  return openThumbnailFrame("renderPptxSlideBitmap");
+}
+
 // Each caller can leave during cold startup while other callers keep using the frame.
-async function waitForBitmapFrame(signal) {
+async function waitForBitmapFrame(signal, source) {
   signal.throwIfAborted();
   const cancelled = Promise.withResolvers();
   const abort = () => cancelled.reject(signal.reason);
   signal.addEventListener("abort", abort, {once: true});
   try {
-    return await Promise.race([openThumbnailFrame("renderPptxSlideBitmap"), cancelled.promise]);
+    return await Promise.race([openBitmapBackend(source), cancelled.promise]);
   } finally {
     signal.removeEventListener("abort", abort);
   }
@@ -116,7 +303,7 @@ async function waitForBitmapFrame(signal) {
 export async function openPptxBitmapDeck(bytes, signal) {
   bindPagehide();
   if (closed) throw new Error("PowerPoint thumbnails are closed");
-  const frame = await waitForBitmapFrame(signal);
+  const frame = await waitForBitmapFrame(signal, bytes);
   signal.throwIfAborted();
   const {handle} = await frame.openDeck(bytes, {signal});
   if (closed || signal.aborted) {
@@ -160,7 +347,7 @@ export function renderPptxSlidePng({ key, bytes, deckHandle, signal, slideIndex 
   }
   // A cancellable poster owns its subscriber in the frame. Sharing this outer
   // promise would let a removed card cancel its replacement.
-  if (signal) return waitForBitmapFrame(signal).then(frame => {
+  if (signal) return waitForBitmapFrame(signal, bytes).then(frame => {
     signal.throwIfAborted();
     return frame.render(bytes, slideIndex, cssWidth, thumbnailPpi(cssWidth), {signal});
   });
@@ -168,7 +355,7 @@ export function renderPptxSlidePng({ key, bytes, deckHandle, signal, slideIndex 
   let pending = pngInflight.get(key);
   if (!pending) {
     const ppi = thumbnailPpi(cssWidth);
-    pending = openThumbnailFrame("renderPptxSlideBitmap")
+    pending = openBitmapBackend(bytes)
       .then((frame) => {
         if (closed) throw new Error("PowerPoint thumbnails are closed");
         return frame.render(bytes, slideIndex, cssWidth, ppi);
@@ -193,6 +380,9 @@ function touchEntry(store, key, entry, limit, revoke) {
 }
 
 export function thumbnailDataUrl(bytes) {
+  if (typeof Blob === "function" && typeof URL?.createObjectURL === "function") {
+    return URL.createObjectURL(new Blob([bytes], { type: "image/webp" }));
+  }
   return "data:image/webp;base64," + bytes.toBase64();
 }
 
