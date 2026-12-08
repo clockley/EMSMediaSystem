@@ -11,31 +11,27 @@ import {
 export { AUDIENCE_TRANSITION_EFFECT_INDEX };
 const effectIndex = AUDIENCE_TRANSITION_EFFECT_INDEX;
 const FIRST_FRAME_WAIT_MS = 1500;
+const MAX_WARMED_PICTURES_PER_HOST = 64;
+
+function resolveSiblingWorkerUrl(stem) {
+  const suffix = import.meta.url.endsWith(".min.mjs") ? ".min.mjs" : ".mjs";
+  return new URL(`./${stem}${suffix}`, import.meta.url);
+}
 
 function createPptxWorker(source, name) {
-  const url = URL.createObjectURL(new Blob([`
-    let surface, ctx;
-    self.onmessage = ({data: {canvas, snapshot, warm, id}}) => {
-      let bitmap;
-      try {
-        if (canvas) { surface = canvas; ctx = surface.getContext("2d"); return; }
-        ctx.drawElementImage(snapshot, 0, 0, surface.width, surface.height);
-        bitmap = surface.transferToImageBitmap();
-        if (warm) self.postMessage({warmed: true});
-        else self.postMessage({id, bitmap}, [bitmap]);
-      } catch (error) { self.postMessage({id, error: String(error)}); }
-      finally { bitmap?.close(); snapshot?.close(); }
-    };`], {type: "text/javascript"}));
   let worker;
   try {
-    worker = new Worker(url, {name});
+    worker = new Worker(resolveSiblingWorkerUrl("audience-plane-raster-worker"), {
+      name,
+      type: "module",
+    });
     const canvas = source.transferControlToOffscreen();
-    worker.postMessage({canvas}, [canvas]);
+    worker.postMessage({ canvas }, [canvas]);
     return worker;
   } catch (error) {
     worker?.terminate();
     throw error;
-  } finally { URL.revokeObjectURL(url); }
+  }
 }
 
 // Each transferable snapshot must be replayed on its own capture canvas.
@@ -43,11 +39,21 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
   const quietMs = 40;
   let urls = [];
   const attempted = new Set();
-  let image, timer, timeout, source, worker;
+  let image, stagedUrl, timer, timeout, source, worker;
   let disposed = false;
   let busy = false;
   let ready = false;
   let lastLivePaint = performance.now();
+
+  function rememberAttempted(url) {
+    if (!url) return;
+    attempted.delete(url);
+    attempted.add(url);
+    while (attempted.size > MAX_WARMED_PICTURES_PER_HOST) {
+      const oldest = attempted.values().next().value;
+      attempted.delete(oldest);
+    }
+  }
 
   function currentSize() {
     return {
@@ -60,6 +66,7 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
 
   function removeImage() {
     clearTimeout(timer);
+    stagedUrl = undefined;
     if (image) {
       image.onload = image.onerror = null;
       image.removeAttribute("src");
@@ -82,13 +89,24 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
     source.width = width;
     source.height = height;
     anchor.before(source);
-    worker = createPptxWorker(source, "ems-audience-pptx-warmup");
-    worker.onerror = event => { event.preventDefault(); fail(); };
-    worker.onmessageerror = fail;
-    worker.onmessage = ({data}) => {
-      if (!worker || !isCurrent()) return;
-      if (!data.warmed) return fail();
+    const activeWorker = createPptxWorker(source, "ems-audience-pptx-warmup");
+    worker = activeWorker;
+    activeWorker.onerror = event => {
+      event.preventDefault?.();
+      if (worker === activeWorker) fail();
+    };
+    activeWorker.onmessageerror = () => {
+      if (worker === activeWorker) fail();
+    };
+    activeWorker.onmessage = ({ data }) => {
+      if (worker !== activeWorker || disposed) return;
+      if (!isCurrent()) {
+        dispose();
+        return;
+      }
+      if (!data?.warmed) return fail();
       clearTimeout(timeout);
+      timeout = undefined;
       busy = false;
       nextImage();
     };
@@ -104,27 +122,35 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
         if (!startWorker()) return;
       } catch { fail(); return; }
     }
-    image = new Image();
-    image.setAttribute("drawable", "");
-    image.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:fill";
-    image.onload = () => {
+    const candidate = new Image();
+    image = candidate;
+    stagedUrl = url;
+    candidate.setAttribute("drawable", "");
+    candidate.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:fill";
+    candidate.onload = () => {
+      if (disposed || image !== candidate) return;
       ready = true;
       requestWarmPaint();
     };
-    image.onerror = () => {
-      attempted.add(url);
+    candidate.onerror = () => {
+      if (disposed || image !== candidate) return;
+      rememberAttempted(url);
       removeImage();
       nextImage();
     };
-    image.src = url;
-    source.append(image);
+    candidate.src = url;
+    source.append(candidate);
   }
   function resetWorker() {
     removeImage();
     clearTimeout(timeout);
+    timeout = undefined;
     busy = false;
-    worker?.terminate();
-    worker = undefined;
+    if (worker) {
+      worker.onerror = worker.onmessage = worker.onmessageerror = null;
+      worker.terminate();
+      worker = undefined;
+    }
     if (source) {
       source.onpaint = null;
       source.remove();
@@ -132,6 +158,7 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
     }
   }
   function dispose() {
+    if (disposed) return;
     disposed = true;
     urls = [];
     attempted.clear();
@@ -143,17 +170,22 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
     onFailure();
   }
   function paint() {
-    if (!ready || busy || !isCurrent()) return;
+    if (!ready || busy || disposed) return;
+    if (!isCurrent()) {
+      dispose();
+      return;
+    }
     if (performance.now() - lastLivePaint < quietMs) {
       requestWarmPaint();
       return;
     }
     let snapshot;
     try {
+      const warmingUrl = stagedUrl || image.src;
       snapshot = source.captureElementImage(image);
-      worker.postMessage({snapshot, warm: true}, [snapshot]);
+      worker.postMessage({ snapshot, warm: true }, [snapshot]);
       busy = true;
-      attempted.add(image.src);
+      rememberAttempted(warmingUrl);
       removeImage();
       timeout = setTimeout(fail, 5000);
     } catch {
@@ -164,17 +196,16 @@ function createPptxRasterWarmup(anchorSource, isCurrent, onFailure) {
   return {
     set(nextUrls) {
       if (disposed) return;
-      urls = nextUrls;
-      for (const url of attempted) if (!urls.includes(url)) attempted.delete(url);
-      if (image && !urls.includes(image.src)) removeImage();
-      nextImage();
+      urls = Array.isArray(nextUrls) ? nextUrls : [];
+      if (image && !urls.includes(stagedUrl ?? image.src)) removeImage();
+      if (urls.length) nextImage();
     },
     resize() {
       if (disposed || !source) return;
       const { width, height } = currentSize();
       if (width === source.width && height === source.height) return;
       resetWorker();
-      if (width && height) nextImage();
+      if (width && height && urls.length) nextImage();
     },
     livePaint() {
       lastLivePaint = performance.now();
@@ -199,17 +230,13 @@ function planeHasActiveVideo(layer) {
   return false;
 }
 
-function resolveWorkerModuleUrl() {
-  const filename = import.meta.url.endsWith(".min.mjs")
-    ? "./audience-transitions-worker.min.mjs"
-    : "./audience-transitions-worker.mjs";
-  return new URL(filename, import.meta.url);
-}
-
-async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, onError, worker) {
+async function createOffscreenAudienceTransitions(canvas, planeEntries, onError, worker) {
   let take = null;
   let takeSeq = 0;
   let lastSubmittedBlendId = 0;
+  let sentPaintId = 0;
+  let ackedPaintId = 0;
+  let redrawPending = false;
   let sized = false;
   let sizedWidth = 0;
   let sizedHeight = 0;
@@ -220,10 +247,6 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
   let lost = false;
   let uploadedShowHold = false;
   const dirtyPlanes = new Set();
-  const picturesByHost = new WeakMap();
-  const failedWarmups = new WeakSet();
-  let warmupHost = null;
-  let warmup = null;
 
   const initialWidth = Math.max(1, Math.round((canvas.clientWidth || 1) * (globalThis.devicePixelRatio || 1)));
   const initialHeight = Math.max(1, Math.round((canvas.clientHeight || 1) * (globalThis.devicePixelRatio || 1)));
@@ -245,49 +268,24 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
     },
   });
 
-  function disposeWarmup() {
-    warmup?.dispose();
-    warmup = null;
-    warmupHost = null;
-  }
-
-  function syncWarmupForHost(host) {
-    if (!host || pptx?.style.display !== "flex" || pptx.firstElementChild !== host) {
-      disposeWarmup();
-      return;
-    }
-    if (warmupHost && warmupHost !== host) disposeWarmup();
-    if (failedWarmups.has(host)) return;
-    const urls = picturesByHost.get(host) ?? [];
-    if (!urls.length) {
-      disposeWarmup();
-      return;
-    }
-    warmupHost = host;
-    warmup ??= createPptxRasterWarmup(
-      {
-        getWidth: () => sizedWidth,
-        getHeight: () => sizedHeight,
-        style: { cssText: "position:absolute;inset:0;width:100%;height:100%" },
-        anchor: canvas,
-      },
-      () => !stopped && !lost && sized && pptx?.style.display === "flex" && pptx.firstElementChild === host,
-      () => {
-        failedWarmups.add(host);
-        picturesByHost.delete(host);
-        if (warmupHost === host) {
-          warmup = null;
-          warmupHost = null;
-        }
-      },
-    );
-    warmup.set(urls);
-  }
-
   function markAllDirty() {
     for (const [, name] of planeEntries) dirtyPlanes.add(name);
   }
   markAllDirty();
+
+  function flushPendingPaintIfReady() {
+    if (
+      stopped ||
+      lost ||
+      sentPaintId > ackedPaintId ||
+      (take && !take.ready)
+    ) {
+      return;
+    }
+    if (redrawPending || dirtyPlanes.size > 0 || (take && !take.painted)) {
+      canvas.requestPaint();
+    }
+  }
 
   let resolveFirstFrame;
   let rejectFirstFrame;
@@ -299,8 +297,10 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
   function stop(error) {
     if (stopped) return;
     stopped = true;
-    disposeWarmup();
+    redrawPending = false;
+    dirtyPlanes.clear();
     canvas.onpaint = null;
+    worker.onerror = worker.onmessage = worker.onmessageerror = null;
     try { worker.postMessage({ type: "dispose" }); } catch {}
     worker.terminate();
     rejectFirstFrame(error);
@@ -317,12 +317,19 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
     if (data.type === "firstFrame") {
       if (!verified) {
         verified = true;
+        if (sentPaintId === 1 && ackedPaintId === 0) ackedPaintId = 1;
         resolveFirstFrame();
       }
+      flushPendingPaintIfReady();
+      return;
+    }
+    if (data.type === "paintAck") {
+      if (data.id > ackedPaintId) ackedPaintId = data.id;
+      flushPendingPaintIfReady();
       return;
     }
     if (data.type === "settled") {
-      if (data.id === lastSubmittedBlendId && (!take || take.painted)) {
+      if (data.id === lastSubmittedBlendId) {
         displayedBlend = false;
       }
       if (take && take.id === data.id && take.painted) {
@@ -332,7 +339,8 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
     }
     if (data.type === "contextlost") {
       lost = true;
-      disposeWarmup();
+      ackedPaintId = sentPaintId;
+      redrawPending = false;
       take = null;
       presented = false;
       displayedBlend = false;
@@ -346,6 +354,8 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
     if (data.type === "contextrestored") {
       sized = false;
       lost = false;
+      ackedPaintId = sentPaintId;
+      redrawPending = false;
       displayedBlend = false;
       uploadedShowHold = false;
       markAllDirty();
@@ -374,11 +384,14 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
     try {
       const width = Math.round(canvas.clientWidth * devicePixelRatio);
       const height = Math.round(canvas.clientHeight * devicePixelRatio);
-      if (!width || !height) {
-        disposeWarmup();
+      if (!width || !height) return;
+      const resized = !sized || width !== sizedWidth || height !== sizedHeight;
+      const startingTake = Boolean(take && !take.painted);
+      if (sentPaintId > ackedPaintId && !resized && !startingTake) {
+        redrawPending = true;
         return;
       }
-      const resized = !sized || width !== sizedWidth || height !== sizedHeight;
+      redrawPending = false;
       let resizePayload = null;
       if (resized) {
         sizedWidth = width;
@@ -392,13 +405,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
         for (const [layer] of planeEntries) {
           canvas.updateElementGeometry(layer, { canvasTransform: new DOMMatrix() });
         }
-        warmup?.resize();
         resizePayload = { width, height };
-      }
-      if (pptx?.style.display === "flex" && pptx.firstElementChild) {
-        syncWarmupForHost(pptx.firstElementChild);
-      } else if (warmup) {
-        disposeWarmup();
       }
       const planes = [];
       const transfer = [];
@@ -406,7 +413,6 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
         for (const [layer, name] of planeEntries) {
           if (!dirtyPlanes.has(name)) continue;
           dirtyPlanes.delete(name);
-          if (name === "foreground") warmup?.livePaint();
           const emptyHold = name === "hold" && isEmptyHoldLayer(layer);
           if (emptyHold && !uploadedShowHold) continue;
           const snapshot = canvas.captureElementImage(layer);
@@ -414,10 +420,10 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
           planes.push({ name, snapshot, emptyHold });
           transfer.push(snapshot);
         }
-        const startingTake = take && !take.painted;
-        if (!resizePayload && !startingTake && take?.painted && !planes.length) return;
+        const startingNow = take && !take.painted;
+        if (!resizePayload && !startingNow && take?.painted && !planes.length) return;
         let takePayload = null;
-        if (startingTake) {
+        if (startingNow) {
           take.painted = true;
           takePayload = {
             id: take.id,
@@ -438,8 +444,9 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
           }
         }
         presented = true;
+        const paintId = ++sentPaintId;
         worker.postMessage(
-          { type: "paint", resize: resizePayload, planes, take: takePayload },
+          { type: "paint", paintId, resize: resizePayload, planes, take: takePayload },
           transfer,
         );
       } catch (postError) {
@@ -474,6 +481,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
       if (stopped || take !== next) return;
       take = null;
       displayedBlend = false;
+      redrawPending = true;
       worker.postMessage({ type: "pause", clearTake: true });
       canvas.requestPaint();
     };
@@ -484,15 +492,8 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
     get hasUnpaintedBackground() {
       return Boolean(take && !take.painted && !take.sharedLiveBackground);
     },
-    preparePptxPictures(host, urls) {
-      if (stopped || pptx?.firstElementChild !== host || failedWarmups.has(host)) return;
-      picturesByHost.set(host, urls);
-      if (sized) syncWarmupForHost(host);
-    },
-    releasePptxHost(host) {
-      picturesByHost.delete(host);
-      if (warmupHost === host) disposeWarmup();
-    },
+    preparePptxPictures() {},
+    releasePptxHost() {},
     cut() {
       if (stopped || lost) return;
       markAllDirty();
@@ -505,7 +506,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, pptx, on
       if (stopped || lost) return;
       markAllDirty();
       if (take && !take.ready) return;
-      if (take) take.painted = false;
+      redrawPending = true;
       canvas.requestPaint();
     },
     hold() {
@@ -604,7 +605,7 @@ export async function createAudienceTransitions(onError, options = {}) {
     }
     let offscreenWorker = null;
     try {
-      offscreenWorker = new Worker(resolveWorkerModuleUrl(), {
+      offscreenWorker = new Worker(resolveSiblingWorkerUrl("audience-transitions-worker"), {
         name: "ems-audience-webgl",
         type: "module",
       });
@@ -612,7 +613,7 @@ export async function createAudienceTransitions(onError, options = {}) {
       offscreenWorker = null;
     }
     if (offscreenWorker) {
-      return createOffscreenAudienceTransitions(canvas, planeEntries, pptx, onError, offscreenWorker);
+      return createOffscreenAudienceTransitions(canvas, planeEntries, onError, offscreenWorker);
     }
   }
 
@@ -667,8 +668,7 @@ export async function createAudienceTransitions(onError, options = {}) {
 
   function setRasterPictures(raster, urls) {
     if (!urls.length) {
-      raster.warmup?.dispose();
-      raster.warmup = undefined;
+      raster.warmup?.set([]);
       return;
     }
     raster.warmup ??= createPptxRasterWarmup(raster.source, raster.isCurrent, () => {

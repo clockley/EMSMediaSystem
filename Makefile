@@ -831,7 +831,7 @@ endif
 # Keep optional viewer features out of the audience window's startup imports.
 PPTX_VIEWER_FLAGS = --bundle --platform=browser --minify --external:ai --external:y-webrtc --external:y-websocket --external:html2canvas-pro --external:jspdf
 # Use the same animation controller module in EMS and the viewer, including under Yarn virtual peers.
-$(DERIVED_DIR)/src/shared/pptx-playback-frame.min.js: src/shared/pptx-playback-frame.js src/shared/pptx-slide-worker.mjs src/shared/pptx-range-reader.mjs src/shared/ems-media-url.mjs src/shared/pptx-selected-entry.mjs src/shared/pptx-deck-slides.mjs patches/pptx-vanilla-viewer-stage-cache.patch patches/ooxml-ui-interactive-builds.patch patches/ooxml-core-selected-entry.patch patches/jszip-typed-array-reader.patch yarn.lock Makefile | $(DERIVED_DIR)/src/shared/pptx-slide-parser-worker.min.js
+$(DERIVED_DIR)/src/shared/pptx-playback-frame.min.js: src/shared/pptx-playback-frame.js src/shared/pptx-slide-worker.mjs src/shared/pptx-range-reader.mjs src/shared/ems-media-url.mjs src/shared/pptx-selected-entry.mjs src/shared/pptx-deck-slides.mjs patches/pptx-vanilla-viewer-stage-cache.patch patches/pptx-vanilla-viewer-hidden-chrome.patch patches/ooxml-ui-interactive-builds.patch patches/ooxml-core-selected-entry.patch patches/jszip-typed-array-reader.patch yarn.lock Makefile | $(DERIVED_DIR)/src/shared/pptx-slide-parser-worker.min.js
 	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --alias:ooxml-ui=ooxml-ui --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-playback-chunks/[name]-[hash]
 
 $(DERIVED_DIR)/src/shared/pptx-metafile-worker.min.js: src/shared/pptx-metafile-worker.js yarn.lock Makefile

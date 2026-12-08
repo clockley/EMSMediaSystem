@@ -666,9 +666,10 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       if (closed) return;
       const state = viewer.store.get();
       const slide = state.slides[index];
-      const transition = index < state.currentSlide ? state.slides[state.currentSlide]?.transition : slide?.transition;
-      if (!slide || index === state.currentSlide || transition?.type !== "morph") return;
+      if (!slide || isPendingDeckSlide(slide) || index === state.currentSlide) return;
       if (audience) return morphPictures.promote(slide);
+      const transition = index < state.currentSlide ? state.slides[state.currentSlide]?.transition : slide?.transition;
+      if (transition?.type !== "morph") return;
       // A direct jump can bypass neighbor prefetch. Hold the outgoing slide
       // briefly for the incoming pictures, including a decode already in flight.
       return morphPictures.waitFor(slide);
@@ -740,20 +741,26 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
       presentation.currentSlide = 0;
     }
 
+    viewer.store.set(presentation);
+
     if (total > 1) {
+      const committed = viewer.store.get();
       const remaining = new Set(remainingSlideOrder(total, effectiveIndex).filter(position =>
-        isPendingDeckSlide((presentation.slides ?? state.slides)[position])));
+        isPendingDeckSlide((committed.slides ?? state.slides)[position])));
       let neighbors;
       let toPrepare;
+      function stagesToPrepare(selected) {
+        return new Set(audience ? (selected + 1 < total ? [selected + 1] : []) : neighbors);
+      }
       function warmNextPictures(selected, options) {
         const next = viewer.store.get().slides[selected + 1];
-        morphPictures.prefetch(next?.transition?.type === "morph" ? next : undefined, options);
+        morphPictures.prefetch(audience || next?.transition?.type === "morph" ? next : undefined, options);
       }
       updateNeighbors = (selected, opening = false) => {
         morphPictures.showing(viewer.store.get().slides[selected]);
         if (remaining.has(selected)) navigationRequested.resolve();
         neighbors = [selected + 1, selected - 1].filter(position => position >= 0 && position < total);
-        toPrepare = new Set(neighbors);
+        toPrepare = stagesToPrepare(selected);
         clearTimeout(pictureWarmupTimer);
         pictureWarmupTimer = undefined;
         if (audience && !opening && selected + 1 < total) {
@@ -770,7 +777,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         }
         demand?.resolve();
       };
-      updateNeighbors(presentation.currentSlide ?? state.currentSlide, true);
+      updateNeighbors(committed.currentSlide ?? presentation.currentSlide ?? state.currentSlide, true);
       setTimeout(() => {
         void (async () => {
           if (closed) return;
@@ -868,11 +875,12 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
                 mediaDataUrls,
               });
               if (pictureWarmupTimer === undefined && !waiters.size &&
-                  deckIndex === viewer.store.get().currentSlide + 1 && part.slides[0].transition?.type === "morph") {
+                  deckIndex === viewer.store.get().currentSlide + 1 &&
+                  (audience || part.slides[0].transition?.type === "morph")) {
                 morphPictures.prefetch(part.slides[0]);
               }
               if (mediaDataUrls !== latest.mediaDataUrls && (rangedDeck || !remaining.size)) {
-                toPrepare = new Set(neighbors);
+                toPrepare = stagesToPrepare(viewer.store.get().currentSlide);
               }
             } catch (error) {
               if (closed) return;
@@ -895,8 +903,6 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         })();
       }, 0);
     }
-
-    viewer.store.set(presentation);
 
     const presented = performance.now();
 

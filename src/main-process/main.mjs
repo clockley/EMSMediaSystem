@@ -1549,28 +1549,44 @@ function fullscreenWindowBoundsForDisplay(display) {
 // Temporary audience DevTools. Uncomment this block and the call in
 // applyMediaWindowPresentationMode, plus the devTools override below.
 /*
-const audienceDevToolsEnabled = new WeakSet();
+const audienceDevToolsWindows = new WeakMap();
 const AUDIENCE_DEVTOOLS_CURSOR_CSS = "html, body, body * { cursor: default !important; }";
 
-function raiseAudienceDevTools(targetWindow) {
-  if (!targetWindow || targetWindow.isDestroyed()) return;
-  const contents = targetWindow.webContents;
-  if (!contents || contents.isDestroyed()) return;
-  const devContents = contents.devToolsWebContents;
-  if (!devContents || devContents.isDestroyed()) return;
-  const devWindow = BrowserWindow.fromWebContents(devContents);
-  if (!devWindow || devWindow.isDestroyed()) return;
+function audienceDevToolsHostBounds(targetWindow) {
   const audienceDisplay = screen.getDisplayMatching(targetWindow.getBounds());
-  const hostDisplay = screen.getAllDisplays().find((display) => display.id !== audienceDisplay.id) || audienceDisplay;
+  const controlDisplay = win && !win.isDestroyed()
+    ? screen.getDisplayMatching(win.getBounds())
+    : null;
+  const hostDisplay = controlDisplay && controlDisplay.id !== audienceDisplay.id
+    ? controlDisplay
+    : screen.getAllDisplays().find((display) => display.id !== audienceDisplay.id) || controlDisplay || audienceDisplay;
   const area = hostDisplay.workArea;
-  devWindow.setBounds({
-    x: area.x + 48,
-    y: area.y + 48,
-    width: Math.min(1200, Math.max(640, area.width - 96)),
-    height: Math.min(860, Math.max(480, area.height - 96)),
-  });
-  devWindow.setAlwaysOnTop(true, "screen-saver");
+  return {
+    x: area.x + 40,
+    y: area.y + 40,
+    width: Math.min(1280, Math.max(720, area.width - 80)),
+    height: Math.min(900, Math.max(520, area.height - 80)),
+  };
+}
+
+function showAudienceCursor(contents) {
+  if (!contents || contents.isDestroyed()) return;
+  contents.insertCSS(AUDIENCE_DEVTOOLS_CURSOR_CSS).catch(() => {});
+  contents.executeJavaScript(`(() => {
+    let style = document.getElementById("ems-dev-cursor");
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "ems-dev-cursor";
+      document.documentElement.appendChild(style);
+    }
+    style.textContent = ${JSON.stringify(AUDIENCE_DEVTOOLS_CURSOR_CSS)};
+  })()`).catch(() => {});
+}
+
+function focusAudienceDevTools(devWindow) {
+  if (!devWindow || devWindow.isDestroyed()) return;
   devWindow.show();
+  devWindow.setAlwaysOnTop(true);
   devWindow.moveTop();
   devWindow.focus();
 }
@@ -1580,37 +1596,41 @@ function enableAudienceDevTools(targetWindow) {
   targetWindow.setIgnoreMouseEvents(false);
   const contents = targetWindow.webContents;
   if (!contents || contents.isDestroyed()) return;
-  const showCursor = () => {
-    if (contents.isDestroyed()) return;
-    contents.insertCSS(AUDIENCE_DEVTOOLS_CURSOR_CSS).catch(() => {});
-    contents.executeJavaScript(`(() => {
-      let style = document.getElementById("ems-dev-cursor");
-      if (!style) {
-        style = document.createElement("style");
-        style.id = "ems-dev-cursor";
-        document.documentElement.appendChild(style);
-      }
-      style.textContent = ${JSON.stringify(AUDIENCE_DEVTOOLS_CURSOR_CSS)};
-    })()`).catch(() => {});
-  };
-  if (!audienceDevToolsEnabled.has(targetWindow)) {
-    audienceDevToolsEnabled.add(targetWindow);
-    contents.on("did-finish-load", () => {
-      if (targetWindow.isDestroyed() || contents.isDestroyed()) return;
-      showCursor();
-      if (!contents.isDevToolsOpened()) {
-        console.log("[audience] opening DevTools");
-        targetWindow.webContents.openDevTools({ mode: "detach", activate: true });
-      }
-      setTimeout(() => raiseAudienceDevTools(targetWindow), 200);
+  showAudienceCursor(contents);
+
+  let devWindow = audienceDevToolsWindows.get(targetWindow);
+  if (!devWindow || devWindow.isDestroyed()) {
+    // Electron's own detached DevTools window stays hidden behind this
+    // fullscreen always-on-top output. Host DevTools in a window we show.
+    devWindow = new BrowserWindow({
+      ...audienceDevToolsHostBounds(targetWindow),
+      title: "Audience DevTools",
+      show: true,
+      autoHideMenuBar: true,
+      backgroundColor: "#1e1e1e",
+      alwaysOnTop: true,
     });
-    contents.on("devtools-opened", () => raiseAudienceDevTools(targetWindow));
+    audienceDevToolsWindows.set(targetWindow, devWindow);
+    targetWindow.once("closed", () => {
+      if (!devWindow.isDestroyed()) devWindow.destroy();
+    });
+    contents.on("did-finish-load", () => showAudienceCursor(contents));
+    try {
+      contents.setDevToolsWebContents(devWindow.webContents);
+      contents.openDevTools({ mode: "detach", activate: true, title: "Audience DevTools" });
+      console.log("[audience] DevTools window shown", devWindow.getBounds());
+    } catch (error) {
+      console.error("[audience] DevTools window failed", error);
+      if (!devWindow.isDestroyed()) devWindow.destroy();
+      audienceDevToolsWindows.delete(targetWindow);
+      if (!contents.isDevToolsOpened()) {
+        contents.openDevTools({ mode: "undocked", activate: true, title: "Audience DevTools" });
+      }
+      return;
+    }
   }
-  showCursor();
-  if (!contents.isLoading() && !contents.isDevToolsOpened()) {
-    console.log("[audience] opening DevTools");
-    contents.openDevTools({ mode: "detach", activate: true });
-  }
+  focusAudienceDevTools(devWindow);
+  setTimeout(() => focusAudienceDevTools(devWindow), 400);
 }
 */
 
@@ -6940,6 +6960,7 @@ function setIPC() {
     // a hidden+throttled renderer stops decoding video frames after un-hide.
     if (mediaWindow && !mediaWindow.isDestroyed()) {
       mediaWindow.setIgnoreMouseEvents(true);
+      // if (!isDevMode) mediaWindow.setIgnoreMouseEvents(true);
       mediaWindow.setSkipTaskbar(true);
     }
     if (win && !win.isDestroyed()) {

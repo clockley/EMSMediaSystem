@@ -132,6 +132,7 @@ self.onmessage = ({ data }) => {
         }
         const lock = Boolean(data.wantLock && !displayedBlend);
         const sharedLiveBackground = Boolean(data.wantShared && lock);
+        preparedLocks.clear();
         preparedLocks.set(data.id, { lock, sharedLiveBackground });
         if (data.durationMs > 0) {
           backend.captureOutgoing(lock, fromLivePlanes, sharedLiveBackground);
@@ -150,54 +151,68 @@ self.onmessage = ({ data }) => {
         return;
       }
       case "paint": {
-        if (lost) {
-          closeSnapshots(data.planes);
-          return;
-        }
-        if (data.resize) {
-          const { width, height } = data.resize;
-          surface.width = width;
-          surface.height = height;
-          backend.resize(width, height);
-          sized = true;
-          take = null;
-          displayedBlend = false;
-          fromLivePlanes = false;
-          preparedLocks.clear();
-        }
-        if (!sized) {
-          closeSnapshots(data.planes);
-          return;
-        }
-        let uploaded = false;
-        for (const entry of data.planes ?? []) {
-          try {
-            if (entry.emptyHold && !backend.showHold) continue;
-            if (backend.uploadSnapshot(entry.snapshot, entry.name, entry.emptyHold)) {
-              uploaded = true;
+        let completed = false;
+        try {
+          if (lost) {
+            closeSnapshots(data.planes);
+            completed = true;
+            return;
+          }
+          if (data.resize) {
+            const { width, height } = data.resize;
+            surface.width = width;
+            surface.height = height;
+            backend.resize(width, height);
+            sized = true;
+            take = null;
+            displayedBlend = false;
+            fromLivePlanes = false;
+            preparedLocks.clear();
+          }
+          if (!sized) {
+            closeSnapshots(data.planes);
+            completed = true;
+            return;
+          }
+          let uploaded = false;
+          for (const entry of data.planes ?? []) {
+            try {
+              if (entry.emptyHold && !backend.showHold) continue;
+              if (backend.uploadSnapshot(entry.snapshot, entry.name, entry.emptyHold)) {
+                uploaded = true;
+              }
+            } finally {
+              try { entry.snapshot?.close?.(); } catch {}
             }
-          } finally {
-            try { entry.snapshot?.close?.(); } catch {}
+          }
+          if (data.take) {
+            const resolved = preparedLocks.get(data.take.id);
+            preparedLocks.clear();
+            take = {
+              ...data.take,
+              lock: resolved ? resolved.lock : Boolean(data.take.lock && !displayedBlend),
+              sharedLiveBackground: resolved
+                ? resolved.sharedLiveBackground
+                : Boolean(data.take.sharedLiveBackground && data.take.lock && !displayedBlend),
+              painted: true,
+              start: undefined,
+            };
+            draw();
+            completed = true;
+            return;
+          }
+          if (take?.painted && !uploaded && frame) {
+            completed = true;
+            return;
+          }
+          draw();
+          completed = true;
+          return;
+        } finally {
+          if (completed && !stopped && data.paintId) {
+            self.postMessage({ type: "paintAck", id: data.paintId });
           }
         }
-        if (data.take) {
-          const resolved = preparedLocks.get(data.take.id);
-          preparedLocks.clear();
-          take = {
-            ...data.take,
-            lock: resolved ? resolved.lock : Boolean(data.take.lock && !displayedBlend),
-            sharedLiveBackground: resolved
-              ? resolved.sharedLiveBackground
-              : Boolean(data.take.sharedLiveBackground && data.take.lock && !displayedBlend),
-            painted: true,
-            start: undefined,
-          };
-          draw();
-          return;
-        }
-        if (take?.painted && !uploaded && frame) return;
-        draw();
-        return;
       }
       case "loseContext": {
         loseContextExt ??= backend?.gl?.getExtension?.("WEBGL_lose_context") ?? null;

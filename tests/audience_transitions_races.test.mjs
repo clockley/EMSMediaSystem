@@ -617,24 +617,54 @@ test("a late warmup reply cannot request another picture for a replaced deck", a
   assert.equal(getStaged(), undefined);
 });
 
-test("clearing neighbor pictures releases an in-flight warmup and isolates its late callbacks", async t => {
+test("clearing neighbor pictures during deferDecode keeps the persistent warmup worker and host cache", async t => {
+  const originalCreateObjectURL = URL.createObjectURL;
+  let blobUrlCalls = 0;
+  URL.createObjectURL = (...args) => {
+    blobUrlCalls++;
+    return originalCreateObjectURL.apply(URL, args);
+  };
+  t.after(() => {
+    URL.createObjectURL = originalCreateObjectURL;
+  });
   const {env, transitions, pptx, sources, workers, getStaged} = await createPptxRasterTestEnv(t);
+  assert.equal(blobUrlCalls, 0, "plane/warmup workers must use static module URLs instead of BlobRegistry createObjectURL");
   const host = pptx.firstElementChild;
-  transitions.preparePptxPictures(host, ["blob:old"]);
+  transitions.preparePptxPictures(host, ["blob:old", "blob:pending"]);
   getStaged().onload();
   env.stepFrame(50);
   sources[1].onpaint();
   assert.equal(workers[1].snapshots, 1);
+  // While blob:old is warming in the worker, deferDecode temporarily clears urls:
   transitions.preparePptxPictures(host, []);
-  assert.ok(workers[1].terminated && sources[1].removed);
-  assert.equal(workers[0].terminated, undefined);
-  transitions.preparePptxPictures(host, ["blob:new"]);
+  assert.equal(workers[1].terminated, undefined, "deferDecode must not terminate the warmup worker");
+  assert.equal(sources[1].removed, undefined, "deferDecode must not remove the warmup canvas");
+  assert.equal(getStaged(), undefined, "pending unstaged image load is cancelled during deferDecode");
   workers[1].onmessage({data: {warmed: true}});
-  workers[1].onmessageerror({});
-  transitions.preparePptxPictures(host, ["blob:latest"]);
+  assert.equal(getStaged(), undefined, "no next image is staged while urls is empty");
+
+  // Re-requesting an already-warmed URL on the same host skips re-fetching/re-warming it,
+  // while a new URL reuses the same persistent warmup worker:
+  transitions.preparePptxPictures(host, ["blob:old", "blob:new"]);
+  assert.equal(workers.length, 2, "must reuse existing warmup worker instead of spawning a new one");
+  assert.equal(getStaged().src, "blob:new", "already-warmed blob:old must not be re-rasterized");
+  // Clearing urls while an image load is staged cancels that pending image without killing the worker:
+  const cancelledImage = getStaged();
+  const staleOnload = cancelledImage.onload;
+  transitions.preparePptxPictures(host, []);
+  assert.equal(getStaged(), undefined);
+  assert.equal(workers[1].terminated, undefined);
+  transitions.preparePptxPictures(host, ["blob:old", "blob:latest"]);
   assert.equal(getStaged().src, "blob:latest");
-  assert.equal(workers[2].terminated, undefined);
+  // Even if a stale onload callback from the cancelled image were invoked late,
+  // it must not prematurely mark the newly staged image ready for capture:
+  staleOnload?.();
+  env.stepFrame(50);
+  sources[1].onpaint();
+  assert.equal(workers[1].snapshots, 1, "stale onload from cancelled image must not trigger warmup capture");
+  assert.equal(workers.length, 2);
   transitions.releasePptxHost(host);
+  assert.ok(workers[1].terminated && sources[1].removed);
 });
 
 test("a live raster failure falls back for this deck and retries for a replacement deck", async t => {
@@ -1606,6 +1636,252 @@ test("OffscreenCanvas WebGL compositor mode delegates rendering, transitions and
   compositorWorker.onmessage({ data: { type: "contextrestored" } });
   assert.ok(dispatched.includes("webglcontextrestored"));
   assert.equal(env.isPaintQueued(), true);
+});
+
+test("OffscreenCanvas WebGL mode coalesces live paints to single-in-flight, passes barriers through, and skips redundant warmup workers", async t => {
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const pptx = { style: { display: "flex" }, firstElementChild: {} };
+  const getPlane = document.getElementById;
+  document.getElementById = (id) => (id === "pptxCanvas" ? pptx : getPlane(id));
+
+  let captureCalls = 0;
+  env.canvas.transferControlToOffscreen = () => ({ isOffscreen: true });
+  env.canvas.captureElementImage = (layer) => {
+    captureCalls++;
+    return { layerId: layer.id, close() {} };
+  };
+
+  const workers = [];
+  const workerMessages = [];
+  const originalWorker = globalThis.Worker;
+  t.after(() => {
+    if (originalWorker === undefined) delete globalThis.Worker;
+    else globalThis.Worker = originalWorker;
+  });
+  globalThis.Worker = class {
+    constructor(url, opts) {
+      this.url = String(url);
+      this.opts = opts;
+      workers.push(this);
+    }
+    postMessage(msg) {
+      workerMessages.push(msg);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+
+  const init = createAudienceTransitions(assert.fail);
+  assert.equal(workers.length, 1);
+  const compositorWorker = workers[0];
+
+  // Initial startup paint (paintId = 1):
+  env.flushPaint();
+  const paints = () => workerMessages.filter((m) => m.type === "paint");
+  assert.equal(paints().length, 1);
+  assert.equal(paints()[0].paintId, 1);
+  compositorWorker.onmessage({ data: { type: "firstFrame" } });
+  compositorWorker.onmessage({ data: { type: "paintAck", id: 1 } });
+  const transitions = await init;
+
+  // OffscreenCanvas mode must not allocate redundant 2D warmup workers/canvases:
+  transitions.preparePptxPictures(pptx.firstElementChild, ["blob:slide-1", "blob:slide-2"]);
+  assert.equal(workers.length, 1, "OffscreenCanvas WebGL mode must not spawn redundant 2D warmup workers");
+
+  // Send one live paint (paintId = 2) and keep it in flight on the worker:
+  captureCalls = 0;
+  env.flushPaint([env.foreground]);
+  assert.equal(paints().length, 2);
+  assert.equal(paints()[1].paintId, 2);
+  assert.equal(captureCalls, 1);
+
+  // Simulate 15 rapid 60Hz Morph/animation paints while paintId=2 is still in flight:
+  for (let i = 0; i < 15; i++) {
+    env.flushPaint([env.foreground]);
+  }
+  env.flushPaint([env.background]);
+  assert.equal(paints().length, 2, "must not queue additional paint messages while a live paint is in flight");
+  assert.equal(captureCalls, 1, "must not call captureElementImage for coalesced intermediate frames");
+
+  // Once the worker acknowledges paintId=2, exactly one repaint is requested and uploads both dirty planes:
+  assert.equal(env.isPaintQueued(), false);
+  compositorWorker.onmessage({ data: { type: "paintAck", id: 2 } });
+  assert.equal(env.isPaintQueued(), true, "paintAck schedules a single coalesced repaint for accumulated dirty planes");
+  env.flushPaint([]);
+  assert.equal(paints().length, 3);
+  assert.equal(paints()[2].paintId, 3);
+  assert.deepEqual(
+    paints()[2].planes.map((p) => p.name).sort(),
+    ["background", "foreground"],
+  );
+
+  // While paintId=3 is still in flight, a state barrier (begin + reveal) passes straight through:
+  const reveal = transitions.begin({ effect: "fade", durationMs: 300 });
+  reveal();
+  env.flushPaint([env.foreground]);
+  assert.equal(paints().length, 4, "take reveal barrier must not wait behind an older live paint");
+  assert.equal(paints()[3].paintId, 4);
+  assert.equal(paints()[3].take.effect, "fade");
+
+  // Stale ack for paintId=3 keeps paintId=4 in flight so subsequent live frames still coalesce:
+  env.flushPaint([env.foreground]);
+  assert.equal(paints().length, 4);
+  compositorWorker.onmessage({ data: { type: "paintAck", id: 3 } });
+  assert.equal(env.isPaintQueued(), false, "must wait for latest sentPaintId (4) before scheduling coalesced live paint");
+  compositorWorker.onmessage({ data: { type: "paintAck", id: 4 } });
+  assert.equal(env.isPaintQueued(), true);
+  env.flushPaint([]);
+  assert.equal(paints().length, 5);
+  compositorWorker.onmessage({ data: { type: "paintAck", id: 5 } });
+  assert.equal(env.isPaintQueued(), false, "idle once latest paint is acknowledged with no new dirty planes");
+
+  // Calling invalidate() mid-blend must re-upload dirty planes WITHOUT re-sending takePayload
+  // (which would reset take.start and clobber lockBackground):
+  const activeBlendId = paints()[3].take.id;
+  transitions.invalidate();
+  env.flushPaint([]);
+  assert.equal(paints().length, 6);
+  assert.equal(paints()[5].take, null, "invalidate() mid-blend must not restart the active take");
+  compositorWorker.onmessage({ data: { type: "paintAck", id: 6 } });
+
+  // If the worker settles the previous blend while a new take is still unrevealed,
+  // displayedBlend clears so a superseding locked take preserves lockBackground:
+  transitions.begin({ effect: "fade", durationMs: 300 }, false);
+  compositorWorker.onmessage({ data: { type: "settled", id: activeBlendId } });
+  const lockedReveal = transitions.begin(
+    { effect: "fade", durationMs: 300 },
+    { lockBackground: true, sharedLiveBackground: true },
+  );
+  lockedReveal();
+  env.flushPaint([env.foreground]);
+  assert.equal(paints().at(-1).take.lock, true);
+  assert.equal(paints().at(-1).take.sharedLiveBackground, true);
+});
+
+test("audience-plane-raster-worker and audience-transitions-worker close resources and emit paintAck without leaks", async () => {
+  const rasterWorkerSource = await readFile(
+    new URL("../src/media-window/audience-plane-raster-worker.mjs", import.meta.url),
+    "utf8",
+  );
+  const posted = [];
+  let drawn = 0;
+  let bitmapClosed = 0;
+  let snapshotClosed = 0;
+  const rasterSelf = {
+    onmessage: null,
+    postMessage(msg, transfer) {
+      posted.push({ msg, transfer });
+    },
+  };
+  vm.runInNewContext(rasterWorkerSource, { self: rasterSelf });
+  const mockSurface = {
+    width: 1680,
+    height: 1050,
+    getContext: () => ({
+      drawElementImage() {
+        drawn++;
+      },
+    }),
+    transferToImageBitmap: () => ({
+      close() {
+        bitmapClosed++;
+      },
+    }),
+  };
+  rasterSelf.onmessage({ data: { canvas: mockSurface } });
+  rasterSelf.onmessage({
+    data: {
+      id: 7,
+      warm: true,
+      snapshot: {
+        close() {
+          snapshotClosed++;
+        },
+      },
+    },
+  });
+  assert.equal(drawn, 1);
+  assert.equal(bitmapClosed, 1, "warmup bitmap is closed immediately");
+  assert.equal(snapshotClosed, 1, "warmup ElementImage snapshot is closed in finally");
+  assert.equal(posted.at(-1).msg.id, 7);
+  assert.equal(posted.at(-1).msg.warmed, true);
+
+  // Also test audience-transitions-worker.mjs directly for paintAck & snapshot cleanup:
+  const env = createMockWebGLTransitionEnv();
+  const prevSelf = globalThis.self;
+  const workerOut = [];
+  const surfaceListeners = new Map();
+  const offscreenSurface = {
+    width: 320,
+    height: 180,
+    getContext: (kind) => (kind === "webgl2" ? env.canvas.getContext("webgl2") : null),
+    addEventListener(type, fn) {
+      surfaceListeners.set(type, fn);
+    },
+  };
+  globalThis.self = {
+    performance: { now: () => 100 },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    postMessage(msg) {
+      workerOut.push(msg);
+    },
+    onmessage: null,
+  };
+  try {
+    await import(`../src/media-window/audience-transitions-worker.mjs?audit=${Date.now()}`);
+    globalThis.self.onmessage({ data: { type: "init", canvas: offscreenSurface } });
+    let closedCount = 0;
+    const snap = (id) => ({
+      id,
+      close() {
+        closedCount++;
+      },
+    });
+    // Paint before sized (!sized, no resize) closes snapshots and still emits paintAck:
+    globalThis.self.onmessage({
+      data: {
+        type: "paint",
+        paintId: 10,
+        resize: null,
+        planes: [{ name: "foreground", snapshot: snap("audienceForeground"), emptyHold: false }],
+      },
+    });
+    assert.equal(closedCount, 1);
+    assert.deepEqual(workerOut.at(-1), { type: "paintAck", id: 10 });
+
+    // Sized paint uploads, emits firstFrame, closes snapshots, and emits paintAck:
+    globalThis.self.onmessage({
+      data: {
+        type: "paint",
+        paintId: 11,
+        resize: { width: 320, height: 180 },
+        planes: [{ name: "foreground", snapshot: snap("audienceForeground"), emptyHold: false }],
+      },
+    });
+    assert.equal(closedCount, 2);
+    assert.ok(workerOut.some((m) => m.type === "firstFrame"));
+    assert.deepEqual(workerOut.at(-1), { type: "paintAck", id: 11 });
+
+    // Paint during contextlost closes snapshots and still emits paintAck:
+    surfaceListeners.get("webglcontextlost")?.({ preventDefault() {} });
+    globalThis.self.onmessage({
+      data: {
+        type: "paint",
+        paintId: 12,
+        resize: null,
+        planes: [{ name: "foreground", snapshot: snap("audienceForeground"), emptyHold: false }],
+      },
+    });
+    assert.equal(closedCount, 3);
+    assert.deepEqual(workerOut.at(-1), { type: "paintAck", id: 12 });
+  } finally {
+    if (prevSelf === undefined) delete globalThis.self;
+    else globalThis.self = prevSelf;
+  }
 });
 
 test("sendRemainingTime halts requestAnimationFrame when paused, ended, slipstreamed, or torn down", () => {

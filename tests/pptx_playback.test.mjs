@@ -479,7 +479,7 @@ test("Morph jumps own their decodes until completion, timeout, replacement or te
   assert.deepEqual(released, ["blob:first", "blob:next", "blob:broken", "blob:last"]);
 });
 
-test("range playback warms only the two neighbors and follows committed jumps", { timeout: 3000 }, async () => {
+test("audience range playback parses both neighbors, pre-stages only selected + 1, and warms non-Morph images", { timeout: 3000 }, async () => {
   const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
   const state = { currentSlide: 0, slides: [{ id: "opening" }] };
   const parsed = [];
@@ -496,11 +496,12 @@ test("range playback warms only the two neighbors and follows committed jumps", 
   }
   let onSlideChange;
   let pauseYield;
-  const warmed = new Map([1, 4].map(index => [index, deferred()]));
+  const warmed = new Map([3, 6].map(index => [index, deferred()]));
+  const stored = new Map([1, 4, 7].map(index => [index, deferred()]));
   const handler = {
     async loadAdditionalSlides([index]) {
       parsed.push(index);
-      return [{ id: `slide-${index}`, transition: {type: "morph"},
+      return [{ id: `slide-${index}`, transition: {type: index % 2 === 0 ? "fade" : "morph"},
         elements: [{type: "picture", imageData: `blob:slide-${index}`}] }];
     },
   };
@@ -513,6 +514,9 @@ test("range playback warms only the two neighbors and follows committed jumps", 
       set(patch) {
         const previous = state.currentSlide;
         Object.assign(state, patch);
+        for (const [index, gate] of stored) {
+          if (state.slides[index] && !deckSlides.isPendingDeckSlide(state.slides[index])) gate.resolve();
+        }
         if (state.currentSlide !== previous) onSlideChange(state.currentSlide);
       },
     },
@@ -577,20 +581,21 @@ test("range playback warms only the two neighbors and follows committed jumps", 
     },
   });
   try {
-    await warmed.get(1).promise;
+    await Promise.all([warmed.get(3).promise, stored.get(1).promise]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(parsed, [3, 1]);
-    assert.deepEqual(prepared, [3, 1]);
+    assert.deepEqual(prepared, [3], "audience mode only pre-stages selected + 1");
     await viewer.ensureDeckSlide(3); // A warmup failure must leave the parsed slide usable.
     controlWarmups = true;
     await viewer.ensureDeckSlide(5);
     viewer.store.set({ currentSlide: 5 });
-    await warmed.get(4).promise;
+    await Promise.all([warmed.get(6).promise, stored.get(4).promise]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(parsed, [3, 1, 5, 6, 4]);
-    assert.deepEqual(prepared, [3, 1, 6, 4]);
+    assert.deepEqual(prepared, [3, 6], "selected - 1 is parsed without building its detached DOM stage");
     // Custom shows and hidden slides can send the viewer past the requested neighbor.
-    warmed.set(6, deferred());
     viewer.store.set({ currentSlide: 7 });
-    await warmed.get(6).promise;
+    await stored.get(7).promise;
     assert.equal(state.slides[7].id, "slide-7");
 
     const pause = { started: deferred(), resume: deferred() };
@@ -598,20 +603,21 @@ test("range playback warms only the two neighbors and follows committed jumps", 
     viewer.store.set({ currentSlide: 3 });
     await pause.started.promise; // Slide 4 is queued for preparation.
     const beforeJump = prepared.length;
-    warmed.set(4, deferred());
-    viewer.store.set({ currentSlide: 5 }); // Slide 4 is still adjacent, but slide 6 now comes first.
+    warmed.set(6, deferred());
+    viewer.store.set({ currentSlide: 5 }); // Slide 4 is now selected - 1, so only slide 6 is prepared.
     pause.resume.resolve();
-    await warmed.get(4).promise;
-    assert.deepEqual(prepared.slice(beforeJump), [6, 4]);
+    await warmed.get(6).promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(prepared.slice(beforeJump), [6]);
 
     fireWarmup();
-    assert.deepEqual(published.at(-1), ["blob:slide-6"]);
+    assert.deepEqual(published.at(-1), ["blob:slide-6"], "non-Morph slide-6 pictures warm in audience mode");
     const beforeOverlay = decoded.length;
     overlay = {};
     viewer.store.set({ currentSlide: 4 });
     assert.deepEqual(published.at(-1), [], "release the previous worker queue immediately");
     await observing.promise;
-    assert.deepEqual(decoded.slice(beforeOverlay), [], "upcoming Morph pictures leave the cue clear");
+    assert.deepEqual(decoded.slice(beforeOverlay), [], "upcoming pictures wait for the 250 ms cue window");
     const beforeFade = prepared.length;
     // A click on an unloaded slide takes priority while the fade is still active.
     const jump = viewer.ensureDeckSlide(0);
@@ -621,9 +627,18 @@ test("range playback warms only the two neighbors and follows committed jumps", 
     assert.equal(state.slides[0].id, "slide-0");
     assert.deepEqual(decoded.slice(beforeOverlay), [], "parsing alone cannot pin audience pictures");
     viewer.promoteSlidePictures(0);
-    assert.equal(decoded.at(-1), "blob:slide-0");
+    assert.equal(decoded.at(-1), "blob:slide-0", "non-Morph slide-0 promotes pictures in audience mode");
+    viewer.promoteSlidePictures(7); // Slide 7 was parsed, now verify pending slide promotion is ignored:
+    const savedSlide6 = state.slides[6];
+    state.slides[6] = deckSlides.deckWithOpeningSlide(8, 0, { id: "opening" })[6];
+    const decodedBeforePendingPromote = decoded.length;
+    viewer.promoteSlidePictures(6);
+    state.slides[6] = savedSlide6;
+    assert.equal(decoded.length, decodedBeforePendingPromote, "pending placeholder slide cannot evict or promote pictures");
     assert.equal(prepared.length, beforeFade);
     viewer.store.set({currentSlide: 3});
+    fireWarmup();
+    assert.equal(decoded.at(-1), "blob:slide-4", "non-Morph slide-4 pictures warm while the effect is active");
     viewer.store.set({currentSlide: 4});
     fireWarmup();
     assert.equal(decoded.at(-1), "blob:slide-5", "pictures warm while the effect is still active");
@@ -926,4 +941,363 @@ test("playback hydrates opening deck and initial slide directly from worker with
   } finally {
     viewer.destroy();
   }
+});
+
+test("preview mode still pre-stages both neighbors and restricts picture warmup to Morph, while audience warms post-parse non-Morph slides", async () => {
+  const source = await readFile(new URL("../src/shared/pptx-playback-frame.js", import.meta.url), "utf8");
+
+  async function runSession(audience) {
+    const state = { currentSlide: 0, slides: [{ id: "opening" }], mediaDataUrls: new Map() };
+    const prepared = [];
+    const decoded = [];
+    const gates = new Map([[2, deferred()], [1, deferred()], [3, deferred()]]);
+    const preparedGates = new Map([[1, deferred()], [3, deferred()]]);
+    let onSlideChange;
+    const handler = {
+      async loadAdditionalSlides([index]) {
+        await gates.get(index)?.promise;
+        return [{
+          id: `slide-${index}`,
+          transition: { type: "fade" },
+          elements: [{ type: "picture", imageData: `blob:fade-${index}` }],
+        }];
+      },
+    };
+    const viewer = {
+      async loadFile(opening) { opening.totalSlideCount = 5; },
+      getSlideCount: () => state.slides.length,
+      getHandler: () => handler,
+      store: {
+        get: () => state,
+        set(patch) {
+          const previous = state.currentSlide;
+          Object.assign(state, patch);
+          if (state.currentSlide !== previous) onSlideChange(state.currentSlide);
+        },
+      },
+      renderer: {
+        prepareSlide(index) {
+          prepared.push(index);
+          preparedGates.get(index)?.resolve();
+        },
+      },
+      destroy() {},
+    };
+    const context = {
+      ...deckSlides,
+      window: {},
+      document: { addEventListener() {}, getElementById: () => ({ querySelectorAll: () => [] }) },
+      HTMLMediaElement: class {},
+      innerWidth: 1280,
+      innerHeight: 720,
+      screen: { width: 1920, height: 1080 },
+      devicePixelRatio: 1,
+      Image: class {
+        decode() {
+          decoded.push(this.src);
+          return Promise.resolve();
+        }
+        removeAttribute() {}
+      },
+      performance,
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: setImmediate,
+      cancelAnimationFrame: clearImmediate,
+      scheduler: { yield: () => new Promise(resolve => setImmediate(resolve)) },
+      createPptxViewer(_host, options) { onSlideChange = options.onSlideChange; return viewer; },
+      SelectedSlideSource: class {},
+      readSelectedEntry,
+      resolveSlideAssets: async (_, slides) => ({
+        slides,
+        mediaDataUrls: new Map([["audio", "blob:audio"]]),
+      }),
+      partitionTemplateElements: slides => ({ slides }),
+      revokeBlobUrls() {},
+    };
+    context.documentSlideAssets = documentSlideAssets;
+    vm.runInNewContext(source.replace(/^import .*;$/gm, ""), context);
+    await context.window.openPptxPlayback({ read() {}, check() {} }, 2, undefined, { audience });
+    try {
+      gates.get(3).resolve();
+      gates.get(1).resolve();
+      if (audience) {
+        await preparedGates.get(3).promise;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      } else {
+        await Promise.all([preparedGates.get(3).promise, preparedGates.get(1).promise]);
+      }
+      return { prepared, decoded };
+    } finally {
+      viewer.destroy();
+    }
+  }
+
+  const preview = await runSession(false);
+  assert.deepEqual(preview.prepared, [3, 1], "preview mode pre-stages both selected + 1 and selected - 1");
+  assert.deepEqual(preview.decoded, [], "preview mode does not pre-decode non-Morph transitions");
+
+  const audience = await runSession(true);
+  assert.deepEqual(audience.prepared, [3], "audience mode only pre-stages selected + 1 even after mediaDataUrls updates");
+  assert.deepEqual(audience.decoded, ["blob:fade-3"], "audience mode pre-decodes non-Morph currentSlide + 1 once parsed");
+});
+
+test("selection overlay only attaches rotate-handle placement while visible and editor controller skips mounting in presentation", async () => {
+  const viewerIndex = await readFile(
+    new URL("../node_modules/pptx-vanilla-viewer/dist/index.js", import.meta.url),
+    "utf8",
+  );
+  assert.ok(
+    viewerIndex.includes("let I=o.get(),W=!I.presenting&&(I.editable||I.showGuides&&I.guides.length>0);if(!W){n?.unmount(),r?.dispose(),i?.dispose();return}"),
+    "editor controller must skip creating/mounting selection overlays when !editable || presenting",
+  );
+  assert.ok(
+    viewerIndex.includes("n.root.parentElement!==s&&n.mount(s)"),
+    "store updates in editable mode must not re-append an already-mounted overlay and blur inline editors",
+  );
+  assert.ok(
+    viewerIndex.includes("r.root.parentElement!==s?r.mount(s):r.sync(),i.root.parentElement!==s?i.mount(s):i.sync()"),
+    "connector and chart overlays sync in place without DOM childList churn on store updates",
+  );
+
+  const oaStart = viewerIndex.indexOf("function oa(");
+  const oaEnd = viewerIndex.indexOf("function na(", oaStart);
+  assert.ok(oaStart >= 0 && oaEnd > oaStart, "oa should exist in viewer bundle");
+
+  let placements = 0;
+  let disconnects = 0;
+  function makeEl(tag, className = "", styles = {}) {
+    const node = {
+      localName: tag,
+      className,
+      hidden: false,
+      dataset: {},
+      attributes: new Map(),
+      children: [],
+      parentElement: null,
+      firstElementChild: null,
+      lastElementChild: null,
+      style: {
+        ...styles,
+        setProperty(k, v) { this[k] = v; },
+      },
+      classList: { toggle() {} },
+      setAttribute(k, v) { this.attributes.set(k, v); },
+      addEventListener() {},
+      appendChild(child) {
+        child.remove?.();
+        child.parentElement = this;
+        this.children.push(child);
+        this.firstElementChild = this.children[0] ?? null;
+        this.lastElementChild = this.children.at(-1) ?? null;
+        return child;
+      },
+      replaceChildren() {
+        for (const c of this.children) c.parentElement = null;
+        this.children = [];
+        this.firstElementChild = this.lastElementChild = null;
+      },
+      remove() {
+        if (!this.parentElement) return;
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        this.parentElement.firstElementChild = this.parentElement.children[0] ?? null;
+        this.parentElement.lastElementChild = this.parentElement.children.at(-1) ?? null;
+        this.parentElement = null;
+      },
+    };
+    return node;
+  }
+
+  const doc = { createElement: tag => makeEl(tag) };
+  const context = vm.createContext({
+    a$2: { createEl: (_doc, tag, cls, styles) => makeEl(tag, cls, styles) },
+    getSelectionOutlineColor: v => v,
+    ROTATE_STEM_PX: 24,
+    RESIZE_HANDLES: ["nw", "ne"],
+    RESIZE_HANDLE_GEOMETRY: { nw: { fx: 0, fy: 0, cursor: "nwse-resize" }, ne: { fx: 1, fy: 0, cursor: "nesw-resize" } },
+    getResizeHandleHitAreaStyle: () => ({}),
+    ea() {},
+    attachRotateHandlePlacement() {
+      placements++;
+      return () => { disconnects++; };
+    },
+  });
+  vm.runInContext(viewerIndex.slice(oaStart, oaEnd), context);
+  const stageWrap = makeEl("div", "stage-wrap");
+  const overlay = context.oa(doc, k => k, {
+    onHandlePointerDown() {},
+    onRotatePointerDown() {},
+    onAdjustPointerDown() {},
+  });
+
+  overlay.mount(stageWrap);
+  assert.equal(overlay.root.parentElement, stageWrap);
+  assert.equal(placements, 0, "hidden selection box must not attach rotate-handle observers");
+
+  overlay.setBox({ x: 10, y: 20, width: 100, height: 50, rotation: 0 }, 1);
+  assert.equal(placements, 1, "showing selection box attaches rotate-handle placement once");
+  overlay.setBox({ x: 15, y: 25, width: 100, height: 50, rotation: 15 }, 1);
+  assert.equal(placements, 1, "updating selection box reuses active observer");
+  assert.equal(disconnects, 0);
+
+  overlay.setBox(null, 1);
+  assert.equal(disconnects, 1, "clearing selection disconnects rotate-handle observers immediately");
+
+  overlay.setBox({ x: 0, y: 0, width: 50, height: 50, rotation: 0 }, 1);
+  assert.equal(placements, 2);
+  overlay.unmount();
+  assert.equal(disconnects, 2, "unmount disconnects observers and removes overlay DOM");
+  assert.equal(overlay.root.parentElement, null);
+});
+
+test("createStageUpdates indexes stages without dataset wrappers or per-node contains walks", async () => {
+  const { createStageUpdates } = await import("../node_modules/pptx-vanilla-viewer/dist/presentation-updates.js");
+
+  let observerCallback;
+  let queuedRecords = [];
+  class FakeMutationObserver {
+    constructor(cb) { observerCallback = cb; }
+    observe() {}
+    disconnect() { observerCallback = null; }
+    takeRecords() {
+      const out = queuedRecords;
+      queuedRecords = [];
+      return out;
+    }
+  }
+
+  let containsCalls = 0;
+  function makeNode(localName, attrs = {}, order = 0) {
+    const attrMap = new Map(Object.entries(attrs));
+    const descendants = [];
+    const node = {
+      nodeType: 1,
+      localName,
+      order,
+      parentElement: null,
+      get dataset() {
+        return assert.fail("dataset getter must not be accessed (allocates Blink DOMStringMap)");
+      },
+      getAttribute: name => attrMap.get(name) ?? null,
+      setAttribute(name, value) { attrMap.set(name, value); },
+      removeAttribute(name) { attrMap.delete(name); },
+      hasAttribute: name => attrMap.has(name),
+      matches(sel) {
+        return (sel.includes("[data-element-id]") && attrMap.has("data-element-id")) ||
+          (sel.includes("[data-anim-id]") && attrMap.has("data-anim-id")) ||
+          (sel.includes("pptx-three-view") && localName === "pptx-three-view");
+      },
+      querySelector(sel) {
+        return descendants.find(d => d.matches(sel)) ?? null;
+      },
+      querySelectorAll(sel) {
+        return descendants.filter(d => d.matches(sel));
+      },
+      compareDocumentPosition(other) {
+        return this.order < other.order ? 4 : 2;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (cur.matches?.(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      addDescendant(child) {
+        child.parentElement = this;
+        descendants.push(child);
+      },
+      removeDescendant(child) {
+        child.parentElement = null;
+        const i = descendants.indexOf(child);
+        if (i >= 0) descendants.splice(i, 1);
+      },
+      _descendants: descendants,
+    };
+    return node;
+  }
+
+  const stage = makeNode("div", {}, 0);
+  stage.ownerDocument = { defaultView: { MutationObserver: FakeMutationObserver } };
+  stage.contains = target => {
+    containsCalls++;
+    return target === stage || stage._descendants.includes(target);
+  };
+
+  const shapeA = makeNode("div", { "data-element-id": "shape-a" }, 1);
+  const para1 = makeNode("p", { "data-anim-id": "shape-a::p0" }, 2);
+  const both = makeNode("div", { "data-element-id": "shape-b", "data-anim-id": "anim-b" }, 3);
+  stage.addDescendant(shapeA);
+  stage.addDescendant(para1);
+  stage.addDescendant(both);
+
+  const updates = createStageUpdates();
+  const painted = [];
+  updates.apply(
+    stage,
+    new Map([["shape-a", { opacity: 0.5 }]]),
+    new Set(),
+    new Set(),
+    undefined,
+    (_stage, _states, _clicks, _hovers, nodes, hasViews) => {
+      painted.push({ nodes: [...nodes], hasViews });
+    },
+  );
+
+  assert.equal(containsCalls, 0, "initial stage scan must not call stage.contains per element");
+  assert.equal(painted.length, 1);
+  assert.equal(painted[0].hasViews, false);
+  assert.deepEqual(painted[0].nodes, [shapeA, para1, both]);
+
+  // Subtree removal checks stage.contains once on the subtree root, then unindexes descendants.
+  const group = makeNode("div", { "data-element-id": "group-1" }, 4);
+  const child1 = makeNode("div", { "data-element-id": "child-1" }, 5);
+  const child2 = makeNode("div", { "data-anim-id": "child-2" }, 6);
+  group.addDescendant(child1);
+  group.addDescendant(child2);
+  stage.addDescendant(group);
+  stage._descendants.push(child1, child2);
+
+  queuedRecords.push({ type: "childList", target: stage, addedNodes: [group], removedNodes: [] });
+  updates.apply(stage, new Map([["shape-a", { opacity: 0.5 }]]), new Set(), new Set(), undefined, (_s, _st, _c, _h, nodes) => {
+    painted.push({ nodes: [...nodes] });
+  });
+  assert.equal(containsCalls, 1, "added subtree checks stage.contains only once on its root");
+  assert.deepEqual(painted[1].nodes, [group, child1, child2]);
+
+  containsCalls = 0;
+  stage.removeDescendant(group);
+  stage._descendants.splice(stage._descendants.indexOf(child1), 2);
+  queuedRecords.push({ type: "childList", target: stage, addedNodes: [], removedNodes: [group] });
+  updates.apply(
+    stage,
+    new Map([["shape-a", { opacity: 0.5 }], ["child-1", { opacity: 0.2 }]]),
+    new Set(),
+    new Set(),
+    undefined,
+    (_s, _st, _c, _h, nodes) => {
+      painted.push({ nodes: [...nodes] });
+    },
+  );
+  assert.equal(containsCalls, 1, "removed subtree checks stage.contains only once on its root");
+  assert.deepEqual(painted[2].nodes, [], "unindexed removed nodes are not repainted");
+
+  // Re-entrant reset() during render callback must make firstHost()/flush() a safe no-op.
+  let capturedFirstHost;
+  updates.apply(
+    stage,
+    new Map([["shape-a", { build: true }]]),
+    new Set(),
+    new Set(),
+    (_ids, firstHost) => {
+      capturedFirstHost = firstHost;
+      queuedRecords.push({ type: "attributes", target: shapeA });
+      updates.reset();
+      assert.equal(capturedFirstHost("shape-a"), undefined);
+    },
+    () => assert.fail("superseded commit must not paint after reset()"),
+  );
+  updates.reset();
 });
