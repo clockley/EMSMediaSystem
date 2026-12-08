@@ -53,7 +53,9 @@ import {
   songUriPrefix,
   isSongPath,
   configureEmsMediaUrls,
+  collectScheduleEmsMediaPaths,
   mediaSourceAsLocalPath,
+  seedEmsMediaUrls,
 } from "../shared/app-media-utils.mjs";
 import { installEmsMediaCrossOriginPolicy } from "../shared/ems-media-url.mjs";
 import {
@@ -900,6 +902,7 @@ let songsAPI;
 let slidesAPI;
 let webUtils;
 let attachCubicWaveShaper;
+let prewarmEmsMediaPaths;
 let timeRemaining;
 let __dirname;
 
@@ -945,6 +948,10 @@ function attachElectronBridge() {
   slidesAPI = electron.slidesAPI;
   webUtils = electron.webUtils;
   attachCubicWaveShaper = electron.attachCubicWaveShaper;
+  prewarmEmsMediaPaths =
+    typeof electron.prewarmEmsMediaPaths === "function"
+      ? electron.prewarmEmsMediaPaths
+      : null;
   timeRemaining = electron.timeRemaining;
   __dirname = electron.__dirname;
   
@@ -1007,6 +1014,22 @@ function attachElectronBridge() {
   });
 
   globalThis.invoke = invoke;
+}
+
+async function prewarmScheduleMediaPaths(items = mediaQueue, options = {}) {
+  if (typeof prewarmEmsMediaPaths !== "function") return [];
+  const candidates = collectScheduleEmsMediaPaths(items, options);
+  if (candidates.length === 0) return [];
+  try {
+    const pairs = await prewarmEmsMediaPaths(candidates);
+    if (Array.isArray(pairs) && pairs.length > 0) {
+      seedEmsMediaUrls(pairs);
+    }
+    return Array.isArray(pairs) ? pairs : [];
+  } catch (err) {
+    console.error("Failed to prewarm schedule ems-media paths:", err);
+    return [];
+  }
 }
 
 /**
@@ -2621,6 +2644,7 @@ function insertQueueEntriesAfterSelection(entries, insertionPoint = null) {
   mediaQueue.splice(insertIndex, 0, ...nextEntries);
   shiftQueueIndexesForInsertion(insertIndex, nextEntries.length);
   revealNewQueueEntries(nextEntries);
+  void prewarmScheduleMediaPaths(nextEntries);
   return insertIndex;
 }
 
@@ -3058,6 +3082,9 @@ async function restoreQueueClearUndoSnapshot() {
 
   renderQueue();
   saveMediaFile();
+  void prewarmScheduleMediaPaths(restoredQueue, {
+    projectThemes: projectThemeDefaults,
+  });
 
   if (
     snap.wasPresentationActive &&
@@ -4844,6 +4871,7 @@ export {
   queueItemCueStartTime,
   queueItemSupportsCueStartTime,
   populateDisplaySelect,
+  prewarmScheduleMediaPaths,
   readSlideTransitionControls,
   reconcileSongPlayOrder,
   recoverOutputHoldsToDeckPage,

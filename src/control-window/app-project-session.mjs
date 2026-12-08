@@ -65,6 +65,7 @@ import {
   parseSongQueuePath,
   previewCueIndex,
   previewLoadToken,
+  prewarmScheduleMediaPaths,
   projectBibleQueueName,
   projectBibleReferenceEntryForQueueItem,
   projectBibleReferenceOnlyEntry,
@@ -249,8 +250,12 @@ async function pinQueueMediaSources(items, opts = {}) {
     scheduleMediaWatchSync();
     return false;
   }
+  const sessionRevision = projectSessionRevision;
   let changed = false;
+  const pinnedTargets = [];
+  const resolvedPaths = [];
   for (const item of targets) {
+    if (projectSessionRevision !== sessionRevision) return false;
     const payload = mediaPinPayloadForItem(item);
     if (!payload) continue;
     try {
@@ -258,12 +263,23 @@ async function pinQueueMediaSources(items, opts = {}) {
         ...payload,
         verifyStagedPin: opts.repairStaging === true,
       });
+      if (projectSessionRevision !== sessionRevision) return false;
+      if (!mediaQueue.includes(item)) continue;
+      pinnedTargets.push(item);
+      if (typeof pinned?.resolvedPath === "string" && pinned.resolvedPath.length > 0) {
+        resolvedPaths.push(pinned.resolvedPath);
+      }
       changed = applyPinnedMediaSource(item, pinned, {
         clearPendingMediaUpdate: opts.clearPendingMediaUpdate === true,
       }) || changed;
     } catch (err) {
       console.error(`Failed to pin media source ${item.path}:`, err);
     }
+  }
+  if (projectSessionRevision !== sessionRevision) return false;
+  if (pinnedTargets.length > 0 || resolvedPaths.length > 0) {
+    await prewarmScheduleMediaPaths(pinnedTargets, { extraPaths: resolvedPaths });
+    if (projectSessionRevision !== sessionRevision) return false;
   }
   if (changed) {
     renderQueue();
@@ -593,6 +609,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
     const nextProjectPath =
       typeof state.projectPath === "string" ? state.projectPath : currentProjectPath || "";
     projectSessionRevision++;
+    const sessionRevision = projectSessionRevision;
     currentProjectPath = nextProjectPath;
     currentProjectGuid = projectGuidFromState(state) || generateProjectGuid();
     currentProjectCreated =
@@ -786,6 +803,9 @@ function applyProjectStateSnapshot(state, opts = {}) {
     })
     .filter(Boolean) });
   ensureProjectQueueIdentityAndGroups({ preserveExistingGroups: true });
+  const initialSchedulePrewarm = prewarmScheduleMediaPaths(mediaQueue, {
+    projectThemes: projectThemeDefaults,
+  });
   Object.assign(bibleDesignerState, resolvedBibleStyleDefaults());
   setSharedRendererState({ selectedQueueAnchorIndex: -1 });
   const firstPlayableIndex = mediaQueue.findIndex((item) =>
@@ -831,11 +851,21 @@ function applyProjectStateSnapshot(state, opts = {}) {
   updateDynUI();
   syncBibleStyleControlsFromState();
   const restorePreview = async () => {
+    const restorePreviewToken =
+      mediaQueue.length > 0 && currentMode === MEDIAPLAYER
+        ? nextPreviewLoadToken()
+        : null;
     if (mediaQueue.length > 0 && currentMode === MEDIAPLAYER) {
       await pinQueueMediaSources(mediaQueue, {
         skipScheduleAutosave: true,
         repairStaging: true,
       });
+      await initialSchedulePrewarm;
+      if (projectSessionRevision !== sessionRevision) return;
+      if (previewLoadToken !== restorePreviewToken) {
+        scheduleMediaWatchSync();
+        return;
+      }
       const previewIndex =
         currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
           ? currentQueueIndex
@@ -846,7 +876,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
       }
       try {
         await loadQueueItemIntoControlWindow(mediaQueue[previewIndex], {
-          previewLoadToken: nextPreviewLoadToken(),
+          previewLoadToken: restorePreviewToken,
         });
       } catch (err) {
         console.error("Failed to load restored preview:", err);
@@ -856,6 +886,8 @@ function applyProjectStateSnapshot(state, opts = {}) {
         skipScheduleAutosave: true,
         repairStaging: true,
       });
+      await initialSchedulePrewarm;
+      if (projectSessionRevision !== sessionRevision) return;
     }
     scheduleMediaWatchSync();
   };

@@ -15,6 +15,7 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 import {
+  createEmsMediaLruCache,
   isEmsMediaEligiblePath,
   isEmsMediaUrl,
   localPathFromFileUrl,
@@ -402,10 +403,20 @@ export function localPathToFileUrl(filePath) {
 /**
  * Synchronous bridge to the main-process opaque media registry. Until a
  * renderer configures it, every local path keeps mapping to file://.
+ *
+ * Both forward and reverse caches are bounded O(1) LRUs kept in lockstep MRU
+ * order so repeated schedule switches and staged snapshot paths cannot leak.
  */
+const MAX_RENDERER_EMS_MEDIA_URL_CACHE = 4096;
 let registerEmsMediaPath = null;
-const localPathByEmsMediaUrl = new Map();
-const emsMediaUrlByLocalPath = new Map();
+const localPathByEmsMediaUrl = createEmsMediaLruCache(MAX_RENDERER_EMS_MEDIA_URL_CACHE);
+const emsMediaUrlByLocalPath = createEmsMediaLruCache(MAX_RENDERER_EMS_MEDIA_URL_CACHE);
+
+function rememberRendererEmsMediaUrl(localPath, registered) {
+  const canonicalUrl = registered.replace(/[?#].*$/, "");
+  emsMediaUrlByLocalPath.set(localPath, registered);
+  localPathByEmsMediaUrl.set(canonicalUrl, localPath);
+}
 
 /**
  * Enable `ems-media://` URLs for local MP4/M4V/MOV video and PowerPoint files in this renderer.
@@ -426,6 +437,156 @@ export function emsMediaUrlsEnabled() {
   return registerEmsMediaPath !== null;
 }
 
+/**
+ * Seed the renderer-side ems-media URL map from `[filePath, emsMediaUrl]` pairs
+ * returned by batch prewarming so {@link pathToMediaUrl} and reverse lookups
+ * resolve in memory without crossing the preload bridge.
+ */
+export function seedEmsMediaUrls(entries) {
+  if (!emsMediaUrlsEnabled() || !Array.isArray(entries)) return 0;
+  let seeded = 0;
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length < 2) continue;
+    const [rawPath, registered] = entry;
+    if (typeof rawPath !== "string" || rawPath.length === 0 || !isEmsMediaUrl(registered)) continue;
+    const localPath = /^file:\/\//i.test(rawPath) ? localPathFromFileUrl(rawPath) : rawPath;
+    if (!localPath || !isEmsMediaEligiblePath(localPath)) continue;
+    rememberRendererEmsMediaUrl(localPath, registered);
+    seeded += 1;
+  }
+  return seeded;
+}
+
+/**
+ * Collect unique `ems-media://`-eligible local file paths referenced by a
+ * schedule/queue (direct clips/decks, staged paths, embedded song/deck/Bible
+ * background videos, and item/project theme assets).
+ */
+export function collectScheduleEmsMediaPaths(items, options = {}) {
+  const out = [];
+  const seen = new Set();
+
+  const addCandidate = (raw) => {
+    if (typeof raw !== "string" || raw.length === 0) return;
+    if (isBiblePath(raw) || isSongPath(raw) || isEmsMediaUrl(raw)) return;
+    const localPath = /^file:\/\//i.test(raw) ? localPathFromFileUrl(raw) : raw;
+    if (!localPath || !isEmsMediaEligiblePath(localPath) || seen.has(localPath)) return;
+    seen.add(localPath);
+    out.push(localPath);
+  };
+
+  const addProfilePaths = (profile) => {
+    if (!profile || typeof profile !== "object") return;
+    addCandidate(profile.canvas?.background?.path);
+    addCandidate(profile.canvas?.background?.assetUrl);
+    addCandidate(profile.background?.path);
+    addCandidate(profile.backgroundPath);
+    addCandidate(profile.lowerThird?.bar?.backgroundPath);
+    addCandidate(profile.lowerThird?.bar?.mediaPath);
+  };
+
+  const addThemePaths = (theme) => {
+    if (!theme || typeof theme !== "object") return;
+    if (Array.isArray(theme.assets)) {
+      for (const asset of theme.assets) {
+        addCandidate(asset?.path);
+        addCandidate(asset?.url);
+        addCandidate(asset?.assetUrl);
+      }
+    }
+    if (theme.profiles && typeof theme.profiles === "object") {
+      for (const kindProfiles of Object.values(theme.profiles)) {
+        if (!kindProfiles || typeof kindProfiles !== "object") continue;
+        for (const roleProfile of Object.values(kindProfiles)) {
+          addProfilePaths(roleProfile);
+        }
+      }
+    }
+    addProfilePaths(theme);
+  };
+
+  const addSlideObjectPaths = (objects) => {
+    if (!Array.isArray(objects)) return;
+    for (const object of objects) {
+      if (!object || typeof object !== "object") continue;
+      addCandidate(object.background?.path);
+      addCandidate(object.image?.path);
+      addCandidate(object.video?.path);
+      addCandidate(object.media?.path);
+      addCandidate(object.path);
+    }
+  };
+
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!item || typeof item !== "object" || item.type === "section") continue;
+      addCandidate(item.path);
+      addCandidate(item.originalPath);
+      addCandidate(item.resolvedPath);
+      addCandidate(item.liveSource?.originalPath);
+      addCandidate(item.bible?.backgroundPath);
+      addCandidate(item.bible?.style?.backgroundPath);
+
+      const itemTheme = item.itemTheme || item.bible?.itemTheme;
+      if (itemTheme && typeof itemTheme === "object") {
+        addThemePaths(itemTheme.snapshot);
+        if (itemTheme.overrides && typeof itemTheme.overrides === "object") {
+          for (const profile of Object.values(itemTheme.overrides)) {
+            addProfilePaths(profile);
+          }
+        }
+      }
+
+      const song = item.songSnapshot;
+      if (song && typeof song === "object") {
+        addCandidate(song.style?.backgroundPath);
+        if (Array.isArray(song.sections)) {
+          for (const section of song.sections) {
+            addCandidate(section?.background?.path);
+            addCandidate(section?.backgroundPath);
+            addSlideObjectPaths(section?.slideObjects);
+          }
+        }
+        if (song.pageOverrides && typeof song.pageOverrides === "object") {
+          for (const override of Object.values(song.pageOverrides)) {
+            addCandidate(override?.background?.path);
+          }
+        }
+      }
+
+      const deck = item.deckSnapshot;
+      if (deck && typeof deck === "object") {
+        addCandidate(deck.style?.backgroundPath);
+        addCandidate(deck.theme?.background?.path);
+        addCandidate(deck.theme?.backgroundPath);
+        if (Array.isArray(deck.pages)) {
+          for (const page of deck.pages) {
+            addCandidate(page?.background?.path);
+            addCandidate(page?.backgroundPath);
+            addSlideObjectPaths(page?.objects);
+            addSlideObjectPaths(page?.slideObjects);
+          }
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(options?.extraPaths)) {
+    for (const extraPath of options.extraPaths) {
+      addCandidate(extraPath);
+    }
+  }
+
+  const snapshots = options?.projectThemes?.snapshots;
+  if (snapshots && typeof snapshots === "object") {
+    for (const entry of Object.values(snapshots)) {
+      addThemePaths(entry?.theme || entry);
+    }
+  }
+
+  return out;
+}
+
 export function pathToMediaUrl(filePath, cacheBust) {
   if (!filePath || typeof filePath !== "string") return "";
   if (isBiblePath(filePath) || isSongPath(filePath)) return "";
@@ -437,8 +598,7 @@ export function pathToMediaUrl(filePath, cacheBust) {
     const registered = emsMediaUrlByLocalPath.get(localPath) || registerEmsMediaPath(localPath);
     if (isEmsMediaUrl(registered)) {
       url = registered;
-      emsMediaUrlByLocalPath.set(localPath, registered);
-      localPathByEmsMediaUrl.set(registered.replace(/[?#].*$/, ""), localPath);
+      rememberRendererEmsMediaUrl(localPath, registered);
     }
   }
   url ||= /^file:\/\//i.test(filePath) ? filePath : localPathToFileUrl(filePath);

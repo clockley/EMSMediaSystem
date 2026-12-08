@@ -17,7 +17,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { contextBridge, ipcRenderer, webUtils } from "electron/renderer";
 import { FadeOut, attachCubicWaveShaper } from "../shared/audioFx.min.mjs";
-import { createEmsMediaLruCache } from "../shared/ems-media-url.min.mjs";
+import {
+  createEmsMediaLruCache,
+  isEmsMediaEligiblePath,
+  localPathFromFileUrl,
+} from "../shared/ems-media-url.min.mjs";
 
 let isInitialized = false;
 let initPromise = null;
@@ -51,6 +55,7 @@ function handleTimeRemainingMessage(messageEvent) {
 
 const MAX_EMS_MEDIA_URL_CACHE = 4096;
 const emsMediaUrlCache = createEmsMediaLruCache(MAX_EMS_MEDIA_URL_CACHE);
+const inFlightEmsMediaPrewarms = new Map();
 
 function rememberEmsMediaUrl(filePath, url) {
   if (typeof filePath !== "string" || typeof url !== "string" || !filePath || !url) return;
@@ -324,11 +329,62 @@ contextBridge.exposeInMainWorld("electron", {
   },
   prewarmEmsMediaPaths: async (filePaths) => {
     if (!Array.isArray(filePaths) || filePaths.length === 0) return [];
-    const missing = filePaths.filter((p) => typeof p === "string" && p.length > 0 && !emsMediaUrlCache.has(p));
-    if (missing.length === 0) return [];
-    const pairs = await ipcRenderer.invoke("ems-media-register-paths", missing);
-    cacheEmsMediaEntries(pairs);
-    return pairs;
+    const allPairs = [];
+    const missing = [];
+    const pendingInFlight = [];
+    const seen = new Set();
+    for (const raw of filePaths) {
+      if (typeof raw !== "string" || raw.length === 0) continue;
+      const localPath = /^file:\/\//i.test(raw) ? localPathFromFileUrl(raw) : raw;
+      if (!localPath || !isEmsMediaEligiblePath(localPath) || seen.has(localPath)) continue;
+      seen.add(localPath);
+      const cached = emsMediaUrlCache.get(localPath);
+      if (cached !== undefined) {
+        allPairs.push([localPath, cached]);
+        continue;
+      }
+      const inFlight = inFlightEmsMediaPrewarms.get(localPath);
+      if (inFlight) {
+        pendingInFlight.push(inFlight.then((url) => (url ? [localPath, url] : null)));
+        continue;
+      }
+      missing.push(localPath);
+    }
+    for (let offset = 0; offset < missing.length; offset += 512) {
+      const chunk = missing.slice(offset, offset + 512);
+      const chunkInFlight = new Map();
+      const chunkPromise = ipcRenderer
+        .invoke("ems-media-register-paths", chunk)
+        .then((pairs) => {
+          cacheEmsMediaEntries(pairs);
+          return Array.isArray(pairs) ? pairs : [];
+        });
+      for (const localPath of chunk) {
+        const perPath = chunkPromise.then(
+          () => emsMediaUrlCache.get(localPath) || "",
+          () => "",
+        );
+        chunkInFlight.set(localPath, perPath);
+        inFlightEmsMediaPrewarms.set(localPath, perPath);
+      }
+      try {
+        const pairs = await chunkPromise;
+        for (const pair of pairs) allPairs.push(pair);
+      } finally {
+        for (const [localPath, perPath] of chunkInFlight) {
+          if (inFlightEmsMediaPrewarms.get(localPath) === perPath) {
+            inFlightEmsMediaPrewarms.delete(localPath);
+          }
+        }
+      }
+    }
+    if (pendingInFlight.length > 0) {
+      const settled = await Promise.all(pendingInFlight);
+      for (const pair of settled) {
+        if (pair) allPairs.push(pair);
+      }
+    }
+    return allPairs;
   },
   connectPptxThumbnailService: (requestId) =>
     ipcRenderer.send("pptx-thumbnail-connect", { requestId: String(requestId || "") }),

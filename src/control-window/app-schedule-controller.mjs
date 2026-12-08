@@ -100,6 +100,7 @@ import {
   previewAudioCueIndex,
   previewCueIndex,
   previewCueVideoIndex,
+  prewarmScheduleMediaPaths,
   queueDropIndicatorIndex,
   queueEntriesForBibleVerseDragPayload,
   queueIndexInRange,
@@ -1313,6 +1314,7 @@ function insertQueueEntriesAt(entries, insertIndex, options = {}) {
   synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
   shiftQueueIndexesForInsertion(index, nextEntries.length);
   revealNewQueueEntries(nextEntries);
+  void prewarmScheduleMediaPaths(nextEntries);
   return index;
 }
 

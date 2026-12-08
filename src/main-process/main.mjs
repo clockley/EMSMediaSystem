@@ -135,6 +135,7 @@ import {
 } from "./media-protocol.min.mjs";
 import {
   EMS_MEDIA_POWERPOINT_EXTENSION_RE,
+  EMS_MEDIA_VIDEO_EXTENSION_RE,
   isEmsMediaEligiblePath,
   isEmsMediaUrl,
   localPathFromFileUrl,
@@ -455,7 +456,7 @@ const emsMediaPathRegistry = createEmsMediaPathRegistry({
   },
 });
 
-function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0 } = {}) {
+function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0, excludeSender = null } = {}) {
   if (!Array.isArray(candidates) || candidates.length === 0) return [];
   const pairs = [];
   let prewarmed = 0;
@@ -463,7 +464,8 @@ function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0 } = {}) {
     if (typeof raw !== "string" || raw.length === 0) continue;
     const localCandidate = /^file:\/\//i.test(raw) ? localPathFromFileUrl(raw) : raw;
     if (!localCandidate || !isEmsMediaEligiblePath(localCandidate)) continue;
-    const allowPrewarm = prewarmed < prewarmLimit;
+    const isVideo = EMS_MEDIA_VIDEO_EXTENSION_RE.test(localCandidate);
+    const allowPrewarm = isVideo && prewarmed < prewarmLimit;
     const url = emsMediaPathRegistry.registerPath(localCandidate, {
       prewarm: allowPrewarm,
       batch: true,
@@ -473,7 +475,7 @@ function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0 } = {}) {
     pairs.push([localCandidate, url]);
     if (raw !== localCandidate) pairs.push([raw, url]);
   }
-  if (pairs.length > 0) broadcastEmsMediaEntries(pairs);
+  if (pairs.length > 0) broadcastEmsMediaEntries(pairs, excludeSender);
   return pairs;
 }
 
@@ -6505,7 +6507,10 @@ function setIPC() {
       (targetWindow) => targetWindow && !targetWindow.isDestroyed() && targetWindow.webContents === sender,
     );
     if (!isOwnedRenderer || !Array.isArray(filePaths)) return [];
-    return preRegisterEmsMediaBatch(filePaths.slice(0, 512), { prewarmLimit: 16 });
+    return preRegisterEmsMediaBatch(filePaths.slice(0, 512), {
+      prewarmLimit: 16,
+      excludeSender: sender,
+    });
   });
   ipcMain.handle("get-system-time", getSystemTIme);
   ipcMain.handle("get-platform", getPlatform);
