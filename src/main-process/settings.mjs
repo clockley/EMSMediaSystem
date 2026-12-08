@@ -23,7 +23,8 @@ SOFTWARE.
 */
 
 import writeFileAtomic from 'write-file-atomic';
-import { readFileSync, existsSync, mkdirSync, renameSync } from 'fs';
+import { readFileSync, existsSync, renameSync } from 'fs';
+import { mkdir } from 'fs/promises';
 
 // Memory cache
 const cache = {
@@ -32,16 +33,24 @@ const cache = {
     filePath: null,
     isDirty: false,
     writeBlocked: false,
-    loadError: null
+    loadError: null,
+    generation: 0,
+    revision: 0,
+    flushedRevision: 0
 };
 
+let writeQueue = Promise.resolve();
+
 function init(settingsDirPath) {
+    cache.generation += 1;
     cache.dirPath = settingsDirPath;
     cache.filePath = `${settingsDirPath}/settings.json`;
     cache.data = null;
     cache.isDirty = false;
     cache.writeBlocked = false;
     cache.loadError = null;
+    cache.revision = 0;
+    cache.flushedRevision = 0;
     loadSettings();
 }
 
@@ -51,6 +60,11 @@ function getSettingsDirPath() {
 
 function getSettingsFilePath() {
     return cache.filePath;
+}
+
+function markDirty() {
+    cache.revision += 1;
+    cache.isDirty = true;
 }
 
 // Optimized get value from object using path
@@ -71,18 +85,24 @@ function getValueByPath(obj, path) {
     return result;
 }
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
 // Optimized set value in object using path
 function setValueByPath(obj, path, value) {
     const parts = Array.isArray(path) ? path : path.split('.');
     let current = obj;
     for (let i = 0; i < parts.length - 1; i++) {
         const part = parts[i];
-        if (!(part in current)) {
+        if (FORBIDDEN_PATH_SEGMENTS.has(part)) return obj;
+        if (!(part in current) || current[part] === null || typeof current[part] !== 'object') {
             current[part] = {};
         }
         current = current[part];
     }
-    current[parts[parts.length - 1]] = value;
+    const lastPart = parts[parts.length - 1];
+    if (!FORBIDDEN_PATH_SEGMENTS.has(lastPart)) {
+        current[lastPart] = value;
+    }
     return obj;
 }
 
@@ -131,20 +151,11 @@ function loadSettings() {
     }
 }
 
-function saveSettings(data) {
+function assertWritable() {
     if (cache.writeBlocked) {
         const detail = cache.loadError?.message ? `: ${cache.loadError.message}` : '';
         throw new Error(`Settings writes are disabled because the existing file could not be read safely${detail}`);
     }
-    const filePath = getSettingsFilePath();
-    const dirPath = getSettingsDirPath();
-
-    if (!existsSync(dirPath)) {
-        mkdirSync(dirPath, { recursive: true });
-    }
-
-    writeFileAtomic.sync(filePath, JSON.stringify(data));
-    cache.isDirty = false;
 }
 
 // Core functions
@@ -158,65 +169,107 @@ function has(keyPath) {
 }
 
 async function set(keyPath, value) {
+    if (!cache.data || typeof cache.data !== 'object') cache.data = {};
     if (arguments.length === 1) {
-        cache.data = keyPath;
+        cache.data = keyPath && typeof keyPath === 'object' && !Array.isArray(keyPath) ? keyPath : {};
     } else {
         setValueByPath(cache.data, keyPath, value);
     }
-    cache.isDirty = true;
+    markDirty();
 }
 
 function setSync(keyPath, value) {
+    if (!cache.data || typeof cache.data !== 'object') cache.data = {};
     if (arguments.length === 1) {
-        cache.data = keyPath;
+        cache.data = keyPath && typeof keyPath === 'object' && !Array.isArray(keyPath) ? keyPath : {};
     } else {
         setValueByPath(cache.data, keyPath, value);
     }
-    cache.isDirty = true;
+    markDirty();
 }
 
 async function unset(keyPath) {
+    if (!cache.data || typeof cache.data !== 'object') cache.data = {};
     if (!keyPath) {
         cache.data = {};
-        cache.isDirty = true;
+        markDirty();
         return;
     }
 
     const parts = Array.isArray(keyPath) ? keyPath : keyPath.split('.');
     let current = cache.data;
     for (let i = 0; i < parts.length - 1; i++) {
-        if (!(parts[i] in current)) return;
+        if (FORBIDDEN_PATH_SEGMENTS.has(parts[i])) return;
+        if (!current || typeof current !== 'object' || !(parts[i] in current)) return;
         current = current[parts[i]];
     }
-    delete current[parts[parts.length - 1]];
-    cache.isDirty = true;
+    const lastPart = parts[parts.length - 1];
+    if (!FORBIDDEN_PATH_SEGMENTS.has(lastPart) && current && typeof current === 'object') {
+        delete current[lastPart];
+        markDirty();
+    }
 }
 
 function unsetSync(keyPath) {
+    if (!cache.data || typeof cache.data !== 'object') cache.data = {};
     if (!keyPath) {
         cache.data = {};
-        cache.isDirty = true;
+        markDirty();
         return;
     }
 
     const parts = Array.isArray(keyPath) ? keyPath : keyPath.split('.');
     let current = cache.data;
     for (let i = 0; i < parts.length - 1; i++) {
-        if (!(parts[i] in current)) return;
+        if (FORBIDDEN_PATH_SEGMENTS.has(parts[i])) return;
+        if (!current || typeof current !== 'object' || !(parts[i] in current)) return;
         current = current[parts[i]];
     }
-    delete current[parts[parts.length - 1]];
-    cache.isDirty = true;
+    const lastPart = parts[parts.length - 1];
+    if (!FORBIDDEN_PATH_SEGMENTS.has(lastPart) && current && typeof current === 'object') {
+        delete current[lastPart];
+        markDirty();
+    }
 }
 
 function file() {
     return getSettingsFilePath();
 }
 
-async function flush() {
-    if (cache.isDirty) {
-        saveSettings(cache.data);
+function flush() {
+    if (!cache.isDirty && cache.revision <= cache.flushedRevision) {
+        return writeQueue;
     }
+    if (cache.writeBlocked) {
+        return Promise.reject(
+            new Error(
+                `Settings writes are disabled because the existing file could not be read safely${
+                    cache.loadError?.message ? `: ${cache.loadError.message}` : ''
+                }`
+            )
+        );
+    }
+    const targetGeneration = cache.generation;
+    const run = writeQueue.then(async () => {
+        if (cache.generation !== targetGeneration) return;
+        assertWritable();
+        if (!cache.isDirty || cache.flushedRevision >= cache.revision) {
+            return;
+        }
+        const writingRevision = cache.revision;
+        const filePath = getSettingsFilePath();
+        const dirPath = getSettingsDirPath();
+        const serialized = JSON.stringify(cache.data);
+        await mkdir(dirPath, { recursive: true });
+        if (cache.generation !== targetGeneration) return;
+        await writeFileAtomic(filePath, serialized);
+        if (cache.generation === targetGeneration) {
+            cache.flushedRevision = Math.max(cache.flushedRevision, writingRevision);
+            cache.isDirty = cache.revision > cache.flushedRevision;
+        }
+    });
+    writeQueue = run.catch(() => {});
+    return run;
 }
 
 const getSync = get;

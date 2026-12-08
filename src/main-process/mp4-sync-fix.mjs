@@ -39,6 +39,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
 import { open } from "node:fs/promises";
+import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
 
 /** Refuse to buffer absurd `moov` boxes (2 h feature films are ~10–40 MiB). */
 const MAX_MOOV_BYTES = 192 * 1024 * 1024;
@@ -556,16 +557,7 @@ export function parseMoovForVideoSyncTable(moovBuf) {
   };
 }
 
-/**
- * Analyse `filePath` and describe the virtual `stss` patch it needs.
- *
- * @returns {Promise<null | {
- *   filePath: string, fileSize: number, mtimeMs: number, ctimeMs: number, ino: number, dev: number,
- *   stssOffset: number, patchBytes: Buffer,
- *   originalSyncCount: number, idrSyncCount: number,
- * }>} null when the file needs (or supports) no patch.
- */
-export async function analyzeMp4SyncSamplesUncached(filePath) {
+async function analyzeMp4SyncSamplesInline(filePath) {
   const fh = await open(filePath, "r");
   try {
     const stat = await fh.stat();
@@ -620,6 +612,221 @@ export async function analyzeMp4SyncSamplesUncached(filePath) {
   }
 }
 
+const MP4_WORKER_FLAG = "emsMp4SyncWorker";
+const MAX_MP4_WORKERS = 2;
+const MP4_WORKER_IDLE_MS = 30_000;
+const mp4Workers = [];
+let nextMp4TaskId = 1;
+
+function createMp4LifecycleError(message) {
+  const err = new Error(message);
+  err.emsWorkerLifecycleError = true;
+  return err;
+}
+
+function reconstructMp4WorkerError(serialized) {
+  const message = serialized?.message || "MP4 sync analysis failed";
+  const err =
+    serialized?.name === "Mp4FormatError"
+      ? new Mp4FormatError(message)
+      : new Error(message);
+  if (typeof serialized?.name === "string" && err.name !== serialized.name) {
+    err.name = serialized.name;
+  }
+  if (serialized?.code !== undefined) {
+    err.code = serialized.code;
+  }
+  return err;
+}
+
+function clearSlotIdleTimer(slot) {
+  if (slot.idleTimer !== null) {
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = null;
+  }
+}
+
+function armSlotIdleTimer(slot) {
+  clearSlotIdleTimer(slot);
+  if (!slot.alive || slot.pending.size > 0) return;
+  slot.idleTimer = setTimeout(() => {
+    slot.idleTimer = null;
+    if (!slot.alive || slot.pending.size > 0) return;
+    slot.alive = false;
+    const idx = mp4Workers.indexOf(slot);
+    if (idx >= 0) mp4Workers.splice(idx, 1);
+    slot.worker.removeAllListeners();
+    try {
+      void slot.worker.terminate();
+    } catch {}
+  }, MP4_WORKER_IDLE_MS);
+  slot.idleTimer.unref?.();
+}
+
+function createMp4WorkerSlot() {
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { [MP4_WORKER_FLAG]: true },
+  });
+  worker.unref();
+  const slot = {
+    worker,
+    pending: new Map(),
+    alive: true,
+    idleTimer: null,
+  };
+
+  const removeSlot = (reason) => {
+    clearSlotIdleTimer(slot);
+    slot.alive = false;
+    const idx = mp4Workers.indexOf(slot);
+    if (idx >= 0) mp4Workers.splice(idx, 1);
+    worker.removeAllListeners();
+    if (slot.pending.size > 0) {
+      const entries = [...slot.pending.values()];
+      slot.pending.clear();
+      for (const entry of entries) {
+        entry.reject(reason);
+      }
+    }
+  };
+
+  worker.on("message", (msg) => {
+    const entry = slot.pending.get(msg?.id);
+    if (!entry) return;
+    slot.pending.delete(msg.id);
+    if (slot.pending.size === 0) {
+      worker.unref();
+      armSlotIdleTimer(slot);
+    }
+    if (msg.error) {
+      entry.reject(reconstructMp4WorkerError(msg.error));
+      return;
+    }
+    const result = msg.result;
+    if (result?.patchBytes) {
+      result.patchBytes = Buffer.from(
+        result.patchBytes.buffer,
+        result.patchBytes.byteOffset,
+        result.patchBytes.byteLength,
+      );
+    }
+    entry.resolve(result);
+  });
+
+  worker.on("error", (err) => {
+    const wrapped = err instanceof Error ? err : new Error(String(err));
+    wrapped.emsWorkerLifecycleError = true;
+    removeSlot(wrapped);
+  });
+
+  worker.once("exit", (code) => {
+    removeSlot(createMp4LifecycleError(`MP4 sync worker exited unexpectedly (code ${code ?? "unknown"})`));
+  });
+
+  mp4Workers.push(slot);
+  return slot;
+}
+
+function acquireMp4WorkerSlot() {
+  for (const slot of mp4Workers) {
+    if (slot.alive && slot.pending.size === 0) return slot;
+  }
+  if (mp4Workers.length < MAX_MP4_WORKERS) {
+    return createMp4WorkerSlot();
+  }
+  let best = mp4Workers[0];
+  for (let i = 1; i < mp4Workers.length; i++) {
+    if (mp4Workers[i].pending.size < best.pending.size) {
+      best = mp4Workers[i];
+    }
+  }
+  return best;
+}
+
+if (!isMainThread && workerData?.[MP4_WORKER_FLAG] === true && parentPort) {
+  parentPort.on("message", async (msg) => {
+    const id = msg?.id;
+    try {
+      const result = await analyzeMp4SyncSamplesInline(msg?.filePath);
+      if (result?.patchBytes) {
+        const detachedPatch = new Uint8Array(result.patchBytes.byteLength);
+        detachedPatch.set(result.patchBytes);
+        parentPort.postMessage(
+          { id, result: { ...result, patchBytes: detachedPatch } },
+          [detachedPatch.buffer],
+        );
+      } else {
+        parentPort.postMessage({ id, result });
+      }
+    } catch (err) {
+      parentPort.postMessage({
+        id,
+        error: {
+          message: err?.message || String(err),
+          name: err?.name || "Error",
+          code: err?.code,
+        },
+      });
+    }
+  });
+}
+
+/**
+ * Analyse `filePath` off the main thread and describe the virtual `stss` patch it needs.
+ *
+ * @returns {Promise<null | {
+ *   filePath: string, fileSize: number, mtimeMs: number, ctimeMs: number, ino: number, dev: number,
+ *   stssOffset: number, patchBytes: Buffer,
+ *   originalSyncCount: number, idrSyncCount: number,
+ * }>} null when the file needs (or supports) no patch.
+ */
+export async function analyzeMp4SyncSamplesUncached(filePath) {
+  if (!isMainThread) {
+    return analyzeMp4SyncSamplesInline(filePath);
+  }
+  let slot;
+  try {
+    slot = acquireMp4WorkerSlot();
+  } catch {
+    return analyzeMp4SyncSamplesInline(filePath);
+  }
+  return new Promise((resolve, reject) => {
+    const id = nextMp4TaskId++;
+    clearSlotIdleTimer(slot);
+    if (slot.pending.size === 0) {
+      slot.worker.ref();
+    }
+    slot.pending.set(id, { resolve, reject });
+    try {
+      slot.worker.postMessage({ id, filePath });
+    } catch (err) {
+      slot.pending.delete(id);
+      if (slot.pending.size === 0) {
+        slot.worker.unref();
+        armSlotIdleTimer(slot);
+      }
+      reject(err);
+    }
+  });
+}
+
+export function closeMp4SyncWorker() {
+  const slots = mp4Workers.splice(0, mp4Workers.length);
+  for (const slot of slots) {
+    clearSlotIdleTimer(slot);
+    slot.alive = false;
+    slot.worker.removeAllListeners();
+    const entries = [...slot.pending.values()];
+    slot.pending.clear();
+    for (const entry of entries) {
+      entry.reject(createMp4LifecycleError("MP4 sync worker closed"));
+    }
+    try {
+      void slot.worker.terminate();
+    } catch {}
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Cache
 // ---------------------------------------------------------------------------
@@ -658,12 +865,17 @@ export function analyzeMp4SyncSamples(filePath, stat, { onError } = {}) {
     (result) => {
       // Drop results whose file changed while we were reading it.
       if (result && !fileIdentityMatches(stat, result)) {
-        analysisCache.delete(key);
+        if (analysisCache.get(key) === entry) {
+          analysisCache.delete(key);
+        }
         return null;
       }
       return result;
     },
     (error) => {
+      if (error?.emsWorkerLifecycleError && analysisCache.get(key) === entry) {
+        analysisCache.delete(key);
+      }
       if (typeof onError === "function") onError(error);
       return null;
     },

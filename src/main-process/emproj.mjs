@@ -1295,6 +1295,34 @@ function buildSongQueueItemFromSequenceItem(item, assetById, extractedMediaPaths
   };
 }
 
+export function extractedProjectRootForSnapshot(snapshot) {
+  return snapshot && typeof snapshot === "object"
+    ? extractedProjectRootBySnapshot.get(snapshot) || ""
+    : "";
+}
+
+export async function adoptRecoveredExtractedProjectRoot(extractedRoot) {
+  if (typeof extractedRoot !== "string" || extractedRoot.length === 0) return null;
+  const resolved = path.resolve(extractedRoot);
+  const tmpRoot = path.resolve(os.tmpdir());
+  if (
+    path.dirname(resolved) !== tmpRoot ||
+    !path.basename(resolved).startsWith("ems-emproj-")
+  ) {
+    return null;
+  }
+  try {
+    const info = await stat(resolved);
+    if (!info.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  activeExtractedProjectRoots.add(resolved);
+  const handle = {};
+  extractedProjectRootBySnapshot.set(handle, resolved);
+  return handle;
+}
+
 export async function loadEmprojSnapshot(projectPath) {
   const extractRoot = await mkdtemp(path.join(os.tmpdir(), "ems-emproj-"));
   activeExtractedProjectRoots.add(path.resolve(extractRoot));

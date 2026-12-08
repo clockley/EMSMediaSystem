@@ -30,6 +30,7 @@ import {
   protocol,
   session,
   shell,
+  utilityProcess,
 } from "electron/main";
 import { constants as fsConstants } from "fs";
 import {
@@ -127,8 +128,10 @@ import {
 } from "./media-protocol.min.mjs";
 import { EMS_MEDIA_POWERPOINT_EXTENSION_RE, isEmsMediaUrl } from "../shared/ems-media-url.min.mjs";
 import { configureConfidenceCaptureRuntime } from "./confidence-capture-runtime.min.mjs";
+import { closeMp4SyncWorker } from "./mp4-sync-fix.min.mjs";
 import { createPptxThumbnailWindowService } from "./pptx-thumbnail-window.min.mjs";
 import { installSystemAppearance } from "./system-appearance.min.mjs";
+import { createMainWorkerClient } from "./worker-client.min.mjs";
 const nativeConfidenceCaptureEnabled = configureConfidenceCaptureRuntime({
   platform: process.platform,
   electronVersion: process.versions.electron,
@@ -142,6 +145,69 @@ const nativeStageConfidenceCaptureEnabled = configureConfidenceCaptureRuntime({
 });
 const derivedSrcDir = path.dirname(import.meta.dirname);
 const derivedRoot = path.dirname(derivedSrcDir);
+const mainWorker = createMainWorkerClient({
+  utilityProcess,
+  workerPath: path.join(derivedSrcDir, "main-process", "worker.min.mjs"),
+  getEnv: () => ({
+    ...process.env,
+    EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
+    EMS_DERIVED_ROOT: derivedRoot,
+  }),
+});
+const workerSnapshotMeta = new WeakMap();
+
+async function loadEmprojSnapshotOffThread(projectPath, { includeSerialized = false } = {}) {
+  const result = await mainWorker.call("loadEmprojSnapshot", {
+    projectPath,
+    includeSerialized,
+  });
+  const snapshot = result?.snapshot ?? null;
+  if (snapshot && typeof snapshot === "object") {
+    workerSnapshotMeta.set(snapshot, {
+      snapshotSessionId: typeof result?.snapshotSessionId === "string" ? result.snapshotSessionId : "",
+      extractedRoot: typeof result?.extractedRoot === "string" ? result.extractedRoot : "",
+    });
+  }
+  return includeSerialized ? { snapshot, data: result?.data ?? "" } : snapshot;
+}
+
+async function saveEmprojSnapshotOffThread(payload) {
+  return mainWorker.call("saveEmprojSnapshot", payload);
+}
+
+async function importProjectBackgroundAudioOffThread(snapshot, source) {
+  const meta = snapshot && typeof snapshot === "object" ? workerSnapshotMeta.get(snapshot) : null;
+  if (!meta?.snapshotSessionId && !meta?.extractedRoot) {
+    return importProjectBackgroundAudio(snapshot, source);
+  }
+  return mainWorker.call("importProjectBackgroundAudio", {
+    snapshotSessionId: meta.snapshotSessionId,
+    extractedRoot: meta.extractedRoot,
+    source,
+  });
+}
+
+async function cleanupExtractedProjectMediaOffThread(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  const meta = workerSnapshotMeta.get(snapshot) || null;
+  workerSnapshotMeta.delete(snapshot);
+  if (!meta?.snapshotSessionId && !meta?.extractedRoot) {
+    await cleanupExtractedProjectMedia(snapshot);
+    return;
+  }
+  try {
+    await mainWorker.call("cleanupExtractedProjectMedia", {
+      snapshotSessionId: meta.snapshotSessionId,
+      extractedRoot: meta.extractedRoot,
+    });
+  } catch (err) {
+    if (meta.extractedRoot) {
+      await rm(meta.extractedRoot, { recursive: true, force: true }).catch(() => {});
+    } else {
+      throw err;
+    }
+  }
+}
 let sessionID = 0;
 let innertubePromise = null;
 const youtubePathNTransformCache = new Map();
@@ -4261,16 +4327,22 @@ function isMissingArchiveMemberError(err) {
 async function loadAutosaveProjectSnapshotFromSettings() {
   const filePath = autosaveProjectPathFromSettings();
   if (!filePath) return null;
+  let snapshot = null;
   try {
-    const snapshot = await loadEmprojSnapshot(filePath);
+    snapshot = await loadEmprojSnapshotOffThread(filePath);
     if (await autosaveSnapshotHasMissingExtractedMedia(snapshot)) {
       console.warn("Ignoring autosave with missing extracted project media:", filePath);
-      await cleanupExtractedProjectMedia(snapshot).catch(() => {});
+      const staleSnapshot = snapshot;
+      snapshot = null;
+      await cleanupExtractedProjectMediaOffThread(staleSnapshot).catch(() => {});
       await writeSettings({ [AUTOSAVE_PROJECT_PATH_KEY]: "" });
       return null;
     }
     return snapshot;
   } catch (err) {
+    if (snapshot) {
+      await cleanupExtractedProjectMediaOffThread(snapshot).catch(() => {});
+    }
     console.error("Failed to load autosave project:", err);
     if (isMissingArchiveMemberError(err)) {
       console.warn("Ignoring corrupt autosave with missing archive member:", filePath);
@@ -4391,7 +4463,7 @@ async function handleShowBackgroundAudioDialog(event, storageMode) {
   await rememberMediaFolder(source);
   if (storageMode === "packed") {
     // Keep playback and later saves independent of the picked file.
-    const filePath = await importProjectBackgroundAudio(activeProjectSnapshot, source);
+    const filePath = await importProjectBackgroundAudioOffThread(activeProjectSnapshot, source);
     return { canceled: false, filePath, name };
   }
   return { canceled: false, filePath: source, name };
@@ -4767,183 +4839,31 @@ async function handleShowRelinkFolderDialog(event) {
   return { canceled: false, filePath: result.filePaths[0] };
 }
 
-function relinkOriginalName(item) {
-  const candidates = [
-    item?.originalName,
-    item?.originalPath,
-    item?.path,
-    item?.name,
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string" || candidate.length === 0) continue;
-    const parts = candidate.split(/[/\\]/);
-    return parts[parts.length - 1] || candidate;
-  }
-  return "";
-}
-
-async function scoreRelinkCandidate(item, candidatePath, expectedName) {
-  let info;
-  try {
-    info = await stat(candidatePath);
-    if (!info.isFile()) return null;
-  } catch {
-    return null;
-  }
-
-  const expectedSize = Number.isFinite(item?.sizeBytes) ? item.sizeBytes : null;
-  if (expectedSize !== null && info.size !== expectedSize) {
-    return null;
-  }
-
-  let score = 100;
-  if (path.basename(candidatePath) === expectedName) score += 20;
-  if (expectedSize !== null) score += 80;
-
-  const storedHash = storedFileHashFromRecord(item);
-  if (storedHash) {
-    let computedHash = "";
-    try {
-      computedHash = await hashMediaFile(candidatePath);
-    } catch {
-      return null;
-    }
-    if (computedHash !== storedHash) return null;
-    score += 500;
-    return {
-      path: candidatePath,
-      score,
-      sizeBytes: info.size,
-      modifiedTime:
-        info.mtime instanceof Date && Number.isFinite(info.mtime.getTime())
-          ? info.mtime.toISOString()
-          : undefined,
-      ...baselineFileHashFields(computedHash),
-    };
-  }
-
-  return {
-    path: candidatePath,
-    score,
-    sizeBytes: info.size,
-    modifiedTime:
-      info.mtime instanceof Date && Number.isFinite(info.mtime.getTime())
-        ? info.mtime.toISOString()
-        : undefined,
-  };
-}
-
-async function findRelinkCandidateFiles(searchRoot, wantedNames) {
-  const candidatesByName = new Map();
-  const stack = [searchRoot];
-  let scannedFiles = 0;
-  const skipDirs = new Set([
-    ".git",
-    "node_modules",
-    "derived",
-    "dist",
-    "build",
-    ".cache",
-    ".config",
-  ]);
-
-  while (stack.length > 0) {
-    const dir = stack.pop();
-    let entries = [];
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (!skipDirs.has(entry.name)) stack.push(fullPath);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      scannedFiles += 1;
-      const lowerName = entry.name.toLowerCase();
-      if (!wantedNames.has(lowerName)) continue;
-      const list = candidatesByName.get(lowerName) || [];
-      list.push(fullPath);
-      candidatesByName.set(lowerName, list);
-    }
-  }
-
-  return { candidatesByName, scannedFiles };
-}
-
-async function handleRelinkMissingMedia(_, payload = {}) {
+async function handleRelinkMissingMedia(event, payload = {}) {
   const searchRoot = typeof payload?.searchRoot === "string" ? payload.searchRoot : "";
   const missingItems = Array.isArray(payload?.missingItems) ? payload.missingItems : [];
   if (!searchRoot || missingItems.length === 0) {
     return { matches: [], unresolved: [] };
   }
-
-  const wantedNames = new Set();
-  const itemNames = new Map();
-  for (const item of missingItems) {
-    const originalName = relinkOriginalName(item);
-    if (!originalName) continue;
-    const lowerName = originalName.toLowerCase();
-    wantedNames.add(lowerName);
-    itemNames.set(item.index, originalName);
+  const sender = event?.sender;
+  if (sender?.isDestroyed?.()) {
+    return { matches: [], unresolved: [] };
   }
-
-  const { candidatesByName } = await findRelinkCandidateFiles(searchRoot, wantedNames);
-  const matches = [];
-  const unresolved = [];
-
-  for (const item of missingItems) {
-    const originalName = itemNames.get(item.index) || relinkOriginalName(item);
-    const candidatePaths = candidatesByName.get(originalName.toLowerCase()) || [];
-    if (candidatePaths.length === 0) {
-      unresolved.push({
-        index: item.index,
-        name: originalName || item.name || item.path || "Unknown file",
-        reason: "not-found",
-      });
-      continue;
-    }
-
-    const scored = [];
-    for (const candidatePath of candidatePaths) {
-      const score = await scoreRelinkCandidate(item, candidatePath, originalName);
-      if (score) scored.push(score);
-    }
-    scored.sort((a, b) => b.score - a.score);
-
-    if (scored.length === 0) {
-      unresolved.push({
-        index: item.index,
-        name: originalName,
-        reason: "metadata-mismatch",
-      });
-      continue;
-    }
-    if (scored.length > 1 && scored[0].score === scored[1].score) {
-      unresolved.push({
-        index: item.index,
-        name: originalName,
-        reason: "ambiguous",
-        candidateCount: scored.length,
-      });
-      continue;
-    }
-
-    matches.push({
-      index: item.index,
-      path: scored[0].path,
-      originalPath: item.originalPath,
-      sizeBytes: scored[0].sizeBytes,
-      modifiedTime: scored[0].modifiedTime,
-      fileHash: scored[0].fileHash,
-      fileHashAlg: scored[0].fileHashAlg,
-    });
+  const controller = new AbortController();
+  const onSenderDestroyed = () => controller.abort();
+  sender?.once?.("destroyed", onSenderDestroyed);
+  try {
+    return await mainWorker.call(
+      "findRelinkMatches",
+      {
+        searchRoot,
+        missingItems,
+      },
+      { signal: controller.signal },
+    );
+  } finally {
+    sender?.removeListener?.("destroyed", onSenderDestroyed);
   }
-
-  return { matches, unresolved };
 }
 
 async function handleShowRelinkSummaryDialog(event, opts = {}) {
@@ -5009,7 +4929,7 @@ async function reconcileStagingFromSnapshot(snapshot, opts = {}) {
 
 async function cleanupPendingProjectLoad(pending) {
   if (!pending?.snapshot) return;
-  await cleanupExtractedProjectMedia(pending.snapshot).catch((error) => {
+  await cleanupExtractedProjectMediaOffThread(pending.snapshot).catch((error) => {
     console.error("Failed to clean up a pending project load:", error);
   });
 }
@@ -5036,17 +4956,13 @@ async function handleReadProjectFile(event, filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) {
     throw new Error("Invalid project path");
   }
-  const snapshot = await loadEmprojSnapshot(filePath);
-  let data;
-  try {
-    data = JSON.stringify(snapshot);
-  } catch (error) {
-    await cleanupExtractedProjectMedia(snapshot).catch(() => {});
-    throw error;
-  }
-  const senderId = event?.sender?.id;
-  if (!Number.isInteger(senderId)) {
-    await cleanupExtractedProjectMedia(snapshot).catch(() => {});
+  const { snapshot, data } = await loadEmprojSnapshotOffThread(filePath, {
+    includeSerialized: true,
+  });
+  const sender = event?.sender;
+  const senderId = sender?.id;
+  if (!Number.isInteger(senderId) || sender?.isDestroyed?.()) {
+    await cleanupExtractedProjectMediaOffThread(snapshot).catch(() => {});
     throw new Error("Project open request has no renderer owner");
   }
   const pending = {
@@ -5056,7 +4972,7 @@ async function handleReadProjectFile(event, filePath) {
   };
   const previousPending = pendingProjectLoadsBySender.get(senderId);
   pendingProjectLoadsBySender.set(senderId, pending);
-  watchPendingProjectLoadSender(event.sender);
+  watchPendingProjectLoadSender(sender);
   await cleanupPendingProjectLoad(previousPending);
   return { filePath, data, openToken: pending.openToken };
 }
@@ -5076,18 +4992,16 @@ async function handleCommitProjectFileOpen(event, payload = {}) {
   activeProjectGuid = projectGuidFromSnapshot(pending.snapshot);
 
   if (previousSnapshot && previousSnapshot !== pending.snapshot) {
-    await cleanupExtractedProjectMedia(previousSnapshot).catch((error) => {
+    await cleanupExtractedProjectMediaOffThread(previousSnapshot).catch((error) => {
       console.error("Failed to clean up the previous project media:", error);
     });
   }
   try {
-    const result = await getStagingIndex().removeProjectsAtPathExcept(
-      pending.filePath,
+    await mainWorker.call("removeProjectsAtPathExcept", {
+      projectPath: pending.filePath,
       activeProjectGuid,
-    );
-    for (const snapshotId of result.eligibleSnapshotIds || []) {
-      await deleteStagedSnapshotsById(mediaStagingDir(), snapshotId);
-    }
+      stagingDir: mediaStagingDir(),
+    });
     await reconcileStagingFromSnapshot(pending.snapshot, { detectProtected: false });
   } catch (error) {
     console.error("Failed to reconcile staging after opening a project:", error);
@@ -5119,32 +5033,35 @@ async function handleWriteProjectFile(_, payload) {
   const activateProject = payload?.activateProject !== false;
   if (!filePath) throw new Error("Invalid project path");
   if (!data) throw new Error("Project data is empty");
-  let snapshot;
-  try {
-    snapshot = JSON.parse(data);
-  } catch {
-    throw new Error("Project data is invalid JSON");
-  }
-  const result = await saveEmprojSnapshot(filePath, snapshot, projectWriterAppInfo(), {
-    packMedia: mode === "packed",
-    stagingDir: mediaStagingDir(),
+  const result = await saveEmprojSnapshotOffThread({
+    projectPath: filePath,
+    serializedSnapshot: data,
+    returnMetadata: true,
+    appInfo: projectWriterAppInfo(),
+    options: {
+      packMedia: mode === "packed",
+      stagingDir: mediaStagingDir(),
+    },
   });
-  const projectGuid = normalizeProjectGuid(result?.projectGuid) || projectGuidFromSnapshot(snapshot);
+  const projectGuid = normalizeProjectGuid(result?.projectGuid);
   if (activateProject) {
     // The snapshot from open owns this session's extracted media until the next open.
     activeProjectPath = filePath;
     activeProjectGuid = projectGuid;
-    snapshot.projectPath = filePath;
-    snapshot.projectGuid = activeProjectGuid;
-    if (typeof result?.projectCreated === "string") {
-      snapshot.projectCreated = result.projectCreated;
-    }
     try {
-      const cleanup = await getStagingIndex().removeProjectsAtPathExcept(filePath, activeProjectGuid);
-      for (const snapshotId of cleanup.eligibleSnapshotIds || []) {
-        await deleteStagedSnapshotsById(mediaStagingDir(), snapshotId);
+      await mainWorker.call("removeProjectsAtPathExcept", {
+        projectPath: filePath,
+        activeProjectGuid,
+        stagingDir: mediaStagingDir(),
+      });
+      if (activeProjectGuid) {
+        await reconcileStagingForProject({
+          projectGuid: activeProjectGuid,
+          projectPath: filePath,
+          queue: Array.isArray(result?.mediaQueue) ? result.mediaQueue : [],
+          detectProtected: false,
+        });
       }
-      await reconcileStagingFromSnapshot(snapshot, { detectProtected: false });
     } catch (error) {
       console.error("Failed to reconcile staging after saving a project:", error);
     }
@@ -5170,9 +5087,14 @@ async function handleSaveAutosaveProjectState(_, state) {
   }
   const filePath = autosaveProjectFilePath();
   const packAutosaveMedia = state.projectStorageMode === "packed";
-  const result = await saveEmprojSnapshot(filePath, state, projectWriterAppInfo(), {
-    packMedia: packAutosaveMedia,
-    stagingDir: mediaStagingDir(),
+  const result = await saveEmprojSnapshotOffThread({
+    projectPath: filePath,
+    snapshot: state,
+    appInfo: projectWriterAppInfo(),
+    options: {
+      packMedia: packAutosaveMedia,
+      stagingDir: mediaStagingDir(),
+    },
   });
   const projectGuid =
     normalizeProjectGuid(result?.projectGuid) ||
@@ -5191,7 +5113,11 @@ async function handleSaveAutosaveProjectState(_, state) {
     },
   };
   activeProjectGuid = projectGuid;
-  rememberSessionProject(activeProjectGuid, filePath, autosaveSnapshot.mediaQueue);
+  await rememberSessionProject(activeProjectGuid, filePath, autosaveSnapshot.mediaQueue).catch(
+    (err) => {
+      console.error("autosave session project registration failed:", err);
+    },
+  );
   await writeSettings({ [AUTOSAVE_PROJECT_PATH_KEY]: filePath });
   await reconcileStagingFromSnapshot(autosaveSnapshot, { detectProtected: false }).catch((err) => {
     console.error("autosave staging reconciliation failed:", err);
@@ -5217,7 +5143,7 @@ async function handleLoadAutosaveProjectState() {
   const previousSnapshot = activeProjectSnapshot;
   activeProjectSnapshot = snapshot;
   if (previousSnapshot) {
-    await cleanupExtractedProjectMedia(previousSnapshot).catch(() => {});
+    await cleanupExtractedProjectMediaOffThread(previousSnapshot).catch(() => {});
   }
   activeProjectPath = typeof snapshot.projectPath === "string" ? snapshot.projectPath : "";
   activeProjectGuid = projectGuidFromSnapshot(snapshot) || activeProjectGuid;
@@ -5279,143 +5205,8 @@ const COW_FSTYPES_BY_PLATFORM = Object.freeze({
   darwin: new Set(["apfs"]),
 });
 const stagingCapabilityCache = new Map();
-/** project.guid -> Set<snapshotId> staged this app session */
-const sessionStagingByProject = new Map();
-const sessionProjectQueues = new Map();
-const sessionProjectPaths = new Map();
-let stagingIndexInstance = null;
 let activeProjectPath = "";
 let activeProjectGuid = "";
-
-function projectPathForStaging(projectPath) {
-  return typeof projectPath === "string" ? projectPath : "";
-}
-
-function projectGuidForStaging(projectGuid) {
-  return normalizeProjectGuid(projectGuid) || activeProjectGuid;
-}
-
-function getStagingIndex() {
-  if (!stagingIndexInstance) {
-    stagingIndexInstance = new StagingIndex(mediaStagingDir());
-  }
-  return stagingIndexInstance;
-}
-
-function rememberSessionProject(projectGuid, projectPath, queue) {
-  const guid = normalizeProjectGuid(projectGuid);
-  if (!guid) return;
-  sessionProjectPaths.set(guid, projectPathForStaging(projectPath));
-  if (Array.isArray(queue)) {
-    sessionProjectQueues.set(guid, queue);
-  }
-}
-
-async function registerSessionStagedSnapshot(projectGuid, projectPath, snapshotId) {
-  const id = normalizeSnapshotId(snapshotId);
-  if (!id) return;
-  const guid = projectGuidForStaging(projectGuid);
-  if (!guid) return;
-  const resolvedPath = projectPathForStaging(projectPath || activeProjectPath);
-  rememberSessionProject(guid, resolvedPath);
-  let ids = sessionStagingByProject.get(guid);
-  if (!ids) {
-    ids = new Set();
-    sessionStagingByProject.set(guid, ids);
-  }
-  ids.add(id);
-  await getStagingIndex().registerSnapshot({
-    projectGuid: guid,
-    projectPath: resolvedPath,
-    snapshotId: id,
-    unsaved: resolvedPath.length === 0,
-  });
-}
-
-function collectSnapshotIdsFromQueue(queue) {
-  const ids = new Set();
-  if (!Array.isArray(queue)) return ids;
-  for (const item of queue) {
-    const liveSource = item?.liveSource;
-    if (
-      !liveSource ||
-      liveSource.mode !== "linked" ||
-      liveSource.strategy !== "snapshot" ||
-      liveSource.stagingTier !== "full"
-    ) {
-      continue;
-    }
-    const snapshotId = normalizeSnapshotId(liveSource.snapshotId || liveSource.pinnedFileHash);
-    const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-    if (snapshotId) ids.add(snapshotId);
-    if (previousSnapshotId) ids.add(previousSnapshotId);
-  }
-  return ids;
-}
-
-async function deleteStagedSnapshotsById(stagingDir, snapshotId) {
-  const normalizedId = normalizeSnapshotId(snapshotId);
-  if (!normalizedId) return;
-  let entries = [];
-  try {
-    entries = await readdir(stagingDir);
-  } catch (err) {
-    if (err?.code !== "ENOENT") {
-      console.error("Failed to read media staging dir:", err);
-    }
-    return;
-  }
-  await Promise.all(
-    entries.map(async (entry) => {
-      if (snapshotIdFromStagedFilename(entry) !== normalizedId) return;
-      try {
-        await rm(path.join(stagingDir, entry), { force: true });
-      } catch (err) {
-        if (err?.code !== "ENOENT") {
-          console.error(`Failed to remove staged media file ${entry}:`, err);
-        }
-      }
-    }),
-  );
-}
-
-async function deleteStagedSnapshots(snapshotIds) {
-  const stagingDir = mediaStagingDir();
-  const uniqueIds = new Set(
-    (Array.isArray(snapshotIds) ? snapshotIds : [])
-      .map((snapshotId) => normalizeSnapshotId(snapshotId))
-      .filter(Boolean),
-  );
-  for (const snapshotId of uniqueIds) {
-    await deleteStagedSnapshotsById(stagingDir, snapshotId);
-  }
-}
-
-async function maintainMediaStagingIndexOnStartup() {
-  const stagingDir = mediaStagingDir();
-  await mkdir(stagingDir, { recursive: true });
-  const index = getStagingIndex();
-  await index.load();
-  const ghostSnapshotIds = await index.sweepGhostProjects(readEmprojProjectGuid);
-  await deleteStagedSnapshots(ghostSnapshotIds);
-  const orphanSnapshotIds = await index.orphanSnapshotIdsOnDisk();
-  await deleteStagedSnapshots(orphanSnapshotIds);
-  await removeReflinkProbeFiles(stagingDir);
-}
-
-async function removeReflinkProbeFiles(stagingDir) {
-  let entries = [];
-  try {
-    entries = await readdir(stagingDir);
-  } catch {
-    return;
-  }
-  await Promise.all(
-    entries
-      .filter((entry) => entry.startsWith(".ems-reflink-probe"))
-      .map((entry) => rm(path.join(stagingDir, entry), { force: true }).catch(() => {})),
-  );
-}
 
 function mediaStagingDir() {
   return path.join(app.getPath("userData"), "media-staging");
@@ -5432,59 +5223,58 @@ function queueItemOriginalPathForStaging(item) {
   return typeof item?.path === "string" ? item.path : "";
 }
 
-/** Staged pins to keep when the linked source on disk differs from the active snapshot. */
-async function collectProtectedStagingSnapshotIds(queue) {
-  const protectedIds = new Set();
-  let mediaQueue = queue;
-  if (!Array.isArray(mediaQueue)) {
-    const autosaveSnapshot = await loadAutosaveProjectSnapshotFromSettings();
-    mediaQueue = autosaveSnapshot?.mediaQueue;
-  }
-  if (!Array.isArray(mediaQueue)) return protectedIds;
-
-  for (const item of mediaQueue) {
-    const liveSource = item?.liveSource;
-    if (
-      !liveSource ||
-      liveSource.mode !== "linked" ||
-      liveSource.strategy !== "snapshot" ||
-      liveSource.stagingTier !== "full"
-    ) {
-      continue;
-    }
-    const pinnedSnapshotId = normalizeSnapshotId(
-      liveSource.pinnedFileHash || liveSource.snapshotId,
-    );
-    if (!pinnedSnapshotId) continue;
-
+function normalizeQueueForWorkerStaging(queue) {
+  if (!Array.isArray(queue)) return queue;
+  return queue.map((item) => {
+    if (!item || typeof item !== "object") return item;
     const rawPath = queueItemOriginalPathForStaging(item);
-    if (!rawPath || isRemoteMediaPath(rawPath)) continue;
-
-    const sourcePath = localFileSystemPathFromMediaPath(rawPath);
+    if (!rawPath || !isEmsMediaUrl(rawPath.trim())) return item;
     try {
-      const version = await computeMediaVersion(sourcePath);
-      if (version.fileHash.toLowerCase() !== pinnedSnapshotId) {
-        protectedIds.add(pinnedSnapshotId);
-        const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-        if (previousSnapshotId) {
-          protectedIds.add(previousSnapshotId);
-        }
-      }
+      return {
+        ...item,
+        resolvedOriginalFsPath: localFileSystemPathFromMediaPath(rawPath),
+      };
     } catch {
-      // Source missing or unreadable — retain the staged pin referenced by autosave.
-      protectedIds.add(pinnedSnapshotId);
-      const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-      if (previousSnapshotId) {
-        protectedIds.add(previousSnapshotId);
-      }
+      return item;
     }
-  }
-  return protectedIds;
+  });
+}
+
+async function rememberSessionProject(projectGuid, projectPath, queue) {
+  const guid = normalizeProjectGuid(projectGuid);
+  if (!guid) return;
+  await mainWorker.call("rememberSessionProject", {
+    projectGuid: guid,
+    projectPath: typeof projectPath === "string" ? projectPath : "",
+    queue: normalizeQueueForWorkerStaging(queue),
+  });
+}
+
+async function registerSessionStagedSnapshot(projectGuid, projectPath, snapshotId) {
+  const id = normalizeSnapshotId(snapshotId);
+  if (!id) return;
+  const guid = normalizeProjectGuid(projectGuid) || activeProjectGuid;
+  if (!guid) return;
+  await mainWorker.call("registerSessionStagedSnapshot", {
+    projectGuid: guid,
+    projectPath: typeof (projectPath || activeProjectPath) === "string"
+      ? projectPath || activeProjectPath
+      : "",
+    snapshotId: id,
+    stagingDir: mediaStagingDir(),
+    activeProjectGuid,
+  });
+}
+
+async function maintainMediaStagingIndexOnStartup() {
+  await mainWorker.call("maintainMediaStagingIndexOnStartup", {
+    stagingDir: mediaStagingDir(),
+  });
 }
 
 /**
- * Reconcile one project's queue refs. Staged files are deleted only after the
- * index confirms no project guid still references the snapshot.
+ * Reconcile one project's queue refs in the utilityProcess worker. Staged files
+ * are deleted only after the index confirms no project guid still references the snapshot.
  */
 async function reconcileStagingForProject({
   projectGuid,
@@ -5493,40 +5283,17 @@ async function reconcileStagingForProject({
   protectedSnapshotIds,
   detectProtected = true,
 }) {
-  const guid = projectGuidForStaging(projectGuid);
-  const stagingDir = mediaStagingDir();
-  if (!guid) {
-    await removeReflinkProbeFiles(stagingDir);
-    return;
-  }
-  const resolvedPath = projectPathForStaging(projectPath || activeProjectPath);
-  const mediaQueue = Array.isArray(queue) ? queue : [];
-  const snapshotIds = collectSnapshotIdsFromQueue(mediaQueue);
-  let protectedIds = protectedSnapshotIds;
-  if (!Array.isArray(protectedIds) && detectProtected) {
-    protectedIds = [...(await collectProtectedStagingSnapshotIds(mediaQueue))];
-  }
-
-  rememberSessionProject(guid, resolvedPath, mediaQueue);
-  const result = await getStagingIndex().reconcileProject({
-    projectGuid: guid,
-    projectPath: resolvedPath,
-    snapshotIds: [...snapshotIds],
-    protectedSnapshotIds: Array.isArray(protectedIds) ? protectedIds : undefined,
-    unsaved: resolvedPath.length === 0,
+  await mainWorker.call("reconcileStagingForProject", {
+    projectGuid,
+    projectPath: typeof (projectPath || activeProjectPath) === "string"
+      ? projectPath || activeProjectPath
+      : "",
+    queue: normalizeQueueForWorkerStaging(queue),
+    protectedSnapshotIds,
+    detectProtected,
+    stagingDir: mediaStagingDir(),
+    activeProjectGuid,
   });
-
-  if (snapshotIds.size > 0) {
-    sessionStagingByProject.set(guid, new Set(snapshotIds));
-  } else {
-    sessionStagingByProject.delete(guid);
-  }
-  if (Array.isArray(result?.eligibleSnapshotIds)) {
-    for (const snapshotId of result.eligibleSnapshotIds) {
-      await deleteStagedSnapshotsById(stagingDir, snapshotId);
-    }
-  }
-  await removeReflinkProbeFiles(stagingDir);
 }
 
 /** Reconcile all touched projects before quit and remove eligible cache files. */
@@ -5538,50 +5305,20 @@ async function cleanupMediaStagingDir() {
       : activeProjectPath;
   const projectGuid =
     projectGuidFromSnapshot(autosaveSnapshot) || activeProjectGuid;
-  const queue = autosaveSnapshot?.mediaQueue;
   try {
-    await reconcileStagingForProject({
+    await mainWorker.call("cleanupMediaStagingDir", {
       projectGuid,
       projectPath,
-      queue,
-      detectProtected: true,
+      queue: normalizeQueueForWorkerStaging(autosaveSnapshot?.mediaQueue),
+      activeProjectGuid,
+      stagingDir: mediaStagingDir(),
     });
   } catch (err) {
-    console.error("Failed to reconcile active media staging files:", err);
+    console.error("Failed to reconcile media staging files on quit:", err);
   }
-
-  for (const [guid, projectQueue] of [...sessionProjectQueues.entries()]) {
-    if (guid === projectGuid) continue;
-    try {
-      await reconcileStagingForProject({
-        projectGuid: guid,
-        projectPath: sessionProjectPaths.get(guid) || "",
-        queue: projectQueue,
-        detectProtected: true,
-      });
-    } catch (err) {
-      console.error("Failed to reconcile media staging for project:", guid, err);
-    }
-  }
-
-  const index = getStagingIndex();
-  for (const [guid, projectPathHint] of [...sessionProjectPaths.entries()]) {
-    if (projectPathHint) continue;
-    try {
-      const result = await index.removeProject(guid);
-      for (const snapshotId of result.eligibleSnapshotIds || []) {
-        await deleteStagedSnapshotsById(mediaStagingDir(), snapshotId);
-      }
-    } catch (err) {
-      console.error("Failed to remove unsaved staging refs:", guid, err);
-    }
-  }
-  sessionStagingByProject.clear();
-  sessionProjectQueues.clear();
-  sessionProjectPaths.clear();
   stagingCapabilityCache.clear();
   if (autosaveSnapshot && autosaveSnapshot !== activeProjectSnapshot) {
-    await cleanupExtractedProjectMedia(autosaveSnapshot).catch(() => {});
+    await cleanupExtractedProjectMediaOffThread(autosaveSnapshot).catch(() => {});
   }
 }
 
@@ -5783,34 +5520,14 @@ async function ensureStagedMediaFile(
   projectPath = activeProjectPath,
   projectGuid = activeProjectGuid,
 ) {
-  const stagedPath = stagedMediaPathForSnapshot(
-    capability.stagingDir,
+  return mainWorker.call("ensureStagedMediaFile", {
     sourcePath,
     snapshotId,
-  );
-  try {
-    const existing = await stat(stagedPath);
-    if (existing.isFile()) {
-      await registerSessionStagedSnapshot(projectGuid, projectPath, snapshotId);
-      return stagedPath;
-    }
-  } catch {}
-  await mkdir(path.dirname(stagedPath), { recursive: true });
-  const tmpPath = `${stagedPath}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await copyFile(sourcePath, tmpPath, fsConstants.COPYFILE_FICLONE);
-    const copiedHash = (await hashMediaFile(tmpPath)).toLowerCase();
-    if (copiedHash !== snapshotId.toLowerCase()) {
-      throw new Error("Media source changed while its staged snapshot was being created");
-    }
-    await rename(tmpPath, stagedPath).catch(async (err) => {
-      if (err?.code !== "EEXIST") throw err;
-    });
-  } finally {
-    await rm(tmpPath, { force: true }).catch(() => {});
-  }
-  await registerSessionStagedSnapshot(projectGuid, projectPath, snapshotId);
-  return stagedPath;
+    stagingDir: capability.stagingDir,
+    projectPath,
+    projectGuid,
+    activeProjectGuid,
+  });
 }
 
 function requestedLiveSourceStrategy(filePath, type, liveSource) {
@@ -6277,41 +5994,19 @@ function isVirtualMediaPath(p) {
   return typeof p === "string" && /^(bible|song):\/\//i.test(p);
 }
 
-async function computeMediaBaseline(p) {
-  if (isRemoteMediaPath(p) || isVirtualMediaPath(p)) return null;
-  let fsPath;
-  let info;
-  try {
-    fsPath = localFileSystemPathFromMediaPath(p);
-    info = await stat(fsPath);
-    if (!info.isFile()) return null;
-  } catch {
-    return null;
-  }
-  let fileHash;
-  try {
-    fileHash = await hashMediaFile(fsPath);
-  } catch {
-    return {
-      sizeBytes: info.size,
-      modifiedTime: mediaFileMtimeIso(info),
-    };
-  }
-  return {
-    sizeBytes: info.size,
-    modifiedTime: mediaFileMtimeIso(info),
-    ...baselineFileHashFields(fileHash),
-  };
-}
-
 async function handleComputeMediaBaselines(_, paths) {
   if (!Array.isArray(paths)) return [];
-  const out = [];
-  for (const p of paths) {
-    const baseline = await computeMediaBaseline(p);
-    out.push({ path: p, baseline: baseline?.fileHash ? baseline : null });
-  }
-  return out;
+  const entries = paths.map((p) => {
+    if (typeof p === "string" && isEmsMediaUrl(p.trim())) {
+      try {
+        return { path: p, fsPath: localFileSystemPathFromMediaPath(p) };
+      } catch {
+        return { path: p };
+      }
+    }
+    return { path: p };
+  });
+  return mainWorker.call("computeMediaBaselines", { entries });
 }
 
 // Classify each item against its stored baseline {sizeBytes, modifiedTime, fileHash}.
@@ -6320,111 +6015,20 @@ async function handleComputeMediaBaselines(_, paths) {
 // drifted and a baseline fingerprint exists.
 async function handlePreflightCheckMedia(_, items) {
   if (!Array.isArray(items)) return [];
-  const out = [];
-  for (const raw of items) {
-    const p = typeof raw?.path === "string" ? raw.path : "";
-    if (!p) {
-      out.push({ path: p, status: "missing" });
-      continue;
-    }
-    if (isRemoteMediaPath(p)) {
-      out.push({ path: p, status: "ok" });
-      continue;
-    }
-    let fsPath;
-    let info;
+  const normalizedItems = items.map((raw) => {
+    if (!raw || typeof raw !== "object") return raw;
+    const p = typeof raw.path === "string" ? raw.path : "";
+    if (!p || !isEmsMediaUrl(p.trim())) return raw;
     try {
-      fsPath = localFileSystemPathFromMediaPath(p);
-      info = await stat(fsPath);
-      if (!info.isFile()) throw new Error("Not a file");
+      return {
+        ...raw,
+        resolvedFsPath: localFileSystemPathFromMediaPath(p),
+      };
     } catch {
-      out.push({ path: p, status: "missing" });
-      continue;
+      return raw;
     }
-    const currentSizeBytes = info.size;
-    const currentModifiedTime = mediaFileMtimeIso(info);
-    const currentMtimeMs = info.mtimeMs;
-    const baseSize = Number.isFinite(raw?.sizeBytes) ? raw.sizeBytes : null;
-    const baseMtime = typeof raw?.modifiedTime === "string" ? raw.modifiedTime : "";
-    const storedHash = storedFileHashFromRecord(raw);
-    const hasBaseline =
-      baseSize !== null || Boolean(baseMtime) || storedHash !== null;
-    if (!hasBaseline) {
-      out.push({
-        path: p,
-        status: "unverifiable",
-        currentSizeBytes,
-        currentModifiedTime,
-        currentMtimeMs,
-      });
-      continue;
-    }
-    if (baseSize !== null && currentSizeBytes !== baseSize) {
-      out.push({
-        path: p,
-        status: "changed",
-        confirmedByHash: false,
-        currentSizeBytes,
-        currentModifiedTime,
-        currentMtimeMs,
-      });
-      continue;
-    }
-    let needConfirm;
-    if (baseMtime) {
-      if (currentModifiedTime === baseMtime) {
-        out.push({ path: p, status: "ok", currentSizeBytes, currentModifiedTime, currentMtimeMs });
-        continue;
-      }
-      needConfirm = true;
-    } else {
-      needConfirm = storedHash !== null;
-    }
-    if (!needConfirm) {
-      out.push({ path: p, status: "ok", currentSizeBytes, currentModifiedTime, currentMtimeMs });
-      continue;
-    }
-    if (storedHash) {
-      let computedHash = "";
-      try {
-        computedHash = await hashMediaFile(fsPath);
-      } catch {
-        computedHash = "";
-      }
-      if (computedHash && computedHash === storedHash) {
-        out.push({
-          path: p,
-          status: "ok",
-          currentSizeBytes,
-          currentModifiedTime,
-          currentMtimeMs,
-          currentFileHash: computedHash,
-          currentFileHashAlg: MEDIA_FILE_HASH_ALG,
-        });
-      } else {
-        out.push({
-          path: p,
-          status: "changed",
-          confirmedByHash: true,
-          currentSizeBytes,
-          currentModifiedTime,
-          currentMtimeMs,
-          currentFileHash: computedHash || undefined,
-          currentFileHashAlg: computedHash ? MEDIA_FILE_HASH_ALG : undefined,
-        });
-      }
-      continue;
-    }
-    out.push({
-      path: p,
-      status: "changed",
-      confirmedByHash: false,
-      currentSizeBytes,
-      currentModifiedTime,
-      currentMtimeMs,
-    });
-  }
-  return out;
+  });
+  return mainWorker.call("preflightCheckMedia", { items: normalizedItems });
 }
 
 function wireMainWindowCloseAutosave(mainWindow) {
@@ -7487,7 +7091,7 @@ app.on("before-quit", (event) => {
   if (activeProjectSnapshot) {
     const snapshotToClean = activeProjectSnapshot;
     activeProjectSnapshot = null;
-    cleanupTasks.push(cleanupExtractedProjectMedia(snapshotToClean));
+    cleanupTasks.push(cleanupExtractedProjectMediaOffThread(snapshotToClean));
   }
   for (const pending of pendingProjectLoadsBySender.values()) {
     cleanupTasks.push(cleanupPendingProjectLoad(pending));
@@ -7496,6 +7100,8 @@ app.on("before-quit", (event) => {
   void Promise.allSettled(cleanupTasks).finally(() => {
     quitCleanupComplete = true;
     app.quit();
+    void mainWorker.close();
+    closeMp4SyncWorker();
   });
 });
 
