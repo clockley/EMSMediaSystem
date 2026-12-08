@@ -1473,6 +1473,17 @@ async function applySlipstreamActivation(data, activationGeneration) {
   // will perform the real swap, so acknowledge this obsolete request without
   // touching the surface or making the newer request wait on unnecessary I/O.
   if (!ownsActivation()) return { playbackId: nextPlaybackId };
+  if (
+    typeof data?.emsMediaUrl === "string"
+    && data.emsMediaUrl.startsWith("ems-media://")
+    && typeof data?.mediaFile === "string"
+    && data.mediaFile.length > 0
+  ) {
+    const seededLocalPath = /^file:\/\//i.test(data.mediaFile)
+      ? localPathFromFileUrl(data.mediaFile)
+      : data.mediaFile;
+    if (seededLocalPath) registeredProjectionMediaUrls.set(seededLocalPath, data.emsMediaUrl);
+  }
   installICPHandlers();
   if (!audienceTransitions && window._emsAudienceTransitionsInit) {
     try {

@@ -8,6 +8,8 @@ import {
   EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES,
   EMS_MEDIA_SCHEME_PRIVILEGES,
   EMS_MEDIA_STREAM_CHUNK_BYTES,
+  clearEmsMediaFileHandlePools,
+  createEmsMediaFileHandlePool,
   emsMediaRangeChunkBytes,
   createEmsMediaAccessToken,
   createEmsMediaPathRegistry,
@@ -44,6 +46,7 @@ test.before(async () => {
   await writeFile(path.join(tmpDir, "notes.txt"), "hello");
 });
 test.after(async () => {
+  clearEmsMediaFileHandlePools();
   await rm(tmpDir, { recursive: true, force: true });
   clearMp4SyncAnalysisCache();
 });
@@ -412,4 +415,139 @@ test("handler rejects bad tokens, foreign origins, methods and non-video paths",
     assert.equal(response.headers.get("access-control-allow-origin"), origin);
     await response.arrayBuffer();
   }
+});
+
+test("FileHandle pool reuses open descriptors across Range bursts and invalidates on file change", async () => {
+  const pool = createEmsMediaFileHandlePool({ maxHandles: 4, idleTtlMs: 5000 });
+  const poolFile = path.join(tmpDir, "pooled.mp4");
+  await writeFile(poolFile, Buffer.from("0123456789abcdef"));
+  const info1 = await stat(poolFile);
+  const leaseA = await pool.acquire(poolFile, info1);
+  const fdA = leaseA.fh.fd;
+  await leaseA.release();
+  const leaseB = await pool.acquire(poolFile, info1);
+  assert.equal(leaseB.fh.fd, fdA, "warm pool entry reuses the open FileHandle");
+  await leaseB.release();
+
+  await writeFile(poolFile, Buffer.from("0123456789abcdefCHANGED"));
+  const info2 = await stat(poolFile);
+  const leaseC = await pool.acquire(poolFile, info2);
+  const buf = Buffer.alloc(7);
+  await leaseC.fh.read(buf, 0, 7, 16);
+  assert.equal(buf.toString(), "CHANGED");
+  await leaseC.release();
+  pool.closeAll();
+});
+
+test("path registry supports deferred prewarm promotion and registration callbacks", () => {
+  const prewarmed = [];
+  const registeredEvents = [];
+  const registry = createEmsMediaPathRegistry({
+    accessToken: TOKEN,
+    prewarm: (p) => prewarmed.push(p),
+    onRegister: (evt) => registeredEvents.push(evt),
+  });
+  // Library listing registers URL without disk prewarm.
+  const url1 = registry.registerPath(clipPath, { prewarm: false });
+  assert.ok(url1);
+  assert.equal(prewarmed.length, 0);
+  // Schedule/live promotion triggers prewarm exactly once.
+  assert.equal(registry.registerPath(clipPath), url1);
+  assert.deepEqual(prewarmed, [clipPath]);
+  assert.equal(registry.registerPath(clipPath), url1);
+  assert.equal(prewarmed.length, 1);
+  assert.equal(registeredEvents.length, 3);
+  assert.deepEqual(registry.entries(), [[clipPath, url1]]);
+});
+
+test("nativeFileFetch streams large unpatched video ranges and skips stss-overlapping ranges", async () => {
+  const largeSize = EMS_MEDIA_STREAM_CHUNK_BYTES + 4096;
+  const largePayload = Buffer.alloc(largeSize, 0x42);
+  clipBytes.copy(largePayload, 0);
+  const largeCleanPath = path.join(tmpDir, "large-clean.mp4");
+  await writeFile(largeCleanPath, largePayload);
+
+  const nativeCalls = [];
+  const handle = protocolHandler({
+    logger: silentLogger(),
+    analyze: async (p) => (p === clipPath ? patchInfo : null),
+    nativeFileFetch: async (fileUrl, init) => {
+      nativeCalls.push({ fileUrl, init });
+      const rangeHeader = init?.headers?.Range;
+      const parsed = parseByteRange(rangeHeader, largeSize);
+      const slice = parsed.kind === "partial"
+        ? largePayload.subarray(parsed.start, parsed.end + 1)
+        : largePayload;
+      return new Response(slice, {
+        status: parsed.kind === "partial" ? 206 : 200,
+        headers: {
+          "Content-Length": String(slice.length),
+          ...(parsed.kind === "partial" ? { "Content-Range": `bytes ${parsed.start}-${parsed.end}/${largeSize}` } : {}),
+        },
+      });
+    },
+  });
+
+  const cleanUrl = registeredUrl(largeCleanPath);
+  const fullRes = await handle(request(cleanUrl));
+  assert.equal(fullRes.status, 200);
+  assert.equal(nativeCalls.length, 1);
+  assert.deepEqual(await bodyBytes(fullRes), largePayload);
+
+  // Small probes (<= chunkBytes) use the single-pread fast path instead of nativeFileFetch.
+  const smallProbe = await handle(request(cleanUrl, { headers: { Range: "bytes=0-127" } }));
+  assert.equal(smallProbe.status, 206);
+  assert.equal(nativeCalls.length, 1);
+  assert.deepEqual(await bodyBytes(smallProbe), largePayload.subarray(0, 128));
+
+  // If nativeFileFetch fails, handler falls back cleanly to createFileRangeStream.
+  const fallbackHandle = protocolHandler({
+    logger: silentLogger(),
+    analyze: async () => null,
+    nativeFileFetch: async () => {
+      throw new Error("simulated native loader error");
+    },
+  });
+  const fallbackRes = await fallbackHandle(request(cleanUrl));
+  assert.equal(fallbackRes.status, 200);
+  assert.deepEqual(await bodyBytes(fallbackRes), largePayload);
+
+  // Large partial PowerPoint ranges (206 > 128 KiB, e.g. slide images) also stream
+  // via nativeFileFetch, while full-deck 200 reads keep Node rewrite verification.
+  const largePptxPath = path.join(tmpDir, "slides-media.pptx");
+  await writeFile(largePptxPath, largePayload);
+  const pptxUrl = registeredUrl(largePptxPath);
+  const beforePptxCalls = nativeCalls.length;
+  const pptxPartial = await handle(request(pptxUrl, { headers: { Range: `bytes=0-${largeSize - 1}` } }));
+  assert.equal(pptxPartial.status, 206);
+  assert.equal(nativeCalls.length, beforePptxCalls + 1);
+  assert.deepEqual(await bodyBytes(pptxPartial), largePayload);
+
+  const pptxFull = await handle(request(pptxUrl));
+  assert.equal(pptxFull.status, 200);
+  assert.equal(nativeCalls.length, beforePptxCalls + 1, "full-deck 200 read stays on verified Node path");
+  assert.deepEqual(await bodyBytes(pptxFull), largePayload);
+});
+
+test("FileHandle pool survives concurrent cold acquires raced against closeAll", async () => {
+  const pool = createEmsMediaFileHandlePool({ maxHandles: 2, idleTtlMs: 5000 });
+  const raceFile = path.join(tmpDir, "race.mp4");
+  const payload = Buffer.from("concurrent-open-and-close-test");
+  await writeFile(raceFile, payload);
+  const info = await stat(raceFile);
+
+  const p1 = pool.acquire(raceFile, info);
+  const p2 = pool.acquire(raceFile, info);
+  pool.closeAll();
+  const [l1, l2] = await Promise.all([p1, p2]);
+  const b1 = Buffer.alloc(payload.length);
+  const b2 = Buffer.alloc(payload.length);
+  await Promise.all([
+    l1.fh.read(b1, 0, b1.length, 0),
+    l2.fh.read(b2, 0, b2.length, 0),
+  ]);
+  assert.deepEqual(b1, payload);
+  assert.deepEqual(b2, payload);
+  await Promise.all([l1.release(), l2.release()]);
+  assert.equal(pool.size(), 0);
 });

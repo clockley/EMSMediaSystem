@@ -15,6 +15,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+// Expand libuv's shared threadpool from Node's default of 4 threads before any
+// async fs/crypto work initializes it, preventing background worker probes or
+// media hashing from stalling foreground ems-media:// Range reads.
+process.env.UV_THREADPOOL_SIZE ||= "8";
+
 //import { enableCompileCache } from 'module';
 //process.env.NODE_COMPILE_CACHE = enableCompileCache().directory;
 import {
@@ -25,6 +30,7 @@ import {
   MessageChannelMain,
   nativeImage,
   nativeTheme,
+  net as electronNet,
   screen,
   powerSaveBlocker,
   protocol,
@@ -120,15 +126,21 @@ import {
 } from "./stage-item-media.min.mjs";
 import { sanitizeStageLocalMedia } from "./stage-local-media.min.mjs";
 import {
+  clearEmsMediaFileHandlePools,
   createEmsMediaAccessToken,
   createEmsMediaPathRegistry,
   createEmsMediaProtocolHandler,
   installEmsMediaProtocol,
   registerEmsMediaSchemePrivileges,
 } from "./media-protocol.min.mjs";
-import { EMS_MEDIA_POWERPOINT_EXTENSION_RE, isEmsMediaUrl } from "../shared/ems-media-url.min.mjs";
+import {
+  EMS_MEDIA_POWERPOINT_EXTENSION_RE,
+  isEmsMediaEligiblePath,
+  isEmsMediaUrl,
+  localPathFromFileUrl,
+} from "../shared/ems-media-url.min.mjs";
 import { configureConfidenceCaptureRuntime } from "./confidence-capture-runtime.min.mjs";
-import { closeMp4SyncWorker } from "./mp4-sync-fix.min.mjs";
+import { closeMp4SyncWorker, warmMp4SyncWorker } from "./mp4-sync-fix.min.mjs";
 import { createPptxThumbnailWindowService } from "./pptx-thumbnail-window.min.mjs";
 import { installSystemAppearance } from "./system-appearance.min.mjs";
 import { createMainWorkerClient } from "./worker-client.min.mjs";
@@ -413,10 +425,51 @@ app.commandLine.appendSwitch("disable-ipv6");
 // must be registered before `app.whenReady`. Per-launch, unguessable media IDs
 // keep native paths out of URLs and limit the handler to registered resources.
 registerEmsMediaSchemePrivileges(protocol);
+let emsMediaBroadcastReady = false;
+function broadcastEmsMediaEntries(entries) {
+  if (!emsMediaBroadcastReady || !Array.isArray(entries) || entries.length === 0) return;
+  for (const targetWindow of [win, mediaWindow, lowerThirdWindow]) {
+    if (targetWindow && !targetWindow.isDestroyed() && !targetWindow.webContents.isDestroyed()) {
+      try {
+        targetWindow.webContents.send("ems-media-registered", entries);
+      } catch {}
+    }
+  }
+}
+
 const emsMediaAccessToken = createEmsMediaAccessToken();
 const emsMediaPathRegistry = createEmsMediaPathRegistry({
   accessToken: emsMediaAccessToken,
+  prewarm: true,
+  onRegister: ({ filePath, candidate, url, options }) => {
+    if (options?.batch) return;
+    const pairs = [[filePath, url]];
+    if (candidate && candidate !== filePath) pairs.push([candidate, url]);
+    broadcastEmsMediaEntries(pairs);
+  },
 });
+
+function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0 } = {}) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return [];
+  const pairs = [];
+  let prewarmed = 0;
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || raw.length === 0) continue;
+    const localCandidate = /^file:\/\//i.test(raw) ? localPathFromFileUrl(raw) : raw;
+    if (!localCandidate || !isEmsMediaEligiblePath(localCandidate)) continue;
+    const allowPrewarm = prewarmed < prewarmLimit;
+    const url = emsMediaPathRegistry.registerPath(localCandidate, {
+      prewarm: allowPrewarm,
+      batch: true,
+    });
+    if (!url) continue;
+    if (allowPrewarm) prewarmed += 1;
+    pairs.push([localCandidate, url]);
+    if (raw !== localCandidate) pairs.push([raw, url]);
+  }
+  if (pairs.length > 0) broadcastEmsMediaEntries(pairs);
+  return pairs;
+}
 
 settings.init(app.getPath("userData"));
 
@@ -575,6 +628,7 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
 }
 let windowBounds = measurePerformance("Getting window bounds", getWindowBounds);
 let win = null;
+emsMediaBroadcastReady = true;
 const mediaWatcher = new MediaWatcher({
   app,
   devRoot: derivedRoot,
@@ -1853,6 +1907,37 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
     audienceLayerCommands.clear();
     outputLayerRevisions.delete("audience:alert");
     outputLayerRevisions.delete("audience:media");
+    const incomingAdditionalArgs = Array.isArray(incomingPrefs.additionalArguments)
+      ? incomingPrefs.additionalArguments
+      : [];
+    const startupMediaEntries = [];
+    if (
+      typeof isEmsMediaEligiblePath === "function"
+      && typeof emsMediaPathRegistry !== "undefined"
+    ) {
+      for (const arg of incomingAdditionalArgs) {
+        if (typeof arg !== "string" || arg.length === 0 || arg.startsWith("-")) continue;
+        let candidateArg = arg;
+        if (arg.startsWith("__mediafilename=")) {
+          try {
+            candidateArg = decodeURIComponent(arg.slice("__mediafilename=".length));
+          } catch {
+            continue;
+          }
+        } else if (arg.startsWith("__")) {
+          continue;
+        }
+        const localCandidate = /^file:\/\//i.test(candidateArg) && typeof localPathFromFileUrl === "function"
+          ? localPathFromFileUrl(candidateArg)
+          : candidateArg;
+        if (!localCandidate || !isEmsMediaEligiblePath(localCandidate)) continue;
+        const registeredUrl = emsMediaPathRegistry.registerPath(localCandidate);
+        if (registeredUrl) {
+          startupMediaEntries.push([localCandidate, registeredUrl]);
+          if (candidateArg !== localCandidate) startupMediaEntries.push([candidateArg, registeredUrl]);
+        }
+      }
+    }
     const finalWindowOptions = {
       ...restWindowOptions,
       backgroundThrottling: false,
@@ -1871,13 +1956,25 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
         preload: path.join(derivedSrcDir, "media-window", "media_preload.min.js"),
         session: mediaPresentationSession,
         additionalArguments: [
-          ...(Array.isArray(incomingPrefs.additionalArguments) ? incomingPrefs.additionalArguments : []),
+          ...incomingAdditionalArgs,
+          ...(startupMediaEntries.length > 0 ? [`__ems-media-map=${JSON.stringify(startupMediaEntries)}`] : []),
           `__audience-session=${audienceSessionId}`,
         ],
       },
     };
 
     const createdMediaWindow = new BrowserWindow(finalWindowOptions);
+    if (typeof emsMediaPathRegistry !== "undefined") {
+      createdMediaWindow.webContents?.once?.("did-finish-load", () => {
+        if (createdMediaWindow.isDestroyed() || createdMediaWindow.webContents?.isDestroyed?.()) return;
+        const recentEntries = emsMediaPathRegistry.entries().slice(-256);
+        if (recentEntries.length > 0) {
+          try {
+            createdMediaWindow.webContents.send("ems-media-registered", recentEntries);
+          } catch {}
+        }
+      });
+    }
     void configureAudiencePeek(createdMediaWindow);
     if (pptxTriggers?.length) {
       createdMediaWindow.webContents.ipc.handle("pptx-opening-triggers", () => pptxTriggers);
@@ -5899,7 +5996,11 @@ async function handlePinMediaSource(_, payload) {
 }
 
 async function handleResolveStagedMediaPath(_, payload) {
-  return resolveStagedMediaPath(payload);
+  const resolved = await resolveStagedMediaPath(payload);
+  if (typeof resolved === "string" && isEmsMediaEligiblePath(resolved)) {
+    emsMediaPathRegistry.registerPath(resolved);
+  }
+  return resolved;
 }
 
 async function handleApproveMediaRefresh(_, payload) {
@@ -6392,6 +6493,14 @@ function setIPC() {
     }
     event.returnValue = url;
   });
+  ipcMain.handle("ems-media-register-paths", (event, filePaths) => {
+    const sender = event.sender;
+    const isOwnedRenderer = [win, mediaWindow, lowerThirdWindow].some(
+      (targetWindow) => targetWindow && !targetWindow.isDestroyed() && targetWindow.webContents === sender,
+    );
+    if (!isOwnedRenderer || !Array.isArray(filePaths)) return [];
+    return preRegisterEmsMediaBatch(filePaths.slice(0, 512), { prewarmLimit: 16 });
+  });
   ipcMain.handle("get-system-time", getSystemTIme);
   ipcMain.handle("get-platform", getPlatform);
   ipcMain.handle("get-youtube-metadata", handleGetYouTubeMetadata);
@@ -6410,8 +6519,24 @@ function setIPC() {
   ipcMain.handle("show-background-audio-dialog", handleShowBackgroundAudioDialog);
   ipcMain.handle("media-library:snapshot", () => mediaLibrary.ready());
   ipcMain.handle("media-library:changes", (_event, revision) => mediaLibrary.changesSince(revision));
-  ipcMain.handle("media-library:query", (_event, options) => mediaLibrary.query(options));
-  ipcMain.handle("media-library:get-item", (_event, itemId) => mediaLibrary.getItem(itemId));
+  ipcMain.handle("media-library:query", async (_event, options) => {
+    const result = await mediaLibrary.query(options);
+    const items = Array.isArray(result?.items) ? result.items : Array.isArray(result) ? result : [];
+    if (items.length > 0) {
+      preRegisterEmsMediaBatch(
+        items.map((item) => item?.localPath).filter(Boolean),
+        { prewarmLimit: 0 },
+      );
+    }
+    return result;
+  });
+  ipcMain.handle("media-library:get-item", async (_event, itemId) => {
+    const item = await mediaLibrary.getItem(itemId);
+    if (typeof item?.localPath === "string" && isEmsMediaEligiblePath(item.localPath)) {
+      emsMediaPathRegistry.registerPath(item.localPath);
+    }
+    return item;
+  });
   ipcMain.handle("media-library:list-folders", (_event, sourceId, parentId) => mediaLibrary.listFolders(sourceId, parentId));
   ipcMain.handle("media-library:add-source-dialog", handleShowMediaSourceDialog);
   ipcMain.handle("media-library:add-source", (_event, folderPath) => mediaLibrary.addSource(folderPath));
@@ -6563,8 +6688,7 @@ function setIPC() {
     // Calling mediaWindow.hide() here would trigger Electron #50250, where
     // a hidden+throttled renderer stops decoding video frames after un-hide.
     if (mediaWindow && !mediaWindow.isDestroyed()) {
-      mediaWindow.setIgnoreMouseEvents(true);
-      // if (!isDevMode) mediaWindow.setIgnoreMouseEvents(true);
+      if (!isDevMode) mediaWindow.setIgnoreMouseEvents(true);
       mediaWindow.setSkipTaskbar(true);
     }
     if (win && !win.isDestroyed()) {
@@ -6596,8 +6720,20 @@ function setIPC() {
       targetMediaWindow.setSkipTaskbar(false);
       let activation = null;
       try {
+        let slipstreamPayload = data;
+        if (typeof data?.mediaFile === "string" && data.mediaFile.length > 0) {
+          const localCandidate = /^file:\/\//i.test(data.mediaFile)
+            ? localPathFromFileUrl(data.mediaFile)
+            : data.mediaFile;
+          const preRegisteredUrl = localCandidate && isEmsMediaEligiblePath(localCandidate)
+            ? emsMediaPathRegistry.registerPath(localCandidate)
+            : "";
+          if (preRegisteredUrl) {
+            slipstreamPayload = { ...data, emsMediaUrl: preRegisteredUrl };
+          }
+        }
         activation = await targetMediaWindow.webContents.executeJavaScript(
-          `window.emsApplySlipstream(${JSON.stringify(data)})`,
+          `window.emsApplySlipstream(${JSON.stringify(slipstreamPayload)})`,
         );
         // The renderer serializes activations, but IPC handlers can still
         // resume out of order. A newer request owns all main-process output
@@ -7102,6 +7238,7 @@ app.on("before-quit", (event) => {
     app.quit();
     void mainWorker.close();
     closeMp4SyncWorker();
+    clearEmsMediaFileHandlePools();
   });
 });
 
@@ -7137,9 +7274,12 @@ app.whenReady().then(async () => {
   const emsMediaProtocolHandler = createEmsMediaProtocolHandler({
     accessToken: emsMediaAccessToken,
     pathForMediaId: emsMediaPathRegistry.pathForId,
+    nativeFileFetch: (fileUrl, init) =>
+      electronNet.fetch(fileUrl, { ...init, bypassCustomProtocolHandlers: true }),
   });
   await installEmsMediaProtocol(session.defaultSession, emsMediaProtocolHandler);
   await installEmsMediaProtocol(mediaPresentationSession, emsMediaProtocolHandler);
+  warmMp4SyncWorker();
   pptxThumbnailService = createPptxThumbnailWindowService({
     BrowserWindow,
     MessageChannelMain,

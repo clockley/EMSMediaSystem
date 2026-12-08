@@ -26,10 +26,18 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
  * 4 MiB chunks so disk reads overlap delivery to the playback frame.
  */
 
+import { watch as watchPath } from "node:fs";
 import { open, stat as statPath } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { analyzeMp4SyncSamples, fileIdentityMatches } from "./mp4-sync-fix.mjs";
+import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
+import {
+  analyzeMp4SyncSamples,
+  fileIdentityMatches,
+  peekResolvedMp4SyncSamples,
+  prewarmMp4SyncSamples,
+} from "./mp4-sync-fix.mjs";
 import {
   EMS_MEDIA_POWERPOINT_EXTENSION_RE,
   EMS_MEDIA_SCHEME,
@@ -58,12 +66,20 @@ export const EMS_MEDIA_SCHEME_PRIVILEGES = Object.freeze({
   bypassCSP: true,
 });
 
-export const EMS_MEDIA_STREAM_CHUNK_BYTES = 256 * 1024;
+export const EMS_MEDIA_STREAM_CHUNK_BYTES = 512 * 1024;
+export const EMS_MEDIA_STREAM_HIGH_WATER_MARK = 2;
+/**
+ * Maximum byte span served via a single inline `pread` into `new Response(bytes)`.
+ * Covers MP4 `ftyp`/`moov`/`stss` probes, `.pptx` 65 KiB ZIP tails, central
+ * directories, and slide XML/relationship entries without delaying TTFB on
+ * multi-megabyte assets.
+ */
+export const EMS_MEDIA_FAST_INLINE_RANGE_BYTES = 128 * 1024;
 
 /** Chunk size for PowerPoint reads, including large full-deck requests. */
 export const EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES = 4096 * 1024;
 
-/** Video ranges stay on the small pull. PowerPoint ranges use the larger chunk. */
+/** Video ranges stay on the video stream chunk. PowerPoint ranges use the larger chunk. */
 export function emsMediaRangeChunkBytes(filePath) {
   return EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath)
     ? EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES
@@ -89,24 +105,50 @@ export function createEmsMediaAccessToken() {
 export function createEmsMediaPathRegistry({
   accessToken = createEmsMediaAccessToken(),
   platform = process.platform,
+  prewarm = false,
+  onRegister = null,
 } = {}) {
   const pathToId = new Map();
   const idToPath = new Map();
+  const inFlightPrewarms = new Set();
+  const impl = platform === "win32" ? path.win32 : path.posix;
+  const prewarmFn = typeof prewarm === "function"
+    ? prewarm
+    : prewarm === true
+      ? prewarmMp4SyncSamples
+      : null;
 
-  const registerPath = (candidate) => {
+  const registerPath = (candidate, options = undefined) => {
     if (typeof candidate !== "string" || candidate.length === 0) return "";
     const filePath = nativePathFromEmsMediaPath(candidate, platform);
     if (!filePath || !isEmsMediaEligiblePath(filePath)) return "";
     let mediaId = pathToId.get(filePath);
-    if (!mediaId) {
+    const isNew = !mediaId;
+    if (isNew) {
       do {
         mediaId = randomBytes(18).toString("base64url");
       } while (idToPath.has(mediaId));
       pathToId.set(filePath, mediaId);
       idToPath.set(mediaId, filePath);
     }
-    const impl = platform === "win32" ? path.win32 : path.posix;
-    return registeredMediaIdToEmsMediaUrl(mediaId, impl.basename(filePath), accessToken);
+    const url = registeredMediaIdToEmsMediaUrl(mediaId, impl.basename(filePath), accessToken);
+    const allowPrewarm = options?.prewarm !== undefined ? Boolean(options.prewarm) : Boolean(prewarmFn);
+    if (allowPrewarm && prewarmFn && !inFlightPrewarms.has(filePath) && EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath)) {
+      inFlightPrewarms.add(filePath);
+      try {
+        void Promise.resolve(prewarmFn(filePath))
+          .catch(() => {})
+          .finally(() => inFlightPrewarms.delete(filePath));
+      } catch {
+        inFlightPrewarms.delete(filePath);
+      }
+    }
+    if (typeof onRegister === "function" && url) {
+      try {
+        onRegister({ filePath, candidate, url, isNew, options });
+      } catch {}
+    }
+    return url;
   };
 
   const pathForId = (mediaId) => idToPath.get(mediaId) || "";
@@ -115,8 +157,13 @@ export function createEmsMediaPathRegistry({
     if (!parsed || parsed.token !== accessToken) return "";
     return pathForId(parsed.mediaId);
   };
+  const entries = () =>
+    Array.from(pathToId.entries(), ([filePath, mediaId]) => [
+      filePath,
+      registeredMediaIdToEmsMediaUrl(mediaId, impl.basename(filePath), accessToken),
+    ]);
 
-  return Object.freeze({ accessToken, registerPath, pathForId, pathForUrl });
+  return Object.freeze({ accessToken, registerPath, pathForId, pathForUrl, entries });
 }
 
 // ---------------------------------------------------------------------------
@@ -190,6 +237,360 @@ export function emsMediaContentType(filePath) {
   return /\.mov$/i.test(filePath) ? "video/quicktime" : "video/mp4";
 }
 
+const activeFileHandlePoolRefs = new Set();
+
+function registerPoolRef(pool) {
+  for (const ref of activeFileHandlePoolRefs) {
+    if (!ref.deref()) activeFileHandlePoolRefs.delete(ref);
+  }
+  activeFileHandlePoolRefs.add(new WeakRef(pool));
+}
+
+/**
+ * Short-lived LRU pool of read-only FileHandles so burst Range requests (video
+ * seeks and PowerPoint ZIP entry reads) avoid repeated `open`/`close`/`stat` churn.
+ */
+export function createEmsMediaFileHandlePool({
+  maxHandles = 16,
+  idleTtlMs = 15_000,
+  statFreshnessMs = 200,
+} = {}) {
+  const entries = new Map();
+  const opening = new Map();
+  const inFlightStats = new Map();
+  let poolGeneration = 0;
+
+  const clearIdleTimer = (entry) => {
+    if (entry.idleTimer !== null) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+  };
+
+  const finalizeClose = (entry) => {
+    if (entry.closed) return;
+    entry.closed = true;
+    clearIdleTimer(entry);
+    try {
+      entry.watcher?.close?.();
+    } catch {}
+    entry.watcher = null;
+    const handle = entry.fh;
+    entry.fh = null;
+    if (handle) void handle.close().catch(() => {});
+  };
+
+  const evictEntry = (entry) => {
+    if (!entry.evicted) {
+      entry.evicted = true;
+      if (entries.get(entry.filePath) === entry) {
+        entries.delete(entry.filePath);
+      }
+    }
+    clearIdleTimer(entry);
+    try {
+      entry.watcher?.close?.();
+    } catch {}
+    entry.watcher = null;
+    if (entry.refCount <= 0 && entry.pendingWaiters <= 0) {
+      finalizeClose(entry);
+    }
+  };
+
+  const armIdleTimer = (entry) => {
+    clearIdleTimer(entry);
+    if (entry.evicted || entry.closed || entry.refCount > 0 || entry.pendingWaiters > 0) return;
+    entry.idleTimer = setTimeout(() => {
+      entry.idleTimer = null;
+      if (entry.refCount <= 0 && entry.pendingWaiters <= 0) evictEntry(entry);
+    }, idleTtlMs);
+    entry.idleTimer.unref?.();
+  };
+
+  const makeLease = (entry) => {
+    clearIdleTimer(entry);
+    entry.refCount += 1;
+    let released = false;
+    return {
+      fh: entry.fh,
+      stat: entry.stat,
+      isStale: () => entry.stale,
+      async release() {
+        if (released) return;
+        released = true;
+        entry.refCount = Math.max(0, entry.refCount - 1);
+        if (entry.refCount === 0 && entry.pendingWaiters <= 0) {
+          if (entry.evicted || entry.stale) {
+            finalizeClose(entry);
+          } else {
+            armIdleTimer(entry);
+          }
+        }
+      },
+    };
+  };
+
+  /**
+   * Synchronously return a recently verified `fs.Stats` when an active kernel
+   * watcher (`fs.watch`) guards `filePath` and has reported no modifications,
+   * eliminating redundant `statPath` main-thread/libuv round-trips during bursts.
+   */
+  const peekFreshStat = (filePath) => {
+    if (statFreshnessMs <= 0) return null;
+    const existing = entries.get(filePath);
+    if (
+      existing
+      && !existing.evicted
+      && !existing.closed
+      && !existing.stale
+      && existing.watcher !== null
+      && performance.now() - existing.statVerifiedAt <= statFreshnessMs
+    ) {
+      return existing.stat;
+    }
+    return null;
+  };
+
+  /** Coalesce concurrent `statPath` syscalls during cold request bursts. */
+  const resolveStat = (filePath) => {
+    const fresh = peekFreshStat(filePath);
+    if (fresh) return fresh;
+    let pending = inFlightStats.get(filePath);
+    if (!pending) {
+      pending = statPath(filePath).then(
+        (info) => {
+          const existing = entries.get(filePath);
+          if (existing && !existing.evicted && !existing.closed) {
+            if (!existing.stale && fileIdentityMatches(info, existing.stat)) {
+              existing.statVerifiedAt = performance.now();
+            } else if (!fileIdentityMatches(info, existing.stat)) {
+              evictEntry(existing);
+            }
+          }
+          return info;
+        },
+      ).finally(() => {
+        if (inFlightStats.get(filePath) === pending) {
+          inFlightStats.delete(filePath);
+        }
+      });
+      inFlightStats.set(filePath, pending);
+    }
+    return pending;
+  };
+
+  const acquireSync = (filePath, expectedIdentity = null, matchesIdentity = fileIdentityMatches) => {
+    const existing = entries.get(filePath);
+    if (existing && !existing.evicted && !existing.closed) {
+      if (!existing.stale && (!expectedIdentity || matchesIdentity(existing.stat, expectedIdentity))) {
+        entries.delete(filePath);
+        entries.set(filePath, existing);
+        return makeLease(existing);
+      }
+      evictEntry(existing);
+    }
+    return null;
+  };
+
+  const acquire = async (filePath, expectedIdentity = null, matchesIdentity = fileIdentityMatches) => {
+    const warmLease = acquireSync(filePath, expectedIdentity, matchesIdentity);
+    if (warmLease) return warmLease;
+
+    let pendingState = opening.get(filePath);
+    if (!pendingState) {
+      const openGen = poolGeneration;
+      const state = { waiters: 0, promise: null, entry: null };
+      state.promise = (async () => {
+        const fh = await open(filePath, "r");
+        try {
+          const stat = await fh.stat();
+          const entry = {
+            filePath,
+            fh,
+            stat,
+            statVerifiedAt: performance.now(),
+            watcher: null,
+            refCount: 0,
+            pendingWaiters: state.waiters,
+            stale: false,
+            evicted: openGen !== poolGeneration,
+            closed: false,
+            idleTimer: null,
+          };
+          if (!entry.evicted) {
+            try {
+              entry.watcher = watchPath(filePath, { persistent: false }, (eventType) => {
+                entry.stale = true;
+                if (eventType === "rename") evictEntry(entry);
+              });
+              entry.watcher.on?.("error", () => {
+                entry.stale = true;
+                evictEntry(entry);
+              });
+            } catch {}
+            const prior = entries.get(filePath);
+            if (prior && prior !== entry) evictEntry(prior);
+            entries.set(filePath, entry);
+            while (entries.size > maxHandles) {
+              const oldest = entries.values().next().value;
+              if (!oldest || oldest === entry) break;
+              evictEntry(oldest);
+            }
+          }
+          entry.pendingWaiters = state.waiters;
+          state.entry = entry;
+          return entry;
+        } catch (error) {
+          await fh.close().catch(() => {});
+          throw error;
+        }
+      })().finally(() => {
+        if (opening.get(filePath) === state) {
+          opening.delete(filePath);
+        }
+      });
+      pendingState = state;
+      opening.set(filePath, pendingState);
+    }
+
+    pendingState.waiters += 1;
+    if (pendingState.entry) pendingState.entry.pendingWaiters += 1;
+    let entry;
+    try {
+      entry = await pendingState.promise;
+    } catch (error) {
+      pendingState.waiters = Math.max(0, pendingState.waiters - 1);
+      if (pendingState.entry) {
+        pendingState.entry.pendingWaiters = Math.max(0, pendingState.entry.pendingWaiters - 1);
+      }
+      throw error;
+    }
+
+    try {
+      if (expectedIdentity && !matchesIdentity(entry.stat, expectedIdentity)) {
+        throw new Error(`ems-media: ${filePath} changed while it was being served`);
+      }
+      if (entry.evicted || entry.closed) {
+        const fh = await open(filePath, "r");
+        try {
+          const stat = await fh.stat();
+          if (expectedIdentity && !matchesIdentity(stat, expectedIdentity)) {
+            throw new Error(`ems-media: ${filePath} changed while it was being served`);
+          }
+          let released = false;
+          return {
+            fh,
+            stat,
+            isStale: () => false,
+            async release() {
+              if (released) return;
+              released = true;
+              await fh.close().catch(() => {});
+            },
+          };
+        } catch (error) {
+          await fh.close().catch(() => {});
+          throw error;
+        }
+      }
+      entries.delete(filePath);
+      entries.set(filePath, entry);
+      return makeLease(entry);
+    } finally {
+      pendingState.waiters = Math.max(0, pendingState.waiters - 1);
+      entry.pendingWaiters = Math.max(0, entry.pendingWaiters - 1);
+      if (entry.refCount === 0 && entry.pendingWaiters === 0) {
+        if (entry.evicted || entry.stale) {
+          finalizeClose(entry);
+        } else {
+          armIdleTimer(entry);
+        }
+      }
+    }
+  };
+
+  const closeAll = () => {
+    poolGeneration += 1;
+    for (const entry of [...entries.values()]) {
+      evictEntry(entry);
+    }
+  };
+
+  const pool = Object.freeze({
+    acquire,
+    acquireSync,
+    peekFreshStat,
+    resolveStat,
+    closeAll,
+    size: () => entries.size,
+  });
+  registerPoolRef(pool);
+  return pool;
+}
+
+/** Close all idle pooled FileHandles (useful on shutdown or before temp-dir removal on Windows). */
+export function clearEmsMediaFileHandlePools() {
+  for (const ref of activeFileHandlePoolRefs) {
+    const pool = ref.deref();
+    if (pool) {
+      pool.closeAll();
+    } else {
+      activeFileHandlePoolRefs.delete(ref);
+    }
+  }
+}
+
+function rangeOverlapsPatch(start, length, patchOffset, patch) {
+  if (!patch || patch.length === 0 || length <= 0) return false;
+  return start < patchOffset + patch.length && start + length > patchOffset;
+}
+
+/**
+ * Single-`pread` fast path for bounded ranges (`<= EMS_MEDIA_FAST_INLINE_RANGE_BYTES`),
+ * avoiding `ReadableStream` state-machine and multi-pull overhead on small probes
+ * and individual PowerPoint XML / directory reads.
+ */
+async function readFileRangeBytes({
+  handlePool,
+  filePath,
+  start,
+  end,
+  expectedInfo,
+  verifyFinalRead = false,
+  patchOffset = 0,
+  patch = null,
+}) {
+  const length = end - start + 1;
+  const lease = handlePool.acquireSync?.(filePath, expectedInfo)
+    || await handlePool.acquire(filePath, expectedInfo);
+  try {
+    const chunk = Buffer.allocUnsafe(length);
+    let filled = 0;
+    while (filled < length) {
+      const { bytesRead } = await lease.fh.read(chunk, filled, length - filled, start + filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    if (filled !== length) {
+      throw new Error(`ems-media: ${filePath} changed while it was being served`);
+    }
+    const overlapsPatch = rangeOverlapsPatch(start, filled, patchOffset, patch);
+    const reachesFileEnd = start + filled >= expectedInfo.size;
+    const mustVerifyAfterRead =
+      verifyFinalRead
+      || overlapsPatch
+      || (Boolean(patch && patch.length > 0) && reachesFileEnd)
+      || lease.isStale();
+    if (mustVerifyAfterRead && !fileIdentityMatches(await lease.fh.stat(), expectedInfo)) {
+      throw new Error(`ems-media: ${filePath} changed while it was being served`);
+    }
+    overlayPatch(chunk, start, filled, patchOffset, patch);
+    return new Uint8Array(chunk.buffer, chunk.byteOffset, filled);
+  } finally {
+    await lease.release();
+  }
+}
+
 /**
  * Stream `[start, end]` (inclusive) of `filePath`, overlaying the optional
  * patch. The file's size and mtime are re-checked when the stream opens; a
@@ -209,8 +610,10 @@ export function createFileRangeStream({
   verifyFinalRead = false,
   patch = null,
   chunkBytes = EMS_MEDIA_STREAM_CHUNK_BYTES,
+  handlePool = null,
 }) {
   let fh = null;
+  let lease = null;
   let position = start;
   let closed = false;
   const expectedIdentity = {
@@ -232,12 +635,28 @@ export function createFileRangeStream({
   const closeHandle = async () => {
     if (closed) return;
     closed = true;
+    const activeLease = lease;
     const handle = fh;
+    lease = null;
     fh = null;
-    if (handle) await handle.close().catch(() => {});
+    if (activeLease) {
+      await activeLease.release().catch(() => {});
+    } else if (handle) {
+      await handle.close().catch(() => {});
+    }
   };
   return new ReadableStream({
     async start() {
+      if (handlePool) {
+        const acquired = await handlePool.acquire(filePath, expectedIdentity, identityMatches);
+        if (closed) {
+          await acquired.release();
+          return;
+        }
+        lease = acquired;
+        fh = acquired.fh;
+        return;
+      }
       const handle = await open(filePath, "r");
       if (closed) return handle.close();
       fh = handle;
@@ -267,9 +686,17 @@ export function createFileRangeStream({
         }
         if (filled === 0) throw new Error(`ems-media: unexpected end of ${filePath}`);
         // A chosen metadata patch must never be combined with bytes from an
-        // in-place rewrite. Check the open file after every bounded read and
-        // fail the response before enqueueing the changed chunk.
-        if ((patch || (verifyFinalRead && position + filled > end)) && !identityMatches(await fh.stat())) {
+        // in-place rewrite. Verify whenever a chunk overlaps the patched stss
+        // region, reaches the final read of the requested span, or the file
+        // watcher flagged a mutation — avoiding thousands of redundant `fstat`
+        // syscalls across multi-gigabyte unpatched `mdat` media runs.
+        const isFinalChunk = position + filled > end;
+        const overlapsPatch = rangeOverlapsPatch(position, filled, patchOffset, patch);
+        const mustVerify =
+          overlapsPatch
+          || ((Boolean(patch) || verifyFinalRead) && isFinalChunk)
+          || Boolean(lease?.isStale?.());
+        if (mustVerify && !identityMatches(await fh.stat())) {
           throw new Error(`ems-media: ${filePath} changed while it was being served`);
         }
         overlayPatch(chunk, position, filled, patchOffset, patch);
@@ -283,7 +710,7 @@ export function createFileRangeStream({
     async cancel() {
       await closeHandle();
     },
-  }, { highWaterMark: 1 });
+  }, { highWaterMark: EMS_MEDIA_STREAM_HIGH_WATER_MARK });
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +751,8 @@ function isAllowedRequestOrigin(origin) {
  *   analyze?: typeof analyzeMp4SyncSamples,
  *   logger?: Pick<Console, "info" | "warn">,
  *   platform?: string,
+ *   handlePool?: ReturnType<typeof createEmsMediaFileHandlePool> | null,
+ *   nativeFileFetch?: ((fileUrl: string, init?: RequestInit) => Promise<Response>) | null,
  * }} options
  */
 export function createEmsMediaProtocolHandler({
@@ -332,8 +761,11 @@ export function createEmsMediaProtocolHandler({
   analyze = analyzeMp4SyncSamples,
   logger = console,
   platform = process.platform,
+  handlePool = createEmsMediaFileHandlePool(),
+  nativeFileFetch = null,
 } = {}) {
   const reportedRepairs = new Set();
+  const useDefaultAnalyzer = analyze === analyzeMp4SyncSamples;
   return async function handleEmsMediaRequest(request) {
     const method = request.method || "GET";
     if (method !== "GET" && method !== "HEAD") {
@@ -347,19 +779,31 @@ export function createEmsMediaProtocolHandler({
     const filePath = nativePathFromEmsMediaPath(registeredPath, platform);
     if (!filePath || !isEmsMediaEligiblePath(filePath)) return textResponse(404, "Not found");
 
-    let info;
-    try {
-      info = await statPath(filePath);
-    } catch {
-      return textResponse(404, "Not found");
+    let info = handlePool?.peekFreshStat?.(filePath) ?? null;
+    if (!info) {
+      try {
+        info = handlePool?.resolveStat ? await handlePool.resolveStat(filePath) : await statPath(filePath);
+      } catch {
+        return textResponse(404, "Not found");
+      }
     }
     if (!info.isFile()) return textResponse(404, "Not found");
 
-    const analysis = EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath) ? await analyze(filePath, info, {
-      onError: (error) => logger?.warn?.(`ems-media: could not analyse ${filePath}; serving it unmodified:`, error?.message || error),
-    }) : null;
+    const isPowerPoint = EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath);
+    let analysis = null;
+    if (!isPowerPoint && EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath)) {
+      const cached = useDefaultAnalyzer ? peekResolvedMp4SyncSamples(filePath, info) : null;
+      analysis = cached
+        ? cached.value
+        : await analyze(filePath, info, {
+            onError: (error) => logger?.warn?.(`ems-media: could not analyse ${filePath}; serving it unmodified:`, error?.message || error),
+          });
+    }
     const patch = analysis && fileIdentityMatches(info, analysis) ? analysis : null;
     if (patch && !reportedRepairs.has(filePath)) {
+      if (reportedRepairs.size >= 1024) {
+        reportedRepairs.delete(reportedRepairs.values().next().value);
+      }
       reportedRepairs.add(filePath);
       logger?.info?.(
         `ems-media: limiting seek points of ${filePath} to real IDR frames (${patch.originalSyncCount} -> ${patch.idrSyncCount} sync samples)`,
@@ -368,7 +812,6 @@ export function createEmsMediaProtocolHandler({
 
     const size = info.size;
     const range = parseByteRange(request.headers.get("range"), size);
-    const isPowerPoint = EMS_MEDIA_POWERPOINT_EXTENSION_RE.test(filePath);
     const version = isPowerPoint
       ? [size, info.mtimeMs, info.ctimeMs, info.dev, info.ino].join("-")
       : `${size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}`;
@@ -388,17 +831,80 @@ export function createEmsMediaProtocolHandler({
     }
     const start = range.kind === "partial" ? range.start : 0;
     const end = range.kind === "partial" ? range.end : size - 1;
+    const rangeLength = Math.max(0, end - start + 1);
     const status = range.kind === "partial" ? 206 : 200;
-    headers["Content-Length"] = String(Math.max(0, end - start + 1));
+    headers["Content-Length"] = String(rangeLength);
     if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
     if (method === "HEAD" || size === 0) {
       return new Response(null, { status, headers });
     }
+
     const fullDeck = range.kind === "full" && isPowerPoint;
+    const chunkBytes = emsMediaRangeChunkBytes(filePath);
+    const patchOffset = patch?.stssOffset ?? 0;
+    const patchBytes = patch?.patchBytes ?? null;
+
+    // Small ranges (<= 128 KiB: MP4 header/moov/stss probes, .pptx 65 KiB ZIP
+    // tails, central directories, and XML/rels entries) resolve in one pooled
+    // `pread` without ReadableStream or URLLoader setup overhead.
+    if (handlePool && rangeLength <= EMS_MEDIA_FAST_INLINE_RANGE_BYTES) {
+      try {
+        const bytes = await readFileRangeBytes({
+          handlePool,
+          filePath,
+          start,
+          end,
+          expectedInfo: info,
+          verifyFinalRead: fullDeck,
+          patchOffset,
+          patch: patchBytes,
+        });
+        return new Response(bytes, { status, headers });
+      } catch (error) {
+        if (error?.code === "ENOENT") return textResponse(404, "Not found");
+        throw error;
+      }
+    }
+
+    // Medium/large unpatched streams (> 128 KiB: clean video playback/seeks AND
+    // multi-megabyte PowerPoint 206 slide image/media ranges) stream straight
+    // through Chromium's C++ FileURLLoader Mojo pipe off the V8 main thread.
+    if (typeof nativeFileFetch === "function" && !patch && !fullDeck) {
+      try {
+        const fileUrl = pathToFileURL(filePath).href;
+        const fetchInit = {
+          method: "GET",
+          ...(range.kind === "partial" ? { headers: { Range: `bytes=${start}-${end}` } } : {}),
+          ...(request.signal ? { signal: request.signal } : {}),
+        };
+        const upstream = await nativeFileFetch(fileUrl, fetchInit);
+        if (request.signal?.aborted) {
+          await upstream?.body?.cancel?.().catch(() => {});
+          return new Response(null, { status: 499 });
+        }
+        const upstreamLen = upstream?.headers?.get?.("content-length");
+        const upstreamRange = upstream?.headers?.get?.("content-range");
+        const expectedContentRange = status === 206 ? `bytes ${start}-${end}/${size}` : null;
+        if (
+          upstream
+          && upstream.status === status
+          && upstream.body != null
+          && (upstreamLen == null || upstreamLen === String(rangeLength))
+          && (status !== 206 || upstreamRange == null || upstreamRange === expectedContentRange)
+        ) {
+          return new Response(upstream.body, { status, headers });
+        }
+        await upstream?.body?.cancel?.().catch(() => {});
+      } catch {
+        // Fall through to the JS range stream on any upstream loader error.
+      }
+    }
+
     if (fullDeck && size <= EMS_MEDIA_POWERPOINT_RANGE_CHUNK_BYTES) {
       const bytes = await readWholeFile(filePath, info);
       return new Response(bytes, { status, headers });
     }
+
     const body = createFileRangeStream({
       filePath,
       start,
@@ -409,9 +915,10 @@ export function createEmsMediaProtocolHandler({
       expectedIno: info.ino,
       expectedDev: info.dev,
       verifyFinalRead: isPowerPoint,
-      patchOffset: patch?.stssOffset ?? 0,
-      patch: patch?.patchBytes ?? null,
-      chunkBytes: emsMediaRangeChunkBytes(filePath),
+      patchOffset,
+      patch: patchBytes,
+      chunkBytes,
+      handlePool,
     });
     return new Response(body, { status, headers });
   };

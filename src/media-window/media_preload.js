@@ -22,6 +22,41 @@ let timeRemainingPort = null;
 const TIME_REMAINING_PAYLOAD = [0, 0, 0, ""];
 const TIME_REMAINING_PAYLOAD_NO_FILE = [0, 0, 0];
 
+const MAX_EMS_MEDIA_URL_CACHE = 4096;
+const emsMediaUrlCache = new Map();
+
+function rememberEmsMediaUrl(filePath, url) {
+  if (typeof filePath !== "string" || typeof url !== "string" || !filePath || !url) return;
+  if (emsMediaUrlCache.has(filePath)) emsMediaUrlCache.delete(filePath);
+  emsMediaUrlCache.set(filePath, url);
+  while (emsMediaUrlCache.size > MAX_EMS_MEDIA_URL_CACHE) {
+    emsMediaUrlCache.delete(emsMediaUrlCache.keys().next().value);
+  }
+}
+
+function cacheEmsMediaEntries(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (Array.isArray(entry)) {
+      rememberEmsMediaUrl(entry[0], entry[1]);
+    }
+  }
+}
+
+(function seedInitialEmsMediaUrls(argv) {
+  const prefix = "__ems-media-map=";
+  for (const arg of argv) {
+    if (typeof arg !== "string" || !arg.startsWith(prefix)) continue;
+    try {
+      cacheEmsMediaEntries(JSON.parse(arg.slice(prefix.length)));
+    } catch {}
+  }
+})(process.argv);
+
+ipcRenderer.on("ems-media-registered", (_event, entries) => {
+  cacheEmsMediaEntries(entries);
+});
+
 function mediaWindowBirth(argv) {
   const prefix = "__media-birth=";
   const named = argv.find((arg) => arg.startsWith(prefix));
@@ -109,7 +144,17 @@ contextBridge.exposeInMainWorld("electron", {
   },
   argv: process.argv,
   birth: mediaWindowBirth(process.argv),
-  emsMediaUrlForPath: (filePath) => ipcRenderer.sendSync("ems-media-register-path", filePath),
+  emsMediaUrlForPath: (filePath) => {
+    if (typeof filePath !== "string" || filePath.length === 0) return "";
+    const cached = emsMediaUrlCache.get(filePath);
+    if (cached !== undefined) {
+      rememberEmsMediaUrl(filePath, cached);
+      return cached;
+    }
+    const registered = ipcRenderer.sendSync("ems-media-register-path", filePath) || "";
+    if (registered) rememberEmsMediaUrl(filePath, registered);
+    return registered;
+  },
 
   createFadeOut: (duration = 3, debug = false) => {
     const fadePromise = audioFxPromise.then(

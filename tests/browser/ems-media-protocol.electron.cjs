@@ -43,11 +43,13 @@ async function main() {
     assert.ok(patch);
     const expected = applyPatch(original, patch.stssOffset, patch.patchBytes);
 
-    const registry = mediaProtocol.createEmsMediaPathRegistry();
+    const registry = mediaProtocol.createEmsMediaPathRegistry({ prewarm: true });
     const handler = mediaProtocol.createEmsMediaProtocolHandler({
       accessToken: registry.accessToken,
       pathForMediaId: registry.pathForId,
       logger: { info() {}, warn() {} },
+      nativeFileFetch: (fileUrl, init) =>
+        net.fetch(fileUrl, { ...init, bypassCustomProtocolHandlers: true }),
     });
     await mediaProtocol.installEmsMediaProtocol(session.defaultSession, handler);
     const url = registry.registerPath(filePath);
@@ -64,6 +66,31 @@ async function main() {
     assert.equal(partial.status, 206);
     assert.equal(partial.headers.get("content-range"), `bytes ${start}-${end}/${original.length}`);
     assert.deepEqual(Buffer.from(await partial.arrayBuffer()), expected.subarray(start, end + 1));
+
+    // Verify large unpatched video streaming (> chunkBytes) via nativeFileFetch C++ pass-through.
+    const cleanBase = buildMp4({ kinds: ["idr", "p", "idr", "p"] });
+    const largeClean = Buffer.concat([
+      cleanBase,
+      mediaProtocol.
+        EMS_MEDIA_STREAM_CHUNK_BYTES
+        ? Buffer.alloc(mediaProtocol.EMS_MEDIA_STREAM_CHUNK_BYTES + 8192, 0)
+        : Buffer.alloc(600 * 1024, 0),
+    ]);
+    // Wrap trailing bytes in a valid top-level `free` box so MP4 parser sees clean structure.
+    const freeOffset = cleanBase.length;
+    const freeSize = largeClean.length - freeOffset;
+    largeClean.writeUInt32BE(freeSize, freeOffset);
+    largeClean.write("free", freeOffset + 4, "latin1");
+    const cleanPath = path.join(tmpDir, "large clean #1.mp4");
+    await writeFile(cleanPath, largeClean);
+    const cleanUrl = registry.registerPath(cleanPath);
+    const cleanFull = await net.fetch(cleanUrl);
+    assert.equal(cleanFull.status, 200);
+    assert.deepEqual(Buffer.from(await cleanFull.arrayBuffer()), largeClean);
+    const cleanRangeEnd = largeClean.length - 1;
+    const cleanRange = await net.fetch(cleanUrl, { headers: { Range: `bytes=128-${cleanRangeEnd}` } });
+    assert.equal(cleanRange.status, 206);
+    assert.deepEqual(Buffer.from(await cleanRange.arrayBuffer()), largeClean.subarray(128));
 
     // Optional release-gate run against the real reproduction clip:
     // EMS_MEDIA_TEST_VIDEO=/path/to/video.mp4 yarn test:media-protocol:electron
@@ -99,6 +126,7 @@ async function main() {
       }
     }
   } finally {
+    mediaProtocol.clearEmsMediaFileHandlePools();
     await rm(tmpDir, { recursive: true, force: true });
   }
 }

@@ -48,6 +48,31 @@ function handleTimeRemainingMessage(messageEvent) {
   }
 }
 
+const MAX_EMS_MEDIA_URL_CACHE = 4096;
+const emsMediaUrlCache = new Map();
+
+function rememberEmsMediaUrl(filePath, url) {
+  if (typeof filePath !== "string" || typeof url !== "string" || !filePath || !url) return;
+  if (emsMediaUrlCache.has(filePath)) emsMediaUrlCache.delete(filePath);
+  emsMediaUrlCache.set(filePath, url);
+  while (emsMediaUrlCache.size > MAX_EMS_MEDIA_URL_CACHE) {
+    emsMediaUrlCache.delete(emsMediaUrlCache.keys().next().value);
+  }
+}
+
+function cacheEmsMediaEntries(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (Array.isArray(entry)) {
+      rememberEmsMediaUrl(entry[0], entry[1]);
+    }
+  }
+}
+
+ipcRenderer.on("ems-media-registered", (_event, entries) => {
+  cacheEmsMediaEntries(entries);
+});
+
 ipcRenderer.on("timeRemaining-port", (event) => {
   const port = event.ports?.[0];
   if (!port) return;
@@ -290,9 +315,27 @@ contextBridge.exposeInMainWorld("electron", {
     isPortReady: () => Boolean(timeRemainingPort),
   },
   __dirname: import.meta.dirname,
-  // Synchronously registers a local video and returns its opaque ems-media URL.
-  // pathToMediaUrl is deliberately synchronous throughout the renderer.
-  emsMediaUrlForPath: (filePath) => ipcRenderer.sendSync("ems-media-register-path", filePath),
+  // Synchronously returns the opaque ems-media URL for a local video/deck,
+  // checking the preload push/batch cache first so live cues avoid sendSync.
+  emsMediaUrlForPath: (filePath) => {
+    if (typeof filePath !== "string" || filePath.length === 0) return "";
+    const cached = emsMediaUrlCache.get(filePath);
+    if (cached !== undefined) {
+      rememberEmsMediaUrl(filePath, cached);
+      return cached;
+    }
+    const registered = ipcRenderer.sendSync("ems-media-register-path", filePath) || "";
+    if (registered) rememberEmsMediaUrl(filePath, registered);
+    return registered;
+  },
+  prewarmEmsMediaPaths: async (filePaths) => {
+    if (!Array.isArray(filePaths) || filePaths.length === 0) return [];
+    const missing = filePaths.filter((p) => typeof p === "string" && p.length > 0 && !emsMediaUrlCache.has(p));
+    if (missing.length === 0) return [];
+    const pairs = await ipcRenderer.invoke("ems-media-register-paths", missing);
+    cacheEmsMediaEntries(pairs);
+    return pairs;
+  },
   connectPptxThumbnailService: (requestId) =>
     ipcRenderer.send("pptx-thumbnail-connect", { requestId: String(requestId || "") }),
   bibleAPI,

@@ -38,8 +38,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
  * original bytes unchanged".
  */
 
-import { open } from "node:fs/promises";
+import { open, stat as statPath } from "node:fs/promises";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { EMS_MEDIA_VIDEO_EXTENSION_RE } from "../shared/ems-media-url.mjs";
 
 /** Refuse to buffer absurd `moov` boxes (2 h feature films are ~10–40 MiB). */
 const MAX_MOOV_BYTES = 192 * 1024 * 1024;
@@ -47,10 +48,14 @@ const MAX_MOOV_BYTES = 192 * 1024 * 1024;
 const MAX_TOP_LEVEL_BOXES = 100_000;
 /** Defensive ceiling; ordinary access units contain only a handful of NALs. */
 const MAX_NALS_PER_SAMPLE = 1_000_000;
-/** Bytes read up front from each sync sample; SEI + slice header fit easily. */
+/** Fast initial read for sync samples; AUD + SPS/PPS + short SEI + slice header fit here. */
+const INITIAL_SAMPLE_PROBE_BYTES = 512;
+/** Expanded probe window when leading non-IDR NALs exceed INITIAL_SAMPLE_PROBE_BYTES. */
 const SAMPLE_PROBE_BYTES = 4096;
+/** Bounded parallel `pread` lanes (kept <= 4 so background prewarm never starves libuv's shared fs pool). */
+const SAMPLE_PROBE_CONCURRENCY = 4;
 /** Cached analyses kept (keyed by path plus the complete fs.Stat identity). */
-const CACHE_LIMIT = 64;
+const CACHE_LIMIT = 128;
 
 const H264_SAMPLE_ENTRIES = new Set(["avc1", "avc3"]);
 const NAL_TYPE_IDR_SLICE = 5;
@@ -357,8 +362,8 @@ function locateSamples(wanted, stscEntries, chunkOffsets, sampleSizes) {
 // H.264 access-unit inspection
 // ---------------------------------------------------------------------------
 
-async function readExactly(fh, position, length) {
-  const buffer = Buffer.alloc(length);
+async function readExactly(fh, position, length, scratch = null) {
+  const buffer = scratch && scratch.length >= length ? scratch.subarray(0, length) : Buffer.allocUnsafe(length);
   let filled = 0;
   while (filled < length) {
     const { bytesRead } = await fh.read(buffer, filled, length - filled, position + filled);
@@ -378,9 +383,11 @@ async function readExactly(fh, position, length) {
  * PPS/SPS chain.
  * @returns {Promise<boolean>}
  */
-export async function inspectH264Sample(fh, sample, nalLengthSize) {
-  const probeLength = Math.min(sample.size, SAMPLE_PROBE_BYTES);
-  const probe = await readExactly(fh, sample.offset, probeLength);
+export async function inspectH264Sample(fh, sample, nalLengthSize, scratch = null) {
+  let probeBase = 0;
+  const initialProbeLength = Math.min(sample.size, INITIAL_SAMPLE_PROBE_BYTES);
+  let probe = await readExactly(fh, sample.offset, initialProbeLength, scratch);
+  if (probe.length < initialProbeLength) fail("sample truncated");
   let cursor = 0;
   let nalCount = 0;
   while (cursor < sample.size) {
@@ -390,13 +397,14 @@ export async function inspectH264Sample(fh, sample, nalLengthSize) {
     if (cursor + nalLengthSize + 1 > sample.size) {
       fail(`truncated NAL header in sample ${sample.sampleNumber}`);
     }
-    let header;
-    if (cursor + nalLengthSize + 1 <= probe.length) {
-      header = probe.subarray(cursor, cursor + nalLengthSize + 1);
-    } else {
-      header = await readExactly(fh, sample.offset + cursor, nalLengthSize + 1);
-      if (header.length < nalLengthSize + 1) fail("sample truncated");
+    if (cursor < probeBase || cursor + nalLengthSize + 1 > probeBase + probe.length) {
+      probeBase = cursor;
+      const windowLength = Math.min(sample.size - probeBase, SAMPLE_PROBE_BYTES);
+      probe = await readExactly(fh, sample.offset + probeBase, windowLength, scratch);
+      if (probe.length < nalLengthSize + 1) fail("sample truncated");
     }
+    const localOffset = cursor - probeBase;
+    const header = probe.subarray(localOffset, localOffset + nalLengthSize + 1);
     let nalLength = 0;
     for (let i = 0; i < nalLengthSize; i++) nalLength = nalLength * 256 + header[i];
     if (nalLength === 0 || cursor + nalLengthSize + nalLength > sample.size) {
@@ -574,13 +582,35 @@ async function analyzeMp4SyncSamplesInline(filePath) {
     const { description, stss, syncSamples } = table;
 
     const located = locateSamples(syncSamples, table.stscEntries, table.chunkOffsets, table.sampleSizes);
-    const kept = [];
     for (const sample of located) {
       if (sample.offset + sample.size > fileSize) fail("sync sample lies beyond end of file");
       if (!sampleIsInsideMdat(sample, mdats)) fail("sync sample does not lie inside an mdat box");
-      if (await inspectH264Sample(fh, sample, description.nalLengthSize)) {
-        kept.push(sample.sampleNumber);
-      }
+    }
+    const isIdr = new Array(located.length).fill(false);
+    if (located.length > 0) {
+      const laneCount = Math.min(SAMPLE_PROBE_CONCURRENCY, located.length);
+      let nextIndex = 0;
+      let firstError = null;
+      await Promise.all(
+        Array.from({ length: laneCount }, async () => {
+          const scratch = Buffer.allocUnsafe(SAMPLE_PROBE_BYTES);
+          while (firstError === null) {
+            const index = nextIndex++;
+            if (index >= located.length) break;
+            try {
+              isIdr[index] = await inspectH264Sample(fh, located[index], description.nalLengthSize, scratch);
+            } catch (err) {
+              firstError ??= err;
+              break;
+            }
+          }
+        }),
+      );
+      if (firstError !== null) throw firstError;
+    }
+    const kept = [];
+    for (let i = 0; i < located.length; i++) {
+      if (isIdr[i]) kept.push(located[i].sampleNumber);
     }
     if (kept.length === syncSamples.length || kept.length === 0) return null;
 
@@ -648,10 +678,12 @@ function clearSlotIdleTimer(slot) {
 
 function armSlotIdleTimer(slot) {
   clearSlotIdleTimer(slot);
-  if (!slot.alive || slot.pending.size > 0) return;
+  // Keep one unref'd warm isolate alive so cold-clip startup does not pay
+  // Worker + ESM compilation latency; only burst workers age out.
+  if (!slot.alive || slot.pending.size > 0 || mp4Workers.length <= 1) return;
   slot.idleTimer = setTimeout(() => {
     slot.idleTimer = null;
-    if (!slot.alive || slot.pending.size > 0) return;
+    if (!slot.alive || slot.pending.size > 0 || mp4Workers.length <= 1) return;
     slot.alive = false;
     const idx = mp4Workers.indexOf(slot);
     if (idx >= 0) mp4Workers.splice(idx, 1);
@@ -810,6 +842,17 @@ export async function analyzeMp4SyncSamplesUncached(filePath) {
   });
 }
 
+/** Pre-spawn one unref'd worker isolate so the first video analysis avoids cold boot. */
+export function warmMp4SyncWorker() {
+  if (!isMainThread || mp4Workers.some((slot) => slot.alive)) return false;
+  try {
+    createMp4WorkerSlot();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function closeMp4SyncWorker() {
   const slots = mp4Workers.splice(0, mp4Workers.length);
   for (const slot of slots) {
@@ -848,45 +891,126 @@ export function fileIdentityMatches(stat, identity) {
 }
 
 const analysisCache = new Map();
+const resolvedAnalysisCache = new Map();
+const inFlightErrorHandlers = new Map();
+
+function rememberResolvedAnalysis(key, value) {
+  resolvedAnalysisCache.delete(key);
+  resolvedAnalysisCache.set(key, value);
+  while (resolvedAnalysisCache.size > CACHE_LIMIT) {
+    resolvedAnalysisCache.delete(resolvedAnalysisCache.keys().next().value);
+  }
+}
+
+/**
+ * Synchronous O(1) lookup for an already-settled sync-sample analysis so warm
+ * Range requests avoid yielding an async microtask turn before reading bytes.
+ */
+export function peekResolvedMp4SyncSamples(filePath, stat) {
+  const key = fileIdentityKey(filePath, stat);
+  if (!resolvedAnalysisCache.has(key)) return null;
+  const value = resolvedAnalysisCache.get(key);
+  resolvedAnalysisCache.delete(key);
+  resolvedAnalysisCache.set(key, value);
+  return { value };
+}
+
+function startCachedMp4SyncAnalysis(filePath, stat, { onError, cacheErrors = true } = {}) {
+  const key = fileIdentityKey(filePath, stat);
+  let entry = analysisCache.get(key);
+  if (entry) {
+    analysisCache.delete(key);
+    analysisCache.set(key, entry); // LRU refresh
+    if (resolvedAnalysisCache.has(key)) {
+      rememberResolvedAnalysis(key, resolvedAnalysisCache.get(key));
+    }
+    const inFlight = inFlightErrorHandlers.get(key);
+    if (inFlight) {
+      if (cacheErrors) inFlight.cacheErrors = true;
+      if (typeof onError === "function") inFlight.handlers.push(onError);
+    }
+    return entry;
+  }
+  const inFlight = {
+    cacheErrors,
+    handlers: typeof onError === "function" ? [onError] : [],
+  };
+  inFlightErrorHandlers.set(key, inFlight);
+  entry = analyzeMp4SyncSamplesUncached(filePath).then(
+    (result) => {
+      if (inFlightErrorHandlers.get(key) === inFlight) {
+        inFlightErrorHandlers.delete(key);
+      }
+      // Drop results whose file changed while we were reading it.
+      if (result && !fileIdentityMatches(stat, result)) {
+        if (analysisCache.get(key) === entry) {
+          analysisCache.delete(key);
+        }
+        resolvedAnalysisCache.delete(key);
+        return null;
+      }
+      if (analysisCache.get(key) === entry) {
+        rememberResolvedAnalysis(key, result);
+      }
+      return result;
+    },
+    (error) => {
+      if (inFlightErrorHandlers.get(key) === inFlight) {
+        inFlightErrorHandlers.delete(key);
+      }
+      if (error?.emsWorkerLifecycleError || !inFlight.cacheErrors) {
+        if (analysisCache.get(key) === entry) {
+          analysisCache.delete(key);
+        }
+        resolvedAnalysisCache.delete(key);
+      } else if (analysisCache.get(key) === entry) {
+        rememberResolvedAnalysis(key, null);
+      }
+      for (const handler of inFlight.handlers) {
+        try {
+          handler(error);
+        } catch {}
+      }
+      return null;
+    },
+  );
+  analysisCache.set(key, entry);
+  while (analysisCache.size > CACHE_LIMIT) {
+    const evictedKey = analysisCache.keys().next().value;
+    analysisCache.delete(evictedKey);
+    resolvedAnalysisCache.delete(evictedKey);
+  }
+  return entry;
+}
 
 /**
  * Cached + de-duplicated {@link analyzeMp4SyncSamplesUncached}. Errors are
  * reported to `onError` and cached as "no patch" for that file identity.
  */
 export function analyzeMp4SyncSamples(filePath, stat, { onError } = {}) {
-  const key = fileIdentityKey(filePath, stat);
-  let entry = analysisCache.get(key);
-  if (entry) {
-    analysisCache.delete(key);
-    analysisCache.set(key, entry); // LRU refresh
-    return entry;
+  return startCachedMp4SyncAnalysis(filePath, stat, { onError, cacheErrors: true });
+}
+
+/**
+ * Asynchronously populate the sync-sample cache for `filePath` off the critical
+ * playback path. Valid files (both patched and clean) become instant cache hits
+ * when Chromium issues its first Range request; errors are not cached so the
+ * protocol handler still logs a warning if the broken clip is actually served.
+ */
+export async function prewarmMp4SyncSamples(filePath) {
+  if (typeof filePath !== "string" || !EMS_MEDIA_VIDEO_EXTENSION_RE.test(filePath)) return null;
+  let info;
+  try {
+    info = await statPath(filePath);
+  } catch {
+    return null;
   }
-  entry = analyzeMp4SyncSamplesUncached(filePath).then(
-    (result) => {
-      // Drop results whose file changed while we were reading it.
-      if (result && !fileIdentityMatches(stat, result)) {
-        if (analysisCache.get(key) === entry) {
-          analysisCache.delete(key);
-        }
-        return null;
-      }
-      return result;
-    },
-    (error) => {
-      if (error?.emsWorkerLifecycleError && analysisCache.get(key) === entry) {
-        analysisCache.delete(key);
-      }
-      if (typeof onError === "function") onError(error);
-      return null;
-    },
-  );
-  analysisCache.set(key, entry);
-  while (analysisCache.size > CACHE_LIMIT) {
-    analysisCache.delete(analysisCache.keys().next().value);
-  }
-  return entry;
+  if (!info.isFile()) return null;
+  return startCachedMp4SyncAnalysis(filePath, info, { cacheErrors: false });
 }
 
 export function clearMp4SyncAnalysisCache() {
   analysisCache.clear();
+  resolvedAnalysisCache.clear();
+  inFlightErrorHandlers.clear();
 }

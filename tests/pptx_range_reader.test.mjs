@@ -14,7 +14,22 @@ function serve(t, file) {
     const span = parseByteRange(headers?.Range, file.length);
     state.requests.push(span);
     const partial = span.kind === "partial";
-    const response = new Response(partial ? file.slice(span.start, span.end + 1) : file, {
+    const sourceBytes = new Uint8Array(file.buffer, file.byteOffset, file.byteLength);
+    const slice = partial
+      ? sourceBytes.slice(span.start, span.end + 1)
+      : sourceBytes.slice();
+    const body = slice.byteLength >= 256 * 1024
+      ? new ReadableStream({
+          type: "bytes",
+          start(controller) {
+            const mid = slice.byteLength >>> 1;
+            controller.enqueue(slice.slice(0, mid));
+            controller.enqueue(slice.slice(mid));
+            controller.close();
+          },
+        })
+      : slice;
+    const response = new Response(body, {
       status: partial ? 206 : 200,
       headers: { ETag: state.version, "Content-Range": `bytes ${span.start}-${span.end}/${file.length}` },
     });
@@ -39,6 +54,9 @@ test("index and selected ranges stay bounded and concurrent readers share the fe
   const first = source.read("selected.xml");
   assert.equal(source.read("selected.xml"), first);
   assert.equal(new TextDecoder().decode(await first), "selected");
+  // Opening the archive (1 tail read) + reading `selected.xml` with its 0x5455
+  // local extra field resolves in a single entry Range request (2 total).
+  assert.equal(server.requests.length, 2);
   const other = source.parts.get("other.xml");
   assert.ok(server.requests.every(({ start, end }) => end < other.offset || start > other.end));
   assert.ok(server.requests.reduce((total, span) => total + span.end - span.start + 1, 0) < 66000);

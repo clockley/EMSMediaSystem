@@ -11,8 +11,10 @@ import {
   clearMp4SyncAnalysisCache,
   createStssPatch,
   fileIdentityKey,
+  inspectH264Sample,
   iterateBoxes,
   parseMoovForVideoSyncTable,
+  prewarmMp4SyncSamples,
 } from "../src/main-process/mp4-sync-fix.mjs";
 import { applyPatch, box, buildMp4, findBoxOffset, largeBox } from "./fixtures/synthetic-mp4.mjs";
 
@@ -306,4 +308,59 @@ test("iterateBoxes handles 64-bit and to-end sizes and rejects overruns", () => 
   overrun.writeUInt32BE(100, 0);
   assert.throws(() => [...iterateBoxes(overrun, 0, overrun.length)], Mp4FormatError);
   assert.throws(() => [...iterateBoxes(Buffer.alloc(5), 0, 5)], Mp4FormatError);
+});
+
+test("parallel sync-sample probing preserves sample ordering and slides probe windows past large SEI NALs", async () => {
+  const kinds = [];
+  const expectedIdrs = [];
+  for (let i = 0; i < 48; i++) {
+    const kind = i % 3 === 0 ? "idr" : i % 3 === 1 ? "i" : "p";
+    kinds.push(kind);
+    if (kind === "idr") expectedIdrs.push(i + 1);
+  }
+  const file = buildMp4({ kinds });
+  const filePath = await writeMp4(file);
+  const result = await analyzeMp4SyncSamplesUncached(filePath);
+  assert.ok(result);
+  assert.equal(result.idrSyncCount, expectedIdrs.length);
+  assert.deepEqual(readStssEntries(applyPatch(file, result.stssOffset, result.patchBytes)), expectedIdrs);
+
+  // Sample whose leading SEI exceeds the 512-byte fast probe window before the IDR slice.
+  const largeSei = Buffer.alloc(1200, 0xaa);
+  largeSei[0] = 0x06;
+  const idrSlice = Buffer.from([0x65, 0xb8, 0x01, 0x02]);
+  const sampleBuf = Buffer.alloc(4 + largeSei.length + 4 + idrSlice.length);
+  sampleBuf.writeUInt32BE(largeSei.length, 0);
+  largeSei.copy(sampleBuf, 4);
+  sampleBuf.writeUInt32BE(idrSlice.length, 4 + largeSei.length);
+  idrSlice.copy(sampleBuf, 8 + largeSei.length);
+  const samplePath = await writeMp4(sampleBuf);
+  const { open } = await import("node:fs/promises");
+  const fh = await open(samplePath, "r");
+  try {
+    assert.equal(
+      await inspectH264Sample(fh, { sampleNumber: 1, offset: 0, size: sampleBuf.length }, 4),
+      true,
+    );
+  } finally {
+    await fh.close();
+  }
+});
+
+test("prewarmMp4SyncSamples populates the cache for valid clips without suppressing later format warnings", async () => {
+  const validPath = await writeMp4(buildMp4({ kinds: MIXED_KINDS }));
+  const prewarmed = await prewarmMp4SyncSamples(validPath);
+  assert.ok(prewarmed);
+  assert.equal(prewarmed.idrSyncCount, 2);
+  const cached = await analyzeMp4SyncSamples(validPath, await stat(validPath));
+  assert.equal(cached, prewarmed);
+
+  const corruptPath = await writeMp4(Buffer.from("corrupt mp4 payload"));
+  assert.equal(await prewarmMp4SyncSamples(corruptPath), null);
+  const warnings = [];
+  assert.equal(
+    await analyzeMp4SyncSamples(corruptPath, await stat(corruptPath), { onError: (e) => warnings.push(e) }),
+    null,
+  );
+  assert.equal(warnings.length, 1);
 });

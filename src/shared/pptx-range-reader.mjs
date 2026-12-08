@@ -9,6 +9,10 @@ import {
 const TAIL_BYTES = 22 + 65535;
 // Read large members straight into a transferable response buffer.
 const DIRECT_TRANSFER_BYTES = 256 * 1024;
+// Local extra fields (extended timestamps, NTFS times, alignment) plus any
+// optional data descriptor fit well inside 1 KiB; include `part.end - 1` up to
+// this bound so `read()` never needs a second Range trip when `extra > 0`.
+const MAX_INLINE_EXTRA_SLACK = 1024;
 const CACHE_BYTES = 16 * 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const viewOf = bytes => new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -140,16 +144,58 @@ function buildRangeArchive({ url, version, size, parts, signal, tail = null, sta
     if (tail && first >= start && last < size) return tail.subarray(first - start, last - start + 1);
     const res = await request(`bytes=${first}-${last}`, readSignal);
     await checkedRange(res, { first, last, size, version });
+    const expectedLength = last - first + 1;
+    if (expectedLength >= DIRECT_TRANSFER_BYTES && res.body) {
+      let reader = null;
+      try {
+        reader = res.body.getReader({ mode: "byob" });
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+      }
+      if (reader) {
+        try {
+          let buffer = new ArrayBuffer(expectedLength);
+          let offset = 0;
+          while (offset < expectedLength) {
+            readSignal?.throwIfAborted();
+            const chunkLen = Math.min(4 * 1024 * 1024, expectedLength - offset);
+            const { value, done } = await reader.read(new Uint8Array(buffer, offset, chunkLen));
+            if (done || !value?.byteLength) throw new Error("Incomplete PowerPoint entry");
+            buffer = value.buffer;
+            offset += value.byteLength;
+          }
+          const trailing = await reader.read(new Uint8Array(1));
+          if (!trailing.done) throw new Error("Incomplete PowerPoint entry");
+          return new Uint8Array(buffer);
+        } catch (error) {
+          await reader.cancel(error).catch(() => {});
+          throw error;
+        } finally {
+          reader.releaseLock();
+        }
+      }
+    }
     const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length !== last - first + 1) throw new Error("Incomplete PowerPoint entry");
+    if (bytes.length !== expectedLength) throw new Error("Incomplete PowerPoint entry");
     return bytes;
   }
 
   async function readPart(part, direct = false, readSignal = signal) {
     if (!part) throw new Error("Missing PowerPoint ZIP entry");
+    if (Number.isSafeInteger(part.dataOffset)) {
+      if (failure) throw failure;
+      if (!part.compressed) return new Uint8Array(0);
+      const cachedPayload = await range(part.dataOffset, part.dataOffset + part.compressed - 1, readSignal);
+      return direct && cachedPayload.buffer.byteLength !== part.compressed ? cachedPayload.slice() : cachedPayload;
+    }
     // The local header may contain a different extra field from the directory.
     const headerLength = 30 + part.nameLength;
-    const initial = await range(part.offset, part.offset + headerLength + (direct ? 0 : part.compressed) - 1, readSignal);
+    const minRecordEnd = part.offset + headerLength + part.compressed;
+    const slack = part.end - minRecordEnd;
+    const initialLast = direct
+      ? part.offset + headerLength - 1
+      : (slack <= MAX_INLINE_EXTRA_SLACK ? part.end : minRecordEnd) - 1;
+    const initial = await range(part.offset, initialLast, readSignal);
     const header = viewOf(initial);
     if (header.getUint32(0, true) !== 0x04034b50 || header.getUint16(6, true) !== part.flags ||
         header.getUint16(8, true) !== part.method || header.getUint16(26, true) !== part.nameLength ||
@@ -164,16 +210,23 @@ function buildRangeArchive({ url, version, size, parts, signal, tail = null, sta
     const extra = header.getUint16(28, true);
     const first = part.offset + headerLength + extra;
     if (first + part.compressed > part.end) throw new Error("Invalid PowerPoint entry length");
+    part.dataOffset = first;
     if (direct) {
       if (failure) throw failure;
+      if (!part.compressed) return new Uint8Array(0);
       return range(first, first + part.compressed - 1, readSignal);
     }
-    if (!extra || !part.compressed) return initial.subarray(headerLength);
-    const prefix = initial.subarray(headerLength + extra);
-    if (!prefix.length) return range(first, first + part.compressed - 1);
+    if (!part.compressed) return new Uint8Array(0);
+    const payloadStart = headerLength + extra;
+    const payloadEnd = payloadStart + part.compressed;
+    if (payloadEnd <= initial.length) {
+      return initial.subarray(payloadStart, payloadEnd);
+    }
+    const prefix = initial.subarray(payloadStart);
+    if (!prefix.length) return range(first, first + part.compressed - 1, readSignal);
     const bytes = new Uint8Array(part.compressed);
     bytes.set(prefix);
-    bytes.set(await range(first + prefix.length, first + bytes.length - 1), prefix.length);
+    bytes.set(await range(first + prefix.length, first + bytes.length - 1, readSignal), prefix.length);
     return bytes;
   }
 
