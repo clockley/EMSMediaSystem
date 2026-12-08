@@ -177,16 +177,38 @@ if (process.type === "renderer") {
       const mask = readPatch();
       await takeColor("fade", "lime");
       const frozen = readPatch();
+      audienceForeground.style.background = "#ff0000";
+      audienceBackground.style.background = "#000000";
+      const cutPaint = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      transitions.cut();
+      await cutPaint;
+      const showMotion = transitions.begin({effect:"motion-blur", durationMs:1000, easing:"linear"});
+      audienceForeground.style.background = "linear-gradient(90deg, #ff0000 0 50%, #0000ff 50% 100%)";
+      const motionPaint = new Promise(resolve => audienceProgram.addEventListener("paint", resolve, {once:true}));
+      showMotion();
+      await motionPaint;
+      now += 500;
+      nextFrame(now);
+      const readAt = (u) => {
+        const x = Math.min(audienceProgram.width - 1, Math.max(0, Math.round(audienceProgram.width * u)));
+        const sample = new Uint8Array(4);
+        gl.readPixels(x, audienceProgram.height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+        return Array.from(sample);
+      };
       return {
         midpoint: Array.from(pixel),
         red: mask.some((v, i) => i % 4 === 0 && v === 255),
         blue: mask.some((v, i) => i % 4 === 2 && v === 255),
         preserved: mask.every((v, i) => v === frozen[i]),
+        motionNear: readAt(0.5 - 0.008),
+        motionFar: readAt(0.2),
       };
     })()`);
     assert.deepEqual(sampled.midpoint, [255, 0, 0, 255], "Moving red between layers must preserve red throughout the dissolve");
     assert.ok(sampled.red && sampled.blue, "Dissolve midpoint contains both sources");
     assert.ok(sampled.preserved, "Interrupting a dissolve preserves its displayed pixel mask");
+    assert.ok(sampled.motionNear[2] > sampled.motionFar[2] + 15, `Motion blur should bleed blue across the edge: near ${sampled.motionNear} far ${sampled.motionFar}`);
+    assert.ok(sampled.motionFar[2] < 8, `Motion blur should stay red away from the edge: ${sampled.motionFar}`);
     window.destroy();
   }
   app.on("window-all-closed", () => {});

@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveTransitionGroupForPlayback, slideTransitionForPlayback, slideTransitionOverrideSnapshot } from "../src/shared/app-media-utils.mjs";
+import { normalizeSlideTransition, resolveTransitionGroupForPlayback, slideTransitionForPlayback, slideTransitionOverrideSnapshot } from "../src/shared/app-media-utils.mjs";
 import { EMS_SAFE_DEFAULT_THEME, resolveThemeForTarget } from "../src/shared/theme-resolver.mjs";
 
 const globalTransition = { effect: "zoom", durationMs: 900 };
+
+test("motion blur is a selectable transition", () => {
+  assert.deepEqual(normalizeSlideTransition({ effect: "motion-blur", durationMs: 400 }), {
+    effect: "motion-blur",
+    durationMs: 400,
+  });
+});
 
 test("slides inherit the current global transition, including its factory default", () => {
   assert.deepEqual(slideTransitionForPlayback(), { effect: "fade", durationMs: 350 });

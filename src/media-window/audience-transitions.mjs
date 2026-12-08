@@ -34,6 +34,20 @@ uniform bool showHold;
 varying vec2 uv;
 vec4 premultiply(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 vec4 over(vec4 front, vec4 back) { return front + (1.0 - front.a) * back; }
+// Directional motion blur along X. Five taps cover the streak in this same pass;
+// a shared background is composited once so it stays sharp and unsampled.
+vec4 sampleMotion(highp vec2 coord, bool outgoingPlane, bool foregroundOnly) {
+  if (outgoingPlane) {
+    vec4 old = texture2D(outgoing, coord);
+    if (foregroundOnly || lockBackground != 1.0) return old;
+    return over(old, texture2D(outgoingBackground, coord));
+  }
+  vec4 fg = premultiply(texture2D(foreground, coord));
+  if (foregroundOnly) return fg;
+  vec4 frame = over(fg, premultiply(texture2D(background, coord)));
+  if (showHold && lockBackground != 1.0) frame = over(premultiply(texture2D(hold, coord)), frame);
+  return frame;
+}
 float luminanceReveal(vec3 outgoingColor, float progress) {
   float luma = dot(outgoingColor, vec3(0.2126, 0.7152, 0.0722));
   // Highlights clear first. A diagonal sweep carries the reveal across flat colors.
@@ -48,6 +62,31 @@ void main() {
   vec2 dest = uv;
   vec2 oldUv = uv;
   bool isPush = effect == 1.0 || effect == 2.0 || effect == 4.0 || effect == 5.0;
+  if (effect == 13.0) {
+    float overlap = clamp(min(incoming, max(outgoingW, 0.0)) * 2.0, 0.0, 1.0);
+    bool foregroundOnly = lockBackground == 1.0 && sharedBackground;
+    vec4 oldColor;
+    vec4 newColor;
+    if (overlap > 0.03) {
+      highp float span = overlap * 0.022;
+      highp vec2 along = vec2(span, 0.0);
+      highp vec2 mid = along * 0.5;
+      oldColor = sampleMotion(uv, true, foregroundOnly) * 0.40;
+      newColor = sampleMotion(uv, false, foregroundOnly) * 0.40;
+      oldColor += (sampleMotion(uv + mid, true, foregroundOnly) + sampleMotion(uv - mid, true, foregroundOnly)) * 0.22;
+      newColor += (sampleMotion(uv + mid, false, foregroundOnly) + sampleMotion(uv - mid, false, foregroundOnly)) * 0.22;
+      oldColor += (sampleMotion(uv + along, true, foregroundOnly) + sampleMotion(uv - along, true, foregroundOnly)) * 0.08;
+      newColor += (sampleMotion(uv + along, false, foregroundOnly) + sampleMotion(uv - along, false, foregroundOnly)) * 0.08;
+    } else {
+      oldColor = sampleMotion(uv, true, foregroundOnly);
+      newColor = sampleMotion(uv, false, foregroundOnly);
+    }
+    vec4 blended = clamp(oldColor * outgoingW + newColor * incoming, 0.0, 1.0);
+    if (foregroundOnly) blended = over(blended, premultiply(texture2D(background, uv)));
+    if (lockBackground == 1.0 && showHold) blended = over(premultiply(texture2D(hold, uv)), blended);
+    gl_FragColor = blended;
+    return;
+  }
   if (isPush) {
     bool pushIncoming = false;
     if (effect == 1.0) {
@@ -185,6 +224,7 @@ export const AUDIENCE_TRANSITION_EFFECT_INDEX = Object.freeze({
   "fade-through-black": 10,
   dissolve: 11,
   "luminance-dissolve": 12,
+  "motion-blur": 13,
 });
 const effectIndex = AUDIENCE_TRANSITION_EFFECT_INDEX;
 const FIRST_FRAME_WAIT_MS = 1500;
