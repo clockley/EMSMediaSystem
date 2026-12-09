@@ -79,7 +79,6 @@ import {
   queueItemStageLabel,
   renderSongLowerThirdControls,
   renderSongSectionPreview,
-  renderSongSlideNavigator,
   resolveQueueItemMediaPath,
   resolveThemeForTarget,
   resolvedAudienceBackgroundFields,
@@ -1519,7 +1518,6 @@ async function applyThemeToLivePresentation(theme) {
     if (section) {
       await renderSongSectionPreview(section);
       if (!liveThemeApplyGate.isCurrent(request)) return false;
-      renderSongSlideNavigator();
     }
   }
   renderSongLowerThirdControls();

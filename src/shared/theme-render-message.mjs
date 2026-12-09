@@ -30,8 +30,11 @@ export function resolvedAudienceBackgroundFields(message = {}, resolvedTheme = {
   const previousBackground = message.resolvedTheme?.canvas?.background || {};
   const previousThemeMedia =
     previousBackground.assetUrl || previousBackground.url || previousBackground.path || "";
-  const hasItemMediaOverride = Boolean(messageMedia) && messageMedia !== previousThemeMedia;
-  if (hasItemMediaOverride) {
+  const hasItemMediaOverride = (Boolean(messageMedia) && messageMedia !== previousThemeMedia) ||
+    message.backgroundPathOverride === true;
+  const hasItemColorOverride = message.backgroundColorOverride === true;
+
+  if (hasItemMediaOverride || hasItemColorOverride) {
     return {
       backgroundColor: message.backgroundColor || background.color || "#000000",
       backgroundPath: message.backgroundPath || messageMedia,
@@ -123,7 +126,7 @@ export function messageFromResolvedPresentation(
     fontWeight: typography.fontWeight || style.fontWeight || 700,
     fontStyle: typography.fontStyle || style.fontStyle || "normal",
     lineHeight: typography.lineHeight || style.lineHeight || 1.25,
-    color: typography.color || typography.fontColor || style.color || "#ffffff",
+    color: (style.colorOverride ? style.color : "") || typography.color || typography.fontColor || style.color || "#ffffff",
     autosizeMode: "none",
     autoSplit: false,
     resolvedLayout: unit?.layout || null,
@@ -132,21 +135,22 @@ export function messageFromResolvedPresentation(
     themeRevision: presentation?.themeRevision || resolvedTheme?.themeRevision || null,
     look: lowerThird ? "lower-third" : "fullscreen",
     position: {
-      vertical: resolvedTheme?.typography?.verticalAlign || "center",
-      horizontal: resolvedTheme?.typography?.align || "center",
+      vertical: (style.textBoxPositionOverride ? style.textBoxPosition?.verticalAlign : "") || resolvedTheme?.typography?.verticalAlign || "center",
+      horizontal: (style.textBoxPositionOverride ? style.textBoxPosition?.align : "") || resolvedTheme?.typography?.align || "center",
     },
     // Audience text frames are not lower-third geometry. Let the dedicated
     // lower-third layout own the plate position so it remains window-centered.
     textBoxPosition: lowerThird
       ? null
-      : resolvedTheme?.textFrame
-        ? {
-            left: `${resolvedTheme.textFrame.x * 100}%`,
-            top: `${resolvedTheme.textFrame.y * 100}%`,
-            width: `${resolvedTheme.textFrame.width * 100}%`,
-            height: `${resolvedTheme.textFrame.height * 100}%`,
-          }
-        : style.textBoxPosition || null,
+      : (style.textBoxPositionOverride ? style.textBoxPosition : null) ||
+        (resolvedTheme?.textFrame
+          ? {
+              left: `${resolvedTheme.textFrame.x * 100}%`,
+              top: `${resolvedTheme.textFrame.y * 100}%`,
+              width: `${resolvedTheme.textFrame.width * 100}%`,
+              height: `${resolvedTheme.textFrame.height * 100}%`,
+            }
+          : style.textBoxPosition || null),
     ...resolvedBackground(resolvedTheme, style),
   };
   if (Array.isArray(unit?.slideObjects)) message.slideObjects = unit.slideObjects;

@@ -517,17 +517,21 @@ export function songDefaultRenderFromRender(render = {}) {
       mode: style.backgroundPath ? "custom" : "color",
       color: style.backgroundColor || DEFAULT_SONG_RENDER.backgroundColor,
       path: style.backgroundPath || "",
+      override: render.backgroundColorOverride === true || render.backgroundPathOverride === true,
     },
     textColor: style.color || DEFAULT_SONG_RENDER.color,
+    textColorOverride: render.colorOverride === true,
     fontFamily: style.fontFamily || DEFAULT_SONG_RENDER.fontFamily,
     fontFamilyOverride: render.fontFamilyOverride === true,
     fontSize: Number.isFinite(style.fontSize) ? style.fontSize : DEFAULT_SONG_RENDER.fontSize,
+    fontSizeOverride: render.fontSizeOverride === true,
     autosizeMode: style.autosizeMode || DEFAULT_SONG_RENDER.autosizeMode,
     minFontSize: Number.isFinite(style.minFontSize)
       ? style.minFontSize
       : DEFAULT_SONG_RENDER.minFontSize,
     copyrightPlacement: style.copyrightPlacement || DEFAULT_SONG_RENDER.copyrightPlacement,
     textBoxPosition: style.textBoxPosition || null,
+    textBoxPositionOverride: render.textBoxPositionOverride === true,
   };
 }
 
@@ -539,15 +543,20 @@ export function songRenderStateFromDefaultRender(defaultRender = {}) {
   const minFontSize = Number(defaultRender.minFontSize);
   return mergeSongRenderState(DEFAULT_SONG_RENDER, {
     backgroundColor: defaultRender.background?.color || defaultRender.backgroundColor,
+    backgroundColorOverride: defaultRender.background?.override === true || defaultRender.backgroundColorOverride === true,
     backgroundPath: defaultRender.background?.path || defaultRender.backgroundPath || "",
+    backgroundPathOverride: defaultRender.background?.override === true || defaultRender.backgroundPathOverride === true,
     color: defaultRender.textColor || defaultRender.color,
+    colorOverride: defaultRender.textColorOverride === true || defaultRender.colorOverride === true,
     fontFamily: defaultRender.fontFamily,
     fontFamilyOverride: defaultRender.fontFamilyOverride === true,
     fontSize: Number.isFinite(fontSize) && fontSize > 0 ? fontSize : undefined,
+    fontSizeOverride: defaultRender.fontSizeOverride === true,
     autosizeMode: defaultRender.autosizeMode,
     minFontSize: Number.isFinite(minFontSize) && minFontSize > 0 ? minFontSize : undefined,
     copyrightPlacement: defaultRender.copyrightPlacement,
     textBoxPosition: defaultRender.textBoxPosition || null,
+    textBoxPositionOverride: defaultRender.textBoxPositionOverride === true,
   });
 }
 
@@ -564,14 +573,20 @@ export function songRenderFromItem(item) {
         render.backgroundColor ||
         snapshotStyle.backgroundColor ||
         DEFAULT_SONG_RENDER.backgroundColor,
+      backgroundColorOverride:
+        render.backgroundColorOverride === true || snapshotStyle.backgroundColorOverride === true,
       backgroundPath: render.backgroundPath || snapshotStyle.backgroundPath || "",
+      backgroundPathOverride:
+        render.backgroundPathOverride === true || snapshotStyle.backgroundPathOverride === true,
       color: render.color || snapshotStyle.color || DEFAULT_SONG_RENDER.color,
+      colorOverride: render.colorOverride === true || snapshotStyle.colorOverride === true,
       fontFamily: render.fontFamily || snapshotStyle.fontFamily || DEFAULT_SONG_RENDER.fontFamily,
       fontFamilyOverride:
         render.fontFamilyOverride === true || snapshotStyle.fontFamilyOverride === true,
       fontSize: Number.isFinite(render.fontSize)
         ? render.fontSize
         : snapshotStyle.fontSize,
+      fontSizeOverride: render.fontSizeOverride === true || snapshotStyle.fontSizeOverride === true,
       autosizeMode: render.autosizeMode || snapshotStyle.autosizeMode || DEFAULT_SONG_RENDER.autosizeMode,
       minFontSize: Number.isFinite(render.minFontSize)
         ? render.minFontSize
@@ -581,6 +596,8 @@ export function songRenderFromItem(item) {
         snapshotStyle.copyrightPlacement ||
         DEFAULT_SONG_RENDER.copyrightPlacement,
       textBoxPosition: render.textBoxPosition || snapshotStyle.textBoxPosition || null,
+      textBoxPositionOverride:
+        render.textBoxPositionOverride === true || snapshotStyle.textBoxPositionOverride === true,
       transition: item?.transition || render.transition || DEFAULT_ITEM_SLIDE_TRANSITION,
       copyright: normalizeSongCopyrightText(
         firstNonEmptyString(render.copyright, item?.songSnapshot?.metadata?.copyright),
@@ -618,7 +635,7 @@ function buildResolvedSongUnitTextMessage({
   const bodyText = resolvedUnit?.bodyText ?? songSectionLyricsText(section);
   const referenceText = "";
   const attributionText = "";
-  const copyrightText = showCopyright
+  const copyrightText = showCopyright && section?.kind !== "blank"
     ? songCopyrightAttribution(songCopyrightMetadata(song, style))
     : "";
   const backgroundUrl = style.backgroundPath ? pathToMediaUrl(style.backgroundPath) : "";
@@ -870,15 +887,20 @@ export function queueEntryFromSong({
     render: {
       themeId: "song_default",
       backgroundColor: render.backgroundColor,
+      backgroundColorOverride: render.backgroundColorOverride === true,
       backgroundPath: render.backgroundPath,
+      backgroundPathOverride: render.backgroundPathOverride === true,
       color: render.color,
+      colorOverride: render.colorOverride === true,
       fontFamily: render.fontFamily,
       fontFamilyOverride: render.fontFamilyOverride === true,
       fontSize: render.fontSize,
+      fontSizeOverride: render.fontSizeOverride === true,
       autosizeMode: render.autosizeMode,
       minFontSize: render.minFontSize,
       copyrightPlacement: render.copyrightPlacement,
       textBoxPosition: render.textBoxPosition || null,
+      textBoxPositionOverride: render.textBoxPositionOverride === true,
       ccliNumber:
         render.ccliNumber != null && String(render.ccliNumber).trim()
           ? String(render.ccliNumber).trim()

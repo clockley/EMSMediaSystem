@@ -202,7 +202,6 @@ import {
   syncSongEditorWorkspaceStyles,
   syncSongLowerThirdForSection,
   syncSongResizeHandleAria,
-  syncSongSlideNavigator,
   syncSongsMoveFolderSelect,
   undoSlideEdit,
   updateAlertComposerActions,
@@ -680,12 +679,13 @@ function showSongsWorkspace() {
       slide.hidden = true;
     }
   }
-  syncSongSlideNavigator();
   syncSongLowerThirdForSection();
   scheduleSongPreviewRerender();
 }
 
 function hideSongsWorkspace() {
+  // Cancel pending opens even when the drawer has not become visible yet.
+  closeSongEditor();
   const workspace = document.getElementById("songsWorkspace");
   if (workspace) workspace.hidden = true;
   if (navigationState.state === NAVIGATION_STATES.SONGS) {

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Song lyrics editor browser regressions</title>
+    <link rel="stylesheet" href="../../src/main.css">
+  </head>
+  <body>
+    <script>
+      window.__songLyricsEditorErrors = [];
+      window.addEventListener("error", event => {
+        window.__songLyricsEditorErrors.push(event.error?.stack || event.message);
+      });
+      window.addEventListener("unhandledrejection", event => {
+        window.__songLyricsEditorErrors.push(event.reason?.stack || String(event.reason));
+      });
+    </script>
+    <script type="module">
+      import("./song-lyrics-editor.browser.mjs").catch(error => {
+        window.__songLyricsEditorResult = {
+          tests: [{ name: "Load browser harness", ok: false, error: error.stack || String(error) }],
+          errors: window.__songLyricsEditorErrors,
+        };
+      });
+    </script>
+  </body>
+</html>

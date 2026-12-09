@@ -321,9 +321,6 @@ export function generateMediaFormHTML() {
               <button type="button" id="songsBulkDeleteBtn" class="pill-button">Delete</button>
               <button type="button" id="songsBulkClearBtn" class="pill-button">Clear</button>
             </div>
-            <div id="songSlideNavigator" class="song-slide-navigator" hidden>
-              <div id="songSlideThumbnailList" class="song-slide-thumbnail-list" role="listbox" aria-label="Song slides"></div>
-            </div>
             <div class="songs-folder-panel" aria-label="Song folders">
               <div class="songs-folder-panel__header">
                 <span class="songs-folder-panel__title">Folders</span>
@@ -407,84 +404,86 @@ export function generateMediaFormHTML() {
                  </button>
                </div>
                <div id="songsPreviewSlide" class="songs-preview-slide" hidden></div>
-                      <div id="songEditorDrawer" class="song-editor-drawer" hidden>
+              <div id="songEditorDrawer" class="song-editor-drawer song-editor-drawer--lyrics" role="region" aria-labelledby="songEditorHeaderTitle" hidden>
                 <div class="song-editor-drawer__headerbar">
                   <button type="button" id="songEditorCancelBtn" class="songs-icon-btn" title="Cancel editing" aria-label="Cancel editing">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                   </button>
                   <span class="song-editor-drawer__title" id="songEditorHeaderTitle">Edit Song</span>
-                  <button type="button" id="songEditorSaveScheduleBtn" class="songs-action-btn songs-action-btn--compact">
-                    <span>Save to Schedule</span>
-                  </button>
-                  <button type="button" id="songEditorSaveBtn" class="songs-action-btn songs-action-btn--suggested songs-action-btn--compact">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3 8l3.5 3.5L13 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    <span>Save to Library</span>
-                  </button>
+                  <button type="button" id="songEditorSaveScheduleBtn" class="songs-action-btn songs-action-btn--compact">Save to Schedule</button>
+                  <button type="button" id="songEditorSaveBtn" class="songs-action-btn songs-action-btn--suggested songs-action-btn--compact">Save to Library</button>
                 </div>
-                <div class="song-editor-drawer__body">
-                  <!-- Left Sidebar (Navigator + Properties Tabs) -->
-                  <div class="song-editor-sidebar">
-                    <!-- Segmented Tabs Control -->
-                    <div class="song-editor-segmented-tabs">
-                      <button type="button" id="songEditorTabSlidesBtn" class="song-editor-tab-btn active">Slides</button>
-                      <button type="button" id="songEditorTabPropsBtn" class="song-editor-tab-btn">Properties</button>
-                    </div>
-
-                    <!-- Tab 1: Slides Navigator -->
-                    <div id="songEditorTabSlides" class="song-editor-sidebar__tab-content">
-                      <div id="songEditorSlideList" class="song-editor-slide-list"></div>
-                      <div class="song-editor-slide-controls">
-                        <button type="button" id="songEditorAddSlideBtn" title="Add slide/section">
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M3 8h10" stroke-linecap="round"/></svg>
-                          <span>Add</span>
-                        </button>
-                        <button type="button" id="songEditorDeleteSlideBtn" title="Delete selected slide/section">
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 5h10M5 5v8a1 1 0 001 1h4a1 1 0 001-1V5M6.5 5V3a1 1 0 011-1h1a1 1 0 011 1v2" stroke-linecap="round"/></svg>
-                          <span>Delete</span>
-                        </button>
-                        <button type="button" id="songEditorMoveUpBtn" title="Move selected slide up">
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 13V3M4 7l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                          <span>Up</span>
-                        </button>
-                        <button type="button" id="songEditorMoveDownBtn" title="Move selected slide down">
-                          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3v10M4 9l4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                          <span>Down</span>
-                        </button>
+                <div class="song-lyrics-editor__body">
+                  <div class="song-lyrics-editor__identity">
+                    <label class="song-lyrics-editor__title-field" for="songEditorTitle">
+                      <span class="song-editor-row-label">Song title</span>
+                      <input type="text" id="songEditorTitle" placeholder="Song title" autocomplete="off">
+                    </label>
+                    <details class="song-lyrics-editor__details">
+                      <summary>Details</summary>
+                      <div class="song-lyrics-editor__metadata">
+                        <label for="songEditorNumber">Number
+                          <input type="number" id="songEditorNumber" min="1" placeholder="#">
+                        </label>
+                        <label for="songEditorAuthor">Author
+                          <input type="text" id="songEditorAuthor" placeholder="Author names">
+                        </label>
+                        <label for="songLyricsCopyright">Copyright
+                          <input type="text" id="songLyricsCopyright" placeholder="Copyright notice">
+                        </label>
+                        <label for="songLyricsCcli">CCLI song number
+                          <input type="text" id="songLyricsCcli" placeholder="CCLI identifier">
+                        </label>
+                        <label for="songEditorFolder">Folder
+                          <select id="songEditorFolder"><option value="">Default</option></select>
+                        </label>
                       </div>
+                    </details>
+                  </div>
+                  <section class="song-lyrics-editor__arrangement" aria-label="Song arrangement">
+                    <div class="song-lyrics-editor__section-heading">
+                      <h3>Arrangement</h3>
+                      <label class="song-lyrics-editor__toggle" for="songArrangementCustom">
+                        <input type="checkbox" id="songArrangementCustom" aria-controls="songArrangementChips songArrangementOrder songArrangementAdd">
+                        Custom order
+                      </label>
                     </div>
-
-                    <!-- Tab 2: Properties Editor -->
-                    <div id="songEditorTabProps" class="song-editor-sidebar__tab-content" style="display: none;">
-                      <!-- Song Info Boxed List -->
-                      <div class="boxed-list-group">
-                        <div class="boxed-list-title">Song Info</div>
-                        <div class="boxed-list">
-                          <div class="boxed-list-row">
-                            <label for="songEditorTitle">Title</label>
-                            <input type="text" id="songEditorTitle" placeholder="Song Title" aria-label="Song Title">
-                          </div>
-                          <div class="boxed-list-row">
-                            <label for="songEditorNumber">Number</label>
-                            <input type="number" id="songEditorNumber" class="song-editor-number" min="1" placeholder="#" aria-label="Song number">
-                          </div>
-                          <div class="boxed-list-row">
-                            <label for="songEditorAuthor">Author</label>
-                            <input type="text" id="songEditorAuthor" placeholder="Author (e.g., John Newton)" aria-label="Author">
-                          </div>
-                          <div class="boxed-list-row">
-                            <label for="songEditorFolder">Folder</label>
-                            <select id="songEditorFolder" aria-label="Song folder">
-                              <option value="">Default</option>
-                            </select>
-                          </div>
+                    <div class="song-lyrics-editor__arrangement-row">
+                      <div id="songArrangementChips" class="song-lyrics-editor__chips" role="group" aria-label="Sections in singing order"></div>
+                      <button type="button" id="songArrangementAdd" class="pill-button secondary" aria-label="Add section to arrangement">+ Add section</button>
+                    </div>
+                    <label class="song-lyrics-editor__order" for="songArrangementOrder">
+                      <span>Order</span>
+                      <input type="text" id="songArrangementOrder" placeholder="V1, C, V2, C" autocomplete="off" spellcheck="false" aria-describedby="songArrangementHint">
+                    </label>
+                    <p id="songArrangementHint" class="song-lyrics-editor__hint">Repeat section labels to sing them again. Turn off custom order to use the lyrics document order.</p>
+                  </section>
+                  <div class="song-lyrics-editor__workspace">
+                    <section class="song-lyrics-editor__document" aria-label="Lyrics editor">
+                      <div class="song-lyrics-editor__section-heading">
+                        <label for="songLyricsDocument" class="song-lyrics-editor__heading">Lyrics</label>
+                        <div id="songLyricsToolbar" class="song-lyrics-editor__toolbar" role="group" aria-label="Lyrics tools">
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="undo" aria-label="Undo lyrics or arrangement edit">Undo</button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="redo" aria-label="Redo lyrics or arrangement edit">Redo</button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="bold" aria-label="Bold selected lyrics"><b>B</b></button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="italic" aria-label="Italicize selected lyrics"><i>I</i></button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="clear" aria-label="Remove emphasis from selected lyrics">Normal</button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="section" aria-controls="songLyricsDocument">Insert section</button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="break" aria-controls="songLyricsDocument">Slide break</button>
                         </div>
                       </div>
-
-
-
-                      <!-- Presentation Boxed List -->
-                      <div class="boxed-list-group">
-                        <div class="boxed-list-title">Theme & Styling</div>
+                      <textarea id="songLyricsDocument" class="song-lyrics-editor__textarea" rows="14" spellcheck="true" aria-describedby="songLyricsHint" placeholder="VERSE 1&#10;Paste or type lyrics here&#10;&#10;CHORUS&#10;Continue your song"></textarea>
+                      <p id="songLyricsHint" class="song-lyrics-editor__hint">Use VERSE 1, CHORUS, [Verse 1] or {Custom label}. Empty lines and -- split slides. Shift+Enter keeps a line break within the slide. Formatting is stored in the EMS AST, not as markup.</p>
+                      <div id="songLyricsDiagnostics" class="song-lyrics-editor__diagnostics" role="status" aria-live="polite" aria-atomic="true"></div>
+                    </section>
+                    <aside class="song-lyrics-editor__preview" aria-label="Song preview and theme">
+                      <div class="song-lyrics-editor__section-heading"><h3>Audience Preview</h3></div>
+                      <div class="song-lyrics-editor__preview-frame">
+                        <div id="songEditorLivePreviewSlide" class="songs-preview-slide" role="img" aria-label="Selected generated song slide"></div>
+                      </div>
+                      <p class="song-lyrics-editor__hint">Edits update this song if it is already live. Select a generated slide to inspect its source lyrics.</p>
+                      <details class="song-lyrics-editor__theme">
+                        <summary>Theme &amp; Styling</summary>
                         <div class="boxed-list">
                           <div class="boxed-list-row">
                             <label for="songEditorFontInput">Font Family</label>
@@ -561,54 +560,16 @@ export function generateMediaFormHTML() {
                             <input id="songEditorMinFontSizeInput" type="number" min="20" max="160" value="38">
                           </div>
                         </div>
-                      </div>
-                    </div>
+                      </details>
+                    </aside>
                   </div>
-
-                  <!-- Center Pane: WYSIWYG Slide Content Editor -->
-                  <div class="song-editor-workspace">
-                    <div class="song-editor-workspace__toolbar">
-                      <div class="song-editor-slide-meta-row">
-                        <span class="song-editor-row-label">Slide Label</span>
-                        <select id="songEditorSectionType" class="display-select" style="width: 120px;">
-                          <option value="Verse">Verse</option>
-                          <option value="Chorus">Chorus</option>
-                          <option value="Bridge">Bridge</option>
-                          <option value="Pre-Chorus">Pre-Chorus</option>
-                          <option value="Tag">Tag</option>
-                          <option value="Custom">Custom</option>
-                        </select>
-                        <input type="number" id="songEditorSectionNumber" min="1" value="1" style="width: 60px; height: 28px; border: 1px solid var(--border-color); border-radius: 4px; padding: 0 6px; background: var(--input-bg-color); color: var(--text-color);">
-                        <input type="text" id="songEditorSectionCustomLabel" placeholder="Custom label..." style="display: none; flex: 1; height: 28px; border: 1px solid var(--border-color); border-radius: 4px; padding: 0 8px; background: var(--input-bg-color); color: var(--text-color);">
-                      </div>
-                    </div>
-
-
-                    <!-- WYSIWYG Editor Canvas -->
-                    <div class="song-editor-workspace__canvas-container">
-                      <div id="songEditorSlideCanvas" class="song-editor-slide-canvas">
-                        <div id="snapGuideV" class="snap-guide-line snap-guide-line--v" style="display: none;"></div>
-                        <div id="snapGuideH" class="snap-guide-line snap-guide-line--h" style="display: none;"></div>
-                        <div id="songEditorTextBox" class="draggable-text-box" style="position: absolute; left: 10%; top: 10%; width: 80%; height: 80%; cursor: default;">
-                          <div id="songEditorDragHandle" class="draggable-text-box__handle"></div>
-                          <div id="songEditorSlideTextarea" class="song-editor-slide-textarea" contenteditable="true" data-placeholder="Enter lyrics; use --- on its own line for a slide break"></div>
-                          <div id="songEditorResizeHandle" class="draggable-text-box__resize-handle" aria-hidden="true"></div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <!-- Right Pane: Live Preview -->
-                  <div class="song-editor-preview-pane">
-                    <div class="song-editor-preview-pane__title">Audience Preview</div>
-                    <div class="song-editor-preview-pane__content">
-                      <div id="songEditorLivePreviewSlide" class="songs-preview-slide"></div>
-                    </div>
-                  </div>
+                  <section class="song-lyrics-editor__generated" aria-label="Generated slides">
+                    <div class="song-lyrics-editor__section-heading"><h3>Generated Slides</h3></div>
+                    <div id="songGeneratedSlides" class="song-lyrics-editor__slides" role="group" aria-label="Generated slide previews" tabindex="0"></div>
+                  </section>
                 </div>
-                <!-- Hidden original textarea to preserve background functionality -->
-                <textarea id="songEditorTextarea" style="display: none;"></textarea>
-                <!-- Custom Context Menu for styling shortcuts -->
+                <!-- Compatibility field for existing save handlers; not the visible lyrics source. -->
+                <textarea id="songEditorTextarea" hidden></textarea>
                 <div id="songEditorContextMenu" class="song-editor-context-menu" style="display: none; position: fixed; z-index: 10000;"></div>
               </div>
               </div>

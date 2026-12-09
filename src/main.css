@@ -4595,166 +4595,6 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     gap: 6px;
 }
 
-.songs-workspace__navigator[data-view="deck"] .songs-search-field,
-.songs-workspace__navigator[data-view="deck"] .songs-bulk-actions,
-.songs-workspace__navigator[data-view="deck"] .songs-folder-panel,
-.songs-workspace__navigator[data-view="deck"] .songs-list {
-    display: none !important;
-}
-
-.song-slide-navigator {
-    min-height: 0;
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    padding: 10px 6px 12px;
-    overflow: hidden;
-}
-
-.song-slide-navigator[hidden] {
-    display: none !important;
-}
-
-.song-slide-thumbnail-list {
-    min-height: 0;
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    overflow-y: auto;
-    padding: 2px;
-    scrollbar-width: thin;
-}
-
-.song-slide-thumbnail-button {
-    position: relative;
-    flex: 0 0 auto;
-    width: 100%;
-    min-height: 0;
-    display: block;
-    padding: 4px;
-    border: 2px solid transparent;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--window-fg-color) 6%, transparent);
-    color: var(--window-fg-color);
-    cursor: pointer;
-    text-align: left;
-    transition: background-color 0.12s, border-color 0.12s, box-shadow 0.12s;
-}
-
-.song-slide-thumbnail-button:hover {
-    background: color-mix(in srgb, var(--window-fg-color) 10%, transparent);
-}
-
-.song-slide-thumbnail-button:focus-visible {
-    outline: 2px solid var(--accent-bg-color);
-    outline-offset: 2px;
-}
-
-.song-slide-thumbnail-button.is-active {
-    border-color: transparent;
-    background: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
-    z-index: 1;
-}
-
-.song-slide-thumbnail-button.is-active::after {
-    content: "";
-    position: absolute;
-    inset: -2px;
-    z-index: 4;
-    box-sizing: border-box;
-    border: 2px solid var(--accent-bg-color);
-    border-radius: 10px;
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 72%, transparent);
-    pointer-events: none;
-}
-
-.song-slide-thumbnail-button__number {
-    position: absolute;
-    top: 7px;
-    right: 8px;
-    z-index: 2;
-    min-width: 1.5em;
-    color: #ffffff;
-    font-size: 12px;
-    font-weight: 800;
-    line-height: 1.25;
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
-    pointer-events: none;
-}
-
-.song-slide-thumbnail-button.is-active .song-slide-thumbnail-button__number {
-    color: #ffffff;
-}
-
-.song-slide-thumbnail-button__viewport {
-    min-width: 0;
-    display: block;
-    aspect-ratio: 16 / 9;
-    overflow: hidden;
-}
-
-.song-slide-thumbnail-button__thumb {
-    width: 100%;
-    height: 100%;
-    display: block;
-    position: relative;
-    overflow: hidden;
-    object-fit: contain;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--window-fg-color) 14%, transparent);
-}
-
-.song-slide-thumbnail-button__render-surface {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    min-height: 0;
-    aspect-ratio: auto;
-    padding: 1.667%;
-    box-shadow: none;
-    container-type: inline-size;
-}
-
-.song-slide-thumbnail-button__render-surface .song-preview-block {
-    font-size: calc(var(--base-font-size, 66) * 100cqw / 1920);
-}
-
-.song-slide-thumbnail-button__render-surface .song-preview-reference {
-    margin-top: 1.25cqw;
-    font-size: 1.458cqw;
-}
-
-.song-slide-thumbnail-button__render-surface .song-preview-attribution {
-    margin-top: 0.625cqw;
-    font-size: 0.938cqw;
-}
-
-.song-slide-thumbnail-button__render-surface .song-copyright-overlay {
-    max-width: 96%;
-    font-size: 0.781cqw;
-}
-
-.song-slide-thumbnail-button__resolved-text {
-    width: 100%;
-    height: 100%;
-    padding: 8%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-sizing: border-box;
-    overflow: hidden;
-    white-space: pre-line;
-    text-align: center;
-    font-size: clamp(5px, 0.72vw, 11px);
-    line-height: 1.18;
-}
-
-/* ── Icon buttons (GNOME HIG circular) ────────────────────── */
-
 .songs-icon-btn {
     display: inline-flex;
     align-items: center;
@@ -5670,6 +5510,360 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     flex-direction: row;
     flex: 1;
     min-height: 0;
+}
+
+/* Lyrics-first song editor. Queries follow the drawer, not the app window. */
+.song-editor-drawer--lyrics {
+    container: song-lyrics-editor / inline-size;
+    min-width: 0;
+    color: var(--window-fg-color);
+}
+
+.song-editor-drawer--lyrics .song-editor-drawer__headerbar {
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.song-editor-drawer--lyrics .song-editor-drawer__title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: start;
+}
+
+.song-lyrics-editor__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.song-lyrics-editor__identity,
+.song-lyrics-editor__workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) minmax(240px, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.song-lyrics-editor__workspace {
+    flex: 1 0 auto;
+    align-items: stretch;
+}
+
+.song-lyrics-editor__title-field,
+.song-lyrics-editor__metadata label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    font-size: 13px;
+}
+
+.song-editor-drawer--lyrics input:not([type="checkbox"]):not([type="color"]):not([type="file"]),
+.song-editor-drawer--lyrics select,
+.song-lyrics-editor__textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    min-height: 34px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 7px 10px;
+    background: var(--input-bg-color, var(--card-bg-color));
+    color: var(--window-fg-color);
+    font: inherit;
+    font-size: 13px;
+}
+
+.song-editor-drawer--lyrics #songEditorTitle {
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.song-editor-drawer--lyrics :is(input, select, textarea, button, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--accent-bg-color);
+    outline-offset: 2px;
+}
+
+.song-lyrics-editor__details,
+.song-lyrics-editor__theme {
+    min-width: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--card-bg-color);
+}
+
+.song-editor-drawer--lyrics summary {
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.song-lyrics-editor__metadata {
+    display: grid;
+    gap: 12px;
+    padding: 0 12px 12px;
+}
+
+.song-lyrics-editor__arrangement {
+    padding: 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--card-bg-color);
+}
+
+.song-lyrics-editor__section-heading,
+.song-lyrics-editor__arrangement-row,
+.song-lyrics-editor__toolbar,
+.song-lyrics-editor__chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+}
+
+.song-lyrics-editor__section-heading {
+    justify-content: space-between;
+    margin-bottom: 10px;
+}
+
+.song-lyrics-editor__section-heading h3,
+.song-lyrics-editor__heading {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.song-lyrics-editor__toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.song-lyrics-editor__toggle input {
+    accent-color: var(--accent-bg-color);
+}
+
+.song-lyrics-editor__chips {
+    flex: 1 1 160px;
+}
+
+.song-lyrics-editor__chips > * {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.song-lyrics-editor__order {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    font-size: 12px;
+}
+
+.song-lyrics-editor__hint {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: color-mix(in srgb, var(--window-fg-color) 72%, transparent);
+}
+
+.song-lyrics-editor__document,
+.song-lyrics-editor__preview {
+    min-width: 0;
+}
+
+.song-lyrics-editor__document {
+    display: flex;
+    flex-direction: column;
+}
+
+.song-lyrics-editor__textarea {
+    flex: 1;
+    min-height: 320px;
+    resize: vertical;
+    padding: 16px;
+    font-size: 16px;
+    line-height: 1.65;
+    tab-size: 2;
+}
+
+.song-lyrics-editor__diagnostics:not(:empty) {
+    margin-top: 8px;
+    padding: 10px;
+    border-inline-start: 3px solid var(--accent-bg-color);
+    background: var(--card-bg-color);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.song-lyrics-editor__preview-frame {
+    aspect-ratio: 16 / 9;
+    position: relative;
+    overflow: hidden;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: #000;
+}
+
+.song-lyrics-editor__preview-frame > .songs-preview-slide {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    margin: 0;
+    border-radius: 0;
+}
+
+.song-lyrics-editor__theme {
+    margin-top: 12px;
+}
+
+.song-lyrics-editor__theme .boxed-list-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--border-color);
+    font-size: 12px;
+}
+
+.song-lyrics-editor__theme .transition-inline-controls {
+    grid-template-columns: minmax(0, 1fr) 76px;
+}
+
+.song-lyrics-editor__theme .boxed-list-row > div {
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.song-lyrics-editor__generated {
+    min-width: 0;
+    border-top: 1px solid var(--border-color);
+    padding-top: 12px;
+}
+
+.song-lyrics-editor__slides {
+    display: flex;
+    gap: 10px;
+    min-height: 100px;
+    overflow-x: auto;
+    padding: 4px 4px 10px;
+    overscroll-behavior-x: contain;
+}
+
+.song-lyrics-editor__slides > * {
+    flex: 0 0 166px;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.song-lyrics-editor__slides > [aria-pressed="true"],
+.song-lyrics-editor__chips > [aria-pressed="true"] {
+    border-color: var(--accent-bg-color);
+    box-shadow: 0 0 0 2px var(--accent-bg-color);
+}
+
+.song-lyrics-editor__chip {
+    display: flex;
+    align-items: center;
+    padding: 3px;
+    gap: 2px;
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+    background: var(--window-bg-color);
+}
+
+.song-editor-drawer--lyrics .song-lyrics-editor__chip select {
+    width: auto;
+    max-width: 180px;
+    border: 0;
+}
+
+.song-lyrics-editor__chip button {
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    min-width: 24px;
+    min-height: 28px;
+    cursor: pointer;
+}
+
+.song-lyrics-editor__chip button:disabled { opacity: 0.35; }
+.song-lyrics-editor__chip button:hover { background: var(--card-bg-color); }
+
+.song-lyrics-editor__thumbnail {
+    box-sizing: border-box;
+    padding: 4px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: inherit;
+    background: var(--card-bg-color);
+    text-align: start;
+    cursor: pointer;
+}
+
+.song-lyrics-editor__thumbnail > span {
+    display: block;
+    padding: 6px 2px 2px;
+    font-size: 11px;
+}
+
+.song-lyrics-editor__thumbnail-canvas.songs-preview-slide {
+    padding: 5%;
+    border-radius: 4px;
+}
+
+.song-lyrics-editor__thumbnail-canvas .song-copyright-overlay { font-size: 4px; }
+
+@container song-lyrics-editor (max-width: 720px) {
+    .song-lyrics-editor__identity,
+    .song-lyrics-editor__workspace {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .song-lyrics-editor__preview-frame {
+        max-width: 480px;
+        margin-inline: auto;
+    }
+
+    .song-lyrics-editor__body {
+        padding: 12px;
+        gap: 12px;
+    }
+}
+
+@container song-lyrics-editor (max-width: 440px) {
+    .song-editor-drawer--lyrics .song-editor-drawer__title {
+        flex-basis: calc(100% - 48px);
+    }
+
+    .song-editor-drawer--lyrics .song-editor-drawer__headerbar > .songs-action-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+        white-space: normal;
+    }
+
+    .song-lyrics-editor__textarea {
+        min-height: 260px;
+        padding: 12px;
+    }
 }
 
 /* Left Sidebar */

@@ -43,6 +43,10 @@ function isEasyWorshipImportedSong(song) {
 
 function segmentUsingSongTheme(segment) {
   if (!segment || typeof segment !== "object" || !segment.style || typeof segment.style !== "object") return segment;
+  if (segment.style.songEditor && typeof segment.style.songEditor === "object") {
+    // Both the resolver and message builder theme blocks; keep this idempotent.
+    return { ...segment, style: { ...segment.style.songEditor, songEditor: { ...segment.style.songEditor } } };
+  }
   if (Object.prototype.hasOwnProperty.call(segment.style, "fontSizePt")) {
     const next = { ...segment };
     delete next.style;
@@ -288,7 +292,7 @@ export function resolveSongSlides(song, options = {}) {
     }
     slides = slides.map((slide, index) => ({
       ...slide,
-      copyrightText: copyrightForSlide(song, options, index),
+      copyrightText: slide.sectionKind === "blank" ? "" : copyrightForSlide(song, options, index),
     }));
     if (options.cache !== false) cacheSet(layoutKey, slides);
   }

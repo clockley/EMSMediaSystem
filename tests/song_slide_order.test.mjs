@@ -10,10 +10,215 @@ import {
 } from "../src/shared/app-slide-utils.mjs";
 import {
   normalizeToSongAST,
+  queueEntryFromSong,
   reconcileSongPlayOrder,
   resolvedSongPresentation,
   songAstToSearchText,
 } from "../src/shared/app-song-utils.mjs";
+import { parseSongEditorDocument } from "../src/shared/song-editor-document.mjs";
+
+function lyricsEditorSong() {
+  const playOrder = [
+    { id: "chorus_first", sectionId: "chorus", enabled: true },
+    { id: "verse_next", sectionId: "verse_1", enabled: true },
+    { id: "chorus_disabled", sectionId: "chorus", enabled: false },
+    { id: "chorus_repeat", sectionId: "chorus", enabled: true },
+  ];
+  return normalizeToSongAST({
+    schema: "ems.song.v1",
+    id: "lyrics_editor_regression",
+    title: "Editor Song",
+    songNumber: 42,
+    folderId: "hymns",
+    metadata: {
+      authors: ["First Writer", "Second Writer"],
+      copyright: "Public Domain",
+      ccliNumber: "1234",
+      oneLicense: "A-5678",
+      meter: "8.6.8.6",
+      hymnal: { name: "Test Hymnal", number: "42", display: "No. 42" },
+      tags: ["hymn"],
+      extra: {
+        catalog: { sourceId: "legacy-9" },
+        lyricsEditor: { version: 1, customOrder: true, entries: playOrder, pseudoSectionIds: [] },
+      },
+    },
+    languages: [{ id: "en", default: true }, { id: "fr", name: "French" }],
+    sections: [
+      { id: "verse_1", kind: "verse", number: 1, label: "Verse 1", text: "First verse" },
+      { id: "chorus", kind: "chorus", label: "Chorus", text: "Sing together" },
+      { id: "verse_2", kind: "verse", number: 2, label: "Verse 2", text: "Omitted verse" },
+    ].map(({ text, ...section }) => ({
+      ...section,
+      blocks: [{
+        id: `${section.id}_line`,
+        type: "lyricLine",
+        primary: { lang: "en", segments: [{ type: "text", text }] },
+      }],
+    })),
+    playOrder,
+    arrangements: [{ id: "alternate", name: "Alternate", sequence: ["verse_2", "chorus"] }],
+    presentation: {
+      explicitPageBoundaries: false,
+      defaultChunking: { mode: "blocksPerSlide", maxBlocks: 20, spacerBreaks: true },
+    },
+  });
+}
+
+test("lyrics-editor source order and omitted sections survive playback-ordered decks and queueing", () => {
+  const song = lyricsEditorSong();
+  const original = structuredClone(song);
+  const deck = songAstToDeck(song);
+  assert.deepEqual(deck.pages.map((page) => page.id), ["chorus", "verse_1"]);
+  assert.deepEqual(deck.canonicalSong.sections, song.sections);
+  assert.deepEqual(deck.playOrder, song.playOrder);
+
+  const restored = deckToTransientSong(normalizeSlideDeck(deck));
+  const queued = queueEntryFromSong({ song: restored });
+  for (const candidate of [restored, queued.songSnapshot]) {
+    assert.deepEqual(candidate.sections.map((section) => section.id), ["verse_1", "chorus", "verse_2"]);
+    assert.deepEqual(candidate.sections, song.sections);
+    assert.deepEqual(candidate.playOrder, song.playOrder);
+    assert.deepEqual(candidate.arrangements, song.arrangements);
+    assert.equal(candidate.presentation.explicitPageBoundaries, false);
+  }
+  assert.deepEqual(queued.sequence.entries, song.playOrder);
+  assert.equal(queued.render.currentSectionId, "chorus");
+  assert.equal(queued.currentSequenceEntryId, "chorus_first");
+  const slides = resolvedSongPresentation(queued).resolvedPresentation.slides;
+  assert.deepEqual(slides.map((slide) => [slide.sequenceEntryId, slide.sectionId, slide.bodyText]), [
+    ["chorus_first", "chorus", "Sing together"],
+    ["verse_next", "verse_1", "First verse"],
+    ["chorus_repeat", "chorus", "Sing together"],
+  ]);
+  assert.equal(new Set(slides.map((slide) => slide.slideId)).size, 3);
+  assert.deepEqual(song, original);
+});
+
+test("lyrics-editor metadata and rich AST payloads survive the deck and queue bridge without aliasing", () => {
+  const song = lyricsEditorSong();
+  const section = song.sections[0];
+  section.customSectionValue = { retained: true };
+  Object.assign(section.blocks[0], {
+    align: "right",
+    paragraphStyle: { beforePt: 4, leftPt: 8 },
+    primary: { lang: "en", extra: "keep", segments: [
+      { type: "text", text: "First ", style: { fontWeight: "bold", color: "#aabbcc" } },
+      { type: "text", text: "verse", style: { fontStyle: "italic", fontSizePt: 32 } },
+    ] },
+    translations: [{ lang: "fr", segments: [{ type: "text", text: "Premier couplet", style: { fontWeight: "bold" } }] }],
+    annotations: [{ type: "chord", value: "D", offset: 0 }],
+    custom: { retained: true },
+  });
+  const original = structuredClone(song);
+  const deck = songAstToDeck(song);
+  const restored = deckToTransientSong(deck);
+  const queued = queueEntryFromSong({ song: restored });
+  for (const candidate of [deck.canonicalSong, restored, queued.songSnapshot]) {
+    assert.equal(candidate.title, song.title);
+    assert.equal(candidate.songNumber, 42);
+    assert.equal(candidate.folderId, "hymns");
+    assert.deepEqual(candidate.languages, song.languages);
+    assert.deepEqual(candidate.sections, song.sections);
+    for (const key of ["authors", "copyright", "ccliNumber", "oneLicense", "meter", "hymnal", "tags"]) {
+      assert.deepEqual(candidate.metadata[key], song.metadata[key], key);
+    }
+    assert.deepEqual(candidate.metadata.extra.catalog, song.metadata.extra.catalog);
+    assert.deepEqual(candidate.metadata.extra.lyricsEditor, song.metadata.extra.lyricsEditor);
+  }
+  queued.songSnapshot.sections[0].blocks[0].primary.segments[0].style.color = "#000000";
+  queued.songSnapshot.metadata.extra.lyricsEditor.entries[0].enabled = false;
+  assert.deepEqual(restored.sections, original.sections);
+  assert.deepEqual(restored.metadata.extra.lyricsEditor, original.metadata.extra.lyricsEditor);
+  restored.sections[0].blocks[0].translations[0].segments[0].text = "Changed";
+  assert.deepEqual(deck.canonicalSong.sections, original.sections);
+  assert.deepEqual(song, original);
+});
+
+test("lyrics-editor paragraph and manual breaks still generate slides after deck conversion and queueing", () => {
+  const document = parseSongEditorDocument([
+    "Verse 1", "First paragraph", "", "Second paragraph", "--", "Manual break",
+    "Soft line\u2028continued", "\\", "Last line",
+  ].join("\n"), { id: "editor_breaks", title: "Editor Breaks" });
+  assert.equal(document.valid, true);
+  const song = document.song;
+  const section = song.sections[0];
+  const playOrder = [{ id: "verse_occurrence", sectionId: section.id, enabled: true }];
+  song.playOrder = playOrder;
+  song.metadata = { extra: { lyricsEditor: {
+    version: 1, customOrder: false, entries: [], pseudoSectionIds: [],
+  } } };
+  song.presentation = {
+    explicitPageBoundaries: false,
+    defaultChunking: { mode: "blocksPerSlide", maxBlocks: 20, spacerBreaks: true },
+    manualBreaks: [{ sectionId: section.id, afterBlockId: section.blocks[3].id }],
+  };
+  assert.equal(section.blocks[1].type, "spacer");
+  assert.equal(section.blocks[2].manualBreakAfter, true);
+  const deck = songAstToDeck(song);
+  assert.equal(deck.pages.length, 1);
+  const restored = deckToTransientSong(deck);
+  const queued = queueEntryFromSong({ song: restored });
+  for (const candidate of [restored, queued.songSnapshot]) {
+    assert.deepEqual(candidate.sections, deck.canonicalSong.sections);
+    assert.equal(candidate.presentation.explicitPageBoundaries, false);
+    assert.deepEqual(candidate.presentation.manualBreaks, song.presentation.manualBreaks);
+    assert.deepEqual(candidate.presentation.defaultChunking, song.presentation.defaultChunking);
+  }
+  const slides = resolvedSongPresentation(queued).resolvedPresentation.slides;
+  assert.deepEqual(slides.map((slide) => slide.bodyText), [
+    "First paragraph", "Second paragraph", "Manual break", "Soft line\ncontinued\n\nLast line",
+  ]);
+  assert.deepEqual(slides.map((slide) => slide.slideId), [
+    "verse_occurrence:0", "verse_occurrence:1", "verse_occurrence:2", "verse_occurrence:3",
+  ]);
+});
+
+test("lyrics-editor title and blank pseudo-sections retain their targets and repeated playback occurrences", () => {
+  const song = lyricsEditorSong();
+  // The editor publishes target entries as sections, retaining the editable targets in metadata.
+  const entries = [
+    { id: "title_first", target: { kind: "title" }, enabled: true },
+    { id: "chorus_first", sectionId: "chorus", enabled: true },
+    { id: "blank_middle", target: { kind: "blank" }, enabled: true },
+    { id: "title_repeat", target: { kind: "title" }, enabled: true },
+    { id: "blank_last", target: { kind: "blank" }, enabled: true },
+  ];
+  for (const kind of ["title", "blank"]) {
+    song.sections.push({
+      id: `editor_${kind}`, kind: "custom", label: kind === "title" ? "Title" : "Blank",
+      blocks: [{
+        id: `editor_${kind}_line`, type: "lyricLine",
+        primary: { lang: "en", segments: [{ type: "text", text: kind === "title" ? song.title : "" }] },
+      }],
+    });
+  }
+  song.metadata.extra.lyricsEditor = {
+    version: 1, customOrder: true, entries, pseudoSectionIds: ["editor_title", "editor_blank"],
+  };
+  song.playOrder = entries.map((entry) => ({
+    id: entry.id, sectionId: entry.sectionId || `editor_${entry.target.kind}`, enabled: entry.enabled,
+  }));
+  const deck = songAstToDeck(song);
+  const restored = deckToTransientSong(deck);
+  const queued = queueEntryFromSong({ song: restored });
+  for (const candidate of [restored, queued.songSnapshot]) {
+    assert.deepEqual(candidate.sections, deck.canonicalSong.sections);
+    assert.deepEqual(candidate.metadata.extra.lyricsEditor, song.metadata.extra.lyricsEditor);
+    assert.deepEqual(candidate.playOrder, song.playOrder);
+  }
+  assert.deepEqual(queued.sequence.entries, song.playOrder);
+  assert.equal(queued.currentSequenceEntryId, "title_first");
+  const slides = resolvedSongPresentation(queued).resolvedPresentation.slides;
+  assert.deepEqual(slides.map((slide) => [slide.sequenceEntryId, slide.sectionId, slide.bodyText]), [
+    ["title_first", "editor_title", "Editor Song"],
+    ["chorus_first", "chorus", "Sing together"],
+    ["blank_middle", "editor_blank", ""],
+    ["title_repeat", "editor_title", "Editor Song"],
+    ["blank_last", "editor_blank", ""],
+  ]);
+  assert.equal(new Set(slides.map((slide) => slide.slideId)).size, 5);
+});
 
 test("page background color remains more specific than the deck theme", () => {
   const deck = normalizeSlideDeck({

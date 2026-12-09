@@ -682,12 +682,18 @@ export function deckPagesToSongSections(deck) {
 export function deckToTransientSong(deck) {
   const norm = normalizeSlideDeck(deck);
   if (!norm) return null;
-  const sections = deckPagesToSongSections(norm);
   const metadata = norm.metadata && typeof norm.metadata === "object" ? norm.metadata : {};
   const canonicalSong =
     norm.canonicalSong && typeof norm.canonicalSong === "object"
       ? structuredClone(norm.canonicalSong)
       : {};
+  // Lyrics-editor decks are a compatibility envelope, not an editable page source.
+  // Rebuilding their AST from pages loses source order, rich runs and paragraph breaks.
+  const lyricsDocument = norm.documentType === SONG_DECK_DOCUMENT_TYPE &&
+    canonicalSong.metadata?.extra?.lyricsEditor?.version === 1;
+  const sections = lyricsDocument
+    ? structuredClone(canonicalSong.sections || [])
+    : deckPagesToSongSections(norm);
   const meter = metadata.meter || metadata.hymnal?.meter || "";
   const hymnal =
     metadata.hymnal && typeof metadata.hymnal === "object"
@@ -729,7 +735,7 @@ export function deckToTransientSong(deck) {
       // Once a song has been converted to a deck, each page is an explicit
       // audience slide boundary. Retain the canonical chunking metadata for
       // editing/round-tripping, but do not apply it to the page a second time.
-      explicitPageBoundaries: true,
+      explicitPageBoundaries: !lyricsDocument,
       pageOverrides: Object.fromEntries(
         norm.pages.filter(page => page.backgroundOverride === true).map((page) => [page.id, {
           background: structuredClone(page.background),

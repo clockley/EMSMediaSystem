@@ -1,3 +1,9 @@
+import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
+import { readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput } from "./song-editor-style-controls.mjs";
+
+let songLyricsEditor = null;
+let songLyricsEditorOriginal = null;
+let songLyricsEditorQueueItem = null;
 let currentWorkspaceSong = null;
 let currentWorkspaceSongDeck = null;
 let currentEditingSongId = null;
@@ -13,7 +19,6 @@ let selectedSongIds = new Set();
 let songsBulkDeleteArmed = false;
 let songSelectionRevision = 0;
 let songsBulkOperationInFlight = false;
-let songSlideNavigatorRenderToken = 0;
 let songPreviewRenderToken = 0;
 let songPreviewRerenderRaf = 0;
 let songLibraryClickTimer = null;
@@ -235,15 +240,20 @@ function definedSongQueueRenderValues(render = {}) {
   if (!render || typeof render !== "object") return {};
   const keys = [
     "backgroundColor",
+    "backgroundColorOverride",
     "backgroundPath",
+    "backgroundPathOverride",
     "color",
+    "colorOverride",
     "fontFamily",
     "fontFamilyOverride",
     "fontSize",
+    "fontSizeOverride",
     "autosizeMode",
     "minFontSize",
     "copyrightPlacement",
     "textBoxPosition",
+    "textBoxPositionOverride",
     "copyright",
     "ccliNumber",
     "oneLicense",
@@ -830,7 +840,6 @@ function refreshSongEditorAfterStyleChange() {
       currentSongRenderState,
     );
     slideThumbnailCache.clear();
-    syncSongSlideNavigator();
   }
   const activeSection = songEditorSections[songEditorActiveIndex];
   if (activeSection) {
@@ -874,6 +883,10 @@ function populateSongEditorTextarea(textarea, section) {
 }
 
 function applySongEditorTextStyle(style, scope = currentSongEditorStyleScope()) {
+  if (songLyricsEditor) {
+    songLyricsEditor.applyStyle(style, scope);
+    return;
+  }
   if (!style || typeof style !== "object") return;
   const textarea = document.getElementById("songEditorSlideTextarea");
   if (scope === "allSlides") {
@@ -1167,7 +1180,6 @@ function restoreSongWorkspaceView() {
     launcher.hidden = false;
     slide.hidden = true;
   }
-  syncSongSlideNavigator();
 }
 
 function currentSongEnabledSections() {
@@ -1250,26 +1262,6 @@ function layoutSongPreviewStage(preview = document.getElementById("songsPreviewS
   return { width, height, scale, outputSize };
 }
 
-function setSongNavigatorDeckMode(enabled) {
-  const navigator = document.querySelector("#songsWorkspace .songs-workspace__navigator");
-  const slideNavigator = document.getElementById("songSlideNavigator");
-  if (navigator) navigator.dataset.view = enabled ? "deck" : "browser";
-  if (slideNavigator) slideNavigator.hidden = !enabled;
-  if (!enabled) {
-    songSlideNavigatorRenderToken += 1;
-    const list = document.getElementById("songSlideThumbnailList");
-    if (list) list.innerHTML = "";
-  }
-}
-
-function syncSongSlideNavigator() {
-  const hasDeckPages = Boolean(currentWorkspaceSong);
-  setSongNavigatorDeckMode(hasDeckPages);
-  if (hasDeckPages) {
-    renderSongSlideNavigator();
-  }
-}
-
 function songDeckPageForSection(section, index = 0) {
   if (!currentWorkspaceSongDeck) return null;
   return (
@@ -1288,24 +1280,6 @@ function updateSongArrangementSelection() {
       : btn.dataset.sectionId === currentSongSectionId;
     btn.classList.toggle("primary-action", isActive);
   });
-}
-
-function updateSongSlideNavigatorSelection({ scroll = true } = {}) {
-  const list = document.getElementById("songSlideThumbnailList");
-  if (!list) return;
-  let active = null;
-  list.querySelectorAll(".song-slide-thumbnail-button").forEach((button) => {
-    const isActive = currentSongSlideId
-      ? button.dataset.slideId === currentSongSlideId
-      : currentSongSequenceEntryId
-      ? button.dataset.sequenceEntryId === currentSongSequenceEntryId
-      : button.dataset.sectionId === currentSongSectionId;
-    button.classList.toggle("is-active", isActive);
-    button.setAttribute("aria-selected", isActive ? "true" : "false");
-    button.tabIndex = isActive ? 0 : -1;
-    if (isActive && !active) active = button;
-  });
-  if (scroll) active?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
 }
 
 function syncSongShowNowButton(live) {
@@ -1406,109 +1380,11 @@ async function selectSongSection(sectionId, opts = {}) {
   syncCurrentSongQueueItemSection(currentSongSectionId, currentSongSlideId);
   if (currentSongQueueItem) saveMediaFile();
   updateSongArrangementSelection();
-  updateSongSlideNavigatorSelection({ scroll: opts.scroll !== false });
   updateSongNavButtonsState();
   if (opts.syncLive !== false) {
     await syncActiveScheduledSongPresentation();
   }
   return true;
-}
-
-function renderSongSlideNavigator() {
-  const list = document.getElementById("songSlideThumbnailList");
-  if (!list || !currentWorkspaceSong) return;
-  const presentation = currentResolvedSongPresentation()?.resolvedPresentation;
-  const slides = presentation?.slides || [];
-  const baseThumbnailItem = currentSongPresentationItem();
-  ++songSlideNavigatorRenderToken;
-  list.innerHTML = "";
-
-  const renderToken = songSlideNavigatorRenderToken;
-  slides.forEach((unit, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "song-slide-thumbnail-button";
-    button.dataset.sectionId = unit.sectionId;
-    button.dataset.sequenceEntryId = unit.sequenceEntryId;
-    button.dataset.slideId = unit.slideId;
-    button.dataset.layoutKey = presentation.layoutKey;
-    button.setAttribute("role", "option");
-    button.setAttribute("aria-label", `Go to slide ${index + 1}`);
-
-    const number = document.createElement("span");
-    number.className = "song-slide-thumbnail-button__number";
-    number.textContent = String(index + 1);
-
-    const viewport = document.createElement("div");
-    viewport.className = "song-slide-thumbnail-button__viewport";
-
-    const thumb = document.createElement("div");
-    thumb.className = "slides-page-list__thumb song-slide-thumbnail-button__thumb";
-    const renderSurface = document.createElement("div");
-    renderSurface.className = "songs-preview-slide song-slide-thumbnail-button__render-surface";
-    const thumbnailItem = songItemForAudienceResolution(baseThumbnailItem);
-    if (thumbnailItem) {
-      thumbnailItem.currentSlideId = unit.slideId;
-      thumbnailItem.currentSequenceEntryId = unit.sequenceEntryId;
-      thumbnailItem.render.currentSlideId = unit.slideId;
-      thumbnailItem.render.currentSequenceEntryId = unit.sequenceEntryId;
-    }
-    const thumbnailMessage = resolvedSongPresentation(thumbnailItem)?.message || {};
-    thumb.appendChild(renderSurface);
-    viewport.appendChild(thumb);
-
-    button.appendChild(number);
-    button.appendChild(viewport);
-    button.addEventListener("click", () => {
-      void selectSongSection(unit.sectionId, {
-        sequenceEntryId: unit.sequenceEntryId,
-        slideId: unit.slideId,
-      }).catch(console.error);
-    });
-    button.addEventListener("dblclick", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      void recoverOutputHoldsToSongSection(unit.sectionId, {
-        sequenceEntryId: unit.sequenceEntryId,
-        slideId: unit.slideId,
-      }).catch(console.error);
-    });
-    button.addEventListener("keydown", (event) => {
-      if (event.key === "ArrowDown") {
-        event.preventDefault();
-        const buttons = [...list.querySelectorAll(".song-slide-thumbnail-button")];
-        const currentIndex = buttons.indexOf(button);
-        const next = buttons[Math.min(currentIndex + 1, buttons.length - 1)];
-        next?.focus();
-      } else if (event.key === "ArrowUp") {
-        event.preventDefault();
-        const buttons = [...list.querySelectorAll(".song-slide-thumbnail-button")];
-        const currentIndex = buttons.indexOf(button);
-        const prev = buttons[Math.max(currentIndex - 1, 0)];
-        prev?.focus();
-      } else if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        void selectSongSection(unit.sectionId, {
-          sequenceEntryId: unit.sequenceEntryId,
-          slideId: unit.slideId,
-        }).catch(console.error);
-      }
-    });
-    list.appendChild(button);
-
-    void waitForTextFonts(
-      [thumbnailMessage.fontFamily, currentSongRenderState.fontFamily],
-      {
-        documentRef: globalThis.document,
-        sample: unit.bodyText || currentWorkspaceSong.title || "EMS",
-        fontSize: thumbnailMessage.fontSize || currentSongRenderState.fontSize,
-      },
-    ).catch(() => {}).then(() => {
-      if (renderToken !== songSlideNavigatorRenderToken || !renderSurface.isConnected) return;
-      renderResolvedSongMessageIntoPreview(renderSurface, thumbnailMessage);
-    });
-  });
-  updateSongSlideNavigatorSelection({ scroll: false });
 }
 
 function closeSongFolderPrompt() {
@@ -1644,6 +1520,13 @@ function selectSongEditorSlide(index) {
 }
 
 function syncSongEditorWorkspaceStyles(message = null) {
+  if (songLyricsEditor) {
+    // The lyrics editor uses its own internal ATC-based preview logic.
+    // Calling refresh() here ensures the visual style changes are compiled
+    // and painted into the editor's live preview slide.
+    songLyricsEditor.refresh();
+    return;
+  }
   const style = mergeSongRenderState(currentSongRenderState, {
     backgroundColor: message?.backgroundColor,
     backgroundPath: message?.backgroundPath,
@@ -2324,6 +2207,18 @@ function handleSongEditorMoveSectionDown() {
 }
 
 function closeSongEditor() {
+  songLyricsEditor?.dispose();
+  songLyricsEditor = null;
+  if (songLyricsEditorOriginal) {
+    currentWorkspaceSong = songLyricsEditorOriginal.song;
+    currentWorkspaceSongDeck = songLyricsEditorOriginal.deck;
+    currentSongRenderState = songLyricsEditorOriginal.render;
+    currentSongSectionId = songLyricsEditorOriginal.sectionId;
+    currentSongSequenceEntryId = songLyricsEditorOriginal.sequenceEntryId;
+    currentSongSlideId = songLyricsEditorOriginal.slideId;
+    songLyricsEditorOriginal = null;
+  }
+  songLyricsEditorQueueItem = null;
   songEditorOpenGate.invalidate();
   markSongEditorChanged();
   document.getElementById("songEditorDrawer")?.setAttribute("hidden", "");
@@ -2465,24 +2360,45 @@ function readSongEditorRenderState() {
   const fontSizeInput = document.getElementById("songEditorFontSizeInput");
   const autosizeModeInput = document.getElementById("songEditorAutosizeModeInput");
   const minFontSizeInput = document.getElementById("songEditorMinFontSizeInput");
-  const textColor = document.getElementById("songEditorTextColor")?.value;
-  const backgroundColor = document.getElementById("songEditorBackgroundColor")?.value;
+  const textColorInput = document.getElementById("songEditorTextColor");
+  const backgroundColorInput = document.getElementById("songEditorBackgroundColor");
+  const textColor = readSongEditorColorInput(textColorInput, currentSongRenderState.color);
+  const backgroundColor = readSongEditorColorInput(backgroundColorInput, currentSongRenderState.backgroundColor);
   const transition = readSlideTransitionControls(
     "songEditorTransitionEffect",
     "songEditorTransitionDuration",
     { allowInherit: true },
   );
-  return mergeSongRenderState(currentSongRenderState, {
+
+  const state = mergeSongRenderState(currentSongRenderState, {
     fontFamily: fontInput ? fontInput.value : DEFAULT_SONG_RENDER.fontFamily,
+    fontFamilyOverride: fontInput ? true : currentSongRenderState.fontFamilyOverride,
     fontSize: fontSizeInput && fontSizeInput.value ? Number(fontSizeInput.value) : DEFAULT_SONG_RENDER.fontSize,
+    fontSizeOverride: fontSizeInput ? true : currentSongRenderState.fontSizeOverride,
     autosizeMode: autosizeModeInput ? autosizeModeInput.value : DEFAULT_SONG_RENDER.autosizeMode,
     minFontSize: minFontSizeInput && minFontSizeInput.value ? Number(minFontSizeInput.value) : DEFAULT_SONG_RENDER.minFontSize,
     color: textColor || DEFAULT_SONG_RENDER.color,
+    colorOverride: textColorInput ? true : currentSongRenderState.colorOverride,
     backgroundColor: backgroundColor || DEFAULT_SONG_RENDER.backgroundColor,
+    backgroundColorOverride: backgroundColorInput ? true : currentSongRenderState.backgroundColorOverride,
     backgroundPath: currentSongRenderState.backgroundPath || "",
+    backgroundPathOverride: currentSongRenderState.backgroundPathOverride,
     textBoxPosition: currentSongRenderState.textBoxPosition || null,
+    textBoxPositionOverride: currentSongRenderState.textBoxPositionOverride,
     transition,
   });
+
+  const isEditing = document.getElementById("songEditorDrawer")?.hidden === false;
+  if (isEditing) {
+    currentSongRenderState = state;
+    syncCurrentWorkspaceSongDefaultRender();
+    if (songLyricsEditor) {
+      songLyricsEditor.refresh();
+    }
+    void syncActiveScheduledSongPresentation().catch(console.error);
+  }
+
+  return state;
 }
 
 function syncSongEditorRenderControls(render = currentSongRenderState) {
@@ -2493,15 +2409,13 @@ function syncSongEditorRenderControls(render = currentSongRenderState) {
   const textColorInput = document.getElementById("songEditorTextColor");
   const backgroundColorInput = document.getElementById("songEditorBackgroundColor");
 
-  if (fontInput) fontInput.value = render.fontFamily || DEFAULT_SONG_RENDER.fontFamily;
+  syncSongEditorFontInput(fontInput, render.fontFamily || DEFAULT_SONG_RENDER.fontFamily);
   if (fontSizeInput) fontSizeInput.value = render.fontSize || DEFAULT_SONG_RENDER.fontSize;
   if (autosizeModeInput) autosizeModeInput.value = render.autosizeMode || DEFAULT_SONG_RENDER.autosizeMode;
   if (minFontSizeInput) minFontSizeInput.value = render.minFontSize || DEFAULT_SONG_RENDER.minFontSize;
 
-  if (textColorInput) textColorInput.value = render.color || DEFAULT_SONG_RENDER.color;
-  if (backgroundColorInput) {
-    backgroundColorInput.value = render.backgroundColor || DEFAULT_SONG_RENDER.backgroundColor;
-  }
+  syncSongEditorColorInput(textColorInput, render.color, DEFAULT_SONG_RENDER.color);
+  syncSongEditorColorInput(backgroundColorInput, render.backgroundColor, DEFAULT_SONG_RENDER.backgroundColor);
   syncSlideTransitionControls(
     "songEditorTransitionEffect",
     "songEditorTransitionDuration",
@@ -2526,7 +2440,9 @@ function syncCurrentWorkspaceSongDefaultRender() {
   currentWorkspaceSong.defaultRender = songDefaultRenderFromRender(currentSongRenderState);
   if (currentWorkspaceSongDeck) {
     currentWorkspaceSongDeck = songDeckDocumentFromSongDocument(
-      currentWorkspaceSongDeck,
+      document.getElementById("songEditorDrawer")?.hidden === false
+        ? currentWorkspaceSong
+        : currentWorkspaceSongDeck,
       currentSongRenderState,
     );
   }
@@ -2558,6 +2474,13 @@ function flushSongEditorStateForSave() {
     handleSongEditorCanvasTextInput(slideTextarea);
   }
   currentSongRenderState = readSongEditorRenderState();
+  if (songLyricsEditor) {
+    Object.assign(currentSongRenderState, {
+      copyright: currentWorkspaceSong.metadata?.copyright || "",
+      ccliNumber: currentWorkspaceSong.metadata?.ccliNumber || null,
+      oneLicense: currentWorkspaceSong.metadata?.oneLicense || null,
+    });
+  }
   if (currentWorkspaceSong) {
     currentWorkspaceSong.sections = songEditorSections;
   }
@@ -2596,6 +2519,26 @@ function currentSongPresentationItem() {
 function songItemForAudienceResolution(item) {
   if (!item) return null;
   const outputSize = selectedBiblePreviewOutputSize("dspSelct");
+  const render = item.render || {};
+  let resolvedTheme = resolvedThemeForItem(item, "song", "audience", outputSize);
+  if (resolvedTheme) {
+    resolvedTheme = {
+      ...resolvedTheme,
+      typography: {
+        ...resolvedTheme.typography,
+        ...(render.colorOverride ? { color: render.color, fontColor: render.color } : {}),
+        ...(render.fontFamilyOverride ? { fontFamily: render.fontFamily } : {}),
+        ...(render.fontSizeOverride ? { fontSize: render.fontSize, autosizeMode: render.autosizeMode,
+          minFontSize: render.minFontSize } : {}),
+      },
+      ...(render.backgroundColorOverride || render.backgroundPathOverride ? {
+        canvas: { ...resolvedTheme.canvas, background: {
+          type: render.backgroundPath ? (/\.(mp4|webm|mov)$/i.test(render.backgroundPath) ? "video" : "image") : "color",
+          color: render.backgroundColor, path: render.backgroundPath || "",
+        } },
+      } : {}),
+    };
+  }
   return {
     ...item,
     render: {
@@ -2603,7 +2546,7 @@ function songItemForAudienceResolution(item) {
       outputRole: "audience",
       outputSize,
     },
-    resolvedTheme: resolvedThemeForItem(item, "song", "audience", outputSize),
+    resolvedTheme,
   };
 }
 
@@ -2971,7 +2914,9 @@ async function loadSongIntoWorkspace(song, opts = {}) {
   ) {
     return false;
   }
-  if (!libraryIntentRequest) songLibraryIntentGate.invalidate();
+  const isSaveReload = opts.isSaveReload === true;
+  if (!libraryIntentRequest && !isSaveReload) songLibraryIntentGate.invalidate();
+  if (!isSaveReload) songEditorSaveGate.invalidate();
   songEditorOpenGate.invalidate();
   const sourceDocument = song || null;
   const loadRequest = songWorkspaceLoadGate.begin(sourceDocument);
@@ -3000,6 +2945,10 @@ async function loadSongIntoWorkspace(song, opts = {}) {
   // Commit the workspace as one transaction. Nothing above this point mutates
   // the active song, so a cancelled preview load cannot leave half of its
   // identity or render state behind when a video or newer item takes over.
+  songLyricsEditor?.dispose();
+  songLyricsEditor = null;
+  songLyricsEditorOriginal = null;
+  songLyricsEditorQueueItem = null;
   currentWorkspaceSongDeck = stagedWorkspaceSongDeck;
   currentWorkspaceSong = stagedWorkspaceSong;
   if (renderOverrides) {
@@ -3077,7 +3026,6 @@ async function loadSongIntoWorkspace(song, opts = {}) {
     currentSongQueueItem = null;
     currentWorkspaceSongDeck = null;
     syncSongsMoveFolderSelect(null);
-    syncSongSlideNavigator();
     syncSongLowerThirdForSection(null);
     return true;
   }
@@ -3140,7 +3088,6 @@ async function loadSongIntoWorkspace(song, opts = {}) {
     syncCurrentSongQueueItemSection(activeSection.id);
   }
   updateSongNavButtonsState();
-  syncSongSlideNavigator();
   return true;
 }
 
@@ -3180,6 +3127,10 @@ function navigateSongSection(direction) {
 }
 
 async function renderSongSectionPreview(section) {
+  if (songLyricsEditor) {
+    songLyricsEditor.refresh();
+    return;
+  }
   try {
   const renderToken = ++songPreviewRenderToken;
   const isEditing = document.getElementById("songEditorDrawer")?.hidden === false;
@@ -3252,7 +3203,6 @@ async function renderSongSectionPreview(section) {
     syncSongEditorWorkspaceStyles(message);
   } else {
     updateSongArrangementSelection();
-    updateSongSlideNavigatorSelection({ scroll: false });
   }
   syncSongLowerThirdForSection(section);
   } catch (err) {
@@ -3651,10 +3601,11 @@ async function sendSongTextToOutput(item = null, options = {}) {
     options.expectedPlaybackId ?? audiencePlaybackCoordinator.activePlaybackId() ?? "",
   );
   const stillOwnsAudience = () =>
+    (!options.isCurrent || options.isCurrent()) && (
     !expectedPlaybackId ||
     audiencePlaybackCoordinator.matchesActivePlayback({
       playbackId: expectedPlaybackId,
-    });
+    }));
   if (!stillOwnsAudience()) return false;
   const sourceItem = songItemForAudienceResolution(item || currentSongPresentationItem());
   await waitForTextFonts(
@@ -3828,6 +3779,30 @@ async function restoreLiveSongText({ quiet = false } = {}) {
 
 async function syncActiveScheduledSongPresentation() {
   if (!hasLiveAudienceTextPresentation("song")) return false;
+  if (songLyricsEditor) {
+    const owner = currentWorkspaceSong;
+    const revision = songEditorRevision;
+    const liveItem = mediaQueue[currentQueueIndex];
+    const shownNow = isCurrentWorkspaceSongShownNow();
+    if (!shownNow && (!isQueueItemSong(liveItem) ||
+        songPresentationSourceId(liveItem) !== owner?.id)) return false;
+    const draftItem = currentSongPresentationItem();
+    if (!draftItem) return false;
+    if (!shownNow) {
+      draftItem.itemTheme = liveItem.itemTheme;
+      draftItem.render.currentSectionId = liveItem.render?.currentSectionId;
+      draftItem.currentSlideId = liveItem.currentSlideId || liveItem.render?.currentSlideId;
+      draftItem.currentSequenceEntryId = liveItem.currentSequenceEntryId || liveItem.render?.currentSequenceEntryId;
+      draftItem.render.currentSlideId = draftItem.currentSlideId;
+      draftItem.render.currentSequenceEntryId = draftItem.currentSequenceEntryId;
+      draftItem.sequence.currentSequenceEntryId = draftItem.currentSequenceEntryId;
+    }
+    return sendSongTextToOutput(draftItem, {
+      stageItem: shownNow ? null : liveItem,
+      isCurrent: () => currentWorkspaceSong === owner && songEditorRevision === revision &&
+        (shownNow ? isCurrentWorkspaceSongShownNow() : mediaQueue[currentQueueIndex] === liveItem),
+    });
+  }
   const liveIndex = currentQueueIndex;
   if (liveIndex < 0 || liveIndex >= mediaQueue.length) {
     if (!isCurrentWorkspaceSongShownNow()) return false;
@@ -4105,13 +4080,8 @@ async function openSongsWorkspaceFromButton() {
     if (slide) slide.hidden = true;
   }
   document.getElementById("songEditorDrawer")?.setAttribute("hidden", "");
-  syncSongSlideNavigator();
 
   showSongsWorkspace();
-  // showSongsWorkspace syncs the sidebar to deck view when a song is loaded,
-  // which hides the search field, folders and songs list. The Songs button
-  // always returns to the browser, with the restored song still selected.
-  setSongNavigatorDeckMode(false);
   await songsAPI.waitForReady();
   await refreshSongFolders();
   const searchInput = document.getElementById("songsSearchInput");
@@ -7911,11 +7881,20 @@ function scheduleCurrentDeck() {
 async function openSongEditor(song, opts = {}) {
   const drawer = document.getElementById("songEditorDrawer");
   if (!drawer) return false;
+  const originalWorkspace = songLyricsEditorOriginal || {
+    song: currentWorkspaceSong,
+    deck: currentWorkspaceSongDeck,
+    render: structuredClone(currentSongRenderState),
+    sectionId: currentSongSectionId,
+    sequenceEntryId: currentSongSequenceEntryId,
+    slideId: currentSongSlideId,
+  };
 
   const libraryIntentRequest = opts.libraryIntentRequest || null;
   if (libraryIntentRequest && !songLibraryIntentGate.isCurrent(libraryIntentRequest)) {
     return false;
   }
+  songEditorSaveGate.invalidate();
   if (!libraryIntentRequest) {
     songLibraryIntentGate.invalidate();
     songWorkspaceLoadGate.invalidate();
@@ -7991,7 +7970,9 @@ async function openSongEditor(song, opts = {}) {
     songToEdit = songAstToDeck(blankSong, { documentType: SONG_DECK_DOCUMENT_TYPE });
   }
 
-  let songDeck = songDeckDocumentFromSongDocument(songToEdit, currentSongRenderState);
+  // The selected document owns its styles, never the previously previewed song.
+  const editorRender = songRenderStateFromSongDocument(songToEdit);
+  let songDeck = songDeckDocumentFromSongDocument(songToEdit, editorRender);
   if (!songDeck) {
     showGnomeToast("Could not open song editor");
     return false;
@@ -8008,27 +7989,24 @@ async function openSongEditor(song, opts = {}) {
     const outputSize = selectedBiblePreviewOutputSize("dspSelct");
     const resolvedTheme = resolvedThemeForItem(currentSongQueueItem, "song", "audience", outputSize);
     if (resolvedTheme) {
-      if (currentSongQueueItem?.itemTheme?.editorMaterialized !== true) {
-        songDeck = songDeckWithResolvedTheme(songDeck, resolvedTheme);
-      }
       const selected = itemThemeForRole(currentSongQueueItem, "audience");
       currentSongThemeEditingContext = {
         queueItem: currentSongQueueItem,
         theme: selected.theme || appliedPresentationTheme,
         baseProfile: resolvedTheme,
       };
-      currentSongRenderState = mergeSongRenderState(currentSongRenderState, liveThemeFields(resolvedTheme));
     }
   }
   currentEditingSongId = songDeck.id;
+  songLyricsEditor?.dispose();
+  songLyricsEditor = null;
+  songLyricsEditorOriginal = originalWorkspace;
+  songLyricsEditorQueueItem = editingScheduledItem ? scheduledQueueItem : null;
   songEditorRevision += 1;
   songEditorSaveGate.invalidate();
   currentWorkspaceSongDeck = songDeck;
   currentWorkspaceSong = deckToTransientSong(songDeck);
-  currentSongRenderState = mergeSongRenderState(
-    songRenderStateFromSongDocument(songDeck),
-    currentSongRenderState,
-  );
+  currentSongRenderState = editorRender;
   currentSongSectionId =
     currentSongSectionId && findPage(songDeck, currentSongSectionId)
       ? currentSongSectionId
@@ -8052,9 +8030,11 @@ async function openSongEditor(song, opts = {}) {
   syncSongEditorFolderOptions(songToEdit?.folderId || "");
 
   // Initialize visual editor state
-  songEditorSections = songToEdit
-    ? (normalizeToSongAST(songToEdit)?.sections || [])
-    : [];
+  if (!isSlideDeckDocument(songToEdit)) {
+    // Library ASTs can contain translations/annotations absent from deck text objects.
+    currentWorkspaceSong = normalizeToSongAST(songToEdit);
+  }
+  songEditorSections = structuredClone(currentWorkspaceSong?.sections || []);
   if (songEditorSections.length === 0) {
     songEditorSections.push({
       id: `sec_${crypto.randomUUID().slice(0, 8)}`,
@@ -8087,7 +8067,7 @@ async function openSongEditor(song, opts = {}) {
           ? String(songToEdit.songNumber)
           : "";
     }
-    authorInput.value = songToEdit.metadata?.authors?.join(", ") || "";
+    authorInput.value = currentWorkspaceSong.metadata?.authors?.join(", ") || "";
     if (folderInput) folderInput.value = songToEdit.folderId || "";
     textarea.value = songEditorTextFromSections(songEditorSections);
     syncSongEditorRenderControls(currentSongRenderState);
@@ -8116,9 +8096,23 @@ async function openSongEditor(song, opts = {}) {
   }
   syncSongEditorWorkspaceStyles();
 
-  // Build the list and select the first slide
-  renderSongEditorSlideList();
-  selectSongEditorSlide(0);
+  songLyricsEditor = createSongLyricsEditor({
+    root: drawer,
+    song: { ...currentWorkspaceSong, sections: songEditorSections },
+    getRender: () => currentSongRenderState,
+    resolvePreviewItem: (item) => {
+      item.itemTheme = songLyricsEditorQueueItem?.itemTheme;
+      return songItemForAudienceResolution(item);
+    },
+    onChange: (draft) => {
+      Object.assign(currentWorkspaceSong, draft);
+      songEditorSections = draft.sections;
+      textarea.value = document.getElementById("songLyricsDocument").value;
+      markSongEditorChanged();
+      syncCurrentWorkspaceSongDefaultRender();
+      if (songLyricsEditor) void syncActiveScheduledSongPresentation().catch(console.error);
+    },
+  });
   return true;
 }
 
@@ -8221,6 +8215,7 @@ function updateScheduleDecksWithUpdatedDeck(deck, opts = {}) {
 
 async function saveSongEditor() {
   if (songEditorLibrarySaveInFlight) return false;
+  if (songLyricsEditor && !songLyricsEditor.flush()) return false;
   songEditorLibrarySaveInFlight = true;
   try {
   const titleInput = document.getElementById("songEditorTitle");
@@ -8255,20 +8250,24 @@ async function saveSongEditor() {
   })?.sections || [];
 
   const song = {
+    ...structuredClone(editorOwner || {}),
     schema: "ems.song.v1",
     id: editingSongId || `song_${crypto.randomUUID()}`,
     title,
     folderId,
-    ...(songNumber ? { songNumber } : {}),
+    songNumber: songNumber || undefined,
     metadata: {
+      ...structuredClone(editorOwner?.metadata || {}),
       authors: authorText ? authorText.split(",").map((a) => a.trim()).filter(Boolean) : [],
-      copyright: renderSnapshot.copyright || "",
-      ccliNumber: renderSnapshot.ccliNumber || null,
+      copyright: songLyricsEditor ? editorOwner.metadata.copyright : renderSnapshot.copyright || "",
+      ccliNumber: songLyricsEditor ? editorOwner.metadata.ccliNumber : renderSnapshot.ccliNumber || null,
       oneLicense: renderSnapshot.oneLicense || null,
       meter: editorOwner?.metadata?.meter || editorOwner?.metadata?.hymnal?.meter || "",
     },
     sections,
-    playOrder: reconcileSongPlayOrder(editorOwner?.playOrder, sections),
+    playOrder: songLyricsEditor
+      ? structuredClone(editorOwner?.playOrder || [])
+      : reconcileSongPlayOrder(editorOwner?.playOrder, sections),
     defaultRender: {
       ...songDefaultRenderFromRender(renderSnapshot),
     },
@@ -8281,19 +8280,14 @@ async function saveSongEditor() {
       saved = await songsAPI.moveToFolder(saved.id, folderId);
     }
     const savedDocument = saved || songDeck;
-    if (stillOwnsEditor()) {
-      await updateScheduleSongsWithUpdatedSong(savedDocument, {
-        render: renderSnapshot,
-        currentSectionId: sectionIdSnapshot,
-      });
-    }
+    if (stillOwnsEditor()) await syncActiveScheduledSongPresentation();
 
     const searchInput = document.getElementById("songsSearchInput");
     await refreshSongFolders();
     if (searchInput) await refreshSongsBrowser(searchInput.value);
     if (!stillOwnsEditor()) return true;
     closeSongEditor();
-    await loadSongIntoWorkspace(savedDocument, { render: renderSnapshot });
+    await loadSongIntoWorkspace(savedDocument, { render: renderSnapshot, isSaveReload: true });
     return true;
   } catch (err) {
     console.error("Failed to save song:", err);
@@ -8312,6 +8306,8 @@ async function saveSongEditor() {
 }
 
 async function saveSongToSchedule() {
+  if (songLyricsEditor && !songLyricsEditor.flush()) return false;
+  const scheduleTarget = songLyricsEditorQueueItem;
   const titleInput = document.getElementById("songEditorTitle");
   const authorInput = document.getElementById("songEditorAuthor");
   const folderInput = document.getElementById("songEditorFolder");
@@ -8353,20 +8349,24 @@ async function saveSongToSchedule() {
   currentEditingSongId = songId;
 
   const song = {
+    ...structuredClone(editorOwner || {}),
     schema: "ems.song.v1",
     id: songId,
     title,
     folderId,
-    ...(songNumber ? { songNumber } : {}),
+    songNumber: songNumber || undefined,
     metadata: {
+      ...structuredClone(editorOwner?.metadata || {}),
       authors: authorText ? authorText.split(",").map((a) => a.trim()).filter(Boolean) : [],
-      copyright: renderSnapshot.copyright || "",
-      ccliNumber: renderSnapshot.ccliNumber || null,
+      copyright: songLyricsEditor ? editorOwner.metadata.copyright : renderSnapshot.copyright || "",
+      ccliNumber: songLyricsEditor ? editorOwner.metadata.ccliNumber : renderSnapshot.ccliNumber || null,
       oneLicense: renderSnapshot.oneLicense || null,
       meter: editorOwner?.metadata?.meter || editorOwner?.metadata?.hymnal?.meter || "",
     },
     sections,
-    playOrder: reconcileSongPlayOrder(editorOwner?.playOrder, sections),
+    playOrder: songLyricsEditor
+      ? structuredClone(editorOwner?.playOrder || [])
+      : reconcileSongPlayOrder(editorOwner?.playOrder, sections),
     defaultRender: {
       ...songDefaultRenderFromRender(renderSnapshot),
     },
@@ -8385,8 +8385,7 @@ async function saveSongToSchedule() {
   for (let i = 0; i < mediaQueue.length; i++) {
     const item = mediaQueue[i];
     if (
-      item.type === "song" &&
-      (item.source?.songId === songId || item.deckSnapshot?.id === songId || parseSongQueuePath(item.path) === songId)
+      item.type === "song" && item === scheduleTarget
     ) {
       const updatedEntry = buildSongQueueEntryFromDeck({
         deck: songDeck,
@@ -8411,10 +8410,11 @@ async function saveSongToSchedule() {
   closeSongEditor();
   currentWorkspaceSongDeck = songDeck;
   currentWorkspaceSong = deckToTransientSong(songDeck);
-  await loadSongIntoWorkspace(songDeck, { render: renderSnapshot });
+  await loadSongIntoWorkspace(songDeck, { render: renderSnapshot, isSaveReload: true });
 
   renderQueue();
   saveMediaFile();
+  await syncActiveScheduledSongPresentation();
   return true;
 }
 
@@ -8481,6 +8481,7 @@ async function loadFullLibrarySong(songSummary) {
 
 async function activateSongFromLibrary(songSummary, { openEditor = false } = {}) {
   const request = songLibraryIntentGate.begin(songSummary?.id || songSummary);
+  songEditorSaveGate.invalidate();
   songWorkspaceLoadGate.invalidate();
   songEditorOpenGate.invalidate();
   try {
@@ -9038,7 +9039,6 @@ export {
   renderSlideEditorState,
   renderSongLowerThirdControls,
   renderSongSectionPreview,
-  renderSongSlideNavigator,
   renderStateForLibrarySong,
   resetCurrentSongToThemeDefault,
   restoreLiveSongText,
@@ -9070,7 +9070,6 @@ export {
   syncSongEditorWorkspaceStyles,
   syncSongLowerThirdForSection,
   syncSongOperatorPreviewState,
-  syncSongSlideNavigator,
   syncSongsMoveFolderSelect,
   undoSlideEdit,
   updateCurrentSlideTransitionFromControls,

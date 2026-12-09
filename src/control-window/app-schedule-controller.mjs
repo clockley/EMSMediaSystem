@@ -66,6 +66,7 @@ import {
   invalidateQueueUndoToastAfterMutation,
   invoke,
   isActiveMediaWindow,
+  isCurrentPreviewLoad,
   isLocalAppWindowPresentationActive,
   isPlaying,
   isPreparingSeparateCue,
@@ -100,6 +101,7 @@ import {
   previewAudioCueIndex,
   previewCueIndex,
   previewCueVideoIndex,
+  previewLoadToken,
   prewarmScheduleMediaPaths,
   queueDropIndicatorIndex,
   queueEntriesForBibleVerseDragPayload,
@@ -1946,9 +1948,23 @@ function ensureScheduleSongContextMenu() {
     const index = menu._queueIndex;
     hideScheduleSongContextMenu();
     if (button.getAttribute("data-schedule-song-action") !== "edit") return;
-    void loadQueueItemIntoPreviewCue(index)
-      .then(() => openSongEditor(currentWorkspaceSongDeck || currentWorkspaceSong))
+    const item = mediaQueue[index];
+    if (!item || !["song", "deck"].includes(item.type)) return;
+    const previewLoad = loadQueueItemIntoPreviewCue(index);
+    // The loader claims its token synchronously, including for a live item.
+    const token = previewLoadToken;
+    void previewLoad
+      .then(() => {
+        if (
+          !isCurrentPreviewLoad(token) ||
+          !mediaQueue.includes(item) ||
+          mediaQueue[selectedQueueAnchorIndex] !== item
+        ) return;
+        const song = currentWorkspaceSongDeck || currentWorkspaceSong;
+        if (song) return openSongEditor(song);
+      })
       .catch((error) => {
+        if (!isCurrentPreviewLoad(token) || !mediaQueue.includes(item)) return;
         console.error("Failed to open scheduled song editor:", error);
         showGnomeToast("Failed to open song editor");
       });
