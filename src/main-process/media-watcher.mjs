@@ -89,6 +89,8 @@ class MediaWatcherSidecarClient {
     this.pending = new Map();
     this.startPromise = null;
     this.readyInfo = null;
+    this.closed = false;
+    this.watchParams = null;
   }
 
   resourcesRoot() {
@@ -117,15 +119,15 @@ class MediaWatcherSidecarClient {
           };
         })
       : [];
-    return this.call("watch.set", [
-      {
-        items: normalizedItems,
-        options,
-      },
-    ]);
+    await this.ensureStarted();
+    if (this.closed) throw new Error("Media watcher sidecar closed");
+    this.watchParams = [{ items: normalizedItems, options: { ...options } }];
+    return this.request("watch.set", this.watchParams);
   }
 
   async clearWatches() {
+    if (this.closed) throw new Error("Media watcher sidecar closed");
+    this.watchParams = null;
     if (!this.child || this.child.killed) {
       return { watchedItems: 0, watchedFiles: 0, watchedDirectories: 0 };
     }
@@ -150,8 +152,10 @@ class MediaWatcherSidecarClient {
   }
 
   async ensureStarted() {
+    if (this.closed) throw new Error("Media watcher sidecar closed");
     if (this.startPromise) return this.startPromise;
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
+    // Keep the old session until close so its final stdout can still settle calls.
+    if (this.child && !this.child.killed) return;
     const opening = this.start();
     this.startPromise = opening;
     try {
@@ -162,6 +166,7 @@ class MediaWatcherSidecarClient {
   }
 
   async start() {
+    if (this.closed) throw new Error("Media watcher sidecar closed");
     const binaryPath = this.binaryPath();
     if (!existsSync(binaryPath)) {
       throw new Error(`Media watcher sidecar not found: ${binaryPath}`);
@@ -184,26 +189,25 @@ class MediaWatcherSidecarClient {
       const message = String(chunk || "").trim();
       if (message) console.error(`[media-watcher] ${message}`);
     });
-    child.on("error", (err) => {
-      if (this.child !== child) return;
-      this.child = null;
-      this.readyInfo = null;
-      this.rejectAll(err);
-    });
-    child.on("exit", (code, signal) => {
+    const failSession = (error) => this.retireSession(child, error);
+    child.on("error", failSession);
+    child.stdin.on("error", failSession);
+    child.stdout.on("error", failSession);
+    child.stderr.on("error", failSession);
+    child.on("close", (code, signal) => {
       if (this.child !== child) return;
       const detail = signal ? `signal ${signal}` : `code ${code}`;
-      this.rejectAll(new Error(`Media watcher sidecar exited with ${detail}`));
-      this.child = null;
-      this.readyInfo = null;
+      this.retireSession(child, new Error(`Media watcher sidecar exited with ${detail}`));
     });
 
     try {
       const info = await this.request("watch.ready");
       if (this.child !== child) throw new Error("Sidecar stopped during startup");
+      if (this.watchParams) await this.request("watch.set", this.watchParams);
+      if (this.child !== child) throw new Error("Sidecar stopped during startup");
       this.readyInfo = info;
     } catch (error) {
-      if (this.child === child) this.stop();
+      this.retireSession(child, error);
       throw error;
     }
   }
@@ -254,6 +258,10 @@ class MediaWatcherSidecarClient {
   }
 
   request(method, params = [], timeoutMs = RPC_TIMEOUT_MS) {
+    const child = this.child;
+    if (this.closed || !child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) {
+      return Promise.reject(new Error(this.closed ? "Media watcher sidecar closed" : "Media watcher sidecar is not running"));
+    }
     const id = this.nextId;
     this.nextId += 1;
     const payload = JSON.stringify({
@@ -269,12 +277,13 @@ class MediaWatcherSidecarClient {
         reject(new Error(`Media watcher RPC timed out: ${method}`));
       }, timeoutMs);
       this.pending.set(String(id), { resolve, reject, timer });
-      this.child.stdin.write(`${payload}\n`, "utf8", (err) => {
-        if (!err) return;
-        clearTimeout(timer);
-        this.pending.delete(String(id));
-        reject(err);
-      });
+      try {
+        child.stdin.write(`${payload}\n`, "utf8", (error) => {
+          if (error) this.retireSession(child, error);
+        });
+      } catch (error) {
+        this.retireSession(child, error);
+      }
     });
   }
 
@@ -286,14 +295,22 @@ class MediaWatcherSidecarClient {
     }
   }
 
-  stop() {
-    this.startPromise = null;
-    this.rejectAll(new Error("Media watcher sidecar stopped"));
-    if (this.child && !this.child.killed) {
-      this.child.kill();
-    }
+  retireSession(child, error) {
+    if (this.child !== child) return;
     this.child = null;
+    this.startPromise = null;
+    this.buffer = "";
     this.readyInfo = null;
+    this.rejectAll(error);
+    if (!child.killed && child.exitCode == null && child.signalCode == null) {
+      try { child.kill(); } catch (error) { console.error("Failed to stop Media watcher sidecar:", error); }
+    }
+  }
+
+  stop() {
+    this.closed = true;
+    this.watchParams = null;
+    if (this.child) this.retireSession(this.child, new Error("Media watcher sidecar stopped"));
   }
 }
 
@@ -305,6 +322,7 @@ export class MediaWatcher {
     this.itemsByQueueId = new Map();
     this.syncRevision = 0;
     this.syncChain = Promise.resolve();
+    this.closed = false;
     this.sidecar = new MediaWatcherSidecarClient({
       app,
       devRoot,
@@ -317,6 +335,7 @@ export class MediaWatcher {
   }
 
   async sync(items) {
+    if (this.closed) throw new Error("Media watcher closed");
     const revision = ++this.syncRevision;
     const run = this.syncChain.catch(() => {}).then(() => this.performSync(items, revision));
     this.syncChain = run.catch(() => {});
@@ -324,7 +343,7 @@ export class MediaWatcher {
   }
 
   async performSync(items, revision) {
-    if (revision !== this.syncRevision) {
+    if (this.closed || revision !== this.syncRevision) {
       return {
         watchedItems: this.watchedItemCount(),
         watchedFiles: this.itemsByPath.size,
@@ -379,6 +398,8 @@ export class MediaWatcher {
   }
 
   closeAll() {
+    this.closed = true;
+    this.syncRevision++;
     this.resetLocalState();
     this.sidecar.stop();
   }

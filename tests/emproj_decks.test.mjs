@@ -11,6 +11,42 @@ import {
 } from "../src/main-process/emproj.mjs";
 
 for (const packMedia of [false, true]) {
+  test(`same-id deck cues preserve independent edits in ${packMedia ? "packed" : "working"} archives`, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ems-deck-cue-edits-"));
+    const loadedSnapshots = [];
+    t.after(async () => {
+      for (const snapshot of loadedSnapshots) await cleanupExtractedProjectMedia(snapshot);
+      await rm(root, { recursive: true, force: true });
+    });
+    const firstImage = path.join(root, "first.png");
+    const secondImage = path.join(root, "second.png");
+    await writeFile(firstImage, "first image");
+    await writeFile(secondImage, "second image");
+    let snapshot = {
+      mediaQueue: [firstImage, secondImage].map((image, index) => ({
+        id: `cue-${index}`, type: "deck", path: "deck://shared-deck",
+        source: { kind: "deck", deckId: "shared-deck" },
+        deckSnapshot: {
+          id: "shared-deck", title: `Cue ${index}`,
+          pages: [{ id: "page", background: { path: image }, objects: [{ type: "text", text: `Edited ${index}` }] }],
+        },
+      })),
+    };
+    for (let round = 0; round < 2; round++) {
+      const project = path.join(root, `round-${round}.emproj`);
+      await saveEmprojSnapshot(project, snapshot, {}, { packMedia });
+      snapshot = await loadEmprojSnapshot(project);
+      loadedSnapshots.push(snapshot);
+      assert.equal(snapshot.mediaQueue.length, 2);
+      for (const [index, cue] of snapshot.mediaQueue.entries()) {
+        assert.equal(cue.deckSnapshot.id, "shared-deck");
+        assert.equal(cue.deckSnapshot.title, `Cue ${index}`);
+        assert.equal(cue.deckSnapshot.pages[0].objects[0].text, `Edited ${index}`);
+        assert.equal(await readFile(cue.deckSnapshot.pages[0].background.path, "utf8"), index ? "second image" : "first image");
+      }
+    }
+  });
+
   test(`native decks survive repeated ${packMedia ? "packed" : "working"} project round trips`, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), "ems-deck-round-trip-"));
     const loadedSnapshots = [];

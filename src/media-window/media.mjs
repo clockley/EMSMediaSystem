@@ -418,6 +418,7 @@ function reportProjectionError(context, error) {
 }
 
 function showStreamStatus(state, title, detail = "") {
+  streamStatusRevision += 1;
   const overlay = document.getElementById("streamStatusOverlay");
   if (!overlay) return;
   overlay.dataset.state = state;
@@ -435,6 +436,7 @@ function showStreamStatus(state, title, detail = "") {
 }
 
 function hideStreamStatus() {
+  streamStatusRevision += 1;
   const overlay = document.getElementById("streamStatusOverlay");
   if (!overlay) return;
   overlay.hidden = true;
@@ -448,8 +450,11 @@ function showStreamError(title, detail = "") {
     streamStatusState === "loading" &&
     elapsed < STREAM_MIN_LOADING_STATUS_MS
   ) {
+    const revision = streamStatusRevision;
     window.setTimeout(
-      () => showStreamError(title, detail),
+      () => {
+        if (revision === streamStatusRevision) showStreamError(title, detail);
+      },
       STREAM_MIN_LOADING_STATUS_MS - elapsed,
     );
     return;
@@ -472,8 +477,10 @@ function showStreamLoading(detail = "Connecting to live stream") {
 let liveStreamStatusListeners = null;
 let streamStatusState = "";
 let streamStatusShownAt = 0;
+let streamStatusRevision = 0;
 
 function clearLiveStreamStatusHandlers() {
+  streamStatusRevision += 1;
   if (!liveStreamStatusListeners) return;
   const { mediaEl, entries } = liveStreamStatusListeners;
   for (const [type, handler, options] of entries) {

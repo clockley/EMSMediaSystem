@@ -132,7 +132,8 @@ test("MediaWatcher truncates fractional fs.stat mtimeMs values for sidecar watch
     sendToRenderer: (channel, payload) => sent.push([channel, payload]),
   });
   let recordedCalls = [];
-  watcher.sidecar.call = async (method, params) => {
+  watcher.sidecar.ensureStarted = async () => {};
+  watcher.sidecar.request = async (method, params) => {
     recordedCalls.push({ method, params });
     return { watchedDirectories: 1, pollIntervalMs: 5000 };
   };

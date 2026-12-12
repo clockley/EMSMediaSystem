@@ -112,6 +112,7 @@ import {
 } from "./app-renderer.mjs";
 
 import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
+import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import {
   mergeStageNotes,
   scheduleGroupForItem,
@@ -1379,8 +1380,14 @@ async function updateLowerThirdForSupportedScheduleItem(item, expectedRevision =
   }
   if (!isBibleLowerThirdFeatureEnabled()) return false;
   if (isQueueItemBible(item)) {
+    const requestRevision = audiencePlaybackCoordinator.requestRevision;
+    const isCurrent = () => requestRevision === audiencePlaybackCoordinator.requestRevision;
+    // Reserve ownership before lookup so a newer clear or lookup wins.
+    const updateToken = lowerThirdOutputUpdateToken + 1;
+    setSharedRendererState({ lowerThirdOutputUpdateToken: updateToken });
     const entry = await resolvedBibleEntryForItem(item);
-    return ensureBibleLowerThirdOutput(entry, expectedRevision);
+    if (!isCurrent() || updateToken !== lowerThirdOutputUpdateToken) return false;
+    return ensureBibleLowerThirdOutput(entry, expectedRevision, isCurrent);
   }
   if (isQueueItemSong(item)) {
     return sendSongLowerThirdForLiveItem();

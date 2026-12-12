@@ -1149,12 +1149,14 @@ async function playMedia(e) {
   ) {
     if (isPlaying) {
       audiencePlaybackCoordinator.cancel();
+      const stopRevision = audiencePlaybackCoordinator.requestRevision;
       setSharedRendererState({ isPlaying: false });
       setSharedRendererState({ isQueuePlaying: false });
       setSharedRendererState({ mediaPlaybackEndedPending: false });
       setSharedRendererState({ pendingQueueSwitchIndex: null });
       setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
       await closeBibleLowerThirdOutput();
+      if (stopRevision !== audiencePlaybackCoordinator.requestRevision) return;
       setSharedRendererState({ userStopPresentationPending: isActiveMediaWindow() });
       send("close-media-window", 0);
       saveMediaFile();
@@ -1235,10 +1237,14 @@ async function playMedia(e) {
     // The header button reads "Stop" while a presentation is live; keep that
     // action terminal even if another queue item is cued.
     audiencePlaybackCoordinator.cancel();
+    const stopRevision = audiencePlaybackCoordinator.requestRevision;
+    const ownsStop = () => stopRevision === audiencePlaybackCoordinator.requestRevision;
     setSharedRendererState({ mediaPlaybackEndedPending: false });
     setSharedRendererState({ pendingQueueSwitchIndex: null });
     setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
     await closeBibleLowerThirdOutput();
+    // A take can complete while the lower-third window is closing.
+    if (!ownsStop()) return;
     if (isQueuePlaying) {
       setSharedRendererState({ isQueuePlaying: false });
       // Keep the stopped queue item selected. `queueStartIndexForPresent()`
@@ -1263,7 +1269,7 @@ async function playMedia(e) {
     }
     if (!audioOnlyFile) setSharedRendererState({ activeLiveStream: true });
     if (video) {
-      await video.pause();
+      video.pause();
       video.currentTime = 0;
     }
     if (audioOnlyFile) {
@@ -1278,7 +1284,7 @@ async function playMedia(e) {
     setSharedRendererState({ localTimeStampUpdateIsRunning: false });
     if (!previewElementSourceMatchesMediaFile(normalizedPathname, mediaFile)) {
       waitForMetadata()
-        .then(saveMediaFile)
+        .then(() => { if (ownsStop()) saveMediaFile(); })
         .catch(function (rej) {
           console.log(rej);
         });

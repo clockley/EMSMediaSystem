@@ -1860,19 +1860,7 @@ func (s *libraryService) watchLoop(watcher *fsnotify.Watcher) {
 			if !ok {
 				return
 			}
-			s.mu.Lock()
-			notified := make(map[string]struct{})
-			for _, key := range []string{pathKey(event.Name), pathKey(filepath.Dir(event.Name))} {
-				for sourceID := range s.ownersByDir[key] {
-					if _, seen := notified[sourceID]; seen {
-						continue
-					}
-					notified[sourceID] = struct{}{}
-					s.sourceEventSeq[sourceID]++
-					s.scheduleSourceRescanLocked(sourceID, 350*time.Millisecond)
-				}
-			}
-			s.mu.Unlock()
+			s.handleWatchEvent(event)
 		case _, ok := <-watcher.Errors:
 			if !ok {
 				return
@@ -1880,6 +1868,39 @@ func (s *libraryService) watchLoop(watcher *fsnotify.Watcher) {
 			s.recoverFromWatcherError()
 		case <-s.stop:
 			return
+		}
+	}
+}
+
+func (s *libraryService) handleWatchEvent(event fsnotify.Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	notified := make(map[string]struct{})
+	for _, key := range []string{pathKey(event.Name), pathKey(filepath.Dir(event.Name))} {
+		for sourceID := range s.ownersByDir[key] {
+			if _, seen := notified[sourceID]; seen {
+				continue
+			}
+			notified[sourceID] = struct{}{}
+			s.sourceEventSeq[sourceID]++
+			s.scheduleSourceRescanLocked(sourceID, 350*time.Millisecond)
+		}
+	}
+	if event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+		// The backend drops inode watches on removal/move. Forget every owner
+		// so a replacement at the same path gets a fresh watch on the next scan.
+		key := pathKey(event.Name)
+		if owners := s.ownersByDir[key]; len(owners) != 0 {
+			for sourceID := range owners {
+				delete(s.watchedBySource[sourceID], key)
+			}
+			delete(s.ownersByDir, key)
+			if s.watcher != nil {
+				_ = s.watcher.Remove(event.Name)
+			}
 		}
 	}
 }

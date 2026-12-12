@@ -56,3 +56,49 @@ test("overlapping library requests share initialization and discard a stopped ch
   await Promise.all([assert.rejects(first, /stopped/), assert.rejects(second, /stopped/)]);
   assert.equal(client.initialized, false);
 });
+
+test("library close settles startup and pending requests and blocks late IPC", async t => {
+  const root = await mkdtemp(path.join(tmpdir(), "ems-library-close-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const children = [];
+  const spawn = t.mock.method(childProcess, "spawn", () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+      exitCode: null, signalCode: null, killed: false,
+      kill() { this.killed = true; this.emit("close", null, "SIGTERM"); },
+    });
+    children.push(child);
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  const client = new MediaLibraryRpcClient({ app: { getPath: () => root }, devRoot: root });
+  client.binaryPath = () => process.execPath;
+  t.after(() => client.close());
+  const ready = client.ready();
+  const rejected = assert.rejects(ready, /closed|stopped/);
+  const pending = client.request("pending", [], 1000);
+  const pendingRejected = assert.rejects(pending, /closed/);
+  client.close();
+  await Promise.all([rejected, pendingRejected]);
+  children[0].emit("spawn");
+  await assert.rejects(client.query({}), /closed/);
+  await assert.rejects(client.ready(), /closed/);
+  await assert.rejects(client.start(), /closed/);
+  await assert.rejects(client.request("late", []), /closed/);
+  assert.equal(children.length, 1);
+  assert.equal(children[0].killed, true);
+  assert.equal(client.pending.size, 0);
+});
+
+test("library close between spawn resolution and ready continuation does not initialize", async t => {
+  const client = new MediaLibraryRpcClient({});
+  let requests = 0;
+  client.child = { killed: false, exitCode: null, signalCode: null, kill() { this.killed = true; } };
+  client.request = () => { requests++; return Promise.resolve({}); };
+  const ready = client.ready();
+  client.close();
+  await assert.rejects(ready, /closed/);
+  assert.equal(requests, 0);
+  assert.equal(client.initialized, false);
+});

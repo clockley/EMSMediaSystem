@@ -1739,7 +1739,14 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
           if (item?.source?.kind === "deck" || item?.source?.deckId || item?.deckSnapshot) {
             const deckId = item.source?.deckId || item.deckSnapshot?.id || built.songSnapshot?.id;
             const rawDeck = deckId ? deckFiles.get(`slides/${deckId}.json`) : null;
-            if (rawDeck) {
+            if (item.deckSnapshot && typeof item.deckSnapshot === "object") {
+              built.deckSnapshot = resolveDeckSnapshotAssetPaths(
+                item.deckSnapshot,
+                assetById,
+                extractedMediaPaths,
+              );
+              built.source = item.source;
+            } else if (rawDeck) {
               try {
                 built.deckSnapshot = resolveDeckSnapshotAssetPaths(
                   JSON.parse(rawDeck.toString("utf8")),
@@ -1750,13 +1757,6 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
               } catch (err) {
                 console.error(`Failed to parse embedded deck ${deckId}:`, err);
               }
-            } else if (item.deckSnapshot && typeof item.deckSnapshot === "object") {
-              built.deckSnapshot = resolveDeckSnapshotAssetPaths(
-                item.deckSnapshot,
-                assetById,
-                extractedMediaPaths,
-              );
-              built.source = item.source;
             }
           }
         }
@@ -2113,7 +2113,7 @@ async function saveEmprojSnapshotUnlocked(
     snapshot?.projectThemes,
   );
 
-  const deckSnapshotsForExport = new Map();
+  const deckSnapshotsForExport = new WeakMap();
 
   async function registerDeckMediaRef(holder, key = "path") {
     if (!holder || typeof holder !== "object" || typeof holder[key] !== "string") return;
@@ -2130,9 +2130,9 @@ async function saveEmprojSnapshotUnlocked(
   async function deckSnapshotForArchive(item) {
     const deck = item?.deckSnapshot;
     if (!deck || typeof deck !== "object") return null;
-    const deckId = deck.id || item.source?.deckId || "";
-    if (deckId && deckSnapshotsForExport.has(deckId)) {
-      return deckSnapshotsForExport.get(deckId);
+    // Same-id cues may contain independently edited documents.
+    if (deckSnapshotsForExport.has(item)) {
+      return deckSnapshotsForExport.get(item);
     }
     const copy = cloneJsonValue(deck);
     if (copy?.theme && typeof copy.theme.backgroundPath === "string") {
@@ -2152,7 +2152,7 @@ async function saveEmprojSnapshotUnlocked(
         await registerDeckMediaRef(obj?.image);
       }
     }
-    if (deckId) deckSnapshotsForExport.set(deckId, copy);
+    deckSnapshotsForExport.set(item, copy);
     return copy;
   }
 

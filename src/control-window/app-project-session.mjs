@@ -523,6 +523,29 @@ function projectSessionIsActive() {
   return Boolean(currentProjectPath || projectBackgroundAudio) || mediaQueue.length > 0;
 }
 
+function projectSwitchContentFingerprint() {
+  const snapshot = buildProjectStateSnapshot();
+  // Navigation and asynchronous baseline refreshes are not operator edits.
+  return JSON.stringify({
+    backgroundAudio: snapshot.backgroundAudio,
+    projectScriptureText: snapshot.projectScriptureText,
+    projectThemes: snapshot.projectThemes,
+    projectOutputHold: snapshot.projectOutputHold,
+    projectOutputs: snapshot.projectOutputs,
+    mediaQueue: snapshot.mediaQueue.map((item) => {
+      const { fileHash, fileHashAlg, sizeBytes, modifiedTime, liveSource, ...content } = item;
+      return content;
+    }),
+  });
+}
+
+function assertProjectSwitchContentUnchanged(fingerprint) {
+  if (fingerprint === projectSwitchContentFingerprint()) return;
+  const error = new Error("The current project changed while opening another one. Try opening it again to save your edits.");
+  error.code = "EMS_PROJECT_SWITCH_BLOCKED";
+  throw error;
+}
+
 function projectSwitchBlockedByLiveOutput() {
   return queueClearBlockedByLivePresentation() ||
     isActiveMediaWindow() ||
@@ -593,6 +616,9 @@ function applyProjectStateSnapshot(state, opts = {}) {
 
   const applyState = async () => {
     const skipStagingCleanup = opts.skipStagingCleanup === true;
+    const outgoingFingerprint = skipStagingCleanup
+      ? null
+      : opts.outgoingFingerprint ?? projectSwitchContentFingerprint();
     if (!skipStagingCleanup) assertProjectSwitchIsIdle();
     if (!skipStagingCleanup && projectSessionIsActive()) {
       await cleanupStagingForCurrentProjectBeforeSwitch({
@@ -605,6 +631,10 @@ function applyProjectStateSnapshot(state, opts = {}) {
       ? state.projectOutputs.stage.profile
       : "current-next";
     await resetStageContentForProjectChange(nextStageProfile);
+    if (!skipStagingCleanup) {
+      assertProjectSwitchIsIdle();
+      assertProjectSwitchContentUnchanged(outgoingFingerprint);
+    }
 
     const nextProjectPath =
       typeof state.projectPath === "string" ? state.projectPath : currentProjectPath || "";
@@ -636,15 +666,17 @@ function applyProjectStateSnapshot(state, opts = {}) {
     projectScriptureOverrides,
     overridesFromProjectScriptureText(state.projectScriptureText),
   );
-  if (state.projectThemes && typeof state.projectThemes === "object") {
-    setSharedRendererState({ projectThemeDefaults: structuredClone(state.projectThemes) });
-    const preferredId = projectThemeDefaults.bindings?.song || projectThemeDefaults.bindings?.scripture;
-    const embedded = preferredId ? projectThemeDefaults.snapshots?.[preferredId]?.theme : null;
-    if (embedded) setSharedRendererState({ appliedPresentationTheme: embedded });
-  }
-  if (state.projectOutputHold && typeof state.projectOutputHold === "object") {
-    applyOutputHoldPreferences(normalizeOutputHoldPreferences(state.projectOutputHold));
-  }
+  const incomingThemes = state.projectThemes && typeof state.projectThemes === "object"
+    ? structuredClone(state.projectThemes)
+    : null;
+  const preferredId = incomingThemes?.bindings?.song || incomingThemes?.bindings?.scripture;
+  setSharedRendererState({
+    projectThemeDefaults: incomingThemes,
+    appliedPresentationTheme: preferredId ? incomingThemes.snapshots?.[preferredId]?.theme || null : null,
+  });
+  applyOutputHoldPreferences(normalizeOutputHoldPreferences(
+    state.projectOutputHold && typeof state.projectOutputHold === "object" ? state.projectOutputHold : {},
+  ));
   if (state.projectOutputs?.stage) {
     const profile = nextStageProfile;
     stageContentCache.profile = profile;
@@ -1138,16 +1170,18 @@ async function openProjectByPath(filePath) {
 
 async function openProjectByPathSerialized(filePath) {
   assertProjectSwitchIsIdle();
+  const outgoingFingerprint = projectSwitchContentFingerprint();
   if (projectSessionIsActive()) await preserveCurrentProjectBeforeSwitch();
   assertProjectSwitchIsIdle();
   const project = await invoke("read-project-file", filePath);
   let committed = false;
   try {
     const parsed = JSON.parse(project.data);
+    assertProjectSwitchContentUnchanged(outgoingFingerprint);
     if (!(
       await applyProjectStateSnapshot(
         { ...parsed, projectPath: filePath },
-        { deferMainActivation: true, outgoingProjectPreserved: true },
+        { deferMainActivation: true, outgoingProjectPreserved: true, outgoingFingerprint },
       )
     )) {
       throw new Error("Project does not contain a valid queue.");
@@ -1211,9 +1245,15 @@ async function saveProject() {
 
 async function exportPortableProjectDialog() {
   try {
-    const defaultPath = currentProjectPath || "Untitled-Portable.emproj";
+    const defaultPath = currentProjectPath
+      ? currentProjectPath.replace(/\.(emproj|zip)$/i, "") + "-Portable.emproj"
+      : "Untitled-Portable.emproj";
     const res = await invoke("show-export-project-dialog", { defaultPath });
     if (!res || res.canceled || !res.filePath) return false;
+    if (currentProjectPath && normalizedProjectDestination(res.filePath) === normalizedProjectDestination(currentProjectPath)) {
+      showGnomeToast("Choose a different path for the portable project export");
+      return false;
+    }
     await syncCurrentPptxSlideForProjectSnapshot();
     const data = JSON.stringify(
       buildProjectStateSnapshot({
@@ -1236,6 +1276,17 @@ async function exportPortableProjectDialog() {
     showGnomeToast("Failed to export project");
     return false;
   }
+}
+
+function normalizedProjectDestination(filePath) {
+  const parts = [];
+  for (const part of filePath.replace(/\\/g, "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  const normalized = parts.join("/");
+  return /^win/i.test(globalThis.navigator?.platform || "") ? normalized.toLowerCase() : normalized;
 }
 
 async function restoreAutosavedProjectState() {
