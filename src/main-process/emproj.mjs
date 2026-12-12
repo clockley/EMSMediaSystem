@@ -968,7 +968,11 @@ export async function readEmprojProjectGuid(projectPath) {
           zipfile.readEntry();
           return;
         }
-        if (isLegacyDocumentArchivePath(inZipPath)) {
+        if (
+          isLegacyDocumentArchivePath(inZipPath) ||
+          (inZipPath.startsWith("songs/") && inZipPath.endsWith(".json")) ||
+          (inZipPath.startsWith("slides/") && inZipPath.endsWith(".json"))
+        ) {
           if (!archiveComment) {
             entryHashes.set(inZipPath, await hashZipEntry(zipfile, entry));
           }

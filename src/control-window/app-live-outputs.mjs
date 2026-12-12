@@ -1112,7 +1112,9 @@ async function showPrivateStageMessage() {
     showGnomeToast("Enter a private stage message");
     return false;
   }
+  const revision = nextStageRevision("privateMessage");
   if (!(await ensureStageOutput())) return false;
+  if (stageLayerRevisions.get("privateMessage") !== revision) return false;
   const result = await sendStageLayer("privateMessage", {
     schema: "ems.alert.v1",
     id: globalThis.crypto?.randomUUID?.() || `message-${Date.now()}`,
@@ -1121,13 +1123,16 @@ async function showPrivateStageMessage() {
     message: message.slice(0, 500),
     priority: "normal",
     routes: { audience: false, stage: true },
-  });
+  }, "layer.set", true, revision);
+  if (stageLayerRevisions.get("privateMessage") !== revision) return false;
   showGnomeToast(result?.delivered ? "Private message shown on stage" : "Stage message was not delivered");
   return result?.delivered === true;
 }
 
 async function clearPrivateStageMessage() {
-  const result = await sendStageLayer("privateMessage", {}, "layer.clear");
+  const revision = nextStageRevision("privateMessage");
+  const result = await sendStageLayer("privateMessage", {}, "layer.clear", true, revision);
+  if (stageLayerRevisions.get("privateMessage") !== revision) return false;
   showGnomeToast(result?.delivered ? "Private stage message cleared" : "Stage output is closed");
   return result?.delivered === true;
 }
@@ -1333,7 +1338,8 @@ async function clearLowerThirdForUnsupportedMediaSource(item) {
   if (scripturePresentation.state.status !== "idle") {
     scripturePresentation.dispatch({ type: "STOPPED" });
   }
-  setSharedRendererState({ lowerThirdOutputUpdateToken: lowerThirdOutputUpdateToken + (1) });
+  const updateToken = lowerThirdOutputUpdateToken + 1;
+  setSharedRendererState({ lowerThirdOutputUpdateToken: updateToken });
   const keyOnlyMessage = lowerThirdKeyOnlyMessage(
     lastLowerThirdBibleTextMessage || {},
     bibleDesignerState.lowerThirdChromaKeyColor || SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
@@ -1354,6 +1360,7 @@ async function clearLowerThirdForUnsupportedMediaSource(item) {
     console.error("Failed to confirm lower-third clear:", error);
     return false;
   });
+  if (updateToken !== lowerThirdOutputUpdateToken) return false;
   if (!rendererCleared && bibleLowerThirdOutputActive) {
     console.warn("Lower-third renderer did not acknowledge the clear update");
   }

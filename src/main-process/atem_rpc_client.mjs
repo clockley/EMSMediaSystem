@@ -64,15 +64,14 @@ export class AtemRpcClient {
         else reject(new Error("ATEM sidecar stopped during startup"));
       });
       const failSession = (error) => {
-        if (this.child === child) {
-          this.child = null;
-          this.rejectAll(error);
-        }
         reject(error);
+        this.retireSession(child, error);
       };
       child.on("error", failSession);
       // Write callbacks do not consume the stream's error event (for example EPIPE).
       child.stdin.on("error", failSession);
+      child.stdout.on("error", failSession);
+      child.stderr.on("error", failSession);
       // stdout can still deliver replies after exit; close marks the end of stdio.
       child.on("close", (code, signal) => {
         if (this.child !== child) return;
@@ -133,13 +132,26 @@ export class AtemRpcClient {
         reject(new Error(`ATEM RPC timed out: ${method}`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (error) => {
-        if (!error) return;
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(error);
-      });
+      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+      try {
+        child.stdin.write(frame, (error) => {
+          if (error) this.retireSession(child, error);
+        });
+      } catch (error) {
+        this.retireSession(child, error);
+      }
     });
+  }
+
+  retireSession(child, error) {
+    if (this.child !== child) return;
+    this.child = null;
+    this.startPromise = null;
+    this.buffer = "";
+    this.rejectAll(error);
+    if (!child.killed && child.exitCode == null && child.signalCode == null) {
+      try { child.kill(); } catch (killError) { console.error("Failed to stop ATEM sidecar:", killError); }
+    }
   }
 
   rejectAll(error) {

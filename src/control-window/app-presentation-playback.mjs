@@ -1095,6 +1095,18 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
 
 async function stopQueuePresentationUserClosed() {
   audiencePlaybackCoordinator.cancel();
+  const requestRevision = audiencePlaybackCoordinator.requestRevision;
+  const ownsCleanup = () =>
+    requestRevision === audiencePlaybackCoordinator.requestRevision &&
+    !isPlaying && !isQueuePlaying && !isActiveMediaWindowCache;
+  const awaitCleanup = async (operation) => {
+    try {
+      return await operation();
+    } catch (error) {
+      // The close-event caller must not reset newer playback for an old failure.
+      if (ownsCleanup()) throw error;
+    }
+  };
   stopLiveAudioPresentation();
   scripturePresentation.dispatch({ type: "STOPPED" });
   setSharedRendererState({ activeMediaWindowContentType: null });
@@ -1106,16 +1118,19 @@ async function stopQueuePresentationUserClosed() {
   setSharedRendererState({ manualBoundaryPauseIndex: -1 });
   setSharedRendererState({ isQueuePlaying: false });
   setSharedRendererState({ isPlaying: false });
-  // The lower third survives every mid-schedule item change as a keyed-only
-  // output; stopping the presentation is what finally takes it off air.
-  await closeBibleLowerThirdOutput();
-  updateDynUI();
   setSharedRendererState({ isActiveMediaWindowCache: false });
   setSharedRendererState({ activeResolvedMediaFile: "" });
   setSharedRendererState({ activePreviewResolvedMediaFile: "" });
+  // The lower third survives every mid-schedule item change as a keyed-only
+  // output; stopping the presentation is what finally takes it off air.
+  await awaitCleanup(() => closeBibleLowerThirdOutput());
+  if (!ownsCleanup()) return;
+  updateDynUI();
   renderQueue();
 
-  if (await restorePreviewCueAfterPresentationStopped()) {
+  const restoredCue = await awaitCleanup(() => restorePreviewCueAfterPresentationStopped());
+  if (!ownsCleanup()) return;
+  if (restoredCue) {
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
@@ -1143,11 +1158,11 @@ async function stopQueuePresentationUserClosed() {
     currentMode === MEDIAPLAYER && queueIndexInRange(currentQueueIndex)
       ? mediaQueue[currentQueueIndex]
       : null;
-  if (
-    await restoreWorkspacePreviewForQueueItem(stoppedQueueItem, {
-      startTime: queueItemCueStartTime(stoppedQueueItem),
-    })
-  ) {
+  const restoredWorkspace = await awaitCleanup(() => restoreWorkspacePreviewForQueueItem(stoppedQueueItem, {
+    startTime: queueItemCueStartTime(stoppedQueueItem),
+  }));
+  if (!ownsCleanup()) return;
+  if (restoredWorkspace) {
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
@@ -1159,7 +1174,8 @@ async function stopQueuePresentationUserClosed() {
 
   let isImgFile = isImg(mediaFile);
   if (!pptxRegex.test(mediaFile || "")) hidePptxPreviewIfNeeded();
-  await restoreStagedPreviewPlayback(isImgFile);
+  await awaitCleanup(() => restoreStagedPreviewPlayback(isImgFile));
+  if (!ownsCleanup()) return;
 
   resetVideoState();
 
@@ -2365,11 +2381,13 @@ async function handleMediaWindowClosed(event, id) {
   setSharedRendererState({ bibleShowNowModeActive: false });
   clearSongShowNowPresentation();
 
+  const closeRequestRevision = audiencePlaybackCoordinator.requestRevision;
   try {
     await invoke("dismiss-queue-switch-dialog");
   } catch (err) {
     console.error(err);
   }
+  if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 
   if (pendingQueueClearPostClose) {
     audiencePlaybackCoordinator.cancel();

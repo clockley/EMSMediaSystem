@@ -17,6 +17,7 @@ import {
 
 import {
   StagingIndex,
+  autosaveStagingGuid,
   normalizeProjectGuid,
   normalizeSnapshotId,
   snapshotIdFromStagedFilename,
@@ -761,13 +762,14 @@ function collectSnapshotIdsFromQueue(queue) {
 }
 
 async function reconcileStagingForProject(payload) {
-  const { projectGuid, projectPath, queue, protectedSnapshotIds, detectProtected, stagingDir, activeProjectGuid } = payload;
-  const guid = projectGuidForStaging(projectGuid, activeProjectGuid);
-  if (!guid) {
+  const { projectGuid, projectPath, queue, protectedSnapshotIds, detectProtected, stagingDir, activeProjectGuid, autosave = false } = payload;
+  const archiveGuid = projectGuidForStaging(projectGuid, activeProjectGuid);
+  if (!archiveGuid) {
     await removeReflinkProbeFiles(stagingDir);
     return { ok: true };
   }
   const resolvedPath = projectPathForStaging(projectPath);
+  const guid = autosave ? autosaveStagingGuid(resolvedPath) : archiveGuid;
   const mediaQueue = Array.isArray(queue) ? queue : [];
   const snapshotIds = collectSnapshotIdsFromQueue(mediaQueue);
   let protectedIds = protectedSnapshotIds;
@@ -775,13 +777,14 @@ async function reconcileStagingForProject(payload) {
     protectedIds = [...(await collectProtectedStagingSnapshotIds(mediaQueue))];
   }
 
-  rememberSessionProject(guid, resolvedPath, mediaQueue);
+  if (!autosave) rememberSessionProject(guid, resolvedPath, mediaQueue);
   const result = await getStagingIndex(stagingDir).reconcileProject({
     projectGuid: guid,
     projectPath: resolvedPath,
     snapshotIds: [...snapshotIds],
     protectedSnapshotIds: Array.isArray(protectedIds) ? protectedIds : undefined,
     unsaved: resolvedPath.length === 0,
+    archiveGuid: autosave ? archiveGuid : undefined,
   });
 
   if (snapshotIds.size > 0) {
@@ -807,6 +810,7 @@ async function cleanupMediaStagingDir(payload) {
     activeProjectPath,
     activeProjectGuid,
     stagingDir,
+    autosave = false,
   } = payload;
 
   const targetGuid = projectGuidForStaging(explicitGuid, activeProjectGuid);
@@ -814,32 +818,49 @@ async function cleanupMediaStagingDir(payload) {
     typeof explicitPath === "string" ? explicitPath : projectPathForStaging(activeProjectPath);
   const queue =
     explicitQueue !== undefined ? explicitQueue : activeProjectSnapshot?.mediaQueue;
+  let targetSnapshot = null;
   try {
+    if (!autosave && targetPath) {
+      targetSnapshot = await loadEmprojSnapshot(targetPath);
+      if (projectGuidFromSnapshot(targetSnapshot) !== targetGuid) {
+        throw new Error("Saved project identity changed before staging cleanup");
+      }
+    }
     await reconcileStagingForProject({
       projectGuid: targetGuid,
       projectPath: targetPath,
-      queue,
+      queue: targetSnapshot?.mediaQueue || queue,
       detectProtected: true,
       stagingDir,
       activeProjectGuid: targetGuid,
+      autosave,
     });
   } catch (err) {
     console.error("Failed to reconcile active media staging files:", err);
+  } finally {
+    if (targetSnapshot) await cleanupExtractedProjectMedia(targetSnapshot).catch(() => {});
   }
 
   for (const [guid, projectQueue] of [...sessionProjectQueues.entries()]) {
-    if (guid === targetGuid) continue;
+    if (guid === targetGuid && !autosave) continue;
+    let savedSnapshot = null;
     try {
+      const projectPath = sessionProjectPaths.get(guid) || "";
+      // Session edits are not proof that the saved archive released its pins.
+      if (projectPath) savedSnapshot = await loadEmprojSnapshot(projectPath);
+      if (savedSnapshot && projectGuidFromSnapshot(savedSnapshot) !== guid) continue;
       await reconcileStagingForProject({
         projectGuid: guid,
-        projectPath: sessionProjectPaths.get(guid) || "",
-        queue: projectQueue,
+        projectPath,
+        queue: savedSnapshot?.mediaQueue || projectQueue,
         detectProtected: true,
         stagingDir,
         activeProjectGuid: targetGuid,
       });
     } catch (err) {
       console.error("Failed to reconcile media staging for project:", guid, err);
+    } finally {
+      if (savedSnapshot) await cleanupExtractedProjectMedia(savedSnapshot).catch(() => {});
     }
   }
 

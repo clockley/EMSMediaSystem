@@ -1,5 +1,5 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises";
-import { randomUUID } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import path from "path";
 import { isValidMediaFileHash } from "../shared/media-file-hash.mjs";
 
@@ -23,6 +23,12 @@ function emptyIndex({ recoveryRequired = false, recoverySnapshotIds = [] } = {})
 export function normalizeProjectGuid(value) {
   const guid = typeof value === "string" ? value.trim().toLowerCase() : "";
   return PROJECT_GUID_RE.test(guid) ? guid : "";
+}
+
+// The recovery slot owns pins independently of the project it copies.
+export function autosaveStagingGuid(projectPath) {
+  const hex = createHash("sha256").update(path.resolve(projectPath)).digest("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function normalizeSnapshotId(value) {
@@ -75,6 +81,7 @@ function normalizeIndex(raw) {
         : 0,
       snapshotIds,
       unsaved: rawProject.unsaved === true || undefined,
+      archiveGuid: normalizeProjectGuid(rawProject.archiveGuid) || undefined,
     };
   }
 
@@ -303,6 +310,7 @@ export class StagingIndex {
     snapshotIds = [],
     protectedSnapshotIds,
     unsaved = false,
+    archiveGuid,
   }) {
     const guid = normalizeProjectGuid(projectGuid);
     if (!guid) return { ok: false, eligibleSnapshotIds: [] };
@@ -323,6 +331,7 @@ export class StagingIndex {
         lastOpenedMs: now,
         snapshotIds: [...nextIds].sort(),
         unsaved: unsaved === true || undefined,
+        archiveGuid: normalizeProjectGuid(archiveGuid) || undefined,
       };
     } else {
       delete this.index.projects[guid];
@@ -463,7 +472,7 @@ export class StagingIndex {
         // project disappeared. Keep its references and try again next startup.
         continue;
       }
-      if (actualGuid && actualGuid !== projectGuid) {
+      if (actualGuid && actualGuid !== (project.archiveGuid || projectGuid)) {
         const result = await this.removeProjectLoaded(projectGuid);
         eligibleSnapshotIds.push(...(result.eligibleSnapshotIds || []));
       }

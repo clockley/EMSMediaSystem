@@ -15,6 +15,7 @@ import {
   cleanupExtractedProjectMedia,
   importProjectBackgroundAudio,
   loadEmprojSnapshot,
+  readEmprojProjectGuid,
   saveEmprojSnapshot,
 } from "../src/main-process/emproj.mjs";
 
@@ -89,6 +90,31 @@ function replaceString(value, original, replacement) {
     );
   }
   return value;
+}
+
+for (const type of ["song", "deck"]) {
+  test(`commentless GUID reads verify embedded ${type} hashes`, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ems-guid-embedded-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const projectPath = path.join(root, "project.emproj");
+    const guid = "11111111-1111-4111-8111-111111111111";
+    const item = type === "song"
+      ? { type, path: "song://song-a", songSnapshot: { id: "song-a", title: "Song", sections: [] } }
+      : { type, path: "deck://deck-a", deckSnapshot: { id: "deck-a", title: "Deck", pages: [] } };
+    await saveEmprojSnapshot(projectPath, { projectGuid: guid, mediaQueue: [item] });
+    const entries = await readZipEntries(projectPath);
+    await writeZipEntries(projectPath, entries);
+    assert.equal(await readEmprojProjectGuid(projectPath), guid);
+    const loaded = await loadEmprojSnapshot(projectPath);
+    t.after(() => cleanupExtractedProjectMedia(loaded));
+    assert.equal(loaded.mediaQueue.length, 1);
+
+    const member = entries.find(entry => entry.path.startsWith(type === "song" ? "songs/" : "slides/"));
+    assert.ok(member);
+    member.buffer = Buffer.from('{"tampered":true}\n');
+    await writeZipEntries(projectPath, entries);
+    await assert.rejects(readEmprojProjectGuid(projectPath), /Project integrity mismatch/);
+  });
 }
 
 test("packed media names stay stable across repeated restore and autosave cycles", async t => {

@@ -94,10 +94,12 @@ export class MediaLibraryRpcClient {
         if (this.child === child) this.handleData(data);
       });
       child.stderr.on("data", (data) => { stderr = `${stderr}${data}`.slice(-4096); console.error(`[Media Library RPC] ${data}`); });
-      const failSession = (error) => { if (this.child === child) this.reset(error); reject(error); };
+      const failSession = (error) => { reject(error); this.retireSession(child, error); };
       child.on("error", failSession);
       // Write callbacks do not consume the stream's error event (for example EPIPE).
       child.stdin.on("error", failSession);
+      child.stdout.on("error", failSession);
+      child.stderr.on("error", failSession);
       // stdout can still deliver replies after exit; close marks the end of stdio.
       child.on("close", (code) => {
         if (this.child !== child) return;
@@ -140,22 +142,33 @@ export class MediaLibraryRpcClient {
       const id = this.nextId++;
       const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error(`Media Library RPC timeout for ${method}`)); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`, (error) => {
-        if (!error) return;
-        const pending = this.pending.get(id);
-        if (!pending) return;
-        clearTimeout(pending.timeout); this.pending.delete(id); pending.reject(error);
-      });
+      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+      try {
+        child.stdin.write(frame, (error) => {
+          if (error) this.retireSession(child, error);
+        });
+      } catch (error) {
+        this.retireSession(child, error);
+      }
     });
   }
 
   reset(error) {
     this.startPromise = null;
     this.child = null;
+    this.buffer = "";
     this.initialized = false;
     this.initializing = null;
     for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(error); }
     this.pending.clear();
+  }
+
+  retireSession(child, error) {
+    if (this.child !== child) return;
+    this.reset(error);
+    if (!child.killed && child.exitCode == null && child.signalCode == null) {
+      try { child.kill(); } catch (killError) { console.error("Failed to stop Media Library sidecar:", killError); }
+    }
   }
 
   changesSince(revision) { return this.call("library.changes", [revision]); }

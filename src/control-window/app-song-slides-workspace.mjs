@@ -4635,6 +4635,10 @@ function syncSlidesDeckFolderSelect() {
 
 async function activateDeckFromLibrary(deckId) {
   const request = deckLibraryActivationGate.begin(deckId);
+  const deckOwner = currentDeck;
+  const editRevision = deckEditRevision;
+  const stillOwnsEditor = () =>
+    currentDeck === deckOwner && deckEditRevision === editRevision;
   if (
     deckDirty &&
     currentDeck &&
@@ -4645,9 +4649,11 @@ async function activateDeckFromLibrary(deckId) {
     }))
   ) return;
   if (!deckLibraryActivationGate.isCurrent(request)) return;
+  if (!stillOwnsEditor()) return;
   try {
     const deck = await slidesAPI.get(deckId);
     if (!deckLibraryActivationGate.isCurrent(request)) return;
+    if (!stillOwnsEditor()) return;
     if (!deck) {
       showGnomeToast("Deck not found");
       return;
@@ -4655,6 +4661,7 @@ async function activateDeckFromLibrary(deckId) {
     loadDeckIntoWorkspace(normalizeSlideDeck(deck));
   } catch (err) {
     if (!deckLibraryActivationGate.isCurrent(request)) return;
+    if (!stillOwnsEditor()) return;
     console.error("Failed to load deck:", err);
     showGnomeToast("Failed to load deck");
   }

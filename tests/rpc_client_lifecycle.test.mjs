@@ -16,9 +16,16 @@ function makeChild() {
     exitCode: null,
     signalCode: null,
     killed: false,
+    killCalls: 0,
     writeError: null,
     stdout: new PassThrough(),
     stderr: new PassThrough(),
+    kill() {
+      this.killCalls += 1;
+      this.killed = true;
+      this.emit("close", null, "SIGTERM");
+      return true;
+    },
   });
   child.stdin = new Writable({
     write(_chunk, _encoding, callback) {
@@ -73,6 +80,7 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     await rejected;
     assert.equal(client.child, null);
     assert.equal(client.pending.size, 0);
+    assert.equal(children[0].killCalls, 1);
   });
 
   test(`${Client.name} handles asynchronous EPIPE and isolates retired session events`, async t => {
@@ -92,6 +100,7 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     await new Promise(setImmediate);
     assert.equal(client.child, null);
     assert.equal(client.pending.size, 0);
+    assert.equal(oldChild.killCalls, 1);
     await client.ensureStarted();
     const newChild = children[1];
     if (Client === MediaLibraryRpcClient) client.initialized = true;
@@ -103,6 +112,8 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     oldChild.stdout.write(`${JSON.stringify({ id, result: "stale" })}\n`);
     oldChild.emit("close", 1, null);
     assert.equal(client.child, newChild);
+    assert.equal(oldChild.killCalls, 1);
+    assert.equal(newChild.killCalls, 0);
     assert.equal(client.pending.size, 1);
     if (Client === MediaLibraryRpcClient) assert.equal(client.initialized, true);
     newChild.stdout.write(`${JSON.stringify({ id, result: "fresh" })}\n`);
@@ -135,6 +146,7 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     await rejected;
     assert.equal(client.child, null);
     assert.equal(client.pending.size, 0);
+    assert.equal(child.killCalls, 0);
     if (Client === MediaLibraryRpcClient) assert.equal(client.initialized, false);
   });
 
@@ -148,6 +160,7 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     await rejected;
     assert.equal(client.child, null);
     assert.equal(client.startPromise, null);
+    assert.equal(children[0].killCalls, 1);
   });
 
   test(`${Client.name} rejects startup when close precedes spawn`, async t => {
@@ -158,5 +171,92 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     await rejected;
     assert.equal(client.child, null);
     assert.equal(client.startPromise, null);
+  });
+
+  for (const transport of ["stdout", "stderr", "child"]) {
+    test(`${Client.name} retires a live child on ${transport} error`, async t => {
+      const { client, children } = await setup(t, Client);
+      await client.ensureStarted();
+      const child = children[0];
+      if (Client === MediaLibraryRpcClient) client.initialized = true;
+      child.stdout.write('{"id":');
+      const error = new Error(`${transport} failed`);
+      const replies = [client.request("first", [], 1000), client.request("second", [], 1000)];
+      const rejected = Promise.all(replies.map(reply => assert.rejects(reply, candidate => candidate === error)));
+      const source = transport === "child" ? child : child[transport];
+      assert.doesNotThrow(() => source.emit("error", error));
+      await rejected;
+      assert.equal(child.killCalls, 1);
+      assert.equal(client.child, null);
+      assert.equal(client.pending.size, 0);
+      assert.equal(client.buffer, "");
+      if (Client === MediaLibraryRpcClient) assert.equal(client.initialized, false);
+      await client.ensureStarted();
+      assert.doesNotThrow(() => source.emit("error", error));
+      assert.equal(client.child, children[1]);
+      assert.equal(children[1].killCalls, 0);
+    });
+  }
+
+  for (const mode of ["callback", "throw"]) {
+    test(`${Client.name} retires on write ${mode} without a stream error`, async t => {
+      const { client, children } = await setup(t, Client);
+      await client.ensureStarted();
+      const child = children[0];
+      const error = new Error("write failed without error event");
+      const pending = client.request("pending", [], 1000);
+      const rejected = assert.rejects(pending, candidate => candidate === error);
+      let callback;
+      t.mock.method(child.stdin, "write", (_frame, done) => {
+        if (mode === "throw") throw error;
+        callback = done;
+        return true;
+      });
+      const failing = client.request("failing", [], 1000);
+      const failure = assert.rejects(failing, candidate => candidate === error);
+      if (mode === "callback") callback(error);
+      await Promise.all([rejected, failure]);
+      assert.equal(child.killCalls, 1);
+      assert.equal(client.pending.size, 0);
+      await client.ensureStarted();
+      const fresh = client.request("fresh", [], 1000);
+      const id = client.nextId - 1;
+      if (mode === "callback") callback(error);
+      child.stdout.write(`${JSON.stringify({ id, result: "stale" })}\n`);
+      assert.equal(client.child, children[1]);
+      assert.equal(client.pending.size, 1);
+      assert.equal(children[1].killCalls, 0);
+      children[1].stdout.write(`${JSON.stringify({ id, result: "fresh" })}\n`);
+      assert.equal(await fresh, "fresh");
+    });
+  }
+
+  test(`${Client.name} retires on a late write failure even after request timeout`, async t => {
+    const { client, children } = await setup(t, Client);
+    await client.ensureStarted();
+    const child = children[0];
+    let callback;
+    t.mock.method(child.stdin, "write", (_frame, done) => { callback = done; return true; });
+    await assert.rejects(client.request("timeout", [], 1), /timed out|timeout/);
+    callback(new Error("late transport failure"));
+    assert.equal(client.child, null);
+    assert.equal(child.killCalls, 1);
+  });
+
+  test(`${Client.name} preserves replacement startup when the failed startup settles`, async t => {
+    const { client, children, spawn } = await setup(t, Client, { autoSpawn: false });
+    const first = client.ensureStarted();
+    const error = new Error("startup transport failed");
+    const rejected = assert.rejects(first, candidate => candidate === error);
+    children[0].stdout.emit("error", error);
+    const second = client.ensureStarted();
+    const opening = client.startPromise;
+    await rejected;
+    assert.equal(client.startPromise, opening);
+    const shared = client.ensureStarted();
+    assert.equal(spawn.mock.callCount(), 2);
+    children[1].emit("spawn");
+    await Promise.all([second, shared]);
+    assert.equal(client.child, children[1]);
   });
 }

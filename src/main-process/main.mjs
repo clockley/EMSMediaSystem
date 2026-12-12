@@ -5245,13 +5245,16 @@ async function handleSaveAutosaveProjectState(_, state) {
     },
   };
   activeProjectGuid = projectGuid;
-  await rememberSessionProject(activeProjectGuid, filePath, autosaveSnapshot.mediaQueue).catch(
-    (err) => {
-      console.error("autosave session project registration failed:", err);
-    },
-  );
   await writeSettings({ [AUTOSAVE_PROJECT_PATH_KEY]: filePath });
-  await reconcileStagingFromSnapshot(autosaveSnapshot, { detectProtected: false }).catch((err) => {
+  await mainWorker.call("reconcileStagingForProject", {
+    projectGuid,
+    projectPath: filePath,
+    queue: normalizeQueueForWorkerStaging(autosaveSnapshot.mediaQueue),
+    autosave: true,
+    detectProtected: false,
+    stagingDir: mediaStagingDir(),
+    activeProjectGuid,
+  }).catch((err) => {
     console.error("autosave staging reconciliation failed:", err);
   });
   return {
@@ -5442,6 +5445,7 @@ async function cleanupMediaStagingDir() {
       projectGuid,
       projectPath,
       queue: normalizeQueueForWorkerStaging(autosaveSnapshot?.mediaQueue),
+      autosave: Boolean(autosaveSnapshot),
       activeProjectGuid,
       stagingDir: mediaStagingDir(),
     });

@@ -80,11 +80,12 @@ export class SongsRpcClient {
   async ensureStarted() {
     if (this.startPromise) return this.startPromise;
     if (this.child && !this.child.killed) return;
-    this.startPromise = this.start();
+    const opening = this.start();
+    this.startPromise = opening;
     try {
       await this.startPromise;
     } finally {
-      this.startPromise = null;
+      if (this.startPromise === opening) this.startPromise = null;
     }
   }
 
@@ -134,15 +135,14 @@ export class SongsRpcClient {
 
       const failSession = (err) => {
         console.error("Songs RPC Error:", err);
-        if (this.child === child) {
-          this.child = null;
-          this.rejectAll(err);
-        }
         reject(err);
+        this.retireSession(child, err);
       };
       child.on("error", failSession);
       // Write callbacks do not consume the stream's error event (for example EPIPE).
       child.stdin.on("error", failSession);
+      child.stdout.on("error", failSession);
+      child.stderr.on("error", failSession);
 
       // stdout can still deliver replies after exit; close marks the end of stdio.
       child.on("close", (code) => {
@@ -220,15 +220,25 @@ export class SongsRpcClient {
         params,
       });
 
-      child.stdin.write(request + "\n", (err) => {
-        if (!err) return;
-        const pendingCall = this.pending.get(id);
-        if (!pendingCall) return;
-        clearTimeout(pendingCall.timeout);
-        this.pending.delete(id);
-        pendingCall.reject(err);
-      });
+      try {
+        child.stdin.write(request + "\n", (err) => {
+          if (err) this.retireSession(child, err);
+        });
+      } catch (err) {
+        this.retireSession(child, err);
+      }
     });
+  }
+
+  retireSession(child, error) {
+    if (this.child !== child) return;
+    this.child = null;
+    this.startPromise = null;
+    this.buffer = "";
+    this.rejectAll(error);
+    if (!child.killed && child.exitCode == null && child.signalCode == null) {
+      try { child.kill(); } catch (killError) { console.error("Failed to stop Songs sidecar:", killError); }
+    }
   }
 
   rejectAll(err) {

@@ -169,35 +169,9 @@ func startInstalledSync(store *songstore.SongStore) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		signatures := map[string]string{}
+		poll := newInstalledLibraryPoller(ctx, songimport.InstalledSongLibraries, songimport.LibrarySignature, store.ImportInstalledEW)
 		syncLibraries := func(rediscover bool) bool {
-			var paths []string
-			if rediscover {
-				paths = songimport.InstalledSongLibraries()
-			} else {
-				for path := range signatures {
-					paths = append(paths, path)
-				}
-			}
-			var stale []string
-			for _, path := range paths {
-				sig := songimport.LibrarySignature(path)
-				if sig == "" || sig == signatures[path] {
-					continue
-				}
-				signatures[path] = sig
-				stale = append(stale, path)
-			}
-			if len(stale) == 0 || ctx.Err() != nil {
-				return false
-			}
-			changed, failed := store.ImportInstalledEW(ctx, stale)
-			for _, path := range failed {
-				// Forget the recorded signature so a library that failed while
-				// locked or mid-write is retried even if its files never
-				// change again (for example after EasyWorship exits).
-				delete(signatures, path)
-			}
+			changed := poll(rediscover)
 			if changed && ctx.Err() == nil {
 				writeResponse(os.Stdout, &stdoutMu, map[string]string{"jsonrpc": "2.0", "method": "songs.installedImportFinished"})
 			}
@@ -224,6 +198,48 @@ func startInstalledSync(store *songstore.SongStore) func() {
 	}()
 	var once sync.Once
 	return func() { once.Do(func() { cancel(); <-done }) }
+}
+
+// Discovery membership survives failed imports and temporarily unreadable files.
+// Only a rediscovery replaces it; signatures track successful import snapshots.
+func newInstalledLibraryPoller(ctx context.Context, discover func() []string, signature func(string) string,
+	importLibraries func(context.Context, []string) (bool, []string)) func(bool) bool {
+	var paths []string
+	signatures := map[string]string{}
+	return func(rediscover bool) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if rediscover {
+			paths = append([]string(nil), discover()...)
+			known := make(map[string]bool, len(paths))
+			for _, path := range paths {
+				known[path] = true
+			}
+			for path := range signatures {
+				if !known[path] {
+					delete(signatures, path)
+				}
+			}
+		}
+		var stale []string
+		for _, path := range paths {
+			sig := signature(path)
+			if sig == "" || sig == signatures[path] {
+				continue
+			}
+			signatures[path] = sig
+			stale = append(stale, path)
+		}
+		if len(stale) == 0 || ctx.Err() != nil {
+			return false
+		}
+		changed, failed := importLibraries(ctx, stale)
+		for _, path := range failed {
+			delete(signatures, path)
+		}
+		return changed
+	}
 }
 
 func parseSearchOptions(params json.RawMessage) songstore.SearchOptions {

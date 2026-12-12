@@ -55,6 +55,7 @@ const state = {
   total: 0,
   hasMore: false,
   selectedId: "",
+  previewItem: null,
   highlightedIds: new Set(),
   requestId: 0,
   loadingMore: false,
@@ -1229,6 +1230,7 @@ function showDetails(item, { focus = false, inspect = false } = {}) {
   previewDropRequest++;
   if (item.localPath && bridge.revealSchedulePreviewForLibraryPath?.(item.localPath)) {
     state.selectedId = item.id;
+    state.previewItem = item;
     syncItemHighlights();
     const details = element("mediaLibraryDetails");
     if (details) details.hidden = true;
@@ -1244,6 +1246,7 @@ function showDetails(item, { focus = false, inspect = false } = {}) {
   restoreMediaScrollAnchorAfterLayout(null);
   disposePresentationPreview();
   state.selectedId = item.id;
+  state.previewItem = item;
   details.hidden = false;
   // Keep the preview pinned. Metadata below it scrolls separately, so a
   // previous item's details-body offset cannot hide the replacement media.
@@ -1283,6 +1286,7 @@ function closeDetails({ preserveScroll = true } = {}) {
   restoreMediaScrollAnchorAfterLayout(null);
   disposePresentationPreview();
   state.selectedId = "";
+  state.previewItem = null;
   detailsAvailability = "";
   const details = element("mediaLibraryDetails");
   const preview = element("mediaLibraryPreview");
@@ -1306,7 +1310,8 @@ function syncItemHighlights() {
 }
 
 function selectedItem() {
-  return state.items.find((item) => item.id === state.selectedId) || null;
+  return state.items.find((item) => item.id === state.selectedId) ||
+    (state.previewItem?.id === state.selectedId ? state.previewItem : null);
 }
 
 export function syncMediaLibraryOperationalMetadata() {
@@ -1438,13 +1443,19 @@ async function addItemToSchedule(item = selectedItem()) {
   hideMediaLibraryContextMenu();
   if (pickerRequest) {
     const request = pickerRequest;
-    pickerRequest = null;
-    await bridge.invoke("media-library:record-activity", { itemId: item.id, actionKind: "applied" });
-    element("mediaLibraryWorkspace").hidden = true;
-    element("mediaLibraryCancelPickerBtn").hidden = true;
-    element("mediaLibraryAddScheduleBtn").textContent = "Add to Schedule";
-    element("mediaLibraryTitle").textContent = "Media";
-    request.resolve(item);
+    if (request.selecting) return;
+    request.selecting = true;
+    try {
+      await bridge.invoke("media-library:record-activity", { itemId: item.id, actionKind: "applied" });
+      if (pickerRequest === request) finishPicker(item);
+    } catch (error) {
+      if (pickerRequest === request) {
+        console.error("Failed to choose Media item:", error);
+        bridge.showToast("This media item could not be chosen. Retry or cancel.");
+      }
+    } finally {
+      request.selecting = false;
+    }
     return;
   }
   bridge.addToSchedule([item.localPath], { preserveWorkspace: true });
@@ -1858,6 +1869,7 @@ export function showMediaLibraryWorkspace() {
 
 export function hideMediaLibraryWorkspace() {
   previewDropRequest++;
+  if (pickerRequest) finishPicker(null);
   const workspace = element("mediaLibraryWorkspace");
   if (!workspace) return;
   workspace.classList.remove("is-inspecting");

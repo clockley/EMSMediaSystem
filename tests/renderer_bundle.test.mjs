@@ -102,11 +102,17 @@ function importedNames(source) {
 
 function localDeclarationNames(source) {
   return new Set(
-    [...source.matchAll(/^(?:export\s+)?(?:async function|function|let|const|var|class) (\w+)/gm)].map(
+    [...source.matchAll(/^\s*(?:export\s+)?(?:async function|function|let|const|var|class) (\w+)/gm)].map(
       (match) => match[1],
     ),
   );
 }
+
+test("renderer binding checks recognize function-local declarations", () => {
+  const names = localDeclarationNames("function render() {\n  let video = null;\n  const element = {};\n}");
+  assert.ok(names.has("video"));
+  assert.ok(names.has("element"));
+});
 
 function collectIdentifiers(src) {
   const names = new Set();
