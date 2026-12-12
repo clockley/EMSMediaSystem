@@ -4592,7 +4592,7 @@ async function handleShowMediaSourceDialog(event) {
   return { canceled: false, source };
 }
 
-async function handleShowLogoFileDialog(event) {
+async function showVisualMediaDialog(event, title, filterName) {
   const senderWindow = BrowserWindow.fromWebContents(event.sender);
   const parentWindow =
     senderWindow && !senderWindow.isDestroyed()
@@ -4602,12 +4602,12 @@ async function handleShowLogoFileDialog(event) {
     return { canceled: true, filePath: "" };
   }
   const result = await dialog.showOpenDialog(parentWindow, {
-    title: "Choose Logo Image",
+    title,
     defaultPath: await getInitialMediaFolder(),
     properties: ["openFile"],
     filters: [
       {
-        name: "Logo Media",
+        name: filterName,
         extensions: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "mp4", "webm", "mov", "m4v"],
       },
     ],
@@ -7162,7 +7162,8 @@ function setIPC() {
   ipcMain.handle("switcher-connections:update", handleUpdateSwitcherConnection);
   ipcMain.handle("switcher-connections:remove", handleRemoveSwitcherConnection);
   ipcMain.handle("clear-songs-database", handleClearSongsDatabase);
-  ipcMain.handle("show-logo-file-dialog", handleShowLogoFileDialog);
+  ipcMain.handle("show-logo-file-dialog", event => showVisualMediaDialog(event, "Choose Logo Image", "Logo Media"));
+  ipcMain.handle("show-song-background-dialog", event => showVisualMediaDialog(event, "Choose Song Background", "Images and Videos"));
   ipcMain.handle("show_queue_switch_dialog", async (event, opts) => {
     const mainWindow = BrowserWindow.fromWebContents(event.sender);
     if (!mainWindow || mainWindow.isDestroyed()) return false;

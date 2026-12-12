@@ -738,10 +738,20 @@ function buildResolvedSongUnitTextMessage({
   };
 }
 
-function applyResolvedThemeToSongMessage(message, resolvedTheme) {
+function applyResolvedThemeToSongMessage(message, resolvedTheme, render = {}) {
   if (!resolvedTheme) return message;
   const typography = resolvedTheme.typography || {};
-  const background = resolvedTheme.canvas?.background || {};
+  // Saved song backgrounds also apply when callers resolve output directly,
+  // without first merging the render overrides into the audience theme.
+  const background = render.backgroundColorOverride || render.backgroundPathOverride
+    ? {
+        type: render.backgroundPath
+          ? /\.(mp4|m4v|mov|mkv|webm)$/i.test(render.backgroundPath) ? "video" : "image"
+          : "color",
+        color: render.backgroundColor,
+        path: render.backgroundPath || "",
+      }
+    : resolvedTheme.canvas?.background || {};
   const backgroundPath = background.assetUrl || background.path || "";
   const backgroundUrl =
     background.assetUrl ||
@@ -991,7 +1001,7 @@ export function resolvedSongPresentation(item) {
     // Page edits are more specific than both the selected theme and the
     // song-wide render defaults. Apply them last for preview and audience.
     message: applySongPageOverridesToMessage(
-      applyResolvedThemeToSongMessage(message, item?.resolvedTheme),
+      applyResolvedThemeToSongMessage(message, item?.resolvedTheme, render),
       songPageBackgroundOverride(song, section?.id),
     ),
   };

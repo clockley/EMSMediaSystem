@@ -118,6 +118,48 @@ function harness() {
   return { context, elements, library };
 }
 
+test("saved library and schedule backgrounds survive live theme resolution", () => {
+  const { context: c } = harness();
+  vm.runInContext(["definedSongQueueRenderValues", "songItemForAudienceResolution"]
+    .map(functionSource).join("\n"), c);
+  vm.runInContext(workspaceSource.slice(workspaceSource.indexOf("function buildSongQueueEntryFromDeck("),
+    workspaceSource.indexOf("function definedSongQueueRenderValues(")), c);
+  for (const [path, field] of [["/saved/sky.jpg", "backgroundImage"],
+    ["/saved/sky.mkv", "backgroundVideo"], ["", "backgroundImage"]]) {
+    const render = { ...savedRender, backgroundPath: path, backgroundPathOverride: true };
+    const song = savedSong();
+    song.defaultRender = songUtils.songDefaultRenderFromRender(render);
+    const libraryDeck = c.songDeckDocumentFromSongDocument(song, render);
+    const scheduled = c.buildSongQueueEntryFromDeck({ deck: libraryDeck,
+      render: c.songRenderStateFromSongDocument(libraryDeck), currentSectionId: "verse" });
+    const restored = JSON.parse(JSON.stringify(scheduled));
+    for (const item of [restored, { ...restored, render: { currentSectionId: "verse" } }]) {
+      const audience = c.songItemForAudienceResolution(item);
+      assert.equal(audience.resolvedTheme.canvas.background.path, path);
+      for (const source of [audience, { ...item, resolvedTheme: c.resolvedThemeForItem(item) }]) {
+        const message = songUtils.resolvedSongPresentation(source).message;
+        assert.equal(message.backgroundPath, path);
+        assert.equal(message.backgroundColor, render.backgroundColor);
+        assert.equal(Boolean(message[field]), Boolean(path));
+        assert.equal(message[field === "backgroundImage" ? "backgroundVideo" : "backgroundImage"], "");
+      }
+    }
+    libraryDeck.pages[0].backgroundOverride = true;
+    libraryDeck.pages[0].background = { type: "color", color: "#314159" };
+    const pageItem = c.buildSongQueueEntryFromDeck({ deck: libraryDeck, render,
+      currentSectionId: "verse" });
+    const pageMessage = songUtils.resolvedSongPresentation(c.songItemForAudienceResolution(pageItem)).message;
+    assert.equal(pageMessage.backgroundPath, "");
+    assert.equal(pageMessage.backgroundImage, "");
+    assert.equal(pageMessage.backgroundVideo, "");
+    assert.equal(pageMessage.backgroundColor, "#314159");
+  }
+  const item = songUtils.queueEntryFromSong({ song: savedSong(), render: savedRender });
+  const inherited = songUtils.resolvedSongPresentation(c.songItemForAudienceResolution(item)).message;
+  assert.equal(inherited.backgroundPath, "");
+  assert.equal(inherited.backgroundColor, "#00ff00", "unmodified songs still inherit the active theme");
+});
+
 test("live draft updates use fresh canonical lyrics and explicit styles, not the opened deck", async () => {
   const { context: c, elements } = harness();
   vm.runInContext(["syncCurrentWorkspaceSongDefaultRender", "definedSongQueueRenderValues",

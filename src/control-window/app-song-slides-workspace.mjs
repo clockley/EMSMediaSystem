@@ -293,8 +293,57 @@ function songEditorTextFromSections(sections) {
   return parts.join("\n").trim();
 }
 
+function clearSongPreviewContent(preview) {
+  // Keep the slide-wide video connected so changing lyrics does not restart it.
+  for (const child of Array.from(preview.children)) {
+    if (child.classList.contains("song-preview-background-video")) continue;
+    for (const video of child.querySelectorAll("video")) {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+    child.remove();
+  }
+}
+
+function syncSongPreviewBackground(preview, message = {}) {
+  const backgroundVideo = message.backgroundVideo ||
+    (/\.(mp4|m4v|mov|mkv|webm)$/i.test(message.backgroundPath || "")
+      ? pathToUrlSafe(message.backgroundPath) : "");
+  const backgroundImage = backgroundVideo ? "" : message.backgroundImage ||
+    (message.backgroundPath ? pathToUrlSafe(message.backgroundPath) : "");
+  preview.style.backgroundColor = message.backgroundColor || "#000000";
+  preview.style.backgroundImage = backgroundImage ? `url('${backgroundImage}')` : "";
+  let video = preview.querySelector(".song-preview-background-video");
+  if (video && video.getAttribute("src") !== backgroundVideo) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    video.remove();
+    video = null;
+  }
+  if (!backgroundVideo || video) return;
+  video = document.createElement("video");
+  video.className = "song-preview-background-video";
+  video.autoplay = true;
+  video.loop = true;
+  video.muted = true;
+  video.defaultMuted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  // Isolate the negative video layer beneath text and operator-selection cues.
+  preview.style.isolation = "isolate";
+  Object.assign(video.style, {
+    position: "absolute", inset: "0", width: "100%", height: "100%",
+    objectFit: "cover", pointerEvents: "none", zIndex: "-1",
+  });
+  video.src = backgroundVideo;
+  preview.appendChild(video);
+  void video.play().catch(() => {});
+}
+
 function renderSongBlocksIntoPreview(preview, blocks, color = "#ffffff", textBoxPosition = null) {
-  preview.innerHTML = "";
+  clearSongPreviewContent(preview);
   const container = document.createElement("div");
   container.className = "song-preview-text-box";
   if (textBoxPosition) {
@@ -340,7 +389,7 @@ function renderSongBlocksIntoPreview(preview, blocks, color = "#ffffff", textBox
 }
 
 function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
-  preview.innerHTML = "";
+  clearSongPreviewContent(preview);
   const previewScale = Math.max(preview.clientWidth || 1920, 1) / 1920;
   const orderedObjects = (Array.isArray(objects) ? objects : [])
     .map((object, index) => ({ object, index }))
@@ -520,13 +569,7 @@ function renderResolvedSongMessageIntoPreview(preview, message = {}, { fontSize 
   if (!preview) return;
   const outputFontSize = Number(message.fontSize) || DEFAULT_SONG_RENDER.fontSize;
   const renderedFontSize = Number(fontSize) || outputFontSize;
-  const backgroundImage =
-    message.backgroundImage ||
-    (message.backgroundPath ? pathToUrlSafe(message.backgroundPath) : "");
-  preview.style.backgroundColor = message.backgroundColor || "#000000";
-  preview.style.backgroundImage = backgroundImage
-    ? `url('${backgroundImage}')`
-    : "";
+  syncSongPreviewBackground(preview, message);
   preview.style.setProperty("--base-font-size", outputFontSize);
   preview.style.setProperty("--song-preview-font-size", `${renderedFontSize}px`);
   preview.style.setProperty(
@@ -1986,7 +2029,7 @@ function initSongEditorContextMenu() {
       evt.preventDefault();
       evt.stopPropagation();
       hideMenu();
-      document.getElementById("songEditorBackgroundInput")?.click();
+      document.getElementById("songEditorChooseBackgroundBtn")?.click();
     });
     menu.appendChild(graphicOpt);
 
@@ -2435,11 +2478,8 @@ function syncSongEditorRenderControls(render = currentSongRenderState) {
 function syncSongBackgroundLabel(filePath = currentSongRenderState.backgroundPath) {
   const label = document.getElementById("songEditorBackgroundLabel");
   if (!label) return;
-  if (!filePath) {
-    label.textContent = "No background image";
-    return;
-  }
-  label.textContent = queueBasename(filePath);
+  label.title = filePath;
+  label.textContent = filePath ? queueBasename(filePath) : "No background selected";
 }
 
 function syncCurrentWorkspaceSongDefaultRender() {
@@ -2525,7 +2565,7 @@ function currentSongPresentationItem() {
 function songItemForAudienceResolution(item) {
   if (!item) return null;
   const outputSize = selectedBiblePreviewOutputSize("dspSelct");
-  const render = item.render || {};
+  const render = songRenderFromItem(item);
   let resolvedTheme = resolvedThemeForItem(item, "song", "audience", outputSize);
   if (resolvedTheme) {
     resolvedTheme = {
@@ -2539,7 +2579,7 @@ function songItemForAudienceResolution(item) {
       },
       ...(render.backgroundColorOverride || render.backgroundPathOverride ? {
         canvas: { ...resolvedTheme.canvas, background: {
-          type: render.backgroundPath ? (/\.(mp4|webm|mov)$/i.test(render.backgroundPath) ? "video" : "image") : "color",
+          type: render.backgroundPath ? (/\.(mp4|m4v|webm|mov|mkv)$/i.test(render.backgroundPath) ? "video" : "image") : "color",
           color: render.backgroundColor, path: render.backgroundPath || "",
         } },
       } : {}),

@@ -205,3 +205,64 @@ for (const destination of ["Media", "Bible", "Slides"]) {
     });
   }
 }
+
+test("choosing song background files updates the preview and saved path, and cancel preserves both", async () => {
+  const { queueEntryFromSong, resolvedSongPresentation, songDefaultRenderFromRender,
+    songRenderStateFromDefaultRender } = await import("../src/shared/app-song-utils.mjs");
+  const { queueBasename } = await import("../src/shared/app-media-utils.mjs");
+  const { songAstToDeck, deckDefaultRender } = await import("../src/shared/app-slide-utils.mjs");
+  const song = { id: "test-song", title: "Song", sections: [
+    { id: "verse", kind: "verse", blocks: [{ type: "lyricLine", primary: { segments: [{ type: "text", text: "Verse" }] } }] },
+  ] };
+  const elements = new Map();
+  let dialogResult;
+  let preview;
+  const context = vm.createContext({
+    songBackgroundPickerGate: createLatestRequestGate(),
+    currentWorkspaceSong: song,
+    currentSongRenderState: { backgroundLibraryItemId: "previous" },
+    queueBasename,
+    document: { getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new EventTarget());
+      return elements.get(id);
+    } },
+    invoke: async channel => {
+      assert.equal(channel, "show-song-background-dialog");
+      return dialogResult;
+    },
+    setCurrentSongRenderState(render) { context.currentSongRenderState = render; },
+    markSongEditorChanged() {},
+    syncCurrentWorkspaceSongDefaultRender() {
+      song.defaultRender = songDefaultRenderFromRender(context.currentSongRenderState);
+    },
+    syncSongEditorWorkspaceStyles() {
+      preview = resolvedSongPresentation(queueEntryFromSong({ song, render: context.currentSongRenderState })).message;
+    },
+    syncActiveScheduledSongPresentation: async () => {},
+  });
+  const start = shell.indexOf("  function applySongBackground(");
+  const end = shell.indexOf("  const syncSongEditorRenderChange", start);
+  vm.runInContext(functionSource(songs, "syncSongBackgroundLabel") + "\n" + shell.slice(start, end), context);
+  const choose = elements.get("songEditorChooseBackgroundBtn");
+  for (const [filename, field] of [["Morning sky.jpg", "backgroundImage"], ["Moving sky.mp4", "backgroundVideo"]]) {
+    const filePath = "/media/" + filename;
+    dialogResult = { canceled: false, filePath };
+    choose.dispatchEvent(new Event("click"));
+    await flush();
+    assert.equal(preview.backgroundPath, filePath);
+    assert.ok(preview[field]);
+    assert.equal(elements.get("songEditorBackgroundLabel").textContent, filename);
+    assert.equal(elements.get("songEditorBackgroundLabel").title, filePath);
+    assert.equal(context.currentSongRenderState.backgroundLibraryItemId, undefined);
+    assert.equal(songRenderStateFromDefaultRender(song.defaultRender).backgroundPath, filePath);
+    assert.equal(deckDefaultRender(songAstToDeck(song)).backgroundPath, filePath);
+    dialogResult = { canceled: true, filePath: "" };
+    choose.dispatchEvent(new Event("click"));
+    await flush();
+    assert.equal(context.currentSongRenderState.backgroundPath, filePath);
+    assert.equal(elements.get("songEditorBackgroundLabel").textContent, filename);
+  }
+  elements.get("songEditorClearBackgroundBtn").dispatchEvent(new Event("click"));
+  assert.equal(preview.backgroundPath, "");
+  assert.equal(song.defaultRender.background.path, "");
+});

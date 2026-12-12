@@ -1562,75 +1562,51 @@ function installBibleMediaControls() {
     handleSongEditorSectionMetaChange();
   });
 
-  document.getElementById("songEditorBackgroundInput")?.addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    songBackgroundPickerGate.invalidate();
+  function applySongBackground(filePath, libraryItemId) {
+    const render = { ...currentSongRenderState, backgroundPath: filePath, backgroundPathOverride: true };
+    if (libraryItemId) render.backgroundLibraryItemId = libraryItemId;
+    else delete render.backgroundLibraryItemId;
+    setCurrentSongRenderState(render);
     markSongEditorChanged();
-    delete currentSongRenderState.backgroundLibraryItemId;
-    currentSongRenderState.backgroundPath = file ? getPathForFile(file) : "";
-    currentSongRenderState.backgroundPathOverride = true;
     syncCurrentWorkspaceSongDefaultRender();
-    syncSongBackgroundLabel();
+    syncSongBackgroundLabel(filePath);
     syncSongEditorWorkspaceStyles();
-    if (currentWorkspaceSong) {
-      const section =
-        enabledSongSections(currentWorkspaceSong).find((s) => s.id === currentSongSectionId) ||
-        currentWorkspaceSong.sections?.[0];
-      if (section) {
-        renderSongSectionPreview(section);
-        void syncActiveScheduledSongPresentation().catch(console.error);
-      }
-    }
-  });
+    void syncActiveScheduledSongPresentation().catch(console.error);
+  }
 
-  document.getElementById("songEditorMediaPickerBtn")?.addEventListener("click", async () => {
+  async function chooseSongBackground(pick) {
     const workspaceOwner = currentWorkspaceSong;
     const renderOwner = currentSongRenderState;
     const request = songBackgroundPickerGate.begin(renderOwner);
-    const item = await openMediaLibraryPicker({ title: "Choose Song Background", kinds: ["image", "video"] });
-    if (!item?.localPath) return;
-    if (
-      !songBackgroundPickerGate.owns(request, renderOwner) ||
-      currentWorkspaceSong !== workspaceOwner ||
-      currentSongRenderState !== renderOwner
-    ) return;
-    renderOwner.backgroundPath = item.localPath;
-    renderOwner.backgroundPathOverride = true;
-    renderOwner.backgroundLibraryItemId = item.id;
-    markSongEditorChanged();
-    syncCurrentWorkspaceSongDefaultRender();
-    syncSongBackgroundLabel();
-    syncSongEditorWorkspaceStyles();
-    if (currentWorkspaceSong) {
-      const section = enabledSongSections(currentWorkspaceSong).find((entry) => entry.id === currentSongSectionId)
-        || currentWorkspaceSong.sections?.[0];
-      if (section) {
-        renderSongSectionPreview(section);
-        void syncActiveScheduledSongPresentation().catch(console.error);
-      }
+    try {
+      const item = await pick();
+      if (!item?.localPath ||
+          !songBackgroundPickerGate.owns(request, renderOwner) ||
+          currentWorkspaceSong !== workspaceOwner ||
+          currentSongRenderState !== renderOwner) return;
+      applySongBackground(item.localPath, item.id);
+    } catch (error) {
+      console.error("Failed to choose song background", error);
+      showGnomeToast("Could not set the song background");
     }
+  }
+
+  document.getElementById("songEditorChooseBackgroundBtn")?.addEventListener("click", () => {
+    void chooseSongBackground(async () => {
+      const result = await invoke("show-song-background-dialog");
+      return result?.canceled ? null : { localPath: result?.filePath };
+    });
+  });
+
+  document.getElementById("songEditorMediaPickerBtn")?.addEventListener("click", () => {
+    void chooseSongBackground(() => openMediaLibraryPicker({
+      title: "Choose Song Background", kinds: ["image", "video"],
+    }));
   });
 
   document.getElementById("songEditorClearBackgroundBtn")?.addEventListener("click", () => {
     songBackgroundPickerGate.invalidate();
-    markSongEditorChanged();
-    delete currentSongRenderState.backgroundLibraryItemId;
-    currentSongRenderState.backgroundPath = "";
-    currentSongRenderState.backgroundPathOverride = true;
-    syncCurrentWorkspaceSongDefaultRender();
-    const backgroundInput = document.getElementById("songEditorBackgroundInput");
-    if (backgroundInput) backgroundInput.value = "";
-    syncSongBackgroundLabel("");
-    syncSongEditorWorkspaceStyles();
-    if (currentWorkspaceSong) {
-      const section =
-        enabledSongSections(currentWorkspaceSong).find((s) => s.id === currentSongSectionId) ||
-        currentWorkspaceSong.sections?.[0];
-      if (section) {
-        renderSongSectionPreview(section);
-        void syncActiveScheduledSongPresentation().catch(console.error);
-      }
-    }
+    applySongBackground("");
   });
 
   const syncSongEditorRenderChange = (event) => {

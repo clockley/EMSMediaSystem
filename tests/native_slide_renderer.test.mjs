@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
 import {
   createNativeSlideRenderer, NATIVE_SLIDE_RENDERER_CSS,
   renderSongSectionHTML, renderSongSegmentHTML, songSegmentStyleAttribute, escapeHtml,
@@ -125,6 +126,64 @@ function harness({ width = 960, height = 540, observer = true, raf = true, fonts
     resize(w, h) { viewport._width = w; viewport._height = h; observers[0]?.callback(); events.get("resize")?.(); },
   };
 }
+
+test("song operator preview plays video backgrounds without restarting on slide changes", async () => {
+  const source = await readFile(new URL("../src/control-window/app-song-slides-workspace.mjs", import.meta.url), "utf8");
+  const h = harness();
+  const preview = h.document.createElement("div");
+  const context = vm.createContext({
+    document: h.document, DEFAULT_SONG_RENDER: { fontSize: 66 },
+    pathToUrlSafe: path => `ems-media://${path}`,
+    songFontFamilyCSS: family => family || "sans-serif",
+  });
+  const names = ["clearSongPreviewContent", "syncSongPreviewBackground", "renderSongBlocksIntoPreview",
+    "clampSlideOpacity", "renderSlideObjectsIntoPreview", "renderSongCopyrightIntoPreview",
+    "renderResolvedSongMessageIntoPreview"];
+  vm.runInContext(names.map(name => {
+    const match = source.match(new RegExp(`^function ${name}\\([^]*?^\\}`, "m"));
+    assert.ok(match, `missing ${name}`);
+    return match[0];
+  }).join("\n"), context);
+  const message = { backgroundPath: "/sky.mp4", backgroundVideo: "ems-media:///sky.mp4", blocks: [] };
+  context.renderResolvedSongMessageIntoPreview(preview, message);
+  const video = preview.querySelector("video");
+  assert.ok(video);
+  assert.equal(video.src, message.backgroundVideo);
+  assert.equal(video.muted, true);
+  assert.equal(video.defaultMuted, true);
+  assert.equal(video.loop, true);
+  assert.equal(video.playsInline, true);
+  assert.equal(video.playCalls, 1);
+  assert.equal(video.style.pointerEvents, "none");
+  assert.equal(video.style.zIndex, "-1");
+  assert.equal(preview.style.isolation, "isolate");
+  assert.equal(preview.style.backgroundImage, "");
+  assert.ok(preview.querySelector(".song-preview-text-box"));
+
+  context.renderResolvedSongMessageIntoPreview(preview, { ...message,
+    slideObjects: [{ kind: "shape", shape: { type: "ellipse" } }], copyrightText: "Copyright" });
+  assert.equal(preview.querySelector("video"), video);
+  assert.equal(video.srcWrites, 1);
+  assert.equal(video.pauseCalls, 0);
+  assert.ok(preview.querySelector(".song-preview-slide-object"));
+  assert.equal(preview.querySelector(".song-copyright-overlay").textContent, "Copyright");
+
+  context.renderResolvedSongMessageIntoPreview(preview, { backgroundPath: "/next.mkv", blocks: [] });
+  const next = preview.querySelector("video");
+  assert.notEqual(next, video);
+  assert.equal(next.src, "ems-media:///next.mkv");
+  assert.equal(video.pauseCalls, 1);
+  assert.equal(video.loadCalls, 1);
+  assert.equal(video.src, "");
+  context.renderResolvedSongMessageIntoPreview(preview, { backgroundImage: "ems-media:///sky.jpg", blocks: [] });
+  assert.equal(preview.querySelector("video"), null);
+  assert.equal(next.pauseCalls, 1);
+  assert.equal(next.loadCalls, 1);
+  assert.equal(preview.style.backgroundImage, "url('ems-media:///sky.jpg')");
+  context.renderResolvedSongMessageIntoPreview(preview, { backgroundColor: "#123456", blocks: [] });
+  assert.equal(preview.style.backgroundImage, "");
+  assert.equal(preview.style.backgroundColor, "#123456");
+});
 
 test("audience and stage share AST formatting and safe escaping", async () => {
   const audience = await readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8");
