@@ -139,7 +139,7 @@ test("stage markup and styles provide thumbnail and audio panels", () => {
 test("stage renderer only accepts file thumbnails and reuses one parsed deck", () => {
   assert.match(renderer, /parsed\.protocol === "file:"/);
   assert.match(renderer, /new PptxPlayback\(viewport\)/);
-  assert.match(renderer, /viewer\.renderSlide\(slideIndex\)/);
+  assert.match(renderer, /viewer\.renderSlide\(slideIndex, 0, false, \[\], isCurrent\)/);
   assert.match(renderer, /pptxSlideBitmap\(\{/);
   assert.doesNotMatch(renderer, /pptx-renderer/);
   assert.match(renderer, /const key = `\$\{media\.deckKey\}:\$\{media\.revision \|\| ""\}`/);

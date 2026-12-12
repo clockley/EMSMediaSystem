@@ -38,7 +38,9 @@ test("output windows install cleanup before loading their renderer", async () =>
   const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
   const audience = source.slice(source.indexOf("const createdMediaWindow"), source.indexOf("async function handleCreateLowerThirdWindow"));
   const lowerThird = source.slice(source.indexOf("const createdLowerThirdWindow"), source.indexOf("function currentOutputStatus"));
-  const stage = source.slice(source.indexOf("const created = new BrowserWindow", source.indexOf("async function handleCreateStageWindow")), source.indexOf("function handleStageOutputCommand"));
+  const stageStart = source.indexOf("async function createStageWindow");
+  assert.ok(stageStart >= 0, "stage creation implementation exists behind the serialized wrapper");
+  const stage = source.slice(source.indexOf("const created = new BrowserWindow", stageStart), source.indexOf("function handleStageOutputCommand"));
   assert.ok(audience.indexOf('once("closed"') < audience.indexOf("await createdMediaWindow.loadFile"));
   assert.ok(lowerThird.indexOf('once("closed"') < lowerThird.indexOf("await createdLowerThirdWindow.loadFile"));
   assert.ok(stage.indexOf('once("closed"') < stage.indexOf("await created.loadFile"));
@@ -49,7 +51,10 @@ test("output windows install cleanup before loading their renderer", async () =>
 
 test("a disconnected lower-third display closes its fullscreen window", async () => {
   const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
-  const displayChange = source.slice(source.indexOf("async function handleDisplayChange"), source.indexOf("function handlePlayCtl"));
+  assert.match(source, /function handleDisplayChange\(\) \{\s+return serializeDisplayChange\(applyDisplayChange\);\s+\}/);
+  const displayChangeStart = source.indexOf("async function applyDisplayChange");
+  assert.ok(displayChangeStart >= 0, "display-change implementation exists behind the serialized wrapper");
+  const displayChange = source.slice(displayChangeStart, source.indexOf("function handlePlayCtl"));
   const lowerThird = displayChange.slice(displayChange.indexOf("if (lowerThirdWindow"), displayChange.indexOf("if (mediaWindow"));
   assert.match(lowerThird, /if \(!isOnValidDisplay \|\| !targetSelection\) \{\s+[^}]*lowerThirdWindow\.close\(\)/);
   assert.doesNotMatch(lowerThird, /getPrimaryDisplay\(\)/);

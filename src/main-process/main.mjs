@@ -539,6 +539,7 @@ const audienceLayerCommands = new Map();
 let liveBackgroundOnly = false;
 let audienceHealth = "inactive";
 let stageWindowCreatePromise = null;
+let displayChangePromise = null;
 let stagePreviewFrameRequest = null;
 let stageSessionId = randomUUID();
 const stageLayerCommands = new Map();
@@ -2442,7 +2443,25 @@ function handleRevertLiveBackground(event) {
   return applyBackgroundState();
 }
 
-async function handleCreateStageWindow(_event, displayIndex) {
+function serializeDisplayChange(task) {
+  // Include renderer loading and preference writes in the same operation.
+  const run = displayChangePromise
+    ? displayChangePromise.then(task)
+    : (async () => task())();
+  const settled = run.then(() => {}, () => {});
+  displayChangePromise = settled;
+  void settled.then(() => {
+    if (displayChangePromise === settled) displayChangePromise = null;
+  });
+  return run;
+}
+
+function handleCreateStageWindow(event, displayIndex) {
+  return serializeDisplayChange(() => createStageWindow(event, displayIndex));
+}
+
+async function createStageWindow(_event, displayIndex) {
+  if (stageWindowCreatePromise) await stageWindowCreatePromise;
   const targetSelection = resolveDisplaySelection(displayIndex);
   if (!targetSelection) return null;
   if (stageWindow && !stageWindow.isDestroyed()) {
@@ -2647,9 +2666,13 @@ async function handleStageItemThumbnail(event, request = {}) {
   }
 }
 
-function handleSetStageDisplayIndex(_event, selection) {
+function handleSetStageDisplayIndex(event, selection) {
+  return serializeDisplayChange(() => setStageDisplayIndex(event, selection));
+}
+
+async function setStageDisplayIndex(_event, selection) {
   const target = resolveDisplaySelection(selection);
-  settings.set(STAGE_DISPLAY_KEY, target?.value || "").catch(console.error);
+  await settings.set(STAGE_DISPLAY_KEY, target?.value || "");
   if (!target) stageWindowPendingReconnect = false;
   if (stageWindow && !stageWindow.isDestroyed()) {
     if (!target) stageWindow.close();
@@ -2688,7 +2711,11 @@ async function clearLowerThirdRendererNow(payload = {}) {
   }
 }
 
-async function handleDisplayChange() {
+function handleDisplayChange() {
+  return serializeDisplayChange(applyDisplayChange);
+}
+
+async function applyDisplayChange() {
   const currentDisplays = screen.getAllDisplays();
 
   if (stageWindow && !stageWindow.isDestroyed()) {
@@ -2709,7 +2736,7 @@ async function handleDisplayChange() {
       // display disappeared. Display sleep/wake and metrics changes must not
       // spontaneously open a stage window the operator never started.
       stageWindowPendingReconnect = false;
-      void handleCreateStageWindow(null, savedStageDisplay).catch((error) => {
+      await createStageWindow(null, savedStageDisplay).catch((error) => {
         console.error("Failed to reconnect stage output:", error);
       });
     }
@@ -6923,7 +6950,9 @@ function setIPC() {
     audienceHealth = acknowledgement?.applied === false ? "degraded" : "ok";
     publishOutputStatus();
   });
-  ipcMain.on("set-stage-display-index", handleSetStageDisplayIndex);
+  ipcMain.on("set-stage-display-index", (event, selection) => {
+    void handleSetStageDisplayIndex(event, selection).catch(console.error);
+  });
   ipcMain.on("stage-output-ready", (event) => {
     if (!stageWindow || event.sender !== stageWindow.webContents) return;
     stageHealth = "ok";
@@ -7450,9 +7479,10 @@ app.whenReady().then(async () => {
   win.on("move", checkWindowState);
   win.on("resize", checkWindowState);
 
-  screen.on("display-added", handleDisplayChange);
-  screen.on("display-removed", handleDisplayChange);
-  screen.on("display-metrics-changed", handleDisplayChange);
+  const onDisplayChange = () => { void handleDisplayChange().catch(console.error); };
+  screen.on("display-added", onDisplayChange);
+  screen.on("display-removed", onDisplayChange);
+  screen.on("display-metrics-changed", onDisplayChange);
 });
 
 const mainWindowOptions = {

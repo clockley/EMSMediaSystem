@@ -23,7 +23,7 @@ import { normalizeSnapshotId, stagedMediaPathForSnapshot } from "./staging-index
 import { normalizeToSongAST } from "../shared/app-song-utils.mjs";
 import { DEFAULT_SCHEDULE_GROUP_NAME } from "../shared/schedule-item-availability.mjs";
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
-import { SLIDE_TRANSITION_EFFECT_LABELS } from "../shared/app-media-utils.mjs";
+import { classifyQueueMediaType, SLIDE_TRANSITION_EFFECT_LABELS } from "../shared/app-media-utils.mjs";
 import yauzl from "yauzl";
 import yazl from "yazl";
 
@@ -491,6 +491,10 @@ function classifyKindFromPath(p) {
   if (IMAGE_EXT.has(ext)) return "image";
   if (PRESENTATION_EXT.has(ext)) return "presentation";
   return "other";
+}
+
+function isRemoteMediaPath(filePath) {
+  return typeof filePath === "string" && /^(https?|m3u8|mpd|rtsp|rtmp):/i.test(filePath);
 }
 
 function sequenceItemPlaybackStartTime(item, kind) {
@@ -1130,7 +1134,17 @@ function liveSourceFields(liveSource, filePath, opts = {}) {
 }
 
 function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
-  const kind = classifyKindFromPath(resolvedPath);
+  const networkSource = item?.networkSource && typeof item.networkSource === "object"
+    ? cloneJsonValue(item.networkSource)
+    : undefined;
+  const networkKind = networkSource?.kind;
+  const kind = networkKind === "audio"
+    ? "audio"
+    : networkKind === "video" || networkKind === "stream" || networkSource?.isLive === true
+      ? "video"
+      : isRemoteMediaPath(resolvedPath)
+        ? classifyQueueMediaType(resolvedPath)
+        : classifyKindFromPath(resolvedPath);
   const sourceKind = item?.source?.kind;
   const originalPath =
     typeof asset?.originalPath === "string" && asset.originalPath.length > 0
@@ -1149,7 +1163,8 @@ function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
     path: resolvedPath,
     name: item?.label || basenameAny(resolvedPath),
     type: kind === "presentation" ? "pptx" : kind,
-    missing: item?.source?.kind === "missing",
+    missing: !isRemoteMediaPath(resolvedPath) && item?.source?.kind === "missing",
+    networkSource,
     originalPath,
     originalName,
     fileHash: typeof asset?.fileHash === "string" ? asset.fileHash : undefined,
@@ -1712,7 +1727,7 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
       if (item.type === "scripture" || item.scripture) {
         return buildBibleQueueItemFromSequenceItem(item, assetById, extractedMediaPaths);
       }
-      if (item.type === "song" || item.songSnapshot) {
+      if (item.type === "song" || item.type === "deck" || item.songSnapshot || item.deckSnapshot) {
         const built = buildSongQueueItemFromSequenceItem(item, assetById, extractedMediaPaths, songFiles);
         if (built) {
           // If the source is actually a deck, attach the embedded deck snapshot so
@@ -1755,7 +1770,7 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
         assetByPath.get(relPath) ||
         null;
       const queueItem = queueItemFromSequenceItem(item, resolvedPath, asset);
-      if (!extractedPath && item?.source?.kind !== "bundled") {
+      if (!extractedPath && item?.source?.kind !== "bundled" && !isRemoteMediaPath(resolvedPath)) {
         try {
           const fsPath = /^file:\/\//i.test(resolvedPath)
             ? fileUrlToPath(resolvedPath)
@@ -1915,7 +1930,7 @@ async function saveEmprojSnapshotUnlocked(
   }
 
   async function registerAssetForPath(filePath, fallback = {}, { cue = false } = {}) {
-    if (!filePath || typeof filePath !== "string" || /^(https?|m3u8|mpd):/i.test(filePath)) return null;
+    if (!filePath || typeof filePath !== "string" || isRemoteMediaPath(filePath)) return null;
     const normalizedPath = /^file:\/\//i.test(filePath) ? fileUrlToPath(filePath) : filePath;
     const bundle = packMedia || fallback.forcePack === true;
     const live = fallback.liveSource;
@@ -2293,7 +2308,7 @@ async function saveEmprojSnapshotUnlocked(
     const sourcePath = item.path;
     const isFileUrl = /^file:\/\//i.test(sourcePath);
     const normalizedPath = isFileUrl ? fileUrlToPath(sourcePath) : sourcePath;
-    const isExternalUrl = /^(https?|m3u8|mpd):/i.test(sourcePath);
+    const isExternalUrl = isRemoteMediaPath(sourcePath);
     const asset = await registerAssetForPath(sourcePath, item, { cue: true });
     const assetId = asset?.assetId;
     const bundledPath = asset?.bundledPath || normalizedPath;
@@ -2321,6 +2336,9 @@ async function saveEmprojSnapshotUnlocked(
       presentationPath: isPresentation ? bundledPath : undefined,
       transition: ["presentation", "image", "video"].includes(kind) ? projectSlideTransitionOverride(item.transition) : undefined,
       liveSource: queueLiveSource,
+      networkSource: item.networkSource && typeof item.networkSource === "object"
+        ? cloneJsonValue(item.networkSource)
+        : undefined,
       startSlide:
         Number.isFinite(item.pptxSlideIndex) && item.pptxSlideIndex >= 0
           ? item.pptxSlideIndex + 1

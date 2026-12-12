@@ -387,16 +387,23 @@ func (s *SongStore) importInstalledEWLibrary(ctx context.Context, path string) (
 		source = &installed
 	}
 	changed := false
+	var rowFailure error
 	var after *int64
 	importRow := func(row songimport.EWRow) {
 		after = &row.RowID
 		if row.Error != "" {
 			log.Printf("EasyWorship %s row %d: %s", path, row.RowID, row.Error)
+			if rowFailure == nil {
+				rowFailure = fmt.Errorf("EasyWorship row %d: %s", row.RowID, row.Error)
+			}
 			return
 		}
 		id, err := s.saveEWRow(row, nil, source, "")
 		if err != nil {
 			log.Printf("EasyWorship %s row %d: %v", path, row.RowID, err)
+			if rowFailure == nil {
+				rowFailure = fmt.Errorf("EasyWorship row %d: %w", row.RowID, err)
+			}
 			return
 		}
 		if id != "" {
@@ -422,6 +429,9 @@ func (s *SongStore) importInstalledEWLibrary(ctx context.Context, path string) (
 	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
+	}
+	if err == nil {
+		err = rowFailure
 	}
 	return changed, err
 }

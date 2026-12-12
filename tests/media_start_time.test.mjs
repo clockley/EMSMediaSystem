@@ -14,6 +14,56 @@ function declaredFunction(name) {
   return match[0];
 }
 
+for (const pauseStage of ["metadata", "play", "rejected play"]) {
+  test(`decode recovery respects an operator pause during ${pauseStage}`, async () => {
+    let resolveMetadata;
+    let settlePlay;
+    let finishRecovery;
+    const metadata = new Promise(resolve => { resolveMetadata = resolve; });
+    const playing = new Promise((resolve, reject) => {
+      settlePlay = () => pauseStage === "rejected play" ? reject(new Error("aborted play")) : resolve();
+    });
+    const finished = new Promise(resolve => { finishRecovery = resolve; });
+    let playCalls = 0;
+    let pauseCalls = 0;
+    const errors = [];
+    const context = {
+      video: {
+        error: { code: 3 }, currentTime: 12, paused: true,
+        play() { playCalls++; return playing; },
+        pause() { pauseCalls++; this.paused = true; },
+      },
+      liveStreamMode: false, isImg: false, isPptx: false, isText: false,
+      projectionVideoSource: "/clip.mp4", videoSourceGeneration: 1,
+      decodeRecoveryGeneration: -1, projectionPlaybackRequested: true, explicitPauseRevision: 0,
+      setProjectionVideoSource() { context.videoSourceGeneration++; },
+      tracePlayback() {}, beginPlaybackStateStabilizing() {}, bindProjectionVideoEndHandler() {},
+      applyVideoStartTime: () => metadata,
+      markPlaybackStateStable() {}, playbackStateUpdate: () => finishRecovery(),
+      reportProjectionError: (...args) => errors.push(args),
+      console: { warn() {} },
+    };
+    const recover = vm.runInNewContext(`${declaredFunction("recoverProjectionDecodeError")}\nrecoverProjectionDecodeError`, context);
+    assert.equal(recover(), true);
+    if (pauseStage !== "metadata") {
+      resolveMetadata();
+      await Promise.resolve();
+      assert.equal(playCalls, 1);
+    }
+    context.explicitPauseRevision++;
+    context.projectionPlaybackRequested = false;
+    if (pauseStage === "metadata") resolveMetadata();
+    else {
+      context.video.paused = false;
+      settlePlay();
+    }
+    await finished;
+    assert.equal(playCalls, pauseStage === "metadata" ? 0 : 1);
+    assert.equal(pauseCalls, pauseStage === "play" ? 1 : 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
 function preloadElectron(argv) {
   let electron;
   const ipcRenderer = { on() {}, send() {}, invoke() {} };

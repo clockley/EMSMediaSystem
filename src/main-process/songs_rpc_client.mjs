@@ -79,7 +79,7 @@ export class SongsRpcClient {
 
   async ensureStarted() {
     if (this.startPromise) return this.startPromise;
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
+    if (this.child && !this.child.killed) return;
     this.startPromise = this.start();
     try {
       await this.startPromise;
@@ -132,16 +132,20 @@ export class SongsRpcClient {
         console.error(`[Songs RPC] ${text}`);
       });
 
-      child.on("error", (err) => {
+      const failSession = (err) => {
         console.error("Songs RPC Error:", err);
         if (this.child === child) {
           this.child = null;
           this.rejectAll(err);
         }
         reject(err);
-      });
+      };
+      child.on("error", failSession);
+      // Write callbacks do not consume the stream's error event (for example EPIPE).
+      child.stdin.on("error", failSession);
 
-      child.on("exit", (code) => {
+      // stdout can still deliver replies after exit; close marks the end of stdio.
+      child.on("close", (code) => {
         console.log(`Songs RPC exited with code ${code}`);
         if (this.child === child) {
           this.child = null;
@@ -154,9 +158,13 @@ export class SongsRpcClient {
             ),
           );
         }
+        reject(new Error("Songs sidecar stopped during startup"));
       });
 
-      child.once("spawn", resolve);
+      child.once("spawn", () => {
+        if (this.child === child) resolve();
+        else reject(new Error("Songs sidecar stopped during startup"));
+      });
     });
   }
 
@@ -192,7 +200,7 @@ export class SongsRpcClient {
   request(method, params, timeoutMs = RPC_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       const child = this.child;
-      if (!child || child.killed || child.stdin.destroyed) {
+      if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) {
         reject(new Error("Songs sidecar is not running"));
         return;
       }

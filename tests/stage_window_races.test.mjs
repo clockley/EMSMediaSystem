@@ -44,8 +44,9 @@ for (const reason of ["stale-revision", "session-mismatch"]) {
 
 function deferred() {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 function fn(name) {
@@ -59,6 +60,12 @@ function harness() {
   const s = {
     stageWindow: null,
     stageWindowCreatePromise: null,
+    displayChangePromise: null,
+    stageWindowPendingReconnect: false,
+    lowerThirdWindow: null,
+    mediaWindow: null,
+    screen: { getAllDisplays: () => [] },
+    isWindowOnConnectedDisplay: () => true,
     stageSessionId: "previous-session",
     audienceSessionId: "audience-session",
     stageHealth: "inactive",
@@ -89,6 +96,7 @@ function harness() {
     publishStageAudienceSource() {},
     settingsEntered: deferred(),
     settingsRequests: [],
+    savedSettings: {},
     registrations: [],
     emsMediaPathRegistry: {
       registerPath(localPath) {
@@ -103,12 +111,13 @@ function harness() {
     return sanitizeStageContentPayload(...args);
   };
   s.settings = {
+    getSync: (key) => s.savedSettings[key],
     set(key, value) {
       const request = { key, value, ...deferred() };
       s.settingsRequests.push(request);
       s.settingsEntered.resolve(request);
       s.settingsEntered = deferred();
-      return request.promise;
+      return request.promise.then(() => { s.savedSettings[key] = value; });
     },
   };
   s.BrowserWindow = class extends EventEmitter {
@@ -126,18 +135,21 @@ function harness() {
     }
     isDestroyed() { return this.destroyed; }
     setAlwaysOnTop() {}
-    setBounds() {}
+    setBounds(bounds) { this.bounds = bounds; }
+    getBounds() { return this.bounds || this.options; }
     setFullScreen() {}
     loadFile(file) { this.loadedFile = file; return this.load.promise; }
     destroy() { this.destroyed = true; this.emit("closed"); }
+    close() { this.destroy(); }
   };
-  s.win = { webContents: {} };
+  s.win = { isDestroyed: () => false, webContents: { send() {} } };
   s.listeners = {};
   s.ipcMain = { on: (channel, callback) => { s.listeners[channel] = callback; } };
   vm.createContext(s);
   for (const name of [
     "nextOutputLayerRevision", "outputSessionForRole", "outputCommandsForRole", "outputWindowForRole",
-    "sanitizeAndStoreStageContentPayload", "sendOutputLayer", "handleCreateStageWindow",
+    "sanitizeAndStoreStageContentPayload", "sendOutputLayer", "serializeDisplayChange", "createStageWindow", "handleCreateStageWindow",
+    "setStageDisplayIndex", "handleSetStageDisplayIndex", "applyDisplayChange", "handleDisplayChange",
     "handleStageOutputCommand", "handleStageNextPptx",
   ]) {
     vm.runInContext(fn(name), s);
@@ -174,6 +186,80 @@ function seedSavedLayers(s) {
   s.sendOutputLayer("stage", "alert", { message: "Old alert" });
   s.sendOutputLayer("stage", "privateMessage", { message: "Old private message" });
 }
+
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+test("overlapping stage creation waits for loading and serializes display preferences", async () => {
+  const s = harness();
+  const first = s.handleCreateStageWindow(null, "first");
+  const created = s.stageWindow;
+  const session = s.stageSessionId;
+  let secondDone = false;
+  const second = s.handleCreateStageWindow(null, "second").then((result) => { secondDone = true; return result; });
+  await flush();
+  assert.equal(s.settingsRequests.length, 0, "no preference writes before loadFile completes");
+  assert.equal(secondDone, false);
+  const write = await s.loadSettings();
+  await flush();
+  assert.equal(s.settingsRequests.length, 1);
+  assert.equal(secondDone, false, "overlap also waits for the first preference write");
+  write.resolve();
+  await first;
+  await flush();
+  assert.equal(s.settingsRequests[1].value, "second");
+  s.settingsRequests[1].resolve();
+  assert.deepEqual(plain(await second), { id: created.id, sessionId: session });
+  assert.equal(s.stageWindow, created);
+  assert.equal(s.savedSettings.stageDisplay, "second");
+});
+
+test("display events and disabling stage wait for creation without restoring stale preferences", async () => {
+  const s = harness();
+  s.resolveDisplaySelection = (value) => value ? { value, display: { bounds: { x: 1 } } } : null;
+  const opening = s.handleCreateStageWindow(null, "first");
+  const created = s.stageWindow;
+  const disabling = s.handleSetStageDisplayIndex(null, "");
+  const displayEvent = s.handleDisplayChange();
+  await flush();
+  assert.equal(created.isDestroyed(), false);
+  await s.finish(opening);
+  await flush();
+  assert.equal(s.settingsRequests[1].value, "");
+  s.settingsRequests[1].resolve();
+  await Promise.all([disabling, displayEvent]);
+  assert.equal(created.isDestroyed(), true);
+  assert.equal(s.stageWindow, null);
+  assert.equal(s.savedSettings.stageDisplay, "");
+});
+
+test("failed loading rejects its caller but does not poison queued stage creation", async () => {
+  const s = harness();
+  const first = s.handleCreateStageWindow(null, "first");
+  const failed = s.stageWindow;
+  const rejection = assert.rejects(first, /load failed/);
+  const second = s.handleCreateStageWindow(null, "second");
+  failed.load.reject(new Error("load failed"));
+  await rejection;
+  await flush();
+  assert.equal(failed.isDestroyed(), true);
+  assert.notEqual(s.stageWindow, failed);
+  await s.finish(second);
+  assert.equal(s.savedSettings.stageDisplay, "second");
+});
+
+test("failed preference write releases the display queue for a later selection", async () => {
+  const s = harness();
+  const first = s.handleSetStageDisplayIndex(null, "first");
+  const rejection = assert.rejects(first, /write failed/);
+  const second = s.handleSetStageDisplayIndex(null, "second");
+  s.settingsRequests[0].reject(new Error("write failed"));
+  await rejection;
+  await flush();
+  assert.equal(s.settingsRequests[1].value, "second");
+  s.settingsRequests[1].resolve();
+  await second;
+  assert.equal(s.savedSettings.stageDisplay, "second");
+});
 
 test("creation seeds saved content/widgets before load and readiness/reload never replay old messages", async () => {
   const s = harness();

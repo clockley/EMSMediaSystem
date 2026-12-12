@@ -139,9 +139,10 @@ type snapshotResult struct {
 }
 
 type changesResult struct {
-	Revision  int64          `json:"revision"`
-	Changes   []changeRecord `json:"changes"`
-	Compacted bool           `json:"compacted"`
+	Revision        int64          `json:"revision"`
+	CurrentRevision int64          `json:"currentRevision"`
+	Changes         []changeRecord `json:"changes"`
+	Compacted       bool           `json:"compacted"`
 }
 
 type thumbnailRequest struct {
@@ -507,9 +508,22 @@ func (s *libraryService) ChangesSince(revision int64) (changesResult, error) {
 		_ = json.Unmarshal([]byte(ids), &change.IDs)
 		changes = append(changes, change)
 	}
-	var first sql.NullInt64
-	_ = s.db.QueryRow(`SELECT MIN(revision) FROM change_journal`).Scan(&first)
-	return changesResult{Revision: s.revisionLocked(), Changes: changes, Compacted: first.Valid && revision < first.Int64-1}, nil
+	if err := rows.Err(); err != nil {
+		return changesResult{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return changesResult{}, err
+	}
+	var first, current sql.NullInt64
+	if err := s.db.QueryRow(`SELECT MIN(revision), MAX(revision) FROM change_journal`).Scan(&first, &current); err != nil {
+		return changesResult{}, err
+	}
+	cursor := revision
+	if len(changes) > 0 {
+		cursor = changes[len(changes)-1].Revision
+	}
+	return changesResult{Revision: cursor, CurrentRevision: current.Int64, Changes: changes,
+		Compacted: first.Valid && revision < first.Int64-1}, nil
 }
 
 func (s *libraryService) AddSource(folderPath string) (sourceView, error) {
@@ -586,15 +600,10 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 	if err := s.ensureReadyLocked(); err != nil {
 		return sourceView{}, err
 	}
-	if sourceID == addedFilesSourceID {
-		source, err := s.sourceLocked(sourceID)
-		return source.sourceView, err
-	}
 	source, err := s.sourceLocked(sourceID)
 	if err != nil {
 		return sourceView{}, err
 	}
-	_, _ = s.db.Exec(`UPDATE sources SET status='indexing', error='' WHERE id=?`, sourceID)
 	// Only a completed pass writes the final status, so an abandoned scan would
 	// otherwise leave the source parked in "indexing" until the process exits.
 	defer func() {
@@ -608,9 +617,27 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 		if s.closed || s.db == nil {
 			return
 		}
-		_, _ = s.db.Exec(`UPDATE sources SET status='error', error=? WHERE id=? AND status='indexing'`,
+		_, statusErr := s.db.Exec(`UPDATE sources SET status='error', error=? WHERE id=?`,
 			scanErr.Error(), sourceID)
+		if statusErr != nil {
+			scanErr = errors.Join(scanErr, fmt.Errorf("record source scan failure: %w", statusErr))
+		}
 	}()
+	if _, err := s.db.Exec(`UPDATE sources SET status='indexing', error='' WHERE id=?`, sourceID); err != nil {
+		return sourceView{}, err
+	}
+	if sourceID == addedFilesSourceID {
+		source, change, err := s.scanAddedFilesLocked()
+		if err != nil {
+			return sourceView{}, err
+		}
+		s.mu.Unlock()
+		locked = false
+		if change.Revision != 0 {
+			s.notifyChange(change)
+		}
+		return source.sourceView, nil
+	}
 	rootInfo, statErr := os.Stat(source.RootLocator)
 	if statErr != nil || !rootInfo.IsDir() {
 		tx, err := s.db.Begin()
@@ -956,13 +983,91 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 	return updated.sourceView, err
 }
 
+// Added Files has no root to walk; refresh only its explicitly registered paths.
+func (s *libraryService) scanAddedFilesLocked() (sourceRecord, changeRecord, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, local_path, size_bytes, modified_at, content_identity, availability FROM items WHERE source_id=?`, addedFilesSourceID)
+	if err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	var items []itemView
+	for rows.Next() {
+		var item itemView
+		if err := rows.Scan(&item.ID, &item.LocalPath, &item.Size, &item.ModifiedAt, &item.ContentIdentity, &item.Availability); err != nil {
+			rows.Close()
+			return sourceRecord{}, changeRecord{}, err
+		}
+		items = append(items, item)
+	}
+	err = rows.Err()
+	closeErr := rows.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	var ids, thumbnailPaths []string
+	for _, item := range items {
+		updated := item
+		info, statErr := os.Stat(item.LocalPath)
+		switch {
+		case os.IsNotExist(statErr):
+			updated.Availability = "missing"
+		case statErr != nil:
+			return sourceRecord{}, changeRecord{}, statErr
+		case !info.Mode().IsRegular():
+			updated.Availability = "missing"
+		default:
+			updated.Availability = "available"
+			updated.Size = info.Size()
+			updated.ModifiedAt = info.ModTime().UTC().Format(time.RFC3339Nano)
+			updated.ContentIdentity = fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixMilli())
+		}
+		if updated == item {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE items SET size_bytes=?, modified_at=?, content_identity=?, availability=? WHERE id=?`,
+			updated.Size, updated.ModifiedAt, updated.ContentIdentity, updated.Availability, item.ID); err != nil {
+			return sourceRecord{}, changeRecord{}, err
+		}
+		paths, err := deleteThumbnailsTx(tx, `item_id=?`, item.ID)
+		if err != nil {
+			return sourceRecord{}, changeRecord{}, err
+		}
+		thumbnailPaths = append(thumbnailPaths, paths...)
+		ids = append(ids, item.ID)
+	}
+	if _, err := tx.Exec(`UPDATE sources SET status='ready', error='', last_sync_at=?, item_count=? WHERE id=?`,
+		time.Now().UTC().Format(time.RFC3339Nano), len(items), addedFilesSourceID); err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	var change changeRecord
+	if len(ids) > 0 {
+		change, err = recordChangeTx(tx, "source-scanned", append([]string{addedFilesSourceID}, ids...))
+		if err != nil {
+			return sourceRecord{}, changeRecord{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	s.removeThumbnailFiles(thumbnailPaths)
+	source, err := s.sourceLocked(addedFilesSourceID)
+	return source, change, err
+}
+
 func (s *libraryService) RefreshAll() (snapshotResult, error) {
 	s.mu.Lock()
 	if err := s.ensureReadyLocked(); err != nil {
 		s.mu.Unlock()
 		return snapshotResult{}, err
 	}
-	rows, err := s.db.Query(`SELECT id FROM sources WHERE enabled=1 AND id<>?`, addedFilesSourceID)
+	rows, err := s.db.Query(`SELECT id FROM sources WHERE enabled=1`)
 	if err != nil {
 		s.mu.Unlock()
 		return snapshotResult{}, err
@@ -985,13 +1090,16 @@ func (s *libraryService) RefreshAll() (snapshotResult, error) {
 	if err != nil {
 		return snapshotResult{}, err
 	}
-	// One unreadable source must not abort the others. ScanSource records its
-	// own failure on the source row, so the snapshot below carries it back to
-	// the UI instead of leaving the source parked in "indexing".
+	// Finish the other sources, but report failures both in their status rows
+	// and to the caller so a partial refresh is not mistaken for success.
+	var scanErrors []error
 	for _, id := range ids {
-		_, _ = s.ScanSource(id)
+		if _, err := s.ScanSource(id); err != nil {
+			scanErrors = append(scanErrors, fmt.Errorf("refresh source %s: %w", id, err))
+		}
 	}
-	return s.Snapshot()
+	snapshot, err := s.Snapshot()
+	return snapshot, errors.Join(append(scanErrors, err)...)
 }
 
 func (s *libraryService) RemoveSource(sourceID string) (bool, error) {

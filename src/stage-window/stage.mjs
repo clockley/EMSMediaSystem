@@ -449,10 +449,16 @@ function clearCurrentPptx() {
 }
 
 async function renderCurrentDeckSlide(deck, slideIndex) {
+  const isCurrent = () => deck === currentPptxDeck && !stageDisposed &&
+    deck.requestedSlideIndex === slideIndex;
+  deck.renderingSlideIndex = slideIndex;
   try {
-    await deck.viewer.renderSlide(slideIndex);
+    await deck.viewer.renderSlide(slideIndex, 0, false, [], isCurrent);
+    if (isCurrent()) deck.renderedSlideIndex = slideIndex;
   } catch (error) {
-    if (deck === currentPptxDeck && deck.slideIndex === slideIndex) console.warn("Stage slide could not be rendered:", error);
+    if (isCurrent()) console.warn("Stage slide could not be rendered:", error);
+  } finally {
+    if (deck.renderingSlideIndex === slideIndex) deck.renderingSlideIndex = null;
   }
 }
 
@@ -533,9 +539,10 @@ function renderCurrentMedia(media, liveStream = null) {
     const slideIndex = Number.isInteger(media.slideIndex) && media.slideIndex >= 0 ? media.slideIndex : 0;
     if (currentPptxDeck && currentPptxKey === key &&
         currentPptxDeck.sourcePromise === cachedDeckSource(media.deckKey)?.promise) {
-      if (currentPptxDeck.slideIndex !== slideIndex) {
-        currentPptxDeck.slideIndex = slideIndex;
-        if (currentPptxDeck.ready) void renderCurrentDeckSlide(currentPptxDeck, slideIndex);
+      currentPptxDeck.requestedSlideIndex = slideIndex;
+      if (currentPptxDeck.ready && currentPptxDeck.renderedSlideIndex !== slideIndex &&
+          currentPptxDeck.renderingSlideIndex !== slideIndex) {
+        void renderCurrentDeckSlide(currentPptxDeck, slideIndex);
       }
     } else if (!(currentPptxKey === key && Date.now() < currentPptxRetryAt)) {
       clearCurrentPptx();
@@ -543,7 +550,8 @@ function renderCurrentMedia(media, liveStream = null) {
       const token = currentPptxToken;
       const retained = retainDeckSource(media.deckKey);
       const deck = {
-        viewer: null, slideIndex, token, sourcePromise: retained.promise, release: retained.release, ready: false,
+        viewer: null, requestedSlideIndex: slideIndex, renderedSlideIndex: null, renderingSlideIndex: null,
+        token, sourcePromise: retained.promise, release: retained.release, ready: false,
       };
       currentPptxDeck = deck;
       void (async () => {
@@ -556,11 +564,12 @@ function renderCurrentMedia(media, liveStream = null) {
             return;
           }
           deck.viewer = viewer;
-          const indexAtOpen = deck.slideIndex;
+          const indexAtOpen = deck.requestedSlideIndex;
           await viewer.open(Promise.resolve(source), indexAtOpen);
           if (currentPptxDeck !== deck || stageDisposed) return;
           deck.ready = true;
-          if (deck.slideIndex !== indexAtOpen) void renderCurrentDeckSlide(deck, deck.slideIndex);
+          deck.renderedSlideIndex = indexAtOpen;
+          if (deck.requestedSlideIndex !== indexAtOpen) void renderCurrentDeckSlide(deck, deck.requestedSlideIndex);
         } catch (error) {
           if (currentPptxDeck !== deck || stageDisposed) return;
           currentPptxDeck = null;

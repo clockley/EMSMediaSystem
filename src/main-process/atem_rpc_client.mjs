@@ -63,18 +63,23 @@ export class AtemRpcClient {
         if (this.child === child) resolve();
         else reject(new Error("ATEM sidecar stopped during startup"));
       });
-      child.once("error", (error) => {
+      const failSession = (error) => {
         if (this.child === child) {
           this.child = null;
           this.rejectAll(error);
         }
         reject(error);
-      });
-      child.on("exit", (code, signal) => {
+      };
+      child.on("error", failSession);
+      // Write callbacks do not consume the stream's error event (for example EPIPE).
+      child.stdin.on("error", failSession);
+      // stdout can still deliver replies after exit; close marks the end of stdio.
+      child.on("close", (code, signal) => {
         if (this.child !== child) return;
         this.child = null;
         const detail = signal ? `signal ${signal}` : `code ${code}`;
         this.rejectAll(new Error(`ATEM sidecar exited with ${detail}`));
+        reject(new Error("ATEM sidecar stopped during startup"));
       });
     });
   }
@@ -118,7 +123,7 @@ export class AtemRpcClient {
 
   request(method, params, timeoutMs = RPC_TIMEOUT_MS) {
     const child = this.child;
-    if (!child || child.killed || child.stdin.destroyed) {
+    if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) {
       return Promise.reject(new Error("ATEM sidecar is not running"));
     }
     const id = this.nextId++;
@@ -152,4 +157,3 @@ export class AtemRpcClient {
     this.child = null;
   }
 }
-

@@ -531,7 +531,7 @@ func (server *watchServer) setWatches(items []watchItem, options watchOptions) w
 		if existing, observed := server.observedByKey[eventKey]; !observed {
 			if target.Baseline != nil {
 				server.observedByKey[eventKey] = *target.Baseline
-			} else if target.BaselineConflicts {
+			} else if target.BaselineConflicts || target.PinnedFileHash != "" {
 				prevActive[eventKey] = struct{}{}
 			}
 		} else if existing.FileHash == "" && target.Baseline != nil && metadataMatches(existing, *target.Baseline) && target.Baseline.FileHash != "" {
@@ -848,7 +848,12 @@ func (server *watchServer) inspectPath(target watchTarget, generation uint64, op
 		return
 	}
 
-	if previous, ok := server.observedSignature(eventKey); ok && signatureMatches(previous, signature) {
+	previous, observed := server.observedSignature(eventKey)
+	// Without pinned metadata, compare the first verified digest to the pin,
+	// rather than treating the pin as an observation of the current file.
+	pinnedMatches := !observed && target.PinnedFileHash != "" && target.PinnedFileHash == signature.FileHash &&
+		(target.PinnedSizeBytes == nil || *target.PinnedSizeBytes == signature.SizeBytes)
+	if (observed && signatureMatches(previous, signature)) || pinnedMatches {
 		server.commitUnchangedForGeneration(eventKey, generation, signature, detectedBy)
 		return
 	}
@@ -1104,13 +1109,9 @@ func (server *watchServer) pollOnce(generation uint64) {
 		}
 		previous, observed := server.observedSignature(target.EventKey)
 		if !observed {
-			if target.PinnedSizeBytes != nil && *target.PinnedSizeBytes != signature.SizeBytes {
+			if target.PinnedFileHash != "" || (target.PinnedSizeBytes != nil && *target.PinnedSizeBytes != signature.SizeBytes) {
 				server.scheduleTargetCheck(target.EventKey, generation, "poll", "", "")
 				continue
-			}
-			if target.PinnedFileHash != "" && (target.PinnedSizeBytes == nil || *target.PinnedSizeBytes == signature.SizeBytes) {
-				signature.FileHash = target.PinnedFileHash
-				signature.FileHashAlg = mediaFileHashAlg
 			}
 			server.seedObservedSignature(target.EventKey, generation, signature)
 			continue

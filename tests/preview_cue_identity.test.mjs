@@ -396,6 +396,79 @@ test("every deferred main-preview load has token and item ownership", () => {
   assert.match(boundary, /mediaQueue\[currentQueueIndex\] !== item/);
 });
 
+for (const cancellationStage of ["resolution", "metadata", "rejected seek"]) {
+  test(`cancelled slipstream cannot overwrite a newer preview after ${cancellationStage}`, async () => {
+    const loader = functionSource(
+      presentationPlayback,
+      "async function loadQueueItemIntoControlWindow(",
+      "async function playCurrentQueueItem(",
+    );
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let ownsTransition = true;
+    const mutations = [];
+    const noop = () => {};
+    const item = { path: "/old.mp4", name: "Old preview" };
+    const video = {
+      pause: noop, removeAttribute: noop, load: noop,
+      currentTime: 0, duration: 60,
+    };
+    const context = {
+      video, mediaQueue: [item], currentQueueIndex: 0, previewCueIndex: -1,
+      mediaPlayerInputState: {}, audioOnlyFile: false, playingMediaAudioOnly: false,
+      queueIndexInRange: index => index === 0,
+      activePresentationOwnsPreviewAudio: () => false,
+      isQueueItemBible: () => false, isQueueItemPptx: () => false,
+      isQueueItemDeck: () => false, isQueueItemSong: () => false,
+      queueItemIsLiveEdgeStream: () => false, isQueueItemAudio: () => false,
+      isImg: () => false, isNetworkStreamSource: () => false,
+      selectNavigationForQueueItem: noop, resolveQueuePresentationVideo: noop,
+      updateQueueFileLabel: noop, syncMediaLoopState: noop,
+      hideBiblePreview: noop, hideSongsWorkspace: noop, hideSlidesWorkspace: noop,
+      restoreNonPptxPreviewSurface: noop, stopNetworkPreviewRtcCapture: noop,
+      teardownNetworkPreviewStreamingPlayers: noop, resetNetworkPreviewStatus: noop,
+      clearVideoPoster: noop, queueItemMediaCacheBust: () => "",
+      document: { querySelector: () => null, getElementById: () => null },
+      setSharedRendererState: state => mutations.push(state),
+      handleMediaPlayback: (...args) => mutations.push(args),
+      handleImageDisplay: noop, refreshPreviewControlsForCurrentMedia: noop,
+      mediaElementLoadedAudioOnly: () => { mutations.push("audio detection"); return false; },
+      resolveQueueItemMediaPath: () => cancellationStage === "resolution" ? pending : "/resolved-old.mp4",
+      waitForMetadata: () => cancellationStage === "metadata" ? pending : undefined,
+      seekMedia: async () => {
+        await pending;
+        throw new Error("obsolete seek failed");
+      },
+      console: { error: noop },
+    };
+    const load = vm.runInNewContext(`${loader}\nloadQueueItemIntoControlWindow`, context);
+    const loading = load(item, {
+      presentationTakeover: true,
+      preservePreviewSeek: false,
+      startTime: cancellationStage === "rejected seek" ? 5 : undefined,
+      isCurrent: () => ownsTransition,
+    });
+    // Allow resolved media and metadata to reach the deferred seek.
+    await Promise.resolve();
+    await Promise.resolve();
+    ownsTransition = false;
+    context.currentQueueIndex = -1;
+    mutations.length = 0;
+    release("/resolved-old.mp4");
+    assert.equal(await loading, false);
+    assert.deepEqual(mutations, [], "obsolete loader does not mutate the newer preview");
+  });
+}
+
+test("slipstream preview takeover is scoped to its transition ownership", () => {
+  const slipstream = functionSource(
+    presentationPlayback,
+    "async function slipstreamQueueItemAtIndex(",
+    "async function trySlipstreamNextQueueItem(",
+  );
+  assert.match(slipstream, /presentationTakeover: true,\s*isCurrent: \(\) => audiencePlaybackCoordinator\.owns\(transitionToken\)/);
+});
+
 test("cue restoration cannot commit after a newer cue selection", () => {
   const restore = functionSource(
     presentationPlayback,

@@ -333,6 +333,7 @@ function recoverProjectionDecodeError() {
 
   const resumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0;
   const resumePlaying = projectionPlaybackRequested;
+  const pauseRevision = explicitPauseRevision;
   console.warn(
     `Projection decode error at ${resumeAt.toFixed(2)}s; reloading ${source} once.`,
     video.error?.message || "",
@@ -347,11 +348,14 @@ function recoverProjectionDecodeError() {
   bindProjectionVideoEndHandler();
   applyVideoStartTime(video, resumeAt)
     .then(async () => {
-      if (generation !== videoSourceGeneration || !resumePlaying) return;
+      if (generation !== videoSourceGeneration || !resumePlaying ||
+          pauseRevision !== explicitPauseRevision || !projectionPlaybackRequested) return;
       await video.play();
+      if (generation === videoSourceGeneration && pauseRevision !== explicitPauseRevision &&
+          !projectionPlaybackRequested) video.pause();
     })
     .catch((error) => {
-      if (generation !== videoSourceGeneration) return;
+      if (generation !== videoSourceGeneration || pauseRevision !== explicitPauseRevision) return;
       reportProjectionError("Projection media recovery failed", error);
     })
     .finally(() => {
@@ -4512,4 +4516,3 @@ bootstrapMediaWindow().catch((error) => {
     message: error?.message || String(error),
   });
 });
-

@@ -1211,6 +1211,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   const loadToken = opts?.previewLoadToken;
   const presentationTakeover = opts?.presentationTakeover === true;
   const previewRequestStillOwnsMainSurface = () => {
+    if (typeof opts?.isCurrent === "function" && !opts.isCurrent()) return false;
     if (typeof loadToken === "number" && !isCurrentPreviewLoad(loadToken)) {
       return false;
     }
@@ -1375,7 +1376,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
 
   const resolvedItemPath = await resolveQueueItemMediaPath(item);
   if (!previewRequestStillOwnsMainSurface()) {
-    return;
+    return false;
   }
   setSharedRendererState({ activePreviewResolvedMediaFile: resolvedItemPath });
   const cacheBust = queueItemMediaCacheBust(item);
@@ -1499,6 +1500,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
       } catch (err) {
         console.error(err);
       }
+      if (!previewRequestStillOwnsMainSurface()) return false;
     }
     const loadedAudioOnly = mediaElementLoadedAudioOnly(localVideo, item.path);
     if (!cueOnly) {
@@ -1949,6 +1951,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
       startTime: requestedStart,
       pptxPosition: opts.pptxPosition,
       presentationTakeover: true,
+      isCurrent: () => audiencePlaybackCoordinator.owns(transitionToken),
     });
     if (!audiencePlaybackCoordinator.owns(transitionToken)) return false;
     index = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);

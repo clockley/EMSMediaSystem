@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import { SongsRpcClient } from "../src/main-process/songs_rpc_client.mjs";
+import { MediaLibraryRpcClient } from "../src/main-process/media-library-rpc-client.mjs";
+import { AtemRpcClient } from "../src/main-process/atem_rpc_client.mjs";
+
+function makeChild() {
+  const child = Object.assign(new EventEmitter(), {
+    exitCode: null,
+    signalCode: null,
+    killed: false,
+    writeError: null,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+  child.stdin = new Writable({
+    write(_chunk, _encoding, callback) {
+      setImmediate(() => callback(child.writeError));
+    },
+  });
+  return child;
+}
+
+async function setup(t, Client, { autoSpawn = true } = {}) {
+  const root = await mkdtemp(path.join(tmpdir(), "ems-rpc-lifecycle-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const children = [];
+  const spawn = t.mock.method(childProcess, "spawn", () => {
+    const child = makeChild();
+    children.push(child);
+    if (autoSpawn) queueMicrotask(() => child.emit("spawn"));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "log", () => {});
+  const notifications = [];
+  const client = new Client({
+    app: { getPath: () => root }, devRoot: root,
+    onInstalledImportFinished: () => notifications.push("songs"),
+    notify: (...args) => notifications.push(args),
+    onNotification: (...args) => notifications.push(args),
+  });
+  client.binaryPath = client.scriptPath = () => process.execPath;
+  t.after(() => {
+    const child = client.child;
+    if (child) child.emit("close", 0, null);
+    for (const session of children) {
+      session.stdin.destroy();
+      session.stdout.destroy();
+      session.stderr.destroy();
+    }
+  });
+  return { client, children, notifications, spawn };
+}
+
+for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
+  test(`${Client.name} rejects every pending call on a stream-only stdin error`, async t => {
+    const { client, children } = await setup(t, Client);
+    await client.ensureStarted();
+    const error = Object.assign(new Error("stdin failed"), { code: "EPIPE" });
+    const replies = [client.request("first", [], 1000), client.request("second", [], 1000)];
+    const rejected = Promise.all(replies.map(reply => assert.rejects(reply, candidate => candidate === error)));
+    assert.doesNotThrow(() => children[0].stdin.emit("error", error));
+    await rejected;
+    assert.equal(client.child, null);
+    assert.equal(client.pending.size, 0);
+  });
+
+  test(`${Client.name} handles asynchronous EPIPE and isolates retired session events`, async t => {
+    const { client, children } = await setup(t, Client);
+    await client.ensureStarted();
+    const oldChild = children[0];
+    const error = Object.assign(new Error("broken pipe"), { code: "EPIPE" });
+    const first = client.request("first", [], 1000);
+    const second = client.request("second", [], 1000);
+    const rejected = Promise.all([
+      assert.rejects(first, candidate => candidate === error),
+      assert.rejects(second, candidate => candidate === error),
+    ]);
+    oldChild.writeError = error;
+    await rejected;
+    // Writable emits error separately, after invoking the failing write callbacks.
+    await new Promise(setImmediate);
+    assert.equal(client.child, null);
+    assert.equal(client.pending.size, 0);
+    await client.ensureStarted();
+    const newChild = children[1];
+    if (Client === MediaLibraryRpcClient) client.initialized = true;
+    const reply = client.request("new-session", [], 1000);
+    const id = client.nextId - 1;
+    assert.doesNotThrow(() => oldChild.stdin.emit("error", error));
+    oldChild.emit("error", error);
+    oldChild.emit("exit", 1, null);
+    oldChild.stdout.write(`${JSON.stringify({ id, result: "stale" })}\n`);
+    oldChild.emit("close", 1, null);
+    assert.equal(client.child, newChild);
+    assert.equal(client.pending.size, 1);
+    if (Client === MediaLibraryRpcClient) assert.equal(client.initialized, true);
+    newChild.stdout.write(`${JSON.stringify({ id, result: "fresh" })}\n`);
+    assert.equal(await reply, "fresh");
+  });
+
+  test(`${Client.name} drains stdout after exit and rejects only unresolved calls at close`, async t => {
+    const { client, children, notifications, spawn } = await setup(t, Client);
+    await client.ensureStarted();
+    const child = children[0];
+    const reply = client.request("reply", [], 1000);
+    const missing = client.request("missing", [], 1000);
+    const rejected = assert.rejects(missing, Client === AtemRpcClient ? /exited with code 0/ : /final stderr detail/);
+    child.stdout.write('{"id":1,"result":"');
+    child.exitCode = 0;
+    child.emit("exit", 0, null);
+    await client.ensureStarted();
+    assert.equal(spawn.mock.callCount(), 1);
+    assert.equal(client.child, child);
+    assert.equal(client.pending.size, 2);
+    await assert.rejects(client.request("too-late", [], 1000), /not running/);
+    child.stdout.write('last reply"}\n');
+    const method = Client === SongsRpcClient ? "songs.installedImportFinished"
+      : Client === MediaLibraryRpcClient ? "media-library.changed" : "atem.changed";
+    child.stdout.write(`${JSON.stringify({ method, params: { revision: 2 } })}\n`);
+    assert.equal(await reply, "last reply");
+    assert.equal(notifications.length, 1);
+    child.stderr.write("final stderr detail");
+    child.emit("close", 0, null);
+    await rejected;
+    assert.equal(client.child, null);
+    assert.equal(client.pending.size, 0);
+    if (Client === MediaLibraryRpcClient) assert.equal(client.initialized, false);
+  });
+
+  test(`${Client.name} rejects startup on stdin error and ignores a late spawn`, async t => {
+    const { client, children } = await setup(t, Client, { autoSpawn: false });
+    const starting = client.ensureStarted();
+    const error = Object.assign(new Error("startup pipe failure"), { code: "EPIPE" });
+    const rejected = assert.rejects(starting, candidate => candidate === error);
+    children[0].stdin.emit("error", error);
+    children[0].emit("spawn");
+    await rejected;
+    assert.equal(client.child, null);
+    assert.equal(client.startPromise, null);
+  });
+
+  test(`${Client.name} rejects startup when close precedes spawn`, async t => {
+    const { client, children } = await setup(t, Client, { autoSpawn: false });
+    const starting = client.ensureStarted();
+    const rejected = assert.rejects(starting, /stopped during startup/);
+    children[0].emit("close", 1, null);
+    await rejected;
+    assert.equal(client.child, null);
+    assert.equal(client.startPromise, null);
+  });
+}

@@ -70,7 +70,7 @@ export class MediaLibraryRpcClient {
 
   async ensureStarted() {
     if (this.startPromise) return this.startPromise;
-    if (this.child && !this.child.killed && this.child.exitCode === null) return;
+    if (this.child && !this.child.killed) return;
     const opening = this.start();
     this.startPromise = opening;
     try { await opening; } finally {
@@ -94,10 +94,15 @@ export class MediaLibraryRpcClient {
         if (this.child === child) this.handleData(data);
       });
       child.stderr.on("data", (data) => { stderr = `${stderr}${data}`.slice(-4096); console.error(`[Media Library RPC] ${data}`); });
-      child.on("error", (error) => { if (this.child === child) this.reset(error); reject(error); });
-      child.on("exit", (code) => {
+      const failSession = (error) => { if (this.child === child) this.reset(error); reject(error); };
+      child.on("error", failSession);
+      // Write callbacks do not consume the stream's error event (for example EPIPE).
+      child.stdin.on("error", failSession);
+      // stdout can still deliver replies after exit; close marks the end of stdio.
+      child.on("close", (code) => {
         if (this.child !== child) return;
         this.reset(new Error(stderr.trim() || `Media Library service exited with code ${code}`));
+        reject(new Error("Media Library sidecar stopped during startup"));
       });
       child.once("spawn", () => {
         if (this.child === child) resolve();
@@ -131,7 +136,7 @@ export class MediaLibraryRpcClient {
   request(method, params = [], timeoutMs = RPC_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
       const child = this.child;
-      if (!child || child.killed || child.stdin.destroyed) { reject(new Error("Media Library sidecar is not running")); return; }
+      if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) { reject(new Error("Media Library sidecar is not running")); return; }
       const id = this.nextId++;
       const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error(`Media Library RPC timeout for ${method}`)); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
