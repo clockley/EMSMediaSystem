@@ -544,7 +544,7 @@ export function songRenderStateFromDefaultRender(defaultRender = {}) {
   return mergeSongRenderState(DEFAULT_SONG_RENDER, {
     backgroundColor: defaultRender.background?.color || defaultRender.backgroundColor,
     backgroundColorOverride: defaultRender.background?.override === true || defaultRender.backgroundColorOverride === true,
-    backgroundPath: defaultRender.background?.path || defaultRender.backgroundPath || "",
+    backgroundPath: defaultRender.background?.path ?? defaultRender.backgroundPath ?? "",
     backgroundPathOverride: defaultRender.background?.override === true || defaultRender.backgroundPathOverride === true,
     color: defaultRender.textColor || defaultRender.color,
     colorOverride: defaultRender.textColorOverride === true || defaultRender.colorOverride === true,
@@ -575,7 +575,7 @@ export function songRenderFromItem(item) {
         DEFAULT_SONG_RENDER.backgroundColor,
       backgroundColorOverride:
         render.backgroundColorOverride === true || snapshotStyle.backgroundColorOverride === true,
-      backgroundPath: render.backgroundPath || snapshotStyle.backgroundPath || "",
+      backgroundPath: render.backgroundPath ?? snapshotStyle.backgroundPath ?? "",
       backgroundPathOverride:
         render.backgroundPathOverride === true || snapshotStyle.backgroundPathOverride === true,
       color: render.color || snapshotStyle.color || DEFAULT_SONG_RENDER.color,

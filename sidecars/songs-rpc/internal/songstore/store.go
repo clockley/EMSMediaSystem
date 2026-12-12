@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -117,7 +118,7 @@ type SearchOptions struct {
 const searchQueryResultLimit = 1000
 const slideDeckSchemaVersion = "ems.slideDeck.v1"
 const canonicalSongSchemaVersion = "ems.song.v1"
-const derivedDeckCacheVersion = "ems.song.deck-cache.v1"
+const derivedDeckCacheVersion = "ems.song.deck-cache.v3"
 
 func sqlLimitClause(limit int) string {
 	if limit <= 0 {
@@ -448,6 +449,25 @@ func (s *SongStore) ConvertToDeck(song Song) map[string]interface{} {
 		}
 	}
 
+	theme := map[string]interface{}{
+		"fontFamily":      "Adwaita Sans",
+		"fontSize":        96,
+		"minFontSize":     38,
+		"autosizeMode":    "fit",
+		"textColor":       "#ffffff",
+		"backgroundColor": "#000000",
+	}
+	applyDefaultRenderToDeckTheme(theme, song.DefaultRender)
+	background := map[string]interface{}{"type": "color", "color": theme["backgroundColor"]}
+	if path, ok := theme["backgroundPath"].(string); ok && path != "" {
+		background["type"] = "image"
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".mp4", ".m4v", ".mov", ".mkv", ".webm":
+			background["type"] = "video"
+		}
+		background["path"] = path
+	}
+
 	pages := []map[string]interface{}{}
 	for _, sec := range song.Sections {
 		blocks := sec.Blocks
@@ -455,7 +475,10 @@ func (s *SongStore) ConvertToDeck(song Song) map[string]interface{} {
 			blocks = []SongBlock{}
 		}
 		textFrame := importedSongTextFrame(blocks)
-		fontSize := importedSongFontSize(blocks)
+		fontSize := float64(importedSongFontSize(blocks))
+		if savedSize, ok := numericAny(song.DefaultRender["fontSize"]); ok && savedSize > 0 {
+			fontSize = savedSize
+		}
 
 		pages = append(pages, map[string]interface{}{
 			"id":          sec.ID,
@@ -463,11 +486,8 @@ func (s *SongStore) ConvertToDeck(song Song) map[string]interface{} {
 			"kind":        songSectionKind(sec),
 			"durationMs":  0,
 			"autoAdvance": false,
-			"background": map[string]interface{}{
-				"type":  "color",
-				"color": "#000000",
-			},
-			"notes": "",
+			"background":  maps.Clone(background),
+			"notes":       "",
 			"objects": []map[string]interface{}{
 				{
 					"id":      "obj_" + sec.ID,
@@ -475,13 +495,13 @@ func (s *SongStore) ConvertToDeck(song Song) map[string]interface{} {
 					"role":    "body",
 					"zIndex":  1,
 					"opacity": 1,
-					"autofit": "fit",
+					"autofit": theme["autosizeMode"],
 					"frame":   textFrame,
 					"style": map[string]interface{}{
-						"fontFamily":    "Adwaita Sans",
+						"fontFamily":    theme["fontFamily"],
 						"fontSize":      fontSize,
-						"minFontSize":   38,
-						"color":         "#ffffff",
+						"minFontSize":   theme["minFontSize"],
+						"color":         theme["textColor"],
 						"align":         "center",
 						"verticalAlign": "center",
 					},
@@ -502,14 +522,7 @@ func (s *SongStore) ConvertToDeck(song Song) map[string]interface{} {
 			"width":  1920,
 			"height": 1080,
 		},
-		"theme": map[string]interface{}{
-			"fontFamily":      "Adwaita Sans",
-			"fontSize":        96,
-			"minFontSize":     38,
-			"autosizeMode":    "fit",
-			"textColor":       "#ffffff",
-			"backgroundColor": "#000000",
-		},
+		"theme": theme,
 		"pages": pages,
 	}
 	if len(song.PlayOrder) > 0 {
@@ -535,16 +548,19 @@ func (s *SongStore) ConvertToDeck(song Song) map[string]interface{} {
 	if song.FolderID != nil {
 		deck["folderId"] = *song.FolderID
 	}
-	if len(song.DefaultRender) > 0 {
-		if theme, ok := deck["theme"].(map[string]interface{}); ok {
-			applyDefaultRenderToDeckTheme(theme, song.DefaultRender)
-		}
-	}
-
 	return deck
 }
 
 func applyDefaultRenderToDeckTheme(theme map[string]interface{}, render map[string]any) {
+	for _, key := range []string{"fontFamilyOverride", "fontSizeOverride", "colorOverride", "backgroundColorOverride", "backgroundPathOverride"} {
+		if value, ok := render[key].(bool); ok {
+			theme[key] = value
+		}
+	}
+	if value, ok := render["textColorOverride"].(bool); ok {
+		theme["colorOverride"] = value
+	}
+
 	if value, ok := render["fontFamily"].(string); ok && strings.TrimSpace(value) != "" {
 		theme["fontFamily"] = value
 	}
@@ -565,16 +581,20 @@ func applyDefaultRenderToDeckTheme(theme map[string]interface{}, render map[stri
 	if value, ok := render["backgroundColor"].(string); ok && strings.TrimSpace(value) != "" {
 		theme["backgroundColor"] = value
 	}
+	if value, ok := render["backgroundPath"].(string); ok && strings.TrimSpace(value) != "" {
+		theme["backgroundPath"] = value
+	}
 	if background, ok := render["background"].(map[string]any); ok {
+		if value, ok := background["override"].(bool); ok {
+			theme["backgroundColorOverride"] = value
+			theme["backgroundPathOverride"] = value
+		}
 		if value, ok := background["color"].(string); ok && strings.TrimSpace(value) != "" {
 			theme["backgroundColor"] = value
 		}
-		if value, ok := background["path"].(string); ok && strings.TrimSpace(value) != "" {
+		if value, ok := background["path"].(string); ok {
 			theme["backgroundPath"] = value
 		}
-	}
-	if value, ok := render["backgroundPath"].(string); ok && strings.TrimSpace(value) != "" {
-		theme["backgroundPath"] = value
 	}
 }
 
@@ -789,82 +809,64 @@ func (s *SongStore) migrateCanonicalSongs() error {
 }
 
 func (s *SongStore) rebuildSearchIndex() error {
-	rows, err := s.db.Query(`SELECT canonical_json FROM songs WHERE canonical_json IS NOT NULL AND canonical_json != ''`)
-	if err != nil {
-		return err
-	}
-	var documents []map[string]interface{}
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			rows.Close()
-			return err
-		}
-		var document map[string]interface{}
-		if err := json.Unmarshal([]byte(raw), &document); err != nil {
-			rows.Close()
-			return fmt.Errorf("decode canonical song for search index: %w", err)
-		}
-		documents = append(documents, document)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("read songs for search index: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	// Take the writer lock before reading so a concurrent save cannot be
+	// replaced by an index entry from an older snapshot.
 	if _, err := tx.Exec(`DELETE FROM song_fts`); err != nil {
 		return err
 	}
-	for _, document := range documents {
+	rows, err := tx.Query(`SELECT canonical_json FROM songs WHERE canonical_json IS NOT NULL AND canonical_json != ''`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return err
+		}
+		var document map[string]interface{}
+		if err := json.Unmarshal([]byte(raw), &document); err != nil {
+			return fmt.Errorf("decode canonical song for search index: %w", err)
+		}
 		if err := insertSearchDocument(tx, document); err != nil {
 			return err
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read songs for search index: %w", err)
 	}
 	return tx.Commit()
 }
 
 func (s *SongStore) rebuildDerivedDeckCaches() error {
-	rows, err := s.db.Query(`
-		SELECT id, canonical_json
-		FROM songs
-		WHERE canonical_json IS NOT NULL
-			AND canonical_json != ''
-			AND (
-				derived_deck_json IS NULL
-				OR derived_deck_json = ''
-				OR derived_deck_version IS NULL
-				OR derived_deck_version != ?
-			)
-	`, derivedDeckCacheVersion)
-	if err != nil {
-		return err
-	}
-	type cacheItem struct {
-		id       string
-		document map[string]interface{}
-	}
-	var items []cacheItem
-	for rows.Next() {
+	// Keyset iteration releases the read cursor before each write and keeps
+	// memory bounded by one song, even for a whole-library cache upgrade.
+	var lastID string
+	for {
 		var id, raw string
-		if err := rows.Scan(&id, &raw); err != nil {
-			rows.Close()
+		err := s.db.QueryRow(`
+			SELECT id, canonical_json FROM songs
+			WHERE id > ? AND canonical_json IS NOT NULL AND canonical_json != ''
+				AND (COALESCE(derived_deck_json, '') = '' OR COALESCE(derived_deck_version, '') != ?)
+			ORDER BY id LIMIT 1
+		`, lastID, derivedDeckCacheVersion).Scan(&id, &raw)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
+		lastID = id
 		var document map[string]interface{}
-		if json.Unmarshal([]byte(raw), &document) == nil {
-			items = append(items, cacheItem{id: id, document: document})
+		if err := json.Unmarshal([]byte(raw), &document); err != nil {
+			return fmt.Errorf("decode song %s for deck cache: %w", id, err)
 		}
-	}
-	rows.Close()
-	for _, item := range items {
-		derived, err := canonicalToDerivedDeck(item.document)
+		derived, err := canonicalToDerivedDeck(document)
 		if err != nil {
 			return err
 		}
@@ -873,14 +875,12 @@ func (s *SongStore) rebuildDerivedDeckCaches() error {
 			return err
 		}
 		if _, err := s.db.Exec(`
-			UPDATE songs
-			SET derived_deck_json = ?, derived_deck_version = ?
-			WHERE id = ?
-		`, string(derivedJSON), derivedDeckCacheVersion, item.id); err != nil {
+			UPDATE songs SET derived_deck_json = ?, derived_deck_version = ?
+			WHERE id = ? AND canonical_json = ?
+		`, string(derivedJSON), derivedDeckCacheVersion, id, raw); err != nil {
 			return err
 		}
 	}
-	return nil
 }
 
 func firstNonEmptyString(values ...string) string {
@@ -1396,6 +1396,47 @@ func deckBlocksContainText(blocks []interface{}) bool {
 	return false
 }
 
+// Current editor decks mark every page background as explicit or inherited.
+// Legacy decks retain the override metadata supplied with their canonical song.
+func syncDeckPageBackgrounds(document map[string]interface{}, pages []interface{}) {
+	presentation, _ := document["presentation"].(map[string]interface{})
+	if presentation == nil {
+		presentation = map[string]interface{}{}
+	}
+	overrides, _ := presentation["pageOverrides"].(map[string]interface{})
+	overrides = cloneDocument(overrides)
+	if overrides == nil {
+		overrides = map[string]interface{}{}
+	}
+	ids := []interface{}{}
+	for _, value := range pages {
+		page, _ := value.(map[string]interface{})
+		explicit, ok := page["backgroundOverride"].(bool)
+		if !ok {
+			return
+		}
+		id := documentString(page, "id")
+		override, _ := overrides[id].(map[string]interface{})
+		if explicit {
+			if override == nil {
+				override = map[string]interface{}{}
+			}
+			override["background"] = page["background"]
+			ids = append(ids, id)
+		} else {
+			delete(override, "background")
+		}
+		if len(override) == 0 {
+			delete(overrides, id)
+		} else {
+			overrides[id] = override
+		}
+	}
+	presentation["pageOverrides"] = overrides
+	presentation["pageBackgroundOverrideIds"] = ids
+	document["presentation"] = presentation
+}
+
 func deckToCanonicalSongDocument(raw map[string]interface{}) (map[string]interface{}, error) {
 	deck := cloneDocument(raw)
 	if documentString(deck, "id") == "" {
@@ -1478,23 +1519,39 @@ func deckToCanonicalSongDocument(raw map[string]interface{}) (map[string]interfa
 			document[key] = value
 		}
 	}
+	syncDeckPageBackgrounds(document, pages)
 	theme, _ := deck["theme"].(map[string]interface{})
 	if theme != nil {
 		defaultRender := map[string]interface{}{}
 		if existing, ok := document["defaultRender"].(map[string]interface{}); ok {
 			defaultRender = cloneDocument(existing)
 		}
-		for key, value := range map[string]interface{}{
-			"fontFamily":      theme["fontFamily"],
-			"fontSize":        theme["fontSize"],
-			"minFontSize":     theme["minFontSize"],
-			"autosizeMode":    theme["autosizeMode"],
-			"textColor":       theme["textColor"],
-			"backgroundColor": theme["backgroundColor"],
-			"backgroundPath":  theme["backgroundPath"],
-		} {
-			if value != nil {
+		for _, key := range []string{"fontFamily", "fontSize", "minFontSize", "autosizeMode", "textColor", "backgroundColor", "backgroundPath", "fontFamilyOverride", "fontSizeOverride", "backgroundColorOverride", "backgroundPathOverride"} {
+			if value := theme[key]; value != nil {
 				defaultRender[key] = value
+			}
+		}
+		if value, ok := theme["colorOverride"].(bool); ok {
+			defaultRender["textColorOverride"] = value
+			delete(defaultRender, "colorOverride")
+		}
+		// Keep the nested canonical background in sync when an edited deck
+		// changes its color or clears a previously saved media path.
+		if background, ok := defaultRender["background"].(map[string]interface{}); ok {
+			if color, ok := theme["backgroundColor"].(string); ok {
+				background["color"] = color
+			}
+			if path, ok := theme["backgroundPath"].(string); ok {
+				background["path"] = path
+				background["mode"] = "color"
+				if path != "" {
+					background["mode"] = "custom"
+				}
+			}
+			if _, hasColor := theme["backgroundColorOverride"].(bool); hasColor {
+				color, _ := defaultRender["backgroundColorOverride"].(bool)
+				path, _ := defaultRender["backgroundPathOverride"].(bool)
+				background["override"] = color || path
 			}
 		}
 		document["defaultRender"] = defaultRender
@@ -1542,6 +1599,15 @@ func canonicalToDerivedDeck(document map[string]interface{}) (map[string]interfa
 	}
 	sections := genericSlice(document["sections"])
 	pages := deck["pages"].([]map[string]interface{})
+	presentation, _ := document["presentation"].(map[string]interface{})
+	overrides, _ := presentation["pageOverrides"].(map[string]interface{})
+	ids := genericSlice(presentation["pageBackgroundOverrideIds"])
+	explicitBackgrounds := make(map[string]bool, len(ids))
+	for _, value := range ids {
+		if id, ok := value.(string); ok {
+			explicitBackgrounds[id] = true
+		}
+	}
 	for index, sectionValue := range sections {
 		if index >= len(pages) {
 			break
@@ -1552,9 +1618,23 @@ func canonicalToDerivedDeck(document map[string]interface{}) (map[string]interfa
 		}
 		if objects := genericSlice(section["slideObjects"]); objects != nil {
 			pages[index]["objects"] = objects
+		} else if blocks := genericSlice(section["blocks"]); blocks != nil {
+			// Use the original rich blocks, including fields beyond the Go projection.
+			pages[index]["objects"].([]map[string]interface{})[0]["blocks"] = blocks
 		}
-		if background, ok := section["slideBackground"].(map[string]interface{}); ok {
-			pages[index]["background"] = cloneDocument(background)
+		id := documentString(section, "id")
+		override, _ := overrides[id].(map[string]interface{})
+		background, _ := override["background"].(map[string]interface{})
+		if ids != nil {
+			pages[index]["backgroundOverride"] = explicitBackgrounds[id]
+		}
+		if ids == nil || explicitBackgrounds[id] {
+			if background == nil {
+				background, _ = section["slideBackground"].(map[string]interface{})
+			}
+			if background != nil {
+				pages[index]["background"] = cloneDocument(background)
+			}
 		}
 		if notes := documentString(section, "notes"); notes != "" {
 			pages[index]["notes"] = notes

@@ -202,6 +202,16 @@ func TestSongStorePersistsCanonicalSongAndDerivedDeckSeparately(t *testing.T) {
 		"schema": canonicalSongSchemaVersion,
 		"id":     "canonical_round_trip",
 		"title":  "Canonical Round Trip",
+		"defaultRender": map[string]interface{}{
+			"textColor": "#abcdef", "textColorOverride": true,
+			"background": map[string]interface{}{"color": "#345678", "override": true},
+		},
+		"presentation": map[string]interface{}{
+			"pageBackgroundOverrideIds": []interface{}{"chorus"},
+			"pageOverrides": map[string]interface{}{
+				"chorus": map[string]interface{}{"background": map[string]interface{}{"type": "color", "color": "#1188bb"}},
+			},
+		},
 		"metadata": map[string]interface{}{
 			"authors":    []interface{}{"First Author", "Second Author"},
 			"copyright":  "Copyright 2026",
@@ -216,11 +226,12 @@ func TestSongStorePersistsCanonicalSongAndDerivedDeckSeparately(t *testing.T) {
 		},
 		"sections": []interface{}{
 			map[string]interface{}{
-				"id":     "verse_1",
-				"kind":   "verse",
-				"number": 1,
-				"label":  "Verse 1",
-				"blocks": []interface{}{},
+				"id":              "verse_1",
+				"kind":            "verse",
+				"number":          1,
+				"label":           "Verse 1",
+				"slideBackground": map[string]interface{}{"type": "color", "color": "#000000"},
+				"blocks":          []interface{}{},
 			},
 			map[string]interface{}{
 				"id":     "chorus",
@@ -301,6 +312,23 @@ func TestSongStorePersistsCanonicalSongAndDerivedDeckSeparately(t *testing.T) {
 	}
 	if rebuiltCache == "" || rebuiltVersion != derivedDeckCacheVersion {
 		t.Fatalf("cache was not rebuilt: version=%q json=%q", rebuiltVersion, rebuiltCache)
+	}
+	var cache map[string]interface{}
+	if err := json.Unmarshal([]byte(rebuiltCache), &cache); err != nil {
+		t.Fatal(err)
+	}
+	theme := cache["theme"].(map[string]interface{})
+	page := genericSlice(cache["pages"])[0].(map[string]interface{})
+	object := genericSlice(page["objects"])[0].(map[string]interface{})
+	if theme["colorOverride"] != true || theme["backgroundColorOverride"] != true ||
+		object["style"].(map[string]interface{})["color"] != "#abcdef" ||
+		page["background"].(map[string]interface{})["color"] != "#345678" {
+		t.Fatalf("rebuilt deck lost saved colors: theme=%v page=%v", theme, page)
+	}
+	chorus := genericSlice(cache["pages"])[1].(map[string]interface{})
+	if page["backgroundOverride"] != false || chorus["backgroundOverride"] != true ||
+		chorus["background"].(map[string]interface{})["color"] != "#1188bb" {
+		t.Fatalf("rebuilt deck did not preserve explicit page color: %v", chorus)
 	}
 }
 
@@ -595,6 +623,9 @@ func TestDeckEditorSavePreservesCanonicalOnlySectionFields(t *testing.T) {
 		"schema": canonicalSongSchemaVersion,
 		"id":     "editor_round_trip",
 		"title":  "Before Edit",
+		"defaultRender": map[string]interface{}{
+			"background": map[string]interface{}{"color": "#112233", "path": "/old.png"},
+		},
 		"metadata": map[string]interface{}{
 			"authors":   []interface{}{"Writer"},
 			"copyright": "",
@@ -631,17 +662,23 @@ func TestDeckEditorSavePreservesCanonicalOnlySectionFields(t *testing.T) {
 		"playOrder": []interface{}{map[string]interface{}{"sectionId": "verse", "enabled": true}},
 	}
 	deck := map[string]interface{}{
-		"schema":        slideDeckSchemaVersion,
-		"id":            "editor_round_trip",
-		"title":         "After Edit",
-		"documentType":  "song",
+		"schema":       slideDeckSchemaVersion,
+		"id":           "editor_round_trip",
+		"title":        "After Edit",
+		"documentType": "song",
+		"theme": map[string]interface{}{
+			"textColor": "#abcdef", "colorOverride": true, "fontSize": 70, "fontSizeOverride": true,
+			"backgroundColor": "#101010", "backgroundPath": "", "backgroundColorOverride": true,
+		},
 		"canonicalSong": canonical,
 		"metadata":      canonical["metadata"],
 		"pages": []interface{}{
 			map[string]interface{}{
-				"id":    "verse",
-				"kind":  "verse",
-				"label": "Edited Verse",
+				"id":                 "verse",
+				"kind":               "verse",
+				"label":              "Edited Verse",
+				"backgroundOverride": true,
+				"background":         map[string]interface{}{"type": "color", "color": "#ffee00"},
 				"objects": []interface{}{
 					map[string]interface{}{
 						"id":     "empty_text",
@@ -661,6 +698,18 @@ func TestDeckEditorSavePreservesCanonicalOnlySectionFields(t *testing.T) {
 		t.Fatalf("GetSong failed: %v", err)
 	}
 	got := gotValue.(map[string]interface{})
+	render := got["defaultRender"].(map[string]interface{})
+	background := render["background"].(map[string]interface{})
+	if render["textColorOverride"] != true || render["textColor"] != "#abcdef" ||
+		render["fontSizeOverride"] != true || render["fontSize"] != float64(70) ||
+		background["color"] != "#101010" || background["path"] != "" || background["override"] != true {
+		t.Fatalf("saved deck style did not replace the previous song style: %v", render)
+	}
+	presentation := got["presentation"].(map[string]interface{})
+	override := presentation["pageOverrides"].(map[string]interface{})["verse"].(map[string]interface{})
+	if override["background"].(map[string]interface{})["color"] != "#ffee00" {
+		t.Fatalf("page color was lost: %v", override)
+	}
 	section := genericSlice(got["sections"])[0].(map[string]interface{})
 	if section["number"] != float64(3) || section["customSource"] != "keep" {
 		t.Fatalf("canonical-only section fields were lost: %#v", section)

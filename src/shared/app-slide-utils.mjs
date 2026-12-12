@@ -350,7 +350,9 @@ function backgroundsEqual(left, right) {
 
 function normalizePage(page, { inheritedBackground = null } = {}) {
   if (!page || typeof page !== "object") return null;
-  const background = normalizeBackground(page.background);
+  const background = page.backgroundOverride === false && inheritedBackground
+    ? { ...inheritedBackground }
+    : normalizeBackground(page.background);
   return {
     id: page.id || shortId("page"),
     ...(typeof page.kind === "string" && page.kind.trim()
@@ -758,13 +760,17 @@ function songDefaultRenderToDeckTheme(defaultRender = {}) {
   return {
     ...DEFAULT_DECK_THEME,
     ...(render.fontFamily ? { fontFamily: render.fontFamily } : {}),
-    ...(render.fontFamilyOverride === true ? { fontFamilyOverride: true } : {}),
+    fontFamilyOverride: render.fontFamilyOverride === true,
+    fontSizeOverride: render.fontSizeOverride === true,
+    colorOverride: render.textColorOverride === true || render.colorOverride === true,
+    backgroundColorOverride: background.override === true || render.backgroundColorOverride === true,
+    backgroundPathOverride: background.override === true || render.backgroundPathOverride === true,
     ...(Number.isFinite(fontSize) && fontSize > 0 ? { fontSize } : {}),
     ...(Number.isFinite(minFontSize) && minFontSize > 0 ? { minFontSize } : {}),
     ...(render.autosizeMode ? { autosizeMode: render.autosizeMode } : {}),
     ...(render.textColor || render.color ? { textColor: render.textColor || render.color } : {}),
     ...(background.color || render.backgroundColor ? { backgroundColor: background.color || render.backgroundColor } : {}),
-    ...(background.path || render.backgroundPath ? { backgroundPath: background.path || render.backgroundPath } : {}),
+    backgroundPath: background.path ?? render.backgroundPath ?? "",
   };
 }
 
@@ -993,6 +999,10 @@ export function deckDefaultRender(deck) {
     color: theme.textColor || DEFAULT_DECK_THEME.textColor,
     fontFamily: theme.fontFamily || DEFAULT_DECK_THEME.fontFamily,
     fontFamilyOverride: theme.fontFamilyOverride === true,
+    fontSizeOverride: theme.fontSizeOverride === true,
+    colorOverride: theme.colorOverride === true,
+    backgroundColorOverride: theme.backgroundColorOverride === true,
+    backgroundPathOverride: theme.backgroundPathOverride === true,
     fontSize: Number.isFinite(theme.fontSize) ? theme.fontSize : DEFAULT_DECK_THEME.fontSize,
     autosizeMode: theme.autosizeMode || "fit",
     minFontSize: Number.isFinite(theme.minFontSize) ? theme.minFontSize : DEFAULT_DECK_THEME.minFontSize,

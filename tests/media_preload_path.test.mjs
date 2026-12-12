@@ -81,7 +81,7 @@ test("audience replacements serialize close and creation, and recover after a fa
     resolveDisplaySelection: value => value ? { display: {}, value } : null,
     fullscreenWindowBoundsForDisplay: () => ({}), measurePerformance: (_label, action) => action(),
     additionalArgumentValue() {}, waitForAudienceOutputBootstrap: () => ({ promise: Promise.resolve(), cancel() {} }),
-    applyMediaWindowPresentationMode() {}, installTimeRemainingMessagePort() {}, publishOutputStatus() {},
+    configureAudiencePeek() {}, applyMediaWindowPresentationMode() {}, installTimeRemainingMessagePort() {}, publishOutputStatus() {},
     stopMediaPlaybackPowerHint() {}, settings: { set: async () => {} },
   });
   vm.runInContext(source.match(/^async function handleCreateMediaWindow\([\s\S]*?^}/m)[0], state);

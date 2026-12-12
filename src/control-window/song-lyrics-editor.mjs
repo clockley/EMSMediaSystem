@@ -13,13 +13,16 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
   const textarea = el("songLyricsDocument");
   const strip = el("songGeneratedSlides");
   const controller = new AbortController();
+  let arrangementListeners = new AbortController();
+  let thumbnailListeners = new AbortController();
   const renderers = new Map();
   function paintPreview(viewport, message) {
     if (injectedPainter) return injectedPainter(viewport, message);
     if (!renderers.has(viewport)) renderers.set(viewport, createNativeSlideRenderer({ viewport }));
     renderers.get(viewport).render(message);
   }
-  const listen = (node, event, handler) => node?.addEventListener(event, handler, { signal: controller.signal });
+  const listen = (node, event, handler, owner = controller) =>
+    node?.addEventListener(event, handler, { signal: owner.signal });
   const saved = song.metadata?.extra?.lyricsEditor;
   const pseudoIds = new Set(saved?.pseudoSectionIds || []);
   let documentState = serializeSongEditorDocument({ ...copy(song), sections: song.sections.filter((s) => !pseudoIds.has(s.id)), playOrder: [] });
@@ -35,7 +38,8 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
   let parseDiagnostics = [];
   let history = [];
   let future = [];
-  let dragIndex = null;
+  let dragPayload = null;
+  const dragType = "application/x-ems-song-arrangement";
   textarea.value = documentState.text;
 
   const state = () => ({ documentState: copy(documentState), entries: copy(entries), customOrder });
@@ -130,13 +134,13 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
         ? section.id : `{${section.label}}`;
     }).join(", ");
   }
-  function button(text, label, action) {
+  function button(text, label, action, owner = arrangementListeners) {
     const node = doc.createElement("button");
     node.type = "button";
     node.textContent = text;
     node.setAttribute("aria-label", label);
     node.title = label;
-    listen(node, "click", () => { if (!disposed) action(); });
+    listen(node, "click", () => { if (!disposed) action(); }, owner);
     return node;
   }
   function mutateEntries(action, focusIndex = null) {
@@ -144,22 +148,115 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
     action();
     orderDiagnostics = [];
     changed();
-    if (focusIndex != null) el("songArrangementChips").children[focusIndex]?.querySelector("select")?.focus();
+    if (focusIndex != null) el("songArrangementChips").querySelectorAll(".song-lyrics-editor__chip")[focusIndex]?.querySelector("select")?.focus();
   }
   function move(from, to) {
-    if (from === to || to < 0 || to >= entries.length) return;
-    mutateEntries(() => entries.splice(to, 0, entries.splice(from, 1)[0]), to);
+    const active = customOrder ? entries : sourceEntries();
+    if (from === to || from < 0 || from >= active.length || to < 0 || to >= active.length) return;
+    mutateEntries(() => {
+      if (!customOrder) { entries = active; customOrder = true; }
+      entries.splice(to, 0, entries.splice(from, 1)[0]);
+    }, to);
+    announce(`Moved ${entryLabel(entries[to])} to position ${to + 1}.`);
+  }
+  function announce(message) {
+    el("songArrangementStatus").textContent = message;
+  }
+  function addEntry(entry, index) {
+    mutateEntries(() => {
+      if (!customOrder) { entries = sourceEntries(); customOrder = true; }
+      entries.splice(index, 0, { ...copy(entry), id: uid(), enabled: true });
+    }, index);
+    announce(`Added ${entryLabel(entry)} at position ${index + 1}.`);
+  }
+  function clearDrag() {
+    dragPayload = null;
+    root.querySelectorAll(".is-drop-target, .is-dragging").forEach((node) => node.classList.remove("is-drop-target", "is-dragging"));
+  }
+  function draggable(node, payload) {
+    node.draggable = true;
+    listen(node, "dragstart", (event) => {
+      dragPayload = payload;
+      event.dataTransfer.effectAllowed = payload.kind === "move" ? "move" : "copy";
+      event.dataTransfer.setData(dragType, JSON.stringify(payload));
+      node.classList.add("is-dragging");
+    }, arrangementListeners);
+    listen(node, "dragend", clearDrag, arrangementListeners);
+  }
+  function dropTarget(node, getIndex) {
+    listen(node, "dragover", (event) => {
+      if (!dragPayload || !event.dataTransfer.types.includes(dragType)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = dragPayload.kind === "move" ? "move" : "copy";
+      root.querySelectorAll(".is-drop-target").forEach((target) => target.classList.remove("is-drop-target"));
+      node.classList.add("is-drop-target");
+      if (node.classList.contains("song-lyrics-editor__chip")) {
+        node.dataset.dropEdge = event.clientY < node.getBoundingClientRect().top + node.offsetHeight / 2 ? "before" : "after";
+      }
+      // Keep long arrangements usable without leaving the drag operation.
+      const body = el("songArrangementChips");
+      const bounds = body.getBoundingClientRect();
+      if (event.clientY < bounds.top + 32) body.scrollTop -= 16;
+      if (event.clientY > bounds.bottom - 32) body.scrollTop += 16;
+    }, arrangementListeners);
+    listen(node, "dragleave", (event) => {
+      if (!node.contains(event.relatedTarget)) node.classList.remove("is-drop-target");
+    }, arrangementListeners);
+    listen(node, "drop", (event) => {
+      if (!dragPayload || !event.dataTransfer.types.includes(dragType)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const payload = dragPayload;
+      const index = getIndex(event);
+      clearDrag();
+      if (payload.kind === "add") addEntry(payload.entry, index);
+      else move(payload.index, index > payload.index ? index - 1 : index);
+    }, arrangementListeners);
   }
   function renderArrangement() {
+    arrangementListeners.abort();
+    arrangementListeners = new AbortController();
     el("songArrangementCustom").checked = customOrder;
     el("songArrangementOrder").disabled = !customOrder;
-    el("songArrangementAdd").disabled = !customOrder;
+    el("songArrangementAdd").disabled = false;
     if (doc.activeElement !== el("songArrangementOrder")) el("songArrangementOrder").value = orderText();
     const chips = el("songArrangementChips");
     chips.replaceChildren();
-    (customOrder ? entries : sourceEntries()).forEach((entry, index) => {
+    const activeEntries = customOrder ? entries : sourceEntries();
+    el("songArrangementCount").textContent = String(activeEntries.length);
+    const palette = el("songArrangementPalette");
+    palette.replaceChildren();
+    const available = documentState.song.sections.map((section) => ({ sectionId: section.id }));
+    available.push({ target: { kind: "title" } }, { target: { kind: "blank" } });
+    for (const entry of available) {
+      const item = button("", `Add ${entryLabel(entry)} to arrangement`, () => addEntry(entry, activeEntries.length));
+      item.className = "song-lyrics-editor__palette-item";
+      const name = doc.createElement("strong");
+      name.textContent = entryLabel(entry);
+      const excerpt = doc.createElement("span");
+      excerpt.textContent = sectionExcerpt(entry) || (entry.target?.kind === "title" ? "Song title slide" : "Empty slide");
+      item.append(name, excerpt);
+      draggable(item, { kind: "add", entry });
+      palette.append(item);
+    }
+    const slot = (index) => {
+      const node = doc.createElement("div");
+      node.className = "song-lyrics-editor__drop-slot";
+      node.dataset.insertIndex = String(index);
+      node.setAttribute("aria-hidden", "true");
+      dropTarget(node, () => index);
+      chips.append(node);
+    };
+    slot(0);
+    activeEntries.forEach((entry, index) => {
       const chip = doc.createElement("div");
       chip.className = "song-lyrics-editor__chip";
+      const position = doc.createElement("span");
+      position.className = "song-lyrics-editor__position";
+      position.textContent = String(index + 1);
+      const content = doc.createElement("div");
+      content.className = "song-lyrics-editor__chip-content";
       const select = doc.createElement("select");
       select.setAttribute("aria-label", `Arrangement occurrence ${index + 1}`);
       const options = documentState.song.sections.map((section) => [section.id, entryLabel({ sectionId: section.id })]);
@@ -171,28 +268,53 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
       select.disabled = !customOrder;
       listen(select, "change", () => mutateEntries(() => {
         entries[index] = { id: entry.id, enabled: true, ...(select.value.startsWith("@") ? { target: { kind: select.value.slice(1) } } : { sectionId: select.value }) };
-      }, index));
-      chip.append(select);
-      if (customOrder) {
-        chip.draggable = true;
-        listen(chip, "dragstart", (event) => { dragIndex = index; event.dataTransfer.setData("text/plain", String(index)); });
-        listen(chip, "dragover", (event) => event.preventDefault());
-        listen(chip, "drop", (event) => { event.preventDefault(); if (dragIndex != null) move(dragIndex, index); dragIndex = null; });
-        listen(chip, "dragend", () => { dragIndex = null; });
-        const left = button("<", `Move occurrence ${index + 1} left`, () => move(index, index - 1));
-        const right = button(">", `Move occurrence ${index + 1} right`, () => move(index, index + 1));
+      }, index), arrangementListeners);
+      const excerpt = doc.createElement("span");
+      excerpt.className = "song-lyrics-editor__excerpt";
+      excerpt.textContent = sectionExcerpt(entry);
+      content.append(select, excerpt);
+      chip.append(position, content);
+      dropTarget(chip, (event) => index + (event.clientY >= chip.getBoundingClientRect().top + chip.offsetHeight / 2 ? 1 : 0));
+      {
+        const handle = button("", `Drag occurrence ${index + 1} to reorder`, () => select.focus());
+        handle.className = "song-lyrics-editor__drag-handle";
+        handle.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5" cy="4" r="1"/><circle cx="11" cy="4" r="1"/><circle cx="5" cy="8" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="11" cy="12" r="1"/></svg>';
+        draggable(chip, { kind: "move", index });
+        const left = button("", `Move occurrence ${index + 1} up`, () => move(index, index - 1));
+        const right = button("", `Move occurrence ${index + 1} down`, () => move(index, index + 1));
+        left.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 10 4-4 4 4" stroke-width="1.5"/></svg>';
+        right.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke-width="1.5"/></svg>';
+        left.title = "Move section up";
+        right.title = "Move section down";
         left.disabled = index === 0;
-        right.disabled = index === entries.length - 1;
-        chip.append(left, right, button("x", `Remove occurrence ${index + 1}`, () => mutateEntries(() => entries.splice(index, 1), Math.max(0, index - 1))));
+        right.disabled = index === activeEntries.length - 1;
+        const remove = button("", `Remove occurrence ${index + 1}`, () => mutateEntries(() => entries.splice(index, 1), Math.max(0, index - 1)));
+        remove.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke-width="1.5"/></svg>';
+        chip.prepend(handle);
+        chip.append(left, right);
+        if (customOrder) chip.append(remove);
       }
       chips.append(chip);
+      slot(index + 1);
     });
+    if (!activeEntries.length) {
+      const empty = doc.createElement("p");
+      empty.className = "song-lyrics-editor__empty-arrangement";
+      empty.textContent = "Drop a section here to start your arrangement";
+      dropTarget(empty, () => 0);
+      chips.append(empty);
+    }
+  }
+  function sectionExcerpt(entry) {
+    const section = documentState.song.sections.find((s) => s.id === entry.sectionId);
+    return section?.blocks.filter((block) => block.type === "lyricLine").map((block) => block.primary?.segments?.map((run) => run.text).join("") || "").filter(Boolean).slice(0, 2).join(" / ") || "";
   }
   function changed() {
     committedState = state();
     onChange(snapshot());
     renderArrangement();
     validate();
+    syncEmphasis();
     refresh();
   }
   function parseText() {
@@ -245,6 +367,67 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
     }
     changed();
   }
+  function emphasisRuns() {
+    const start = textarea.selectionStart;
+    const end = textarea.selectionEnd;
+    const selected = [];
+    for (const section of documentState.song.sections) {
+      for (const block of section.blocks) {
+        if (block.type !== "lyricLine") continue;
+        const source = documentState.sourceMap.find((range) => range.type === "block" && range.blockId === block.id && range.sectionId === section.id);
+        if (!source) continue;
+        let offset = source.contentStart;
+        for (const run of block.primary.segments) {
+          const next = offset + run.text.length;
+          if (start === end ? start >= offset && start < next : start < next && end > offset) selected.push(run);
+          offset = next;
+        }
+      }
+    }
+    return selected;
+  }
+  function hasEmphasis(run, kind) {
+    const style = { ...run.style, ...run.style?.songEditor };
+    if (kind === "bold") {
+      const weight = style.fontWeight ?? (style.bold != null ? (style.bold ? "700" : "400") : getRender().fontWeight ?? "700");
+      return weight === "bold" || Number(weight) >= 600;
+    }
+    const fontStyle = style.fontStyle ?? (style.italic != null ? (style.italic ? "italic" : "normal") : getRender().fontStyle ?? "normal");
+    return fontStyle === "italic" || fontStyle === "oblique";
+  }
+  function syncEmphasis() {
+    const runs = emphasisRuns();
+    for (const kind of ["bold", "italic"]) {
+      el("songLyricsToolbar").querySelector(`[data-song-lyrics-action="${kind}"]`).setAttribute("aria-pressed", String(runs.length > 0 && runs.every((run) => hasEmphasis(run, kind))));
+    }
+  }
+  function formatLyrics(kind) {
+    // A caret formats its lyric line; a selection formats only the selected text.
+    if (textarea.selectionStart === textarea.selectionEnd) {
+      const caret = textarea.selectionStart;
+      const source = documentState.sourceMap.find((range) => range.type === "block" && caret >= range.contentStart && caret <= range.end);
+      if (!source) {
+        el("songLyricsDiagnostics").textContent = "Place the cursor in a lyric line or select lyrics to format.";
+        textarea.focus({ preventScroll: true });
+        return;
+      }
+      textarea.setSelectionRange(source.contentStart, source.end);
+    }
+    const runs = emphasisRuns();
+    if (!runs.length) {
+      el("songLyricsDiagnostics").textContent = "Place the cursor in a lyric line or select lyrics to format.";
+      textarea.focus({ preventScroll: true });
+      return;
+    }
+    const active = runs.length > 0 && runs.every((run) => hasEmphasis(run, kind));
+    if (kind === "bold") applyStyle({ fontWeight: active ? "400" : "700" });
+    if (kind === "italic") applyStyle({ fontStyle: active ? "normal" : "italic" });
+    if (kind === "clear") applyStyle({ fontWeight: "400", fontStyle: "normal" });
+    const source = documentState.sourceMap.find((range) => range.type === "block" && textarea.selectionStart < range.end && textarea.selectionEnd > range.contentStart);
+    const target = slides.find((slide) => slide.sectionId === source?.sectionId && slide.blocks.some((block) => block.id === source.blockId));
+    if (target && !slides.find((slide) => slide.slideId === selectedSlideId)?.blocks.some((block) => block.id === source.blockId)) selectSlide(target);
+    textarea.focus({ preventScroll: true });
+  }
   function selectSlide(slide, selectSource = false) {
     selectedSlideId = slide.slideId;
     if (selectSource) {
@@ -277,6 +460,8 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
   }
   // Only mount a window of thumbnails. The spacers preserve horizontal navigation.
   function renderStrip() {
+    thumbnailListeners.abort();
+    thumbnailListeners = new AbortController();
     const width = 176;
     const first = Math.max(0, Math.floor(strip.scrollLeft / width) - 2);
     const last = Math.min(slides.length, first + Math.ceil((strip.clientWidth || 900) / width) + 5);
@@ -288,7 +473,7 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
     const spacer = (size) => { const node = doc.createElement("div"); node.style.flex = `0 0 ${size}px`; node.setAttribute("aria-hidden", "true"); return node; };
     if (first) strip.append(spacer(first * width - 10));
     slides.slice(first, last).forEach((slide, offset) => {
-      const tile = button("", `${first + offset + 1}: ${slide.sectionLabel}, part ${slide.chunkIndex + 1}, occurrence ${slide.occurrenceIndex + 1}`, () => selectSlide(slide, true));
+      const tile = button("", `${first + offset + 1}: ${slide.sectionLabel}, part ${slide.chunkIndex + 1}, occurrence ${slide.occurrenceIndex + 1}`, () => selectSlide(slide, true), thumbnailListeners);
       tile.className = "song-lyrics-editor__thumbnail";
       tile.setAttribute("aria-pressed", String(slide.slideId === selectedSlideId));
       const canvas = doc.createElement("div");
@@ -331,10 +516,20 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
 
   listen(textarea, "input", (event) => { if (!event.isComposing) parseText(); });
   listen(textarea, "compositionend", parseText);
+  listen(textarea, "select", syncEmphasis);
+  listen(textarea, "keyup", syncEmphasis);
+  listen(textarea, "click", syncEmphasis);
+  listen(el("songLyricsToolbar"), "mousedown", (event) => {
+    if (event.button === 0 && event.target.closest("[data-song-lyrics-action]")) event.preventDefault();
+  });
   listen(root, "keydown", (event) => {
     if (event.target.matches("input, textarea, select, [contenteditable]")) event.stopPropagation();
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && event.target === textarea) {
       event.preventDefault(); event.shiftKey ? redo() : undo();
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && ["b", "i"].includes(event.key.toLowerCase()) && event.target === textarea) {
+      event.preventDefault();
+      formatLyrics(event.key.toLowerCase() === "b" ? "bold" : "italic");
     }
     if (event.target === textarea && event.key === "Enter" && event.shiftKey) {
       event.preventDefault(); insert("\u2028");
@@ -353,17 +548,15 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
     orderDiagnostics = parsed.diagnostics;
     changed();
   });
-  listen(el("songArrangementAdd"), "click", () => mutateEntries(() => {
-    const section = documentState.song.sections[0];
-    if (section) entries.push({ id: uid(), sectionId: section.id, enabled: true });
-  }, entries.length));
+  listen(el("songArrangementAdd"), "click", () => {
+    el("songArrangementPalette").querySelector("button")?.focus();
+    announce("Choose a section to add, or drag it into the singing order.");
+  });
   listen(el("songLyricsToolbar"), "click", (event) => {
     const action = event.target.closest("[data-song-lyrics-action]")?.dataset.songLyricsAction;
     if (action === "section") insert("\n{New section}\n");
     if (action === "break") insert("\n--\n");
-    if (action === "bold") applyStyle({ fontWeight: "700" });
-    if (action === "italic") applyStyle({ fontStyle: "italic" });
-    if (action === "clear") applyStyle({ fontWeight: "400", fontStyle: "normal" });
+    if (["bold", "italic", "clear"].includes(action)) formatLyrics(action);
     if (action === "undo") undo();
     if (action === "redo") redo();
   });
@@ -388,6 +581,7 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
   observer.observe(el("songEditorLivePreviewSlide"));
   observer.observe(strip);
   renderArrangement();
+  syncEmphasis();
   validate();
   onChange(snapshot());
   refresh();
@@ -396,6 +590,8 @@ export function createSongLyricsEditor({ root, song, getRender, onChange, resolv
     flush() { parseText(); return validate() ? snapshot() : null; },
     dispose() {
       disposed = true; revision++; clearTimeout(timer); observer.disconnect(); controller.abort();
+      arrangementListeners.abort();
+      thumbnailListeners.abort();
       for (const renderer of renderers.values()) renderer.dispose();
       renderers.clear();
     },

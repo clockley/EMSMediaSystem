@@ -78,7 +78,7 @@ function harness() {
     currentSongQueueItem: null, currentSongThemeEditingContext: null,
     songLyricsEditor: null, songLyricsEditorOriginal: null, songLyricsEditorQueueItem: null,
     songEditorSections: [], songEditorActiveIndex: 0, songEditorRevision: 0,
-    songEditorLibrarySaveInFlight: false, songLowerThirdState: { sourceKey: "" }, mediaQueue: [],
+    songEditorLibrarySaveInFlight: false, songEditorInitialFolderId: null, songLowerThirdState: { sourceKey: "" }, mediaQueue: [],
     songEditorOpenGate: createLatestRequestGate(), songEditorSaveGate: createLatestRequestGate(),
     songWorkspaceLoadGate: createLatestRequestGate(), songLibraryIntentGate: createLatestRequestGate(),
     appliedPresentationTheme: { id: "applied-theme", profiles: { song: resolvedTheme } },
@@ -285,6 +285,63 @@ for (const format of ["AST", "deck"]) {
     });
   }
 }
+
+test("Save to Library keeps rich lyrics outside the play order and explicit song colors", async () => {
+  const { context: c, library } = harness();
+  const song = savedSong();
+  const omitted = { ...structuredClone(song.sections[0]), id: "omitted" };
+  song.sections.push(omitted);
+  song.playOrder = [{ sectionId: "verse", enabled: true }];
+  library.set(song.id, song);
+  await c.openSongEditor(song);
+  Object.assign(c.currentSongRenderState, { colorOverride: true, backgroundColorOverride: true });
+  assert.equal(await c.saveSongEditor(), true);
+  const saved = c.songsAPI.save.mock.calls[0].arguments[0];
+  assert.deepEqual(saved.sections[1].blocks, omitted.blocks);
+  const restored = slideUtils.deckDefaultRender(slideUtils.songAstToDeck(saved));
+  assert.equal(restored.colorOverride, true);
+  assert.equal(restored.backgroundColorOverride, true);
+  assert.equal(restored.color, savedRender.color);
+  assert.equal(restored.backgroundColor, savedRender.backgroundColor);
+});
+
+test("workspace library save keeps the lyric source and coalesces repeated clicks", async () => {
+  const { context: c, elements } = harness();
+  const shell = await readFile(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8");
+  const button = {
+    disabled: false, hidden: false,
+    addEventListener(_type, handler) { this.click = () => handler({ currentTarget: this }); },
+  };
+  elements.set("songsSaveToLibraryBtn", button);
+  c.songWorkspaceSaveGate = createLatestRequestGate();
+  c.currentWorkspaceSong = savedSong();
+  c.currentWorkspaceSong.metadata.extra = { lyricsEditor: { version: 1 } };
+  c.syncCurrentWorkspaceSongDefaultRender = mock.fn();
+  c.updateScheduleSongsWithUpdatedSong = mock.fn();
+  const save = deferred();
+  c.songsAPI.save.mock.mockImplementation(() => save.promise);
+  const start = shell.indexOf('document.getElementById("songsSaveToLibraryBtn")?.addEventListener');
+  vm.runInContext(shell.slice(start, shell.indexOf('document.getElementById("songsEditBtn")', start)), c);
+  const pending = button.click();
+  await button.click();
+  assert.equal(c.songsAPI.save.mock.callCount(), 1);
+  assert.deepEqual(c.songsAPI.save.mock.calls[0].arguments[0], c.currentWorkspaceSong);
+  save.resolve(c.currentWorkspaceSong);
+  await pending;
+  assert.equal(button.hidden, true);
+});
+
+test("a style save preserves a folder move made after the editor opened", async () => {
+  const { context: c, library } = harness();
+  const song = savedSong();
+  song.folderId = "original";
+  library.set(song.id, song);
+  await c.openSongEditor(song);
+  c.currentWorkspaceSong.folderId = "moved";
+  c.songsAPI.save.mock.mockImplementation(async doc => ({ ...doc, folderId: "moved" }));
+  assert.equal(await c.saveSongEditor(), true);
+  assert.equal(c.songsAPI.moveToFolder.mock.callCount(), 0);
+});
 
 for (const intent of ["open", "load", "library activation"]) {
   for (const outcome of ["success", "failure"]) {

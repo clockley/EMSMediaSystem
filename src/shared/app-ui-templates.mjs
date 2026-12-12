@@ -420,7 +420,7 @@ export function generateMediaFormHTML() {
                       <input type="text" id="songEditorTitle" placeholder="Song title" autocomplete="off">
                     </label>
                     <details class="song-lyrics-editor__details">
-                      <summary>Details</summary>
+                      <summary>Song Details</summary>
                       <div class="song-lyrics-editor__metadata">
                         <label for="songEditorNumber">Number
                           <input type="number" id="songEditorNumber" min="1" placeholder="#">
@@ -445,18 +445,29 @@ export function generateMediaFormHTML() {
                       <h3>Arrangement</h3>
                       <label class="song-lyrics-editor__toggle" for="songArrangementCustom">
                         <input type="checkbox" id="songArrangementCustom" aria-controls="songArrangementChips songArrangementOrder songArrangementAdd">
-                        Custom order
+                        Custom arrangement
                       </label>
                     </div>
-                    <div class="song-lyrics-editor__arrangement-row">
-                      <div id="songArrangementChips" class="song-lyrics-editor__chips" role="group" aria-label="Sections in singing order"></div>
-                      <button type="button" id="songArrangementAdd" class="pill-button secondary" aria-label="Add section to arrangement">+ Add section</button>
+                    <p id="songArrangementHint" class="song-lyrics-editor__hint">Drag sections into the arrangement. Drag a card to reorder it, or add a section again to repeat it.</p>
+                    <div class="song-lyrics-editor__arrangement-layout">
+                      <div class="song-lyrics-editor__section-library">
+                        <h4>Available Sections</h4>
+                        <div id="songArrangementPalette" class="song-lyrics-editor__palette" role="group" aria-label="Sections available to add"></div>
+                        <button type="button" id="songArrangementAdd" class="pill-button secondary" aria-label="Choose a section to add" aria-controls="songArrangementPalette">Choose Section</button>
+                      </div>
+                      <div class="song-lyrics-editor__sequence">
+                        <h4>Singing Order <span id="songArrangementCount"></span></h4>
+                        <div id="songArrangementChips" class="song-lyrics-editor__chips" role="group" aria-label="Sections in singing order" aria-describedby="songArrangementHint"></div>
+                      </div>
                     </div>
-                    <label class="song-lyrics-editor__order" for="songArrangementOrder">
-                      <span>Order</span>
-                      <input type="text" id="songArrangementOrder" placeholder="V1, C, V2, C" autocomplete="off" spellcheck="false" aria-describedby="songArrangementHint">
-                    </label>
-                    <p id="songArrangementHint" class="song-lyrics-editor__hint">Repeat section labels to sing them again. Turn off custom order to use the lyrics document order.</p>
+                    <details class="song-lyrics-editor__advanced-order">
+                      <summary>Edit Order as Text</summary>
+                      <label class="song-lyrics-editor__order" for="songArrangementOrder">
+                        <span>Order</span>
+                        <input type="text" id="songArrangementOrder" placeholder="V1, C, V2, C" autocomplete="off" spellcheck="false" aria-describedby="songArrangementHint">
+                      </label>
+                    </details>
+                    <div id="songArrangementStatus" class="song-lyrics-editor__sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
                   </section>
                   <div class="song-lyrics-editor__workspace">
                     <section class="song-lyrics-editor__document" aria-label="Lyrics editor">
@@ -465,15 +476,15 @@ export function generateMediaFormHTML() {
                         <div id="songLyricsToolbar" class="song-lyrics-editor__toolbar" role="group" aria-label="Lyrics tools">
                           <button type="button" class="pill-button secondary" data-song-lyrics-action="undo" aria-label="Undo lyrics or arrangement edit">Undo</button>
                           <button type="button" class="pill-button secondary" data-song-lyrics-action="redo" aria-label="Redo lyrics or arrangement edit">Redo</button>
-                          <button type="button" class="pill-button secondary" data-song-lyrics-action="bold" aria-label="Bold selected lyrics"><b>B</b></button>
-                          <button type="button" class="pill-button secondary" data-song-lyrics-action="italic" aria-label="Italicize selected lyrics"><i>I</i></button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="bold" aria-label="Bold selected lyrics" aria-pressed="false" title="Bold selection or current lyric line (Ctrl+B)"><b>B</b></button>
+                          <button type="button" class="pill-button secondary" data-song-lyrics-action="italic" aria-label="Italicize selected lyrics" aria-pressed="false" title="Italicize selection or current lyric line (Ctrl+I)"><i>I</i></button>
                           <button type="button" class="pill-button secondary" data-song-lyrics-action="clear" aria-label="Remove emphasis from selected lyrics">Normal</button>
                           <button type="button" class="pill-button secondary" data-song-lyrics-action="section" aria-controls="songLyricsDocument">Insert section</button>
                           <button type="button" class="pill-button secondary" data-song-lyrics-action="break" aria-controls="songLyricsDocument">Slide break</button>
                         </div>
                       </div>
                       <textarea id="songLyricsDocument" class="song-lyrics-editor__textarea" rows="14" spellcheck="true" aria-describedby="songLyricsHint" placeholder="VERSE 1&#10;Paste or type lyrics here&#10;&#10;CHORUS&#10;Continue your song"></textarea>
-                      <p id="songLyricsHint" class="song-lyrics-editor__hint">Use VERSE 1, CHORUS, [Verse 1] or {Custom label}. Empty lines and -- split slides. Shift+Enter keeps a line break within the slide. Formatting is stored in the EMS AST, not as markup.</p>
+                      <p id="songLyricsHint" class="song-lyrics-editor__hint">Label sections with VERSE 1, CHORUS or {Custom label}. Use an empty line or Slide break to start a new slide. Shift+Enter keeps lines on the same slide. Bold and italic format the selection or current lyric line; see the result in Audience Preview.</p>
                       <div id="songLyricsDiagnostics" class="song-lyrics-editor__diagnostics" role="status" aria-live="polite" aria-atomic="true"></div>
                     </section>
                     <aside class="song-lyrics-editor__preview" aria-label="Song preview and theme">
@@ -564,7 +575,7 @@ export function generateMediaFormHTML() {
                     </aside>
                   </div>
                   <section class="song-lyrics-editor__generated" aria-label="Generated slides">
-                    <div class="song-lyrics-editor__section-heading"><h3>Generated Slides</h3></div>
+                    <div class="song-lyrics-editor__section-heading"><h3>Slide Preview</h3><span class="song-lyrics-editor__hint">Select a slide to edit its lyrics</span></div>
                     <div id="songGeneratedSlides" class="song-lyrics-editor__slides" role="group" aria-label="Generated slide previews" tabindex="0"></div>
                   </section>
                 </div>

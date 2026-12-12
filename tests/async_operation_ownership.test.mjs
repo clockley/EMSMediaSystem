@@ -255,7 +255,7 @@ test("async UI handlers validate stable ownership after awaits", async () => {
   assert.match(songEditorSave, /if \(songEditorLibrarySaveInFlight\) return false/);
   assert.ok(
     songEditorSave.indexOf("songEditorLibrarySaveInFlight = true") <
-      songEditorSave.indexOf("await songsAPI.save(songDeck)"),
+      songEditorSave.indexOf("await songsAPI.save("),
     "a repeated editor save must be rejected before either persistence call can overlap",
   );
   assert.match(songEditorSave, /finally \{\s*songEditorLibrarySaveInFlight = false/);

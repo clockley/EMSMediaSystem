@@ -155,6 +155,16 @@ async function test(name, action) {
   }
 }
 
+await test("replaced arrangement buttons release their handlers", () => {
+  const h = mount();
+  const oldButton = h.el("songArrangementPalette").querySelector("button");
+  oldButton.click();
+  assert(!oldButton.isConnected, "changing the arrangement should replace the palette");
+  const after = h.editor.flush().playOrder;
+  oldButton.click();
+  equal(h.editor.flush().playOrder, after, "a detached button cannot change the song");
+});
+
 for (const [source, display] of [
   ["rebeccapurple", "#663399"],
   ["rgb(18, 52, 86)", "#123456"],
@@ -232,6 +242,33 @@ await test("style font control selects custom families without duplicating or re
   syncSongEditorFontInput(null, first);
 });
 
+await test("lower-third view stays hidden only while the song editor is open", async () => {
+  const h = mount();
+  const workspace = document.createElement("section");
+  workspace.id = "songsWorkspace";
+  const template = document.createElement("template");
+  template.innerHTML = generateMediaFormHTML();
+  const panel = template.content.querySelector("#songLowerThirdPanel");
+  assert(panel, "Production workspace contains the lower-third panel");
+  panel.hidden = false;
+  h.root.before(workspace);
+  workspace.append(h.root, panel);
+  try {
+    h.root.hidden = true;
+    assert(getComputedStyle(panel).display !== "none", "Lower-third view is available outside the editor");
+    h.root.hidden = false;
+    equal(getComputedStyle(panel).display, "none", "Opening the editor removes the lower-third view from layout");
+    panel.hidden = true;
+    panel.hidden = false;
+    equal(getComputedStyle(panel).display, "none", "Workspace updates cannot reveal it while editing");
+    h.root.hidden = true;
+    assert(getComputedStyle(panel).display !== "none", "Closing the editor restores the workspace view");
+  } finally {
+    workspace.before(h.root);
+    workspace.remove();
+  }
+});
+
 await test("real drawer compiles explicit breaks and selects the matching lyric source", async () => {
   const h = mount();
   assert(h.el("songLyricsDocument") instanceof HTMLTextAreaElement, "Use the real textarea");
@@ -262,17 +299,95 @@ await test("arrangement repeats have distinct occurrences and editable chips pre
   equal(messages.map(message => message.resolvedUnit.occurrenceIndex), [0, 0, 0, 1, 1], "Repeated chunks share their occurrence index");
   h.tiles()[3].click();
   equal(h.messages.get(h.el("songEditorLivePreviewSlide")).slideId, messages[3].slideId, "Selecting a repeat must not jump to first occurrence");
-  h.button("Move occurrence 3 left");
+  h.button("Move occurrence 3 up");
   equal(entries(h).map(entry => entry.id), [original[0].id, original[2].id, original[1].id], "Move keeps occurrence IDs");
   h.button("Remove occurrence 2");
   equal(entries(h).map(entry => entry.id), [original[0].id, original[1].id], "Remove only the chosen repeat");
-  h.el("songArrangementAdd").click();
-  const select = h.el("songArrangementChips").lastElementChild.querySelector("select");
+  h.button("Add Verse 1 to arrangement");
+  const select = [...h.el("songArrangementChips").querySelectorAll("select")].at(-1);
   select.value = "chorus";
   select.dispatchEvent(new Event("change", { bubbles: true }));
   equal(entries(h).map(entry => entry.sectionId), ["verse", "chorus", "chorus"], "Added chip can change target");
   equal(h.el("songLyricsDocument").value, source, "Arrangement never rewrites lyrics");
   await h.preview(["Morning light", "Hope awakens", "Together we sing", "Together we sing"]);
+});
+
+function dragTo(source, target) {
+  const dataTransfer = new DataTransfer();
+  source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer }));
+  const over = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer });
+  target.dispatchEvent(over);
+  assert(over.defaultPrevented, "Arrangement accepts its own drag payload");
+  assert(target.classList.contains("is-drop-target"), "Drop position is visibly highlighted");
+  target.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }));
+  source.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer }));
+}
+
+await test("palette drag inserts repeats at precise positions and enables custom arrangement", async () => {
+  const h = mount();
+  const source = h.el("songLyricsDocument").value;
+  const palette = () => h.el("songArrangementPalette").querySelector('[aria-label="Add Chorus to arrangement"]');
+  const slot = index => h.el("songArrangementChips").querySelector(`[data-insert-index="${index}"]`);
+  dragTo(palette(), slot(1));
+  assert(h.el("songArrangementCustom").checked, "Dragging from source order enables custom arrangement");
+  equal(entries(h).map(entry => entry.sectionId), ["verse", "chorus", "chorus"], "Insert between source sections");
+  const before = clone(entries(h));
+  dragTo(palette(), slot(0));
+  dragTo(palette(), slot(4));
+  equal(entries(h).map(entry => entry.sectionId), ["chorus", "verse", "chorus", "chorus", "chorus"], "Insert at start and end");
+  equal(entries(h).slice(1, 4), before, "Existing occurrences keep identity");
+  equal(new Set(entries(h).map(entry => entry.id)).size, 5, "Repeated sections have distinct identities");
+  equal(h.el("songLyricsDocument").value, source, "Drag does not rewrite source lyrics");
+  assert(!h.root.querySelector(".is-drop-target, .is-dragging"), "Drag feedback clears after drop");
+  h.key("z", { ctrlKey: true });
+  equal(entries(h).length, 4, "Drag insertion is undoable");
+  h.key("z", { ctrlKey: true, shiftKey: true });
+  equal(entries(h).length, 5, "Drag insertion is redoable");
+});
+
+await test("card drag reorders in both directions and no-op drops keep undo history", async () => {
+  const h = mount();
+  h.toggle();
+  h.order("V1, C, V1");
+  const original = clone(entries(h));
+  const cards = () => h.el("songArrangementChips").querySelectorAll(".song-lyrics-editor__chip");
+  const slot = index => h.el("songArrangementChips").querySelector(`[data-insert-index="${index}"]`);
+  dragTo(cards()[0], slot(3));
+  equal(entries(h).map(entry => entry.id), [original[1].id, original[2].id, original[0].id], "First card moves to end");
+  dragTo(cards()[2], slot(0));
+  equal(entries(h), original, "Last card moves to start without changing entries");
+  dragTo(cards()[1], slot(2));
+  h.key("z", { ctrlKey: true });
+  equal(entries(h).map(entry => entry.id), [original[1].id, original[2].id, original[0].id], "No-op drop does not add an undo checkpoint");
+});
+
+await test("empty arrangement accepts a palette drop and rejects external drags", async () => {
+  const h = mount();
+  h.toggle();
+  h.order("");
+  const empty = h.root.querySelector(".song-lyrics-editor__empty-arrangement");
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData("text/plain", "unrelated content");
+  const external = new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer });
+  empty.dispatchEvent(external);
+  assert(!external.defaultPrevented, "External drag is not accepted");
+  dragTo(h.el("songArrangementPalette").querySelector('[aria-label="Add BLANK to arrangement"]'), empty);
+  equal(entries(h)[0].target, { kind: "blank" }, "Blank slide can start an arrangement");
+  h.saved();
+  await h.preview([""]);
+});
+
+await test("dragging source-order cards enables an undoable custom arrangement", async () => {
+  const h = mount();
+  const source = h.el("songLyricsDocument").value;
+  const cards = h.el("songArrangementChips").querySelectorAll(".song-lyrics-editor__chip");
+  dragTo(cards[1], h.el("songArrangementChips").querySelector('[data-insert-index="0"]'));
+  assert(h.el("songArrangementCustom").checked, "Source-order drag automatically enables custom arrangement");
+  equal(h.saved().playOrder.map(entry => entry.sectionId), ["chorus", "verse"], "Reordered source cards determine playback");
+  equal(h.el("songLyricsDocument").value, source, "Source document stays in authored order");
+  h.key("z", { ctrlKey: true });
+  assert(!h.el("songArrangementCustom").checked, "Undo restores source-order mode");
+  equal(h.saved().playOrder.map(entry => entry.sectionId), ["verse", "chorus"], "Undo restores playback order");
 });
 
 await test("custom order toggle preserves disabled order across save and reopen", async () => {
@@ -281,7 +396,8 @@ await test("custom order toggle preserves disabled order across save and reopen"
   h.order("C, V1, C");
   const custom = clone(entries(h));
   h.toggle();
-  assert(h.el("songArrangementOrder").disabled && h.el("songArrangementAdd").disabled, "Source order disables custom controls");
+  assert(h.el("songArrangementOrder").disabled, "Source order disables text order editing");
+  assert(!h.el("songArrangementAdd").disabled, "Source order still allows choosing a section to add");
   assert([...h.el("songArrangementChips").querySelectorAll("select")].every(node => node.disabled), "Source chips are read-only");
   equal(h.saved().playOrder.map(entry => entry.sectionId), ["verse", "chorus"], "Playback uses document order");
   h = mount(JSON.parse(JSON.stringify(h.saved())));
@@ -395,7 +511,7 @@ await test("invalid and empty arrangements block both save actions without dropp
   h.saved();
   h.order("");
   h.blocked();
-  h.el("songArrangementAdd").click();
+  h.button("Add Verse 1 to arrangement");
   h.saved();
 });
 
@@ -812,8 +928,83 @@ await test("imported emphasis actually renders while base RTF metrics follow the
   equal(runs(h.saved())[0].style.fontSizePt, 14, "Rendering must not erase imported source metrics");
 });
 
+await test("scrollable section palette does not compress or clip names and lyric excerpts", async () => {
+  const song = fixture();
+  song.sections = Array.from({ length: 12 }, (_, index) => ({
+    id: `palette_${index}`, kind: "verse", label: `Verse ${index + 1}`,
+    blocks: [line(`palette_line_${index}`, `Visible lyrics for verse ${index + 1}`)],
+  }));
+  const h = mount(song);
+  const palette = h.el("songArrangementPalette");
+  assert(palette.scrollHeight > palette.clientHeight, "Many sections scroll instead of shrinking");
+  for (const item of palette.querySelectorAll("button")) {
+    const bounds = item.getBoundingClientRect();
+    assert(bounds.height >= 64, "Each palette card keeps its natural height");
+    for (const text of item.querySelectorAll("strong, span")) {
+      const textBounds = text.getBoundingClientRect();
+      assert(textBounds.height >= parseFloat(getComputedStyle(text).lineHeight) - 1, "Section text has a complete line box");
+      assert(textBounds.top >= bounds.top && textBounds.bottom <= bounds.bottom, "Names and excerpts fit within their cards");
+    }
+  }
+});
+
+await test("caret formatting toggles the lyric line, previews it, and supports keyboard undo", async () => {
+  const h = mount(fixture(), { native: true, render: { fontWeight: 400 } });
+  await nativePreview(h, ["Morning light", "Hope awakens", "Together we sing"]);
+  const textarea = h.el("songLyricsDocument");
+  const caret = textarea.value.indexOf("Together") + 3;
+  textarea.focus();
+  textarea.setSelectionRange(caret, caret);
+  h.button("Italicize selected lyrics");
+  await until(() => nativeBody(liveViewport(h)) === "Together we sing", "Formatting previews the edited lyric slide");
+  await renderedStyle(liveViewport(h), "Together we sing", { fontStyle: "italic" });
+  equal(runs(h.saved(), 0, 0)[0].style, undefined, "Formatting does not affect another lyric line");
+  const bold = h.el("songLyricsToolbar").querySelector('[data-song-lyrics-action="bold"]');
+  const italic = h.el("songLyricsToolbar").querySelector('[data-song-lyrics-action="italic"]');
+  equal(italic.getAttribute("aria-pressed"), "true", "Italic toggle reflects the selected line");
+  h.key("b", { ctrlKey: true });
+  await renderedStyle(liveViewport(h), "Together we sing", { fontWeight: "700", fontStyle: "italic" });
+  equal(bold.getAttribute("aria-pressed"), "true", "Bold shortcut updates toolbar state");
+  h.key("b", { ctrlKey: true });
+  await renderedStyle(liveViewport(h), "Together we sing", { fontWeight: "400", fontStyle: "italic" });
+  h.key("i", { ctrlKey: true });
+  await renderedStyle(liveViewport(h), "Together we sing", { fontStyle: "normal" });
+  h.key("z", { ctrlKey: true });
+  await renderedStyle(liveViewport(h), "Together we sing", { fontStyle: "italic" });
+  equal(italic.getAttribute("aria-pressed"), "true", "Undo restores toggle feedback");
+});
+
+await test("toolbar mouse press preserves selection and bold toggles inherited theme weight", async () => {
+  const h = mount(fixture(), { native: true, render: { fontWeight: 700 } });
+  await nativePreview(h, ["Morning light", "Hope awakens", "Together we sing"]);
+  h.select("Morning");
+  const textarea = h.el("songLyricsDocument");
+  const selection = [textarea.selectionStart, textarea.selectionEnd];
+  const bold = h.el("songLyricsToolbar").querySelector('[data-song-lyrics-action="bold"]');
+  const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
+  bold.firstElementChild.dispatchEvent(press);
+  assert(press.defaultPrevented, "Toolbar mouse press does not steal lyrics focus");
+  bold.click();
+  equal([textarea.selectionStart, textarea.selectionEnd], selection, "Formatting keeps the exact source selection");
+  assert(document.activeElement === textarea, "Lyrics retain focus after formatting");
+  await renderedStyle(liveViewport(h), "Morning", { fontWeight: "400" });
+  equal(bold.getAttribute("aria-pressed"), "false", "Inherited bold can be turned off");
+  bold.click();
+  await renderedStyle(liveViewport(h), "Morning", { fontWeight: "700" });
+  equal(bold.getAttribute("aria-pressed"), "true", "Bold can be turned back on");
+});
+
+await test("formatting on a section heading explains how to select lyrics", async () => {
+  const h = mount();
+  const before = h.saved();
+  h.el("songLyricsDocument").setSelectionRange(0, 0);
+  h.button("Bold selected lyrics");
+  assert(h.el("songLyricsDiagnostics").textContent.includes("Place the cursor in a lyric line"), "Invalid formatting target has visible guidance");
+  equal(h.saved(), before, "Formatting a heading does not modify the song");
+});
+
 await test("toolbar emphasis on imported lyrics renders and undo/redo updates live and thumbnail styles", async () => {
-  const h = mount(importedFixture(), { native: true });
+  const h = mount(importedFixture(), { native: true, render: { fontWeight: 400 } });
   await nativePreview(h, ["Morning light", "Hope awakens", "Together we sing"]);
   h.select("Morning");
   h.button("Bold selected lyrics");

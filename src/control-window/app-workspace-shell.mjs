@@ -1412,21 +1412,22 @@ function installBibleMediaControls() {
     void insertSongInSchedule().catch(console.error);
   });
 
-  document.getElementById("songsSaveToLibraryBtn")?.addEventListener("click", async () => {
-    if (!currentWorkspaceSong) return;
+  document.getElementById("songsSaveToLibraryBtn")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (!currentWorkspaceSong || button.disabled) return;
+    button.disabled = true;
     const workspaceOwner = currentWorkspaceSong;
     const saveRequest = songWorkspaceSaveGate.begin(workspaceOwner);
     try {
       syncCurrentWorkspaceSongDefaultRender();
       const renderSnapshot = structuredClone(currentSongRenderState);
       const sectionIdSnapshot = currentSongSectionId;
-      const songDeck = songDeckDocumentFromSongDocument(
-        currentWorkspaceSongDeck || currentWorkspaceSong,
-        renderSnapshot,
-      );
-      const saved = await songsAPI.save(songDeck);
+      const libraryDocument = workspaceOwner.metadata?.extra?.lyricsEditor?.version === 1
+        ? structuredClone(workspaceOwner)
+        : songDeckDocumentFromSongDocument(currentWorkspaceSongDeck || workspaceOwner, renderSnapshot);
+      const saved = await songsAPI.save(libraryDocument);
       if (!songWorkspaceSaveGate.isCurrent(saveRequest)) return;
-      await updateScheduleSongsWithUpdatedSong(saved || songDeck, {
+      await updateScheduleSongsWithUpdatedSong(saved || libraryDocument, {
         render: renderSnapshot,
         currentSectionId: sectionIdSnapshot,
       });
@@ -1434,16 +1435,13 @@ function installBibleMediaControls() {
       await refreshSongFolders();
       if (searchInput) await refreshSongsBrowser(searchInput.value);
       if (!songWorkspaceSaveGate.owns(saveRequest, currentWorkspaceSong)) return;
-      const saveToLibraryBtn = document.getElementById("songsSaveToLibraryBtn");
-      if (saveToLibraryBtn) {
-        saveToLibraryBtn.hidden = true;
-        saveToLibraryBtn.disabled = true;
-      }
-      syncSongsMoveFolderSelect(saved || songDeck, true);
+      button.hidden = true;
+      syncSongsMoveFolderSelect(saved || libraryDocument, true);
       showGnomeToast(`Saved "${workspaceOwner.title}" to library`);
     } catch (err) {
       console.error("Failed to save song to library:", err);
       if (songWorkspaceSaveGate.owns(saveRequest, currentWorkspaceSong)) {
+        button.disabled = false;
         showGnomeToast(`Failed to save song: ${err.message}`);
       }
     }
@@ -1500,7 +1498,7 @@ function installBibleMediaControls() {
   // visual controls that do not flow through the lyric-canvas handlers.
   document.getElementById("songEditorDrawer")?.addEventListener("input", () => {
     markSongEditorChanged();
-  });
+  }, { capture: true });
   
   document.getElementById("songEditorCancelBtn")?.addEventListener("click", () => {
     closeSongEditor();
@@ -1566,7 +1564,11 @@ function installBibleMediaControls() {
 
   document.getElementById("songEditorBackgroundInput")?.addEventListener("change", (event) => {
     const file = event.target.files?.[0];
+    songBackgroundPickerGate.invalidate();
+    markSongEditorChanged();
+    delete currentSongRenderState.backgroundLibraryItemId;
     currentSongRenderState.backgroundPath = file ? getPathForFile(file) : "";
+    currentSongRenderState.backgroundPathOverride = true;
     syncCurrentWorkspaceSongDefaultRender();
     syncSongBackgroundLabel();
     syncSongEditorWorkspaceStyles();
@@ -1593,6 +1595,7 @@ function installBibleMediaControls() {
       currentSongRenderState !== renderOwner
     ) return;
     renderOwner.backgroundPath = item.localPath;
+    renderOwner.backgroundPathOverride = true;
     renderOwner.backgroundLibraryItemId = item.id;
     markSongEditorChanged();
     syncCurrentWorkspaceSongDefaultRender();
@@ -1609,7 +1612,11 @@ function installBibleMediaControls() {
   });
 
   document.getElementById("songEditorClearBackgroundBtn")?.addEventListener("click", () => {
+    songBackgroundPickerGate.invalidate();
+    markSongEditorChanged();
+    delete currentSongRenderState.backgroundLibraryItemId;
     currentSongRenderState.backgroundPath = "";
+    currentSongRenderState.backgroundPathOverride = true;
     syncCurrentWorkspaceSongDefaultRender();
     const backgroundInput = document.getElementById("songEditorBackgroundInput");
     if (backgroundInput) backgroundInput.value = "";
@@ -1634,6 +1641,7 @@ function installBibleMediaControls() {
       controlId === "songEditorFontSizeInput";
     const scope = currentSongEditorStyleScope();
 
+    if (controlId === "songEditorFontSizeInput" && !(Number(event.currentTarget.value) > 0)) return;
     if (isTextStyleControl) {
       const style = controlId === "songEditorTextColor"
         ? { color: event.currentTarget.value }
@@ -1641,18 +1649,11 @@ function installBibleMediaControls() {
           ? { fontSize: Number(event.currentTarget.value) }
           : { fontFamily: event.currentTarget.value };
       if (scope === "allSlides") {
-        setCurrentSongRenderState(readSongEditorRenderState());
-        if (controlId === "songEditorFontInput") {
-          currentSongRenderState.fontFamilyOverride = true;
-        }
-        syncCurrentWorkspaceSongDefaultRender();
-      }
-      if (controlId === "songEditorFontInput") {
-        currentSongRenderState.fontFamilyOverride = true;
+        setCurrentSongRenderState(readSongEditorRenderState(controlId));
       }
       applySongEditorTextStyle(style, scope);
     } else {
-      setCurrentSongRenderState(readSongEditorRenderState());
+      setCurrentSongRenderState(readSongEditorRenderState(controlId));
     }
 
     syncCurrentWorkspaceSongDefaultRender();

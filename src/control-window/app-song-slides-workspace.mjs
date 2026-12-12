@@ -40,6 +40,7 @@ const scheduleInsertionCoalescer = createAsyncActionCoalescer();
 const showNowPresentationCoalescer = createAsyncActionCoalescer();
 let songEditorRevision = 0;
 let songEditorLibrarySaveInFlight = false;
+let songEditorInitialFolderId = null;
 
 function markSongEditorChanged() {
   songEditorRevision += 1;
@@ -91,8 +92,12 @@ function songDeckDocumentFromSongDocument(document, render = currentSongRenderSt
       ...(render.autosizeMode ? { autosizeMode: render.autosizeMode } : {}),
       ...(render.color ? { textColor: render.color } : {}),
       ...(render.backgroundColor ? { backgroundColor: render.backgroundColor } : {}),
-      ...(render.backgroundPath ? { backgroundPath: render.backgroundPath } : {}),
+      ...(typeof render.backgroundPath === "string" ? { backgroundPath: render.backgroundPath } : {}),
     };
+    for (const key of ["fontFamilyOverride", "fontSizeOverride", "colorOverride",
+      "backgroundColorOverride", "backgroundPathOverride"]) {
+      if (typeof render[key] === "boolean") deck.theme[key] = render[key];
+    }
   }
   return normalizeSlideDeck(deck);
 }
@@ -2355,38 +2360,40 @@ async function refreshSongFolders(prefetchedFolders = null) {
   return true;
 }
 
-function readSongEditorRenderState() {
-  const fontInput = document.getElementById("songEditorFontInput");
-  const fontSizeInput = document.getElementById("songEditorFontSizeInput");
-  const autosizeModeInput = document.getElementById("songEditorAutosizeModeInput");
-  const minFontSizeInput = document.getElementById("songEditorMinFontSizeInput");
-  const textColorInput = document.getElementById("songEditorTextColor");
-  const backgroundColorInput = document.getElementById("songEditorBackgroundColor");
-  const textColor = readSongEditorColorInput(textColorInput, currentSongRenderState.color);
-  const backgroundColor = readSongEditorColorInput(backgroundColorInput, currentSongRenderState.backgroundColor);
-  const transition = readSlideTransitionControls(
-    "songEditorTransitionEffect",
-    "songEditorTransitionDuration",
-    { allowInherit: true },
-  );
-
-  const state = mergeSongRenderState(currentSongRenderState, {
-    fontFamily: fontInput ? fontInput.value : DEFAULT_SONG_RENDER.fontFamily,
-    fontFamilyOverride: fontInput ? true : currentSongRenderState.fontFamilyOverride,
-    fontSize: fontSizeInput && fontSizeInput.value ? Number(fontSizeInput.value) : DEFAULT_SONG_RENDER.fontSize,
-    fontSizeOverride: fontSizeInput ? true : currentSongRenderState.fontSizeOverride,
-    autosizeMode: autosizeModeInput ? autosizeModeInput.value : DEFAULT_SONG_RENDER.autosizeMode,
-    minFontSize: minFontSizeInput && minFontSizeInput.value ? Number(minFontSizeInput.value) : DEFAULT_SONG_RENDER.minFontSize,
-    color: textColor || DEFAULT_SONG_RENDER.color,
-    colorOverride: textColorInput ? true : currentSongRenderState.colorOverride,
-    backgroundColor: backgroundColor || DEFAULT_SONG_RENDER.backgroundColor,
-    backgroundColorOverride: backgroundColorInput ? true : currentSongRenderState.backgroundColorOverride,
-    backgroundPath: currentSongRenderState.backgroundPath || "",
-    backgroundPathOverride: currentSongRenderState.backgroundPathOverride,
-    textBoxPosition: currentSongRenderState.textBoxPosition || null,
-    textBoxPositionOverride: currentSongRenderState.textBoxPositionOverride,
-    transition,
-  });
+function readSongEditorRenderState(controlId) {
+  const input = document.getElementById(controlId);
+  const changes = {};
+  switch (controlId) {
+    case "songEditorFontInput":
+      Object.assign(changes, { fontFamily: input.value, fontFamilyOverride: true });
+      break;
+    case "songEditorFontSizeInput":
+    case "songEditorMinFontSizeInput": {
+      const size = Number(input.value);
+      if (!(size > 0)) break;
+      const key = controlId === "songEditorFontSizeInput" ? "fontSize" : "minFontSize";
+      Object.assign(changes, { [key]: size, fontSizeOverride: true });
+      break;
+    }
+    case "songEditorAutosizeModeInput":
+      Object.assign(changes, { autosizeMode: input.value, fontSizeOverride: true });
+      break;
+    case "songEditorTextColor":
+      changes.color = readSongEditorColorInput(input, currentSongRenderState.color);
+      changes.colorOverride = true;
+      break;
+    case "songEditorBackgroundColor":
+      changes.backgroundColor = readSongEditorColorInput(input, currentSongRenderState.backgroundColor);
+      changes.backgroundColorOverride = true;
+      break;
+    case "songEditorTransitionEffect":
+    case "songEditorTransitionDuration":
+      changes.transition = readSlideTransitionControls(
+        "songEditorTransitionEffect", "songEditorTransitionDuration", { allowInherit: true },
+      );
+      break;
+  }
+  const state = mergeSongRenderState(currentSongRenderState, changes);
 
   const isEditing = document.getElementById("songEditorDrawer")?.hidden === false;
   if (isEditing) {
@@ -2473,7 +2480,6 @@ function flushSongEditorStateForSave() {
   if (slideTextarea && activeSection) {
     handleSongEditorCanvasTextInput(slideTextarea);
   }
-  currentSongRenderState = readSongEditorRenderState();
   if (songLyricsEditor) {
     Object.assign(currentSongRenderState, {
       copyright: currentWorkspaceSong.metadata?.copyright || "",
@@ -2921,7 +2927,7 @@ async function loadSongIntoWorkspace(song, opts = {}) {
   const sourceDocument = song || null;
   const loadRequest = songWorkspaceLoadGate.begin(sourceDocument);
   const stagedWorkspaceSongDeck = sourceDocument
-    ? songDeckDocumentFromSongDocument(sourceDocument, opts.render || currentSongRenderState)
+    ? songDeckDocumentFromSongDocument(sourceDocument, opts.render || songRenderStateFromSongDocument(sourceDocument))
     : null;
   const stagedWorkspaceSong = stagedWorkspaceSongDeck
     ? transientSongFromSongDocument(stagedWorkspaceSongDeck)
@@ -8027,7 +8033,8 @@ async function openSongEditor(song, opts = {}) {
   const numberInput = document.getElementById("songEditorNumber");
   const textarea = document.getElementById("songEditorTextarea");
 
-  syncSongEditorFolderOptions(songToEdit?.folderId || "");
+  songEditorInitialFolderId = songToEdit?.folderId || null;
+  syncSongEditorFolderOptions(songEditorInitialFolderId || "");
 
   // Initialize visual editor state
   if (!isSlideDeckDocument(songToEdit)) {
@@ -8234,6 +8241,7 @@ async function saveSongEditor() {
   const editorOwner = currentWorkspaceSong;
   const editingSongId = currentEditingSongId;
   const editorRevision = songEditorRevision;
+  const folderChanged = folderId !== songEditorInitialFolderId;
   const saveRequest = songEditorSaveGate.begin(editorOwner);
   const renderSnapshot = structuredClone(currentSongRenderState);
   const sectionIdSnapshot = currentSongSectionId;
@@ -8272,14 +8280,14 @@ async function saveSongEditor() {
       ...songDefaultRenderFromRender(renderSnapshot),
     },
   };
-  const songDeck = songDeckDocumentFromSongDocument(song, renderSnapshot);
+  const libraryDocument = songLyricsEditor ? song : songDeckDocumentFromSongDocument(song, renderSnapshot);
 
   try {
-    let saved = await songsAPI.save(songDeck);
-    if (saved?.id && (saved.folderId || null) !== folderId) {
+    let saved = await songsAPI.save(libraryDocument);
+    if (folderChanged && saved?.id && (saved.folderId || null) !== folderId) {
       saved = await songsAPI.moveToFolder(saved.id, folderId);
     }
-    const savedDocument = saved || songDeck;
+    const savedDocument = saved || libraryDocument;
     if (stillOwnsEditor()) await syncActiveScheduledSongPresentation();
 
     const searchInput = document.getElementById("songsSearchInput");
