@@ -377,6 +377,7 @@ function applyDeckPagesWidth(width, opts = {}) {
   if (!workspace) return;
   const safeWidth = clampDeckPagesWidth(width);
   workspace.style.setProperty("--deck-pages-width", `${safeWidth}px`);
+  workspace.style.setProperty("--deck-pages-scale", String(Math.max(0.82, Math.min(2.1, safeWidth / 168))));
   syncDeckPagesResizeHandleAria(safeWidth);
   if (isSlidesWorkspaceVisible()) renderSlideCanvas();
   if (opts.persist !== false) {
@@ -398,6 +399,7 @@ function restoreDeckPagesWidth(workspace = document.getElementById("slidesWorksp
     "--deck-pages-width",
     `${clampDeckPagesWidth(savedWidth)}px`,
   );
+  workspace.style.setProperty("--deck-pages-scale", String(Math.max(0.82, Math.min(2.1, clampDeckPagesWidth(savedWidth) / 168))));
   syncDeckPagesResizeHandleAria(savedWidth);
 }
 
@@ -747,7 +749,7 @@ function installPreviewWorkspaceEventGuards(workspaceOrId) {
     }
   };
 
-  ["pointerdown", "mousedown", "mouseup", "click"].forEach((eventName) => {
+  ["click"].forEach((eventName) => {
     workspace.addEventListener(eventName, stopWorkspaceEvent);
   });
   workspace.addEventListener("dblclick", stopWorkspaceDoubleClick);

@@ -130,6 +130,7 @@ function setPreviewStackSurface(surface = PREVIEW_SURFACE_LIVE) {
 
   stack.dataset.activeSurface = surface;
   if (wrapper) wrapper.dataset.previewSurface = surface;
+  updatePreviewEmptyState();
 }
 
 function syncPreviewStackSurface() {

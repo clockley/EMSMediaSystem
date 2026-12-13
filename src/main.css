@@ -1191,7 +1191,7 @@ footer {
 }
 
 .preview-stack>#previewEmptyState {
-    z-index: 6;
+    z-index: 3;
 }
 
 .preview-stack>#networkPreviewStatusOverlay {
@@ -1205,7 +1205,7 @@ footer {
 .preview-stack[data-active-surface="songs"]>#songsWorkspace,
 .preview-stack[data-active-surface="slides"]>#slidesWorkspace,
 .preview-stack[data-active-surface="cue-audio"]>#audioCuePanel {
-    z-index: 4;
+    z-index: 10;
 }
 
 /* Workspace overlays sit above the live preview mirror; keep the hidden
@@ -2543,7 +2543,7 @@ ul {
     object-fit: contain;
     display: block;
     background: var(--view-bg-color, #1d1d20);
-    z-index: 8;
+    z-index: 2;
 }
 
 #previewCue[hidden] {
@@ -2559,7 +2559,8 @@ ul {
     display: none;
     overflow: hidden;
     background: #000;
-    z-index: 6;
+    z-index: 2;
+    pointer-events: auto;
     align-items: stretch;
     justify-content: stretch;
     gap: 0;
@@ -2630,6 +2631,12 @@ body.is-pptx-sidebar-resizing .pptx-sidebar-resize-handle::before {
     min-height: 0;
     color: inherit;
     font: inherit;
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    padding: 0;
+    text-align: left;
+    display: block;
 }
 
 .pptx-thumbnail-button:focus-visible {
@@ -6865,9 +6872,12 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 #songsWorkspace:not([hidden]) ~ #audioCuePanel,
 #songsWorkspace:not([hidden]) ~ .controls-overlay,
 #songsWorkspace:not([hidden]) ~ #mediaCntDn,
+#slidesWorkspace:not([hidden]) ~ #audioCuePanel,
+#pptxPreviewContainer:not([style*="display: none"]) ~ #audioCuePanel,
 .video-wrapper[data-preview-surface="bible"] .controls-overlay,
 .video-wrapper[data-preview-surface="songs"] .controls-overlay,
 .video-wrapper[data-preview-surface="slides"] .controls-overlay,
+.video-wrapper[data-preview-surface="pptx"] .controls-overlay,
 .video-wrapper:has(#mediaLibraryWorkspace:not([hidden])) .controls-overlay {
     opacity: 0 !important;
     transform: translateY(100%) !important;

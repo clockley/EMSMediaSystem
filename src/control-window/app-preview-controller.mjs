@@ -136,6 +136,8 @@ function applyPptxSidebarWidth(width, opts = {}) {
   if (!container) return;
   const safeWidth = clampPptxSidebarWidth(width);
   container.style.setProperty("--pptx-sidebar-width", `${safeWidth}px`);
+  container.style.setProperty("--deck-pages-width", `${safeWidth}px`);
+  container.style.setProperty("--deck-pages-scale", String(Math.max(0.82, Math.min(2.1, safeWidth / 168))));
   syncPptxResizeHandleAria(safeWidth);
   if (opts.persist !== false) {
     try {
@@ -152,10 +154,13 @@ function restorePptxSidebarWidth(container) {
     const parsed = Number.parseFloat(raw || "");
     if (Number.isFinite(parsed)) savedWidth = parsed;
   } catch {}
+  const safeWidth = clampPptxSidebarWidth(savedWidth);
   container.style.setProperty(
     "--pptx-sidebar-width",
-    `${clampPptxSidebarWidth(savedWidth)}px`,
+    `${safeWidth}px`,
   );
+  container.style.setProperty("--deck-pages-width", `${safeWidth}px`);
+  container.style.setProperty("--deck-pages-scale", String(Math.max(0.82, Math.min(2.1, safeWidth / 168))));
 }
 
 function schedulePptxLayoutRefresh() {
@@ -514,15 +519,11 @@ function ensurePptxPreviewShell(container) {
   heading.textContent = "Slides";
   header.appendChild(heading);
 
-  const navigatorBody = document.createElement("div");
-  navigatorBody.className = "pptx-slide-navigator__body song-slide-navigator";
-
   thumbnailList = document.createElement("div");
   thumbnailList.id = "pptxThumbnailList";
-  thumbnailList.className = "pptx-thumbnail-list song-slide-thumbnail-list";
+  thumbnailList.className = "pptx-thumbnail-list slides-page-list";
   thumbnailList.setAttribute("role", "listbox");
   thumbnailList.setAttribute("aria-label", "PowerPoint slides");
-  navigatorBody.appendChild(thumbnailList);
 
   mainPane = document.createElement("div");
   mainPane.id = "pptxMainSlidePane";
@@ -555,7 +556,7 @@ function ensurePptxPreviewShell(container) {
   resizeHandle.tabIndex = 0;
 
   sidebar.appendChild(header);
-  sidebar.appendChild(navigatorBody);
+  sidebar.appendChild(thumbnailList);
   container.appendChild(sidebar);
   container.appendChild(resizeHandle);
   container.appendChild(slideArea);
@@ -742,8 +743,6 @@ function handlePptxPreviewKeydown(event) {
 function buildPptxNavigator() {
   const container = document.getElementById("pptxPreviewContainer");
   if (!container) return;
-  container.addEventListener("click", stopPptxPreviewClick);
-  container.addEventListener("dblclick", stopPptxPreviewClick);
   container.addEventListener("keydown", handlePptxPreviewKeydown);
   container.tabIndex = 0;
   const { thumbnailList } = ensurePptxPreviewShell(container);
@@ -753,16 +752,16 @@ function buildPptxNavigator() {
   for (let i = 0; i < pptxSlideCount; i++) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "pptx-thumbnail-button song-slide-thumbnail-button";
+    button.className = "pptx-thumbnail-button slides-page-list__item";
     button.dataset.slideIndex = String(i);
     button.setAttribute("role", "option");
     button.setAttribute("aria-selected", "false");
     button.tabIndex = -1;
     button.setAttribute("aria-label", `Go to slide ${i + 1}`);
     button.innerHTML = `
-      <span class="pptx-thumbnail-number song-slide-thumbnail-button__number">${i + 1}</span>
-      <span class="pptx-thumbnail-frame song-slide-thumbnail-button__viewport">
-        <span class="pptx-thumbnail-viewport slides-page-list__thumb song-slide-thumbnail-button__thumb"></span>
+      <span class="pptx-thumbnail-number slides-page-list__index">${i + 1}</span>
+      <span class="pptx-thumbnail-frame slides-page-list__thumb-wrap">
+        <span class="pptx-thumbnail-viewport slides-page-list__thumb"></span>
       </span>
     `;
     button.addEventListener("click", () => {
