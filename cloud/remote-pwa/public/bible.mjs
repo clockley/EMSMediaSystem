@@ -1,5 +1,5 @@
 // The Bible tab: go to a passage by typing a reference or tapping a book and a
-// chapter, tap verses to choose them, and reuse passages shown earlier. Showing
+// chapter, tap a verse to choose it, and reuse passages shown earlier. Showing
 // the choice is the page's job (the Show button in app.mjs). Only the host's
 // validated answers reach this file (see parseHost), and everything is rendered
 // with textContent.
@@ -7,7 +7,6 @@
 const STORE_KEY = "ems-remote.bible.v1";
 const RECENT_KEY = "ems-remote.bible.recent.v1";
 const RECENT_MAX = 8;
-const MAX_VERSES = 24;
 const MAX_VERSE_NUMBER = 200;
 
 /** "16", "16-18", "16-18, 20" for a set of verse numbers. */
@@ -68,7 +67,7 @@ export function matchBooks(query, books) {
 }
 
 /**
- * Reads what a speaker types: "jn 3 16", "John 3:16-18", "1 cor 13 4-7",
+ * Reads what a speaker types: "jn 3 16", "John 3:16", "1 cor 13 4",
  * "ps 23", "jude 5", or just "3 16" for the book that is open.
  * Returns null for nothing usable, otherwise
  * { named, book, matches, chapter, verses, problem }. `named` is false when
@@ -89,23 +88,27 @@ export function parseReference(input, books, currentBook = "") {
   const result = { named: Boolean(typedBook), book, matches, chapter: 0, verses: [], problem: "" };
   if (!book) return typedBook ? result : null;
 
-  const groups = [...numbers.matchAll(/(\d+)(?:\s*[-\u2013\u2014]\s*(\d+))?/g)]
-    .map((group) => [Number.parseInt(group[1], 10), group[2] ? Number.parseInt(group[2], 10) : 0]);
+  const groups = numbers.match(/\d+/g)?.map(Number) || [];
   if (groups.length === 0) return result;
-  // "Jude 5" means verse 5: a one-chapter book has no chapter number to type.
-  const verseGroups = book.chapters === 1 && groups.length === 1 ? groups : groups.slice(1);
-  const chapter = book.chapters === 1 && groups.length === 1 ? 1 : groups[0][0];
+  // "Jude 5" means verse 5 of its only chapter.
+  const implicitChapter = book.chapters === 1 && groups.length === 1;
+  const chapter = implicitChapter ? 1 : groups[0];
+  const verseGroups = implicitChapter ? groups : groups.slice(1);
+  if (verseGroups.length > 1 || /[-,;\u2013\u2014]/.test(numbers)) {
+    result.problem = "Choose one verse at a time.";
+    return result;
+  }
   if (chapter < 1 || chapter > book.chapters) {
     result.problem = book.chapters === 1 ? `${book.name} has one chapter.` : `${book.name} has ${book.chapters} chapters.`;
     return result;
   }
-  result.chapter = chapter;
-  const verses = new Set();
-  for (const [first, last] of verseGroups) {
-    const end = Math.min(Math.max(first, last), MAX_VERSE_NUMBER);
-    for (let n = Math.max(first, 1); n <= end && verses.size < MAX_VERSES; n += 1) verses.add(n);
+  const verse = verseGroups[0];
+  if (verse !== undefined && (verse < 1 || verse > MAX_VERSE_NUMBER)) {
+    result.problem = "Enter a valid verse number.";
+    return result;
   }
-  result.verses = [...verses].sort((a, b) => a - b);
+  result.chapter = chapter;
+  result.verses = verse ? [verse] : [];
   return result;
 }
 
@@ -130,8 +133,8 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
   let versions = null;
   let books = [];
   let chapter = null; // { version, book, chapter, credit, verses }
-  let selected = new Set();
-  let wanted = []; // verses to choose once the chapter being loaded arrives
+  let selected = null;
+  let wanted = null; // verse to choose once the chapter being loaded arrives
   let pick = loadPick();
   let recents = loadRecents();
   let seq = 0; // newest request wins
@@ -155,7 +158,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       const list = JSON.parse(storage?.getItem(RECENT_KEY) || "[]");
       if (!Array.isArray(list)) return [];
       return list.filter((p) => p && typeof p.version === "string" && typeof p.book === "string" &&
-        Number.isSafeInteger(p.chapter) && Array.isArray(p.verses) && p.verses.length > 0 &&
+        Number.isSafeInteger(p.chapter) && Array.isArray(p.verses) && p.verses.length === 1 &&
         p.verses.every((n) => Number.isSafeInteger(n) && n >= 1 && n <= MAX_VERSE_NUMBER)).slice(0, RECENT_MAX);
     } catch {
       return [];
@@ -224,7 +227,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       b.type = "button";
       b.className = "verse";
       b.dataset.n = String(v.n);
-      b.setAttribute("aria-pressed", selected.has(v.n) ? "true" : "false");
+      b.setAttribute("aria-pressed", selected === v.n ? "true" : "false");
       const n = document.createElement("span");
       n.className = "vn";
       n.textContent = String(v.n);
@@ -295,7 +298,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     const mine = ++seq;
     books = [];
     chapter = null;
-    selected = new Set();
+    selected = null;
     renderVerses();
     renderRecents();
     status("Loading books…");
@@ -304,7 +307,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       if (mine !== seq) return;
       books = data.books;
       if (books.length === 0) {
-        wanted = [];
+        wanted = null;
         status("That translation has no books.");
         sync();
         return;
@@ -312,7 +315,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       if (!keepPick || !books.some((b) => b.name === pick.book)) {
         pick.book = books[0].name;
         pick.chapter = 1;
-        wanted = [];
+        wanted = null;
       }
       await loadChapter();
     } catch (error) {
@@ -325,8 +328,8 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     const book = books.find((b) => b.name === pick.book);
     if (pick.chapter < 1 || pick.chapter > (book ? book.chapters : 0)) pick.chapter = 1;
     const choose = wanted;
-    wanted = [];
-    selected = new Set();
+    wanted = null;
+    selected = null;
     chapter = null;
     renderVerses();
     status("Loading chapter…");
@@ -335,12 +338,11 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       if (mine !== seq) return;
       chapter = data;
       savePick();
-      selected = new Set(choose.filter((n) => data.verses.some((v) => v.n === n)).slice(0, MAX_VERSES));
+      selected = data.verses.some((v) => v.n === choose) ? choose : null;
       status(data.verses.length === 0 ? "That chapter has no verses."
-        : choose.length > 0 && selected.size === 0 ? `${referenceLabel(data.book, data.chapter)} has no verse ${choose[0]}.` : "");
+        : choose && !selected ? `${referenceLabel(data.book, data.chapter)} has no verse ${choose}.` : "");
       renderVerses();
-      const first = selected.size > 0 ? Math.min(...selected) : 0;
-      const target = first ? els.verses.querySelector(`button.verse[data-n="${first}"]`) : null;
+      const target = selected ? els.verses.querySelector(`button.verse[data-n="${selected}"]`) : null;
       if (target) target.scrollIntoView({ block: "center" });
       else els.verses.parentElement.scrollTop = 0;
     } catch (error) {
@@ -353,7 +355,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     if (!enabled) return;
     const otherVersion = Boolean(version) && version !== pick.version && Boolean(versions?.some((v) => v.id === version));
     if (!otherVersion && !books.some((b) => b.name === book)) return;
-    wanted = verses;
+    wanted = verses[0] ?? null;
     pick.book = book;
     pick.chapter = number;
     if (otherVersion) {
@@ -368,8 +370,8 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
   els.version.addEventListener("change", () => {
     sync();
     pick = { version: els.version.value, book: pick.book, chapter: pick.chapter };
-    // The same verses stay chosen, ready to show in the other translation.
-    wanted = [...selected];
+    // The same verse stays chosen, ready to show in the other translation.
+    wanted = selected;
     void loadBooks(true);
   });
 
@@ -398,9 +400,9 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     const b = event.target.closest("button.verse");
     if (!b || b.disabled) return;
     const n = Number.parseInt(b.dataset.n, 10);
-    if (selected.has(n)) selected.delete(n);
-    else if (selected.size < MAX_VERSES) selected.add(n);
-    b.setAttribute("aria-pressed", selected.has(n) ? "true" : "false");
+    els.verses.querySelector('button[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+    selected = n;
+    b.setAttribute("aria-pressed", "true");
     changed();
   });
 
@@ -457,7 +459,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
 
   function syncTyped() {
     const ref = typedReference();
-    els.go.hidden = !ref?.book;
+    els.go.hidden = !ref?.book || Boolean(ref.problem);
     els.hint.textContent = ref?.problem || "";
     if (ref?.book) {
       els.go.textContent = `Go to ${ref.chapter ? referenceLabel(ref.book.name, ref.chapter, ref.verses) : ref.book.name}`;
@@ -499,7 +501,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
   els.form.addEventListener("submit", (event) => {
     event.preventDefault();
     const ref = typedReference();
-    if (!ref?.book) return;
+    if (!ref?.book || ref.problem) return;
     if (ref.chapter) {
       closePicker();
       go({ book: ref.book.name, chapter: ref.chapter, verses: ref.verses });
@@ -554,8 +556,8 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       fill(els.version, []);
       books = [];
       chapter = null;
-      selected = new Set();
-      wanted = [];
+      selected = null;
+      wanted = null;
       closePicker();
       status("");
       renderVerses();
@@ -567,16 +569,16 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     },
     /** The verses chosen to show next, or null. */
     selection() {
-      if (!enabled || !chapter || selected.size === 0) return null;
-      const verses = [...selected].sort((a, b) => a - b);
+      if (!enabled || !chapter || selected === null) return null;
+      const verses = [selected];
       return {
         label: `${referenceLabel(chapter.book, chapter.chapter, verses)} (${chapter.version})`,
         passage: { version: chapter.version, book: chapter.book, chapter: chapter.chapter, verses },
       };
     },
     clearSelection() {
-      if (selected.size === 0) return;
-      selected = new Set();
+      if (selected === null) return;
+      selected = null;
       for (const b of els.verses.querySelectorAll('button.verse[aria-pressed="true"]')) b.setAttribute("aria-pressed", "false");
       changed();
     },

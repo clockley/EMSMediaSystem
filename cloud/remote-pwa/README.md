@@ -4,10 +4,10 @@ The phone pairs with an EMS computer over WebRTC and is laid out for a speaker o
 
 One page, top to bottom:
 
-- **On screen**: what the audience sees now (words, a PowerPoint page, or a poster), with Clear. Nothing else on the page doubles as a preview.
+- **On screen**: what the audience sees now (words, a PowerPoint page, or a poster), with Stop. Nothing else on the page doubles as a preview.
 - **Service order | Bible**: the two places something can come from. The Bible tab is hidden when the desktop has no Bible.
-- **The list**: tap a service order item to open it in place and see its slides or verses; tap one of them to choose it. In the Bible tab, "Go to a passage" takes a typed reference (`jn 3 16`, `1 cor 13 4-7`, or `3 16` for the open book) or a tap on book then chapter; tap verses to choose them. Passages shown before are kept as Recent chips.
-- **Show**, then **Back / Next**: tapping in the list only chooses. The screen changes on Show, Back, Next, Clear, Up next, and "Return to ...", which appears while an unscheduled passage is up and goes back to the scheduled item at the slide it was left on.
+- **The list**: tap a service order item to open it in place and see its slides or verses; tap one of them to choose it. In the Bible tab, "Go to a passage" takes a typed reference (`jn 3 16`, `1 cor 13 4`, or `3 16` for the open book) or a tap on book then chapter; tap a verse to select it. Tapping another replaces the selection. Recently shown verses are available under Recent.
+- **Show** confirms the choice. For a scheduled passage, **Previous verse** and **Next verse** move within the passage. The screen changes on Show, Back, Next, Stop, Up next, and "Return to ...", which appears while an unscheduled passage is up and goes back to the scheduled item at the slide it was left on.
 - **Up next**: one tap shows the item after the one that was on screen last, skipping headings and items the phone cannot show (`nextShowable` in `protocol.mjs`, tested). Before anything has been shown it offers the first item. It gives way to Show while something is chosen in the list, and is absent after the last item.
 
 Wide screens put On screen and the controls beside the list. The remote receives still JPEGs for images, video posters and PowerPoint pages, plus short text previews for songs, scripture and native slide decks.

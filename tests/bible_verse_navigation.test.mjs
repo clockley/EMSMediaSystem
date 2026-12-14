@@ -287,3 +287,101 @@ test("verse controls expose accessible symbolic actions and a default-off switch
   assert.doesNotMatch(input, /\bchecked\b/);
   assert.match(css, /\.bible-verse-navigation__buttons button:focus-visible/);
 });
+test("remote steps through a scheduled passage and stops at its boundaries", async () => {
+  const slides = ["v16", "v17", "v18"].map(slideId => ({ slideId }));
+  const presentation = { slides };
+  const designer = { currentSlideId: "v16" };
+  const displayed = [];
+  const context = vm.createContext({
+    bibleDesignerState: designer,
+    ensureBibleDesignerSyncedToLive: async () => ({
+      scheduled: true, presentation, message: { slideId: designer.currentSlideId },
+    }),
+    buildBibleTextMessage: () => ({ resolvedPresentation: presentation }),
+    SCRIPTURE_LOOK_LOWER_THIRD: "lowerThird",
+    scriptureCursorForSlide: slide => slide,
+    resolveScriptureSlideForCursor: (_slides, cursor) => cursor,
+    previewCueIndex: -1, currentQueueIndex: 0, mediaQueue: [{ bible: {} }],
+    bibleEntryMatchesQueueItemShallow: () => true,
+    currentBibleEditorTargetIndex: () => 0,
+    scripturePresentationSource: () => ({ id: "scheduled" }),
+    scripturePresentation: { state: { status: "live", source: { id: "scheduled" } }, dispatch() {} },
+    SCRIPTURE_FOLLOW_MODE: { LINKED: "linked" },
+    applyBiblePreview() {}, saveMediaFile() {},
+    syncActiveScheduledBiblePresentation() {
+      displayed.push(designer.currentSlideId);
+      return true;
+    },
+    async syncShowNowBiblePresentation() { return false; },
+  });
+  for (const [start, end] of [
+    ["function selectScriptureResolvedSlide(", "function hideBibleSlideNavigator("],
+    ["async function remoteScriptureStep(", "async function remoteScriptureListSlides("],
+  ]) {
+    vm.runInContext(workspace.slice(workspace.indexOf(start), workspace.indexOf(end)), context);
+  }
+  for (const [direction, moved] of [[-1, false], [1, true], [1, true], [1, false], [-1, true]]) {
+    assert.equal(await context.remoteScriptureStep(direction), moved);
+  }
+  assert.deepEqual(displayed, ["v17", "v18", "v17"]);
+  assert.equal(context.mediaQueue[0].bible.currentSlideId, "v17");
+});
+
+test("rebuilding a live passage preserves the slide sent to the audience", async () => {
+  const state = {
+    ...entry("Genesis", 1, 1), reference: "Genesis 1:1-2", selectedVerses: [1, 2],
+    currentSlideId: "second", currentLowerThirdSlideId: "caption-2", lowerThirdSegmentIndex: 1,
+  };
+  const c = vm.createContext({
+    bibleDesignerState: state, bibleAPI: apiFixture(),
+    selectedBibleVerseNumbers: () => state.selectedVerses,
+    bibleTextVerseRows: data => data.verseRows,
+    bibleAttributionForVersion: () => null,
+    getBibleDesignerStyle: () => ({}),
+    syncBibleStateFromControls: async () => true,
+    queueEntryFromBibleEntry: bible => ({ bible }),
+    bibleQueuePath: () => "scripture",
+  });
+  for (const [start, end] of [
+    ["function referenceForBibleVerseNumbers(", "async function lookupBibleReference("],
+    ["async function bibleEntryFromSelectedVerses(", "async function bibleEntryForSingleVerse("],
+    ["async function currentBibleQueueEntry(", "async function sendBibleTextToOutput("],
+  ]) {
+    vm.runInContext(workspace.slice(workspace.indexOf(start), workspace.indexOf(end)), c);
+  }
+  for (const rebuild of [c.currentBibleQueueEntry, c.currentBibleTextOnlyEntry]) {
+    const { bible } = await rebuild();
+    assert.equal(bible.currentSlideId, "second");
+    assert.equal(bible.currentLowerThirdSlideId, "caption-2");
+    assert.equal(bible.lowerThirdSegmentIndex, 1);
+  }
+  state.selectedVerses = [4];
+  const { bible } = await c.currentBibleQueueEntry();
+  assert.equal(bible.reference, "Genesis 1:4");
+  assert.equal(bible.currentSlideId, null);
+  assert.equal(bible.currentLowerThirdSlideId, null);
+});
+
+test("Bible tab navigation follows the live passage when the editor browses elsewhere", async () => {
+  const state = { ...entry(), reference: "Genesis 1:1-2" };
+  const live = {
+    version: state.version, passageReference: state.reference, reference: "Genesis 1:2 TEST",
+    resolvedPresentation: { slides: [{ slideId: "one" }, { slideId: "two" }] },
+  };
+  const lookups = [];
+  const c = vm.createContext({
+    lastAudienceBibleTextMessage: live, bibleDesignerState: state,
+    isBiblePresentationActive: () => true, isScheduledBiblePresentationActive: () => false,
+    normalizeScriptureReference: value => value,
+    async lookupBibleReference(reference) { lookups.push(reference); return { reference }; },
+    async applyRemoteBibleEntry(restored) { Object.assign(state, restored); },
+  });
+  vm.runInContext(workspace.slice(workspace.indexOf("async function ensureBibleDesignerSyncedToLive("),
+    workspace.indexOf("async function remoteScriptureStep(")), c);
+  assert.equal((await c.ensureBibleDesignerSyncedToLive()).presentation, live.resolvedPresentation);
+  assert.deepEqual(lookups, []);
+  state.reference = "Genesis 2:1";
+  await c.ensureBibleDesignerSyncedToLive();
+  assert.deepEqual(lookups, ["Genesis 1:1-2"]);
+  assert.equal(state.reference, live.passageReference);
+});

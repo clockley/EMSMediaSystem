@@ -603,15 +603,6 @@ main:has(.remote:not([hidden])) {
 .empty-state h3 { color: var(--text); font-size: 1.05rem; }
 .empty-state p { margin: 0; max-width: 34ch; font-size: 0.92rem; }
 
-.search-field { flex: none; position: relative; }
-.search-field svg { position: absolute; left: 13px; top: 13px; color: var(--muted); pointer-events: none; }
-.schedule-filter { padding-left: 40px; min-block-size: 46px; border-radius: 14px; }
-
-/* While the keyboard is up the list needs the room; a filter that still has
-   text keeps the card small so tapping a result does not move the rows. */
-.remote:has(#schedule-filter:focus) :is(.now-body, .now-hint, .return-btn, .dock),
-.remote.searching :is(.now-body, .now-hint, .return-btn) { display: none; }
-
 /* A small phone keeps room for the list under the card. */
 @media (max-height: 700px) and (max-width: 599px) {
   .now-text { max-height: 5.7em; font-size: 1.05rem; }
@@ -636,7 +627,7 @@ main:has(.remote:not([hidden])) {
   display: grid;
   gap: 4px;
 }
-.slide-list.compact-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.slide-list.compact-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 
 .slide-card {
   width: 100%;
@@ -656,7 +647,7 @@ main:has(.remote:not([hidden])) {
   touch-action: manipulation;
 }
 .slide-card:hover { background: var(--surface-2); }
-.slide-list.compact-grid .slide-card { background: var(--surface); border-color: var(--line); padding: 6px; align-items: center; justify-content: center; }
+:where(.slide-list.compact-grid) .slide-card { background: var(--surface); border-color: var(--line); padding: 6px; align-items: center; justify-content: center; }
 
 .slide-card[aria-pressed="true"] {
   border-color: var(--accent);
@@ -675,8 +666,6 @@ main:has(.remote:not([hidden])) {
 }
 .slide-card .live-chip { display: none; }
 .slide-card[aria-current="true"] .live-chip { display: inline-flex; }
-/* A page thumbnail is too small for the chip; the red outline says it instead. */
-.slide-list.compact-grid .slide-card[aria-current="true"] .live-chip { display: none; }
 
 .slide-card-text {
   font-size: 0.95rem;
@@ -906,7 +895,7 @@ main:has(.remote:not([hidden])) {
   background: var(--surface-2);
   border-color: var(--line-strong);
 }
-.step-next { flex: 1.8; background: var(--surface-hover); }
+.step-next { flex: 1; background: var(--surface-hover); }
 
 /* ---- Toast -------------------------------------------------------------- */
 
@@ -1139,7 +1128,6 @@ dialog.sheet[open] { display: flex; flex-direction: column; }
   .dock { grid-area: dock; }
 
   .now-text, .now-media img { max-height: 44dvh; }
-  .search-field { order: -1; }
   .slide-list.compact-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 

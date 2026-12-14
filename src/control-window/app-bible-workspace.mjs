@@ -1402,6 +1402,7 @@ function buildBibleTextMessage(entry = bibleDesignerState, opts = {}) {
   const audienceResult = {
     ...message,
     ...resolved.message,
+    passageReference: entry.reference,
     fontFamilyOverride: style.fontFamilyOverride,
     fontFamily: style.fontFamilyOverride ? style.fontFamily : resolved.message.fontFamily,
     color: message.color,
@@ -1480,7 +1481,7 @@ function selectScriptureResolvedSlide(entry, presentation, slideId) {
   }
   applyBiblePreview(entry);
   saveMediaFile();
-  void syncActiveScheduledBiblePresentation().catch(console.error);
+  syncActiveScheduledBiblePresentation();
   void syncShowNowBiblePresentation().catch(console.error);
   return true;
 }
@@ -2967,6 +2968,10 @@ async function bibleEntryFromSelectedVerses() {
   const reference = referenceForBibleVerseNumbers(book, chapter, selectedVerses);
   const verseStart = selectedVerses[0];
   const verseEnd = selectedVerses[selectedVerses.length - 1];
+  // Re-reading the same passage for live output must retain its audience and
+  // lower-third positions. A different selection starts at its first slide.
+  const samePassage = version === bibleDesignerState.version &&
+    reference === bibleDesignerState.reference;
   return {
     ...bibleDesignerState,
     ...getBibleDesignerStyle(),
@@ -2981,9 +2986,9 @@ async function bibleEntryFromSelectedVerses() {
     selectedVerses,
     verseRows: selectedVerseTexts,
     verseSelector: selectedVerses.join(","),
-    currentSlideId: null,
-    lowerThirdSegmentIndex: 0,
-    currentLowerThirdSlideId: null,
+    currentSlideId: samePassage ? bibleDesignerState.currentSlideId : null,
+    lowerThirdSegmentIndex: samePassage ? bibleDesignerState.lowerThirdSegmentIndex : 0,
+    currentLowerThirdSlideId: samePassage ? bibleDesignerState.currentLowerThirdSlideId : null,
   };
 }
 
@@ -6515,36 +6520,18 @@ async function ensureBibleDesignerSyncedToLive() {
       if (!(await loadBibleEntryIntoEditor({ ...item.bible }))) return null;
     }
   } else if (
-    normalizeScriptureReference(bibleDesignerState.reference || "") !==
-      normalizeScriptureReference(message.reference || "") ||
-    (bibleDesignerState.version || "KJV") !== (message.version || "KJV")
+    normalizeScriptureReference(bibleDesignerState.reference) !==
+      normalizeScriptureReference(message.passageReference) ||
+    bibleDesignerState.version !== message.version
   ) {
-    // The operator browsed elsewhere while this passage stayed live.
-    const first = Number.isFinite(message.verse) && message.verse > 0 ? message.verse : 0;
-    const last = Number.isFinite(message.verseEnd) && message.verseEnd > first ? message.verseEnd : first;
-    const selectedVerses = [];
-    for (let verse = first; verse > 0 && verse <= last && selectedVerses.length < 500; verse += 1) {
-      selectedVerses.push(verse);
-    }
-    await applyRemoteBibleEntry({
-      ...bibleDesignerState,
-      version: message.version || bibleDesignerState.version,
-      book: message.book || bibleDesignerState.book,
-      chapter: message.chapter || bibleDesignerState.chapter,
-      verse: first,
-      verseEnd: last > first ? last : 0,
-      reference: message.reference,
-      text: message.fullBodyText || bibleDesignerState.text,
-      selectedVerses,
-      verseRows: [],
-      currentSlideId: null,
-      lowerThirdSegmentIndex: 0,
-      currentLowerThirdSlideId: null,
-    });
+    // The projected label may include a translation or just one slide of
+    // the passage. Restore the original passage if the editor moved away.
+    const entry = await lookupBibleReference(message.passageReference, message.version);
+    if (!entry || message !== lastAudienceBibleTextMessage) return null;
+    await applyRemoteBibleEntry(entry);
   }
-  const presentation = buildBibleTextMessage(bibleDesignerState, {
-    look: SCRIPTURE_LOOK_FULLSCREEN,
-  }).resolvedPresentation;
+  if (message !== lastAudienceBibleTextMessage) return null;
+  const presentation = message.resolvedPresentation;
   return { message, scheduled, presentation };
 }
 

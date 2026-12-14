@@ -3,7 +3,7 @@
 // The page is built for a speaker on stage. It always shows what is on screen,
 // lets them pick the next thing from the service order or from the Bible, and
 // changes the screen only through three controls: Show, Back and Next (plus
-// Clear). Browsing never changes what the audience sees. All host-supplied
+// Stop). Browsing never changes what the audience sees. All host-supplied
 // text is rendered with textContent.
 
 import { setupScanner } from "./scanner.mjs";
@@ -37,7 +37,6 @@ const RETRY_MS = [1500, 3000, 6000, 12000, 20000];
 const QUERY_TIMEOUT_MS = 15_000;
 const THUMB_CONCURRENCY = 2;
 const SLIDE_KINDS = new Set(["song", "slides", "scripture"]);
-const SEARCH_FROM_ITEMS = 9; // shorter service orders fit on the screen without a search field
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -50,7 +49,6 @@ const el = {
   nowMedia: $("now-media"), nowHint: $("now-hint"), nowReturn: $("now-return"), nowReturnText: $("now-return-text"),
   tabs: $("tabs"), tabSchedule: $("tab-schedule"), tabBible: $("tab-bible"),
   panelSchedule: $("panel-schedule"), list: $("schedule"), empty: $("empty"), truncated: $("truncated"),
-  noMatches: $("no-matches"), searchField: $("search-field"),
   slidesWrap: $("slides-wrap"), slidesStatus: $("slides-status"), slideList: $("slide-list"),
   panelBible: $("panel-bible"),
   upNext: $("up-next"), upNextName: $("up-next-name"),
@@ -124,7 +122,6 @@ let thumbActive = 0;
 let thumbPausedUntil = 0;
 let thumbTimer = 0;
 
-const scheduleFilter = $("schedule-filter");
 let tab = "schedule";
 let bibleTab = null;
 let pickedId = ""; // the service item that is open on this phone
@@ -271,7 +268,7 @@ const findItem = (id) => (id ? view.items.find((i) => i.id === id) || null : nul
 const liveItem = () => findItem(view.liveId);
 const pickedItem = () => findItem(pickedId);
 
-/** True while Show, Back, Next and Clear cannot be sent. Opening a row does not count. */
+/** True while Show, Back, Next and Stop cannot be sent. Opening a row does not count. */
 function isBusy() {
   return Boolean(inflight && !inflight.soft) || Boolean(queued && !queued.soft) || !connection || !helloed;
 }
@@ -290,32 +287,24 @@ function render() {
 // ---- Service order ----------------------------------------------------------
 
 let paintedItems;
-let paintedFilter;
 let rowState;
 const scheduleRows = new Map(); // itemId -> { li, pick, chip }
 
 function buildSchedule() {
   paintedItems = view.items;
-  paintedFilter = scheduleFilter.value;
   rowState = null;
   scheduleRows.clear();
   thumbObserver?.disconnect();
   visibleThumbs.clear();
   const frag = document.createDocumentFragment();
-  const filter = scheduleFilter.value.trim().toLocaleLowerCase();
-  let total = 0;
   for (const item of view.items) {
     const li = document.createElement("li");
     if (item.kind === "section") {
-      if (filter) continue;
       li.className = "row section";
       li.textContent = item.name || "";
       frag.append(li);
       continue;
     }
-    total += 1;
-    if (filter && ![item.name, KIND_LABELS[item.kind], item.text].some(
-      (field) => field?.toLocaleLowerCase().includes(filter))) continue;
     li.className = `row${item.displayable ? "" : " unavailable"}`;
     const pick = document.createElement("button");
     pick.type = "button";
@@ -366,12 +355,9 @@ function buildSchedule() {
     scheduleRows.set(item.id, { li, pick, chip });
     frag.append(li);
   }
-  el.noMatches.hidden = !filter || scheduleRows.size > 0;
   el.list.replaceChildren(frag);
   el.empty.hidden = view.items.length > 0;
   el.truncated.hidden = !view.truncated;
-  el.searchField.hidden = total < SEARCH_FROM_ITEMS && !scheduleFilter.value;
-  el.remote.classList.toggle("searching", Boolean(scheduleFilter.value));
 }
 
 function updateScheduleRows() {
@@ -392,7 +378,7 @@ function updateScheduleRows() {
 }
 
 function renderSchedule() {
-  if (paintedItems !== view.items || paintedFilter !== scheduleFilter.value) buildSchedule();
+  if (paintedItems !== view.items) buildSchedule();
   updateScheduleRows();
   renderOpenRow();
   if (view.liveId !== lastLiveRow) {
@@ -454,7 +440,7 @@ function renderOpenRow() {
   const liveIndex = isLive && liveSlides?.itemId === item.id ? liveSlides.index : -1;
   let note = "";
   if (!data) note = record.pending ? "Loading…" : record.error;
-  else if (data.unloaded) note = isLive ? "Use Back and Next to change slides." : "Its slides are listed once it is on screen.";
+  else if (data.unloaded) note = isLive ? "Use Previous slide and Next slide to move through the presentation." : "Show the presentation to browse its slides.";
   else if (data.slides.length === 0) note = "This item has no slides.";
   el.slidesStatus.hidden = !note;
   el.slidesStatus.textContent = note;
@@ -585,7 +571,6 @@ function renderNow() {
     : Boolean(item?.displayable && capabilities.has("presentation.stop"));
   el.nowClear.hidden = !has || !stoppable;
   el.nowClear.disabled = busy;
-  el.nowClear.textContent = item && (item.kind === "audio" || item.kind === "video") ? "Stop" : "Clear";
 
   el.nowPos.hidden = !liveSlides || liveSlides.count < 2;
   if (!has) return;
@@ -641,6 +626,7 @@ function armedTarget() {
     return {
       verb: "Show",
       label: chosen.label,
+      buttonText: `Show ${chosen.label}`,
       cancel: () => bibleTab.clearSelection(),
       run: () => perform((id) => bibleRequest(id, "present", chosen.passage), "", {
         done: (ok) => { if (ok) bibleTab.shown(chosen.passage); },
@@ -660,13 +646,12 @@ function armedTarget() {
   if (!slide && !pickedArmed) return null;
   const done = (ok) => {
     if (!ok) return;
-    if (pickedId === item.id) {
+    if (pickedId === item.id && pickedSlide === (slide?.index ?? -1)) {
       pickedSlide = -1;
       pickedArmed = false;
       // A picture or a video has nothing more to choose once it is on screen.
       if (!SLIDE_KINDS.has(item.kind)) pickedId = "";
     }
-    scheduleFilter.value = ""; // found and shown: back to the whole service order
   };
   const cancel = () => {
     pickedSlide = -1;
@@ -678,6 +663,7 @@ function armedTarget() {
   }
   return {
     verb,
+    buttonText: `Show ${slide.label}`,
     label: isLive || item.kind === "scripture" ? slide.label : `${item.name} \u00b7 ${slide.label}`,
     cancel,
     run: () => perform((id) => slidesRequest(id, "select", {
@@ -694,12 +680,14 @@ function renderDock() {
   el.transport.hidden = !(liveSlides && (liveSlides.count > 1 || liveSlides.canPrev || liveSlides.canNext));
   el.stepPrev.disabled = busy || !liveSlides?.canPrev;
   el.stepNext.disabled = busy || !liveSlides?.canNext;
+  const unit = liveSlides?.kind === "scripture" ? "verse" : liveSlides?.kind === "song" ? "section" : "slide";
+  el.stepPrev.querySelector("span").textContent = `Previous ${unit}`;
+  el.stepNext.querySelector("span").textContent = `Next ${unit}`;
   const target = armedTarget();
   el.arm.hidden = !target;
   el.armShow.disabled = busy;
   if (target) {
-    // The list already marks what is chosen, so the button only says what it does.
-    el.armShow.textContent = target.verb;
+    el.armShow.textContent = target.buttonText || target.verb;
     el.armShow.setAttribute("aria-label", `${target.verb} ${target.label}`);
   }
   // A choice made in the list comes first; otherwise the service order carries on.
@@ -729,7 +717,6 @@ function showUpNext() {
       pickedId = SLIDE_KINDS.has(item.kind) ? item.id : "";
       pickedSlide = -1;
       pickedArmed = false;
-      scheduleFilter.value = "";
       showTab("schedule");
     },
   });
@@ -854,7 +841,7 @@ el.list.addEventListener("click", (event) => {
     // Choose a slide of the open item. The one on screen has nothing to choose.
     const index = Number.parseInt(card.dataset.index, 10);
     const onScreen = card.getAttribute("aria-current") === "true";
-    pickedSlide = onScreen || pickedSlide === index ? -1 : index;
+    pickedSlide = onScreen ? -1 : index;
     render();
     return;
   }
@@ -941,21 +928,17 @@ for (const btn of [el.tabSchedule, el.tabBible]) {
 
 // iOS shrinks only the visual viewport when the keyboard opens, so the page is
 // sized to it while a field is in use.
-const typingFields = [scheduleFilter, bibleEls.input];
 function fitKeyboard() {
   const viewport = window.visualViewport;
-  if (viewport && viewport.scale === 1 && typingFields.includes(document.activeElement)) {
+  if (viewport && viewport.scale === 1 && document.activeElement === bibleEls.input) {
     document.documentElement.style.setProperty("--viewport-height", `${viewport.height}px`);
   } else {
     document.documentElement.style.removeProperty("--viewport-height");
   }
 }
 window.visualViewport?.addEventListener("resize", fitKeyboard);
-for (const field of typingFields) {
-  field.addEventListener("focus", fitKeyboard);
-  field.addEventListener("blur", () => document.documentElement.style.removeProperty("--viewport-height"));
-}
-scheduleFilter.addEventListener("input", renderSchedule);
+bibleEls.input.addEventListener("focus", fitKeyboard);
+bibleEls.input.addEventListener("blur", () => document.documentElement.style.removeProperty("--viewport-height"));
 
 function syncCapabilities() {
   const bible = capabilities.has("bible");
@@ -1406,7 +1389,6 @@ function sessionReset() {
   pickedSlide = -1;
   pickedArmed = false;
   queued = null;
-  scheduleFilter.value = "";
   thumbs.clear();
   dropQueries();
   resetThumbRequests();

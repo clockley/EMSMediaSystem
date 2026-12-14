@@ -61,11 +61,7 @@ test("references are read the way they are spoken", () => {
   assert.deepEqual(read("jn 3 16"), ["John", 3, [16]]);
   assert.deepEqual(read("John 3:16"), ["John", 3, [16]]);
   assert.deepEqual(read("john 3.16"), ["John", 3, [16]]);
-  assert.deepEqual(read("John 3:16-18"), ["John", 3, [16, 17, 18]]);
-  assert.deepEqual(read("John 3:16\u201318"), ["John", 3, [16, 17, 18]]);
-  assert.deepEqual(read("1 cor 13 4-7"), ["1 Corinthians", 13, [4, 5, 6, 7]]);
   assert.deepEqual(read("1cor13:4"), ["1 Corinthians", 13, [4]]);
-  assert.deepEqual(read("rom 8 28, 31"), ["Romans", 8, [28, 31]]);
   assert.deepEqual(read("ps 23"), ["Psalms", 23, []]);
   assert.deepEqual(read("song 2 1"), ["Song of Solomon", 2, [1]]);
   assert.deepEqual(read("  romans   8  "), ["Romans", 8, []]);
@@ -77,8 +73,6 @@ test("a one-chapter book takes a single number as the verse", () => {
   assert.deepEqual([jude.book.name, jude.chapter, jude.verses], ["Jude", 1, [5]]);
   const both = parseReference("jude 1 5", BOOKS);
   assert.deepEqual([both.book.name, both.chapter, both.verses], ["Jude", 1, [5]]);
-  const philemon = parseReference("philemon 6-7", BOOKS);
-  assert.deepEqual([philemon.book.name, philemon.chapter, philemon.verses], ["Philemon", 1, [6, 7]]);
 });
 
 test("numbers alone stay in the book that is open", () => {
@@ -111,17 +105,12 @@ test("a reference that cannot be used says why, without throwing", () => {
   assert.equal(parseReference("jude 2 5", BOOKS).problem, "Jude has one chapter.");
 });
 
-test("typed verses stay inside what the desktop accepts", () => {
-  // At most 24 verses can be shown at once, and verse numbers stop at 200.
-  assert.equal(parseReference("ps 119 1-176", BOOKS).verses.length, 24);
-  assert.deepEqual(parseReference("john 3 0", BOOKS).verses, []);
-  assert.deepEqual(parseReference("john 3 999", BOOKS).verses, []);
-  // A backwards range is read as its first verse.
-  assert.deepEqual(parseReference("john 3 18-16", BOOKS).verses, [18]);
-  // A huge range does not hang.
-  assert.equal(parseReference("john 3 1-99999999999", BOOKS).verses.length, 24);
-  assert.deepEqual(parseReference("john 3 201-99999999999", BOOKS).verses, []);
-  assert.deepEqual(parseReference("john 3 199-99999999999", BOOKS).verses, [199, 200]);
+test("Bible mode only accepts a single verse", () => {
+  for (const text of ["John 3:16-18", "John 3:16–18", "rom 8 28, 31", "philemon 6-7", "John 3 16 17", "john 3 0", "john 3 999"]) {
+    const ref = parseReference(text, BOOKS);
+    assert.ok(ref.problem, text);
+    assert.deepEqual(ref.verses, []);
+  }
 });
 
 test("passages are labelled the way they are written", () => {

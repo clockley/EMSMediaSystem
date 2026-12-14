@@ -90,7 +90,7 @@
             <span id="now-state-text">Nothing on screen</span>
           </span>
           <span id="now-pos" class="now-pos" aria-live="polite" hidden></span>
-          <button id="now-clear" class="btn small clear-btn" type="button" hidden>Clear</button>
+          <button id="now-clear" class="btn small clear-btn" type="button" hidden>Stop</button>
         </div>
         <div id="now-body" class="now-body" hidden>
           <div class="now-title-row">
@@ -130,7 +130,6 @@
       <!-- Service order -->
       <section id="panel-schedule" class="panel" role="tabpanel" aria-labelledby="tab-schedule">
         <div class="panel-scroll">
-          <p id="no-matches" class="muted note" hidden>No matching items.</p>
           <ul id="schedule" class="schedule" role="list" aria-label="Service order"></ul>
           <div id="empty" class="empty-state" hidden>
             <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -140,10 +139,6 @@
             <p>Add songs, scripture, or media on the EMS computer to show them from here.</p>
           </div>
           <p id="truncated" class="muted note" hidden>Only the first part of a long service order is shown.</p>
-        </div>
-        <div id="search-field" class="search-field" hidden>
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5"/></svg>
-          <input id="schedule-filter" class="schedule-filter" type="search" aria-label="Find a service item" placeholder="Find a service item…" autocomplete="off" enterkeyhint="search">
         </div>
         <!-- The slides of the item that is open. Moved into its row by app.mjs. -->
         <div id="slides-wrap" class="row-slides" hidden>
@@ -203,13 +198,13 @@
           <button id="arm-show" class="btn primary arm-show" type="button">Show</button>
         </div>
         <div id="transport" class="transport" hidden>
-          <button id="step-prev" class="btn step" type="button" aria-label="Back one slide">
+          <button id="step-prev" class="btn step" type="button">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M15 18l-6-6 6-6"></path>
             </svg>
             <span>Back</span>
           </button>
-          <button id="step-next" class="btn step step-next" type="button" aria-label="Next slide">
+          <button id="step-next" class="btn step step-next" type="button">
             <span>Next</span>
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 18l6-6-6-6"></path>
