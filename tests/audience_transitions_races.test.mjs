@@ -461,6 +461,54 @@ async function createPptxRasterTestEnv(t, { pptxAtStartup = false } = {}) {
   return {env, init, transitions: pptxAtStartup ? undefined : await init, pptx, sources, workers, getStaged: () => staged};
 }
 
+test("handoff retries release stale paint timers and pending raster bitmaps", async t => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  const {env, transitions, sources, workers} = await createPptxRasterTestEnv(t);
+  env.canvas.style = {};
+  env.canvas.after = () => {};
+  env.canvas.moveBefore = layer => { layer.parentNode = env.canvas; };
+  const makeSource = document.createElement;
+  let bridge;
+  let scene;
+  document.createElement = tag => {
+    const node = makeSource();
+    node.moveBefore = layer => { layer.parentNode = node; };
+    node.after = next => { bridge = next; };
+    node.getContext = () => ({drawElementImage() {}});
+    if (tag === "div") scene = node;
+    return node;
+  };
+  // Discard a handoff after drawing but before the deferred completion runs.
+  transitions.showDirectPptx();
+  const obsolete = transitions.leaveDirectPptx();
+  bridge.onpaint();
+  env.flushPaint();
+  sources.at(-1).onpaint({});
+  workers.at(-1).onmessage({data: {bitmap: {close() {}}}});
+  env.flushPaint();
+  transitions.discardDirectPptx();
+  await obsolete;
+  transitions.showDirectPptx();
+  const handoff = transitions.leaveDirectPptx();
+  assert.equal(transitions.leaveDirectPptx(), handoff);
+  bridge.onpaint();
+  env.flushPaint();
+  const raster = sources.at(-1);
+  raster.onpaint({});
+  let closed = 0;
+  workers.at(-1).onmessage({data: {bitmap: {close() { closed++; }}}});
+  t.mock.timers.tick(0);
+  assert.equal(bridge.removed, undefined, "the obsolete completion cannot remove the current bridge");
+  const rejected = assert.rejects(handoff, /outgoing frame timed out/);
+  t.mock.timers.tick(30000);
+  await rejected;
+  assert.ok(bridge.removed && raster.removed && workers.at(-1).terminated);
+  assert.equal(closed, 1);
+  for (const plane of [env.foreground, env.background, env.hold]) assert.equal(plane.parentNode, scene);
+  transitions.discardDirectPptx();
+  assert.ok(scene.removed);
+});
+
 test("a late first worker reply cannot prevent startup fallback or overwrite its frame", async t => {
   t.mock.timers.enable({apis: ["setTimeout"]});
   const {env, init, sources, workers} = await createPptxRasterTestEnv(t, {pptxAtStartup: true});

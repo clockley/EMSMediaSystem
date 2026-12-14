@@ -1092,6 +1092,7 @@ function disposePptxMediaLoad(load) {
 function teardownPptxViewer() {
   pptxMediaGeneration += 1;
   const load = pptxMediaLoad;
+  if (load) audienceTransitions?.discardDirectPptx?.();
   pptxMediaLoad = null;
   const viewer = window._pptxMediaViewer;
   window._pptxMediaViewer = null;
@@ -1502,6 +1503,15 @@ async function applySlipstreamActivation(data, activationGeneration) {
     } catch {}
     if (!ownsActivation()) return { playbackId: nextPlaybackId };
   }
+  const handoff = audienceTransitions?.leaveDirectPptx?.();
+  if (handoff) {
+    try {
+      await handoff;
+    } catch (error) {
+      if (ownsActivation()) throw error;
+    }
+    if (!ownsActivation()) return { playbackId: nextPlaybackId };
+  }
   // Freeze the current picture until the incoming item is ready, including
   // while a new PowerPoint deck is loading.
   const reveal = audienceTransitions
@@ -1592,6 +1602,7 @@ async function applySlipstreamActivation(data, activationGeneration) {
     revealed = true;
     reveal?.();
     reapplyOutputHoldIfActive();
+    if (isPptx) audienceTransitions?.showDirectPptx?.();
     return { playbackId: nextPlaybackId };
   } finally {
     if (!revealed && ownsActivation()) {
@@ -2521,6 +2532,7 @@ ipcRenderer.on("audience-output-command", (_event, command) => {
 });
 
 ipcRenderer.on("audience-enter-alert-only", () => {
+  ++slipstreamActivationGeneration;
   document.body.classList.add("is-transparent-output");
   audienceTransitions?.cut();
   stageAudiencePeerHost.close({ notify: false });
@@ -4268,11 +4280,21 @@ function installTextHandlers() {
   if (textIpcHandlersInstalled) return;
   textIpcHandlersInstalled = true;
   ipcRenderer.on("update-text", (evt, message) => {
-    const runUpdateText = () => {
+    const runUpdateText = async () => {
       if (message?.playbackId && message.playbackId !== audiencePlaybackId) return;
       const lowerThird = isLowerThirdOutput || message?.outputRole === "lower-third";
       if (!lowerThird && (window._emsPendingSlipstreams || 0) > 0 && !message?.playbackId) {
         return;
+      }
+      const handoff = isPptx && audienceTransitions?.leaveDirectPptx?.();
+      if (handoff) {
+        const generation = slipstreamActivationGeneration;
+        try {
+          await handoff;
+        } catch (error) {
+          if (generation === slipstreamActivationGeneration) throw error;
+        }
+        if (generation !== slipstreamActivationGeneration) return;
       }
       const replacingMedia = !isText;
       if (!lowerThird) {
@@ -4317,11 +4339,11 @@ function installTextHandlers() {
       const generation = slipstreamActivationGeneration;
       void slipstreamActivationQueue.run(() => {
         if (generation !== slipstreamActivationGeneration) return;
-        runUpdateText();
-      });
+        return runUpdateText();
+      }).catch(error => reportProjectionError("Failed to take text", error));
       return;
     }
-    runUpdateText();
+    void runUpdateText().catch(error => reportProjectionError("Failed to take text", error));
   });
   ipcRenderer.on("clear-lower-third-text", (_evt, payload = {}) => {
     applyTextMessage({
@@ -4509,6 +4531,7 @@ async function bootstrapMediaWindow() {
   if (loaded === false || playbackId !== audiencePlaybackId ||
       activationGeneration !== slipstreamActivationGeneration) return;
   window._emsCommittedIsPptx = Boolean(isPptx && !logoHoldOnly);
+  if (window._emsCommittedIsPptx) audienceTransitions?.showDirectPptx?.();
   ipcRenderer.send("audience-output-ready", {
     playbackId,
     audienceSessionId,

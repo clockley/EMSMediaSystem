@@ -229,13 +229,14 @@
         body.is-transparent-output #textCanvas,
         body.is-transparent-output #streamStatusOverlay { visibility: hidden !important; }
 
-        #audienceProgram, .audience-plane {
+        #audienceProgram, .audience-plane, .audience-direct-scene {
             position: absolute;
             inset: 0;
             width: 100vw;
             height: 100vh;
         }
-        #audienceProgram { z-index: 10; }
+        .audience-direct-scene, #audienceProgram { z-index: 10; }
+        .audience-direct-scene > .audience-plane { isolation: isolate; }
         #audienceHold { z-index: 30; pointer-events: none; }
         body:has(#audienceProgram) #outputHoldOverlay {
             opacity: 1 !important;

@@ -239,12 +239,114 @@ function planeHasActiveVideo(layer) {
   return false;
 }
 
+// Keep the original iframe and media nodes connected across both handoffs.
+// The temporary 2D canvas holds the outgoing picture while WebGL receives
+// fresh planes. It exists for one handoff, never during slide playback.
+function createDirectPptxOutput(canvas, planes, resumePainting, releaseRasters) {
+  let scene = null;
+  let requested = false;
+  let bridge = null;
+  let handoff = null;
+  let timeout;
+  let presentationTimer;
+
+  function restorePlanes() {
+    for (const [layer] of planes) canvas.moveBefore(layer, null);
+    scene?.remove();
+    scene = null;
+  }
+
+  function showScene() {
+    releaseRasters?.();
+    if (!scene) {
+      scene = document.createElement("div");
+      scene.className = "audience-direct-scene";
+      canvas.after(scene);
+    }
+    for (const [layer] of planes) scene.moveBefore(layer, null);
+    canvas.style.opacity = "0";
+  }
+
+  function finish(error) {
+    if (error) showScene();
+    else if (scene) restorePlanes();
+    if (bridge) bridge.onpaint = null;
+    bridge?.remove();
+    bridge = null;
+    if (!error) canvas.style.opacity = "";
+    clearTimeout(timeout);
+    clearTimeout(presentationTimer);
+    presentationTimer = undefined;
+    if (error) handoff?.reject(error);
+    else handoff?.resolve();
+    handoff = null;
+  }
+
+  return {
+    get direct() { return Boolean(scene); },
+    get resuming() { return Boolean(handoff && !scene); },
+    request() { requested = true; },
+    enterIfReady(idle) {
+      if (!requested || !idle || scene || handoff) return;
+      showScene();
+    },
+    leave() {
+      requested = false;
+      if (handoff) return handoff.promise;
+      if (!scene) return;
+      handoff = Promise.withResolvers();
+      const result = handoff.promise;
+      try {
+        bridge = document.createElement("canvas");
+        bridge.className = "audience-direct-scene";
+        bridge.setAttribute("content", "drawable");
+        bridge.width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
+        bridge.height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
+        const ctx = bridge.getContext("2d");
+        scene.after(bridge);
+        for (const [layer] of planes) bridge.moveBefore(layer, null);
+        bridge.onpaint = () => {
+          bridge.onpaint = null;
+          try {
+            for (const [layer, name] of planes) {
+              if (name === "hold" && isEmptyHoldLayer(layer)) continue;
+              ctx.drawElementImage(layer, 0, 0, bridge.width, bridge.height);
+            }
+            restorePlanes();
+            resumePainting();
+          } catch (error) { finish(error); }
+        };
+        timeout = setTimeout(() => finish(new Error("PowerPoint outgoing frame timed out")), FIRST_FRAME_TIMEOUT_MS);
+        bridge.requestPaint();
+      } catch (error) { finish(error); }
+      return result;
+    },
+    presented() { if (handoff && !scene) finish(); },
+    presentedAfterPaint() {
+      // Resolving can tear down the iframe. Leave Chromium's paint callback
+      // first, and cancel this timer if the handoff is discarded or fails.
+      if (handoff && !scene && presentationTimer === undefined) {
+        presentationTimer = setTimeout(() => finish(), 0);
+      }
+    },
+    discard() {
+      requested = false;
+      if (scene || handoff) {
+        finish();
+        resumePainting();
+      }
+    },
+    fail(error) { if (handoff) finish(error); },
+  };
+}
+
 async function createOffscreenAudienceTransitions(canvas, planeEntries, onError, worker) {
   let take = null;
   let takeSeq = 0;
   let lastSubmittedBlendId = 0;
   let sentPaintId = 0;
   let ackedPaintId = 0;
+  let resumePaintId = 0;
   let redrawPending = false;
   let sized = false;
   let sizedWidth = 0;
@@ -281,9 +383,15 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
     for (const [, name] of planeEntries) dirtyPlanes.add(name);
   }
   markAllDirty();
+  const directPptx = createDirectPptxOutput(canvas, planeEntries, () => {
+    resumePaintId = 0;
+    markAllDirty();
+    canvas.requestPaint();
+  });
 
   function flushPendingPaintIfReady() {
     if (
+      directPptx.direct ||
       stopped ||
       lost ||
       sentPaintId > ackedPaintId ||
@@ -306,6 +414,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
   function stop(error) {
     if (stopped) return;
     stopped = true;
+    directPptx.fail(error);
     redrawPending = false;
     dirtyPlanes.clear();
     canvas.onpaint = null;
@@ -333,7 +442,12 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
       return;
     }
     if (data.type === "paintAck") {
+      if (resumePaintId && data.id >= resumePaintId) {
+        resumePaintId = 0;
+        directPptx.presented();
+      }
       if (data.id > ackedPaintId) ackedPaintId = data.id;
+      directPptx.enterIfReady(!take && !lost);
       flushPendingPaintIfReady();
       return;
     }
@@ -343,11 +457,13 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
       }
       if (take && take.id === data.id && take.painted) {
         take = null;
+        directPptx.enterIfReady(!lost);
       }
       return;
     }
     if (data.type === "contextlost") {
       lost = true;
+      directPptx.fail(new Error("WebGL context lost"));
       ackedPaintId = sentPaintId;
       redrawPending = false;
       take = null;
@@ -382,6 +498,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
   worker.postMessage({ type: "init", canvas: offscreen }, [offscreen]);
 
   canvas.onpaint = event => {
+    if (directPptx.direct) return;
     if (event?.changedElements) {
       for (const [layer, name] of planeEntries) {
         if (event.changedElements.includes(layer)) dirtyPlanes.add(name);
@@ -454,6 +571,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
         }
         presented = true;
         const paintId = ++sentPaintId;
+        if (directPptx.resuming && !resumePaintId) resumePaintId = paintId;
         worker.postMessage(
           { type: "paint", paintId, resize: resizePayload, planes, take: takePayload },
           transfer,
@@ -498,13 +616,22 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
   }
 
   return {
+    showDirectPptx() {
+      directPptx.request();
+      directPptx.enterIfReady(!take && !lost && !stopped);
+    },
+    leaveDirectPptx() {
+      if (directPptx.direct && (lost || stopped)) throw new Error("WebGL audience output is unavailable");
+      return directPptx.leave();
+    },
+    discardDirectPptx: directPptx.discard,
     get hasUnpaintedBackground() {
       return Boolean(take && !take.painted && !take.sharedLiveBackground);
     },
     preparePptxPictures() {},
     releasePptxHost() {},
     cut() {
-      if (stopped || lost) return;
+      if (directPptx.direct || stopped || lost) return;
       markAllDirty();
       displayedBlend = false;
       take = { id: ++takeSeq, effect: "none", durationMs: 0, lock: false, ready: true, painted: false };
@@ -512,7 +639,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
       canvas.requestPaint();
     },
     invalidate() {
-      if (stopped || lost) return;
+      if (directPptx.direct || stopped || lost) return;
       markAllDirty();
       if (take && !take.ready) return;
       redrawPending = true;
@@ -848,7 +975,7 @@ export async function createAudienceTransitions(onError, options = {}) {
           backend.uploadBitmap(bitmap, name, emptyHold);
           dirtyPlanes.delete(name);
           draw();
-          if (pending) {
+          if (pending && planeRasters.get(name) === raster) {
             armTimeout();
             source.requestPaint();
           }
@@ -918,6 +1045,10 @@ export async function createAudienceTransitions(onError, options = {}) {
     for (const [, name] of planeEntries) dirtyPlanes.add(name);
   }
   markAllDirty();
+  const directPptx = createDirectPptxOutput(canvas, planeEntries, () => {
+    markAllDirty();
+    canvas.requestPaint();
+  }, releaseAllPlaneRasters);
   let resolveFirstFrame;
   let rejectFirstFrame;
   const firstFrame = new Promise((resolve, reject) => {
@@ -927,6 +1058,7 @@ export async function createAudienceTransitions(onError, options = {}) {
   function stop(error) {
     if (stopped) return;
     stopped = true;
+    directPptx.fail(error);
     releaseAllPlaneRasters();
     cancelAnimationFrame(frame);
     canvas.onpaint = null;
@@ -937,6 +1069,7 @@ export async function createAudienceTransitions(onError, options = {}) {
   canvas.addEventListener("webglcontextlost", event => {
     event.preventDefault();
     lost = true;
+    directPptx.fail(new Error("WebGL context lost"));
     releaseAllPlaneRasters();
     take = null;
     presented = false;
@@ -989,11 +1122,15 @@ export async function createAudienceTransitions(onError, options = {}) {
       }
       presented = true;
       if (rawProgress < 1) frame = requestAnimationFrame(draw);
-      else take = null;
+      else {
+        take = null;
+        directPptx.enterIfReady(true);
+      }
     } catch (error) { stop(error); }
   }
 
   canvas.onpaint = event => {
+    if (directPptx.direct) return;
     if (event?.changedElements) {
       for (const [layer, name] of planeEntries) {
         if (event.changedElements.includes(layer)) dirtyPlanes.add(name);
@@ -1074,7 +1211,10 @@ export async function createAudienceTransitions(onError, options = {}) {
       if (take) take.painted = true;
       // Worker replies draw live raster planes. Avoid submitting the old
       // picture again unless another plane actually uploaded.
-      if (!planeRasters.size || uploaded) draw();
+      if (!planeRasters.size || uploaded) {
+        draw();
+        if (!stopped && !lost && !take) directPptx.presentedAfterPaint();
+      }
     } catch (error) { stop(error); }
   };
   const firstFrameExpired = () => stop(new Error("WebGL audience output did not render its first frame"));
@@ -1113,6 +1253,15 @@ export async function createAudienceTransitions(onError, options = {}) {
   }
 
   return {
+    showDirectPptx() {
+      directPptx.request();
+      directPptx.enterIfReady(!take && !lost && !stopped);
+    },
+    leaveDirectPptx() {
+      if (directPptx.direct && (lost || stopped)) throw new Error("WebGL audience output is unavailable");
+      return directPptx.leave();
+    },
+    discardDirectPptx: directPptx.discard,
     get hasUnpaintedBackground() {
       return Boolean(take && !take.painted && !take.sharedLiveBackground);
     },
@@ -1130,7 +1279,7 @@ export async function createAudienceTransitions(onError, options = {}) {
       canvas.requestPaint();
     },
     cut() {
-      if (stopped || lost) return;
+      if (directPptx.direct || stopped || lost) return;
       invalidatePlaneRastersForTake();
       cancelAnimationFrame(frame);
       markAllDirty();
@@ -1138,7 +1287,7 @@ export async function createAudienceTransitions(onError, options = {}) {
       canvas.requestPaint();
     },
     invalidate() {
-      if (stopped || lost) return;
+      if (directPptx.direct || stopped || lost) return;
       invalidatePlaneRastersForTake();
       markAllDirty();
       if (take && !take.ready) return;

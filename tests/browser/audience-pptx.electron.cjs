@@ -10,6 +10,16 @@ const path = require("node:path");
 
 if (process.type === "renderer") {
   const { contextBridge, ipcRenderer } = require("electron/renderer");
+  if (process.argv.includes("--pptx-main-thread")) {
+    contextBridge.executeInMainWorld({func: () => {
+      window.Worker = new Proxy(Worker, {
+        construct(target, args) {
+          if (args[1]?.name === "ems-audience-webgl") throw new Error("Exercise main-thread compositor");
+          return Reflect.construct(target, args);
+        },
+      });
+    }});
+  }
   const messages = [];
   const handlers = new Map();
   const send = (channel, ...args) => {
@@ -210,17 +220,23 @@ if (process.type === "renderer") {
     await bounds("advance", 1, "pptx-smoke-boot", "EMS Smoke A slide 2");
     check(preparedStage.isConnected, "Navigation consumed the prepared stage");
     const program = document.getElementById("audienceProgram");
-    if (program) {
-      const foreground = document.getElementById("audienceForeground");
-      await until(() => program._emsOffscreenWorker || (foreground.parentElement !== program && program.contains(foreground)), "worker capture canvas");
-      // A DOM commit alone does not prove that the worker presented the frame.
+    async function expectCenterPixel(rgb, message) {
       const deadline = performance.now() + 5000;
       for (;;) {
         const pixel = await window.pptxSmoke.pixel(Math.floor(innerWidth / 2), Math.floor(innerHeight / 2));
-        if ([32, 88, 144].every((value, i) => Math.abs(value - pixel[i]) <= 3)) break;
-        check(performance.now() < deadline, "Slide 2 did not reach program output: " + pixel);
-        await new Promise(resolve => setTimeout(resolve, 30));
+        if (rgb.every((value, i) => Math.abs(value - pixel[i]) <= 3)) return;
+        check(performance.now() < deadline, message + ": " + pixel);
+        await frame();
       }
+    }
+    if (program) {
+      const foreground = document.getElementById("audienceForeground");
+      await until(() => foreground.parentElement.matches("div.audience-direct-scene"), "direct slide output");
+      await expectCenterPixel([32, 88, 144], "Direct slide 2");
+      window.pptxSmoke.emit("set-output-hold", {mode: "black", transitionDurationMs: 0});
+      await expectCenterPixel([0, 0, 0], "Hold over direct slide");
+      window.pptxSmoke.emit("set-output-hold", {mode: "none", transitionDurationMs: 0});
+      await expectCenterPixel([32, 88, 144], "Direct slide after hold release");
     }
     // Synchronous delivery of three real IPC callbacks exercises latest-wins
     // production queueing, without replacing any viewer method.
@@ -232,7 +248,17 @@ if (process.type === "renderer") {
     await bounds("rapid-0-1-0", 0, "pptx-smoke-boot", "EMS Smoke A slide 1");
     check(publications().slice(before).every((m) => m.slideIndex === 0), "Obsolete rapid navigation published");
 
-    await window.emsApplySlipstream({isText:true, mediaFile:"", playbackId:"pptx-smoke-text", textPayload:{backgroundColor:"#123456", copyrightText:"Copyright", slideObjects:[{kind:"text", text:"Text replaces PPTX"}, {kind:"image"}]}});
+    if (program) {
+      goto(1, "pptx-smoke-boot", deckA);
+      await expectCenterPixel([32, 88, 144], "Outgoing slide 2");
+    }
+    await window.emsApplySlipstream({transition:{effect:"wipe-right", durationMs:3000}, isText:true, mediaFile:"", playbackId:"pptx-smoke-text", textPayload:{backgroundColor:"#123456", copyrightText:"Copyright", slideObjects:[{kind:"text", text:"Text replaces PPTX"}, {kind:"image"}]}});
+    if (program) {
+      await frame(); await frame();
+      check(!document.querySelector(".audience-direct-scene"), "Text take restored WebGL output");
+      await expectCenterPixel([32, 88, 144], "Wipe starts from the latest direct slide");
+      results.push("direct slides and holds, fresh outgoing frame on text take");
+    }
     const nativeObjects = document.getElementById("textContent");
     check(nativeObjects.querySelector(".slide-output-object--image"), "Native slide image object rendered");
     showBackground(true);
@@ -356,6 +382,26 @@ if (process.type === "renderer") {
     await until(() => latest(1, "legacy-ppt"), "legacy PPT navigation");
     checkDeckBackground(window._pptxMediaViewer);
     results.push("show and restore native, PPTX and legacy PPT backgrounds");
+    if (program) {
+      await until(() => document.querySelector("div.audience-direct-scene"), "legacy deck in direct mode");
+      const bridgeCreated = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (!document.querySelector("canvas.audience-direct-scene")) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+      const pendingTake = window.emsApplySlipstream({ isText: true, playbackId: "superseded-text",
+        textPayload: { bodyText: "Obsolete take" } });
+      await timeout(bridgeCreated, "outgoing capture");
+      window.pptxSmoke.emit("audience-enter-alert-only");
+      await pendingTake;
+      check(document.body.classList.contains("is-transparent-output"), "Obsolete take replaced alert-only output");
+      check(!document.querySelector(".audience-direct-scene") && !window._pptxMediaViewer,
+        "Alert-only teardown retained the handoff canvas or deck");
+      results.push("alert-only command supersedes an outgoing PPTX capture");
+    }
     check(messages().every((m) => !["audience-output-failed", "media-window-error"].includes(m.channel)), "Audience reported an output failure");
     return { results, failures, stagePublications: publications(), ready };
   }
@@ -423,7 +469,7 @@ if (process.type === "renderer") {
       webPreferences: {
         preload: __filename, contextIsolation: true, sandbox: false,
         nodeIntegration: false, backgroundThrottling: false,
-        additionalArguments: [`__mediafilename=${encodeURIComponent(deckA)}`, "__isPptx", "__audience-playback=pptx-smoke-boot", "__audience-session=pptx-smoke-session", ...(process.argv.includes("--pptx-test-compositor") ? [] : ["__disable-content-transitions=true"])],
+        additionalArguments: [...process.argv.filter(arg => arg === "--pptx-main-thread"), `__mediafilename=${encodeURIComponent(deckA)}`, "__isPptx", "__audience-playback=pptx-smoke-boot", "__audience-session=pptx-smoke-session", ...(process.argv.includes("--pptx-test-compositor") ? [] : ["__disable-content-transitions=true"])],
       },
     });
     win.webContents.on("preload-error", (_event, filename, error) => errors.push(`preload ${filename}: ${error.stack || error}`));
