@@ -1638,6 +1638,66 @@ test("OffscreenCanvas WebGL compositor mode delegates rendering, transitions and
   assert.equal(env.isPaintQueued(), true);
 });
 
+function createStalledStartupEnv(t, { offscreen }) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const env = createMockWebGLTransitionEnv();
+  env.installGlobals();
+  t.after(env.restoreGlobals);
+  const workers = [];
+  if (offscreen) {
+    env.canvas.transferControlToOffscreen = () => ({ isOffscreen: true });
+    env.canvas.captureElementImage = (layer) => ({ layerId: layer.id, close() {} });
+    const originalWorker = globalThis.Worker;
+    t.after(() => {
+      if (originalWorker === undefined) delete globalThis.Worker;
+      else globalThis.Worker = originalWorker;
+    });
+    globalThis.Worker = class {
+      constructor() { workers.push(this); }
+      postMessage() {}
+      terminate() { this.terminated = true; }
+    };
+  }
+  return { env, workers };
+}
+
+// The GPU process and deck loading both stall for seconds at a time while the
+// compositor is healthy, so a late first frame must not fail audience output.
+test("OffscreenCanvas startup waits through a multi-second stall for its first frame", async t => {
+  const { env, workers } = createStalledStartupEnv(t, { offscreen: true });
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  t.mock.timers.tick(5000);
+  assert.equal(workers[0].terminated, undefined, "a slow worker must be left running");
+  workers[0].onmessage({ data: { type: "firstFrame" } });
+  const transitions = await init;
+  assert.equal(typeof transitions.begin, "function");
+});
+
+test("main-thread startup waits through a multi-second stall for its first paint", async t => {
+  const { env } = createStalledStartupEnv(t, { offscreen: false });
+  const init = createAudienceTransitions(assert.fail);
+  t.mock.timers.tick(5000);
+  env.flushPaint();
+  const transitions = await init;
+  assert.equal(typeof transitions.begin, "function");
+});
+
+for (const offscreen of [true, false]) {
+  test(`a ${offscreen ? "worker" : "main-thread"} compositor that never renders still fails startup`, async t => {
+    const { env, workers } = createStalledStartupEnv(t, { offscreen });
+    const init = createAudienceTransitions(assert.fail);
+    if (offscreen) env.flushPaint();
+    // The main-thread path re-arms after its raster fallback stage.
+    t.mock.timers.tick(1500);
+    t.mock.timers.tick(28499);
+    assert.equal(workers[0]?.terminated, undefined);
+    t.mock.timers.tick(1);
+    await assert.rejects(init, /did not render its first frame/);
+    if (offscreen) assert.equal(workers[0].terminated, true);
+  });
+}
+
 test("OffscreenCanvas WebGL mode coalesces live paints to single-in-flight, passes barriers through, and skips redundant warmup workers", async t => {
   const env = createMockWebGLTransitionEnv();
   env.installGlobals();

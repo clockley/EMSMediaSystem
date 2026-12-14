@@ -10,7 +10,16 @@ import {
 
 export { AUDIENCE_TRANSITION_EFFECT_INDEX };
 const effectIndex = AUDIENCE_TRANSITION_EFFECT_INDEX;
-const FIRST_FRAME_WAIT_MS = 1500;
+// How long startup waits for plane raster workers before uploading on the
+// main thread instead.
+const RASTER_FALLBACK_WAIT_MS = 1500;
+// A late first frame is not a broken compositor. Startup shares the GPU
+// process with every other EMS window and overlaps deck loading on this
+// thread, and either can stall for several seconds while the pipeline stays
+// healthy. Real failures (no WebGL, shader or GL errors, a dead worker) report
+// immediately, so this only bounds a silent hang. It outlasts Chromium's own
+// GPU hang recovery and stays inside the main process bootstrap timeout.
+const FIRST_FRAME_TIMEOUT_MS = 30000;
 const MAX_WARMED_PICTURES_PER_HOST = 64;
 
 function resolveSiblingWorkerUrl(stem) {
@@ -462,7 +471,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
 
   const timeout = setTimeout(
     () => stop(new Error("WebGL audience output did not render its first frame")),
-    FIRST_FRAME_WAIT_MS * 2,
+    FIRST_FRAME_TIMEOUT_MS,
   );
   try {
     canvas.requestPaint();
@@ -1070,18 +1079,17 @@ export async function createAudienceTransitions(onError, options = {}) {
   };
   const firstFrameExpired = () => stop(new Error("WebGL audience output did not render its first frame"));
   let timeout = setTimeout(() => {
-    // Raster workers have a longer watchdog than startup. Give synchronous
-    // fallback a paint before reporting that the whole compositor failed.
+    // Raster workers that have not answered yet fall back to synchronous
+    // uploads so a slow worker cannot hold the first frame.
     const awaiting = [...planeRasters.values()].filter(r => r.awaitingFirst);
-    if (!awaiting.length) return firstFrameExpired();
     for (const raster of awaiting) {
       if (raster.host) failedRasters.add(raster.host);
       else failedPlaneRasters.add(raster.name);
       releasePlaneRaster(raster.name);
     }
-    canvas.requestPaint();
-    timeout = setTimeout(firstFrameExpired, FIRST_FRAME_WAIT_MS);
-  }, FIRST_FRAME_WAIT_MS);
+    if (awaiting.length) canvas.requestPaint();
+    timeout = setTimeout(firstFrameExpired, FIRST_FRAME_TIMEOUT_MS - RASTER_FALLBACK_WAIT_MS);
+  }, RASTER_FALLBACK_WAIT_MS);
   try {
     canvas.requestPaint();
     await firstFrame;
