@@ -366,6 +366,14 @@ test("createPptxThumbnailWindowService isolates thumbnails in a dedicated partit
   assert.equal(allowedSender.posted[0].data.requestId, "r-1");
   assert.equal(secondSender.posted[0].data.requestId, "r-2");
 
+  // A normal close detaches the sender observers without waiting for window teardown.
+  let detached = 0;
+  allowedSender.removeListener = () => { detached++; };
+  const clientId = createdWindows[0].posted[0].data.clientId;
+  ipcHandlers.get("pptx-thumbnail-client-closed")({ sender: deniedSender }, clientId);
+  assert.equal(detached, 0);
+  ipcHandlers.get("pptx-thumbnail-client-closed")({ sender: createdWindows[0].webContents }, clientId);
+  assert.equal(detached, 2);
   // Destroying a client sender notifies the hidden thumbnail window to release that client's deck handles:
   const disconnectNotifications = [];
   createdWindows[0].webContents.send = (ch, data) => disconnectNotifications.push({ ch, data });
@@ -373,6 +381,19 @@ test("createPptxThumbnailWindowService isolates thumbnails in a dedicated partit
   assert.equal(disconnectNotifications.length, 1);
   assert.equal(disconnectNotifications[0].ch, "pptx-thumbnail-client-disconnect");
 
+  const executing = Promise.withResolvers();
+  createdWindows[0].webContents.executeJavaScript = () => {
+    executing.resolve();
+    return new Promise(() => {});
+  };
+  const stalled = service.renderRemoteSlide("deck", 0);
+  await executing.promise;
+  createdWindows[0].wcHandlers.get("render-process-gone")();
+  await assert.rejects(stalled, /window closed/);
+  const nextWindow = await service.ensureWindow();
+  assert.notEqual(nextWindow, createdWindows[0]);
+  nextWindow.webContents.executeJavaScript = async () => Uint8Array.of(1, 2).buffer;
+  assert.deepEqual(await service.renderRemoteSlide("deck", 0), Buffer.from([1, 2]));
   service.destroy();
   assert.equal(createdWindows[0].isDestroyed(), true);
   assert.equal(ipcHandlers.has("pptx-thumbnail-connect"), false);
@@ -383,6 +404,8 @@ test("pptx-bitmap-cache routes deck opens, renders, and cancellations over out-o
   const previousWindow = globalThis.window;
   const windowListeners = new Set();
   const serviceMessages = [];
+  let interruptNextOpen;
+  let backend = 0;
   let servicePort = null;
   let clientPort = null;
   let iframesCreated = 0;
@@ -402,13 +425,17 @@ test("pptx-bitmap-cache routes deck opens, renders, and cancellations over out-o
     },
     electron: {
       connectPptxThumbnailService(requestId) {
+        const deckId = `remote-deck:${++backend}`;
         const ch = new MessageChannel();
         clientPort = ch.port1;
         servicePort = ch.port2;
         servicePort.onmessage = ({ data }) => {
           serviceMessages.push(data);
           if (data.type === "openDeck") {
-            servicePort.postMessage({ id: data.id, handle: "remote-deck:1", slideCount: 4 });
+            const opened = interruptNextOpen ? "cancelled-deck" : deckId;
+            servicePort.postMessage({ id: data.id, handle: opened, slideCount: 4 });
+            interruptNextOpen?.abort();
+            interruptNextOpen = null;
           } else if (data.type === "render" && data.slideIndex === 0) {
             const buf = Uint8Array.of(82, 73, 70, 70).buffer;
             servicePort.postMessage({ id: data.id, buffer: buf, width: 1280, height: 720 }, [buf]);
@@ -433,7 +460,7 @@ test("pptx-bitmap-cache routes deck opens, renders, and cancellations over out-o
     const deckCtrl = new AbortController();
     const urlSource = createDeferredPowerPointUrlSource("ems-media://token0123456789ab/0123456789abcdef/deck.pptx");
     const handle = await module.openPptxBitmapDeck(urlSource, deckCtrl.signal);
-    assert.equal(handle, "remote-deck:1");
+    assert.ok(handle);
     assert.equal(iframesCreated, 0);
     assert.equal(serviceMessages[0].url, "ems-media://token0123456789ab/0123456789abcdef/deck.pptx");
 
@@ -454,9 +481,27 @@ test("pptx-bitmap-cache routes deck opens, renders, and cancellations over out-o
     await new Promise((r) => setImmediate(r));
     assert.ok(serviceMessages.some((m) => m.type === "abort"), "abort must propagate over MessagePort");
 
+    interruptNextOpen = new AbortController();
+    const cancelled = module.openPptxBitmapDeck(urlSource, interruptNextOpen.signal);
+    await assert.rejects(cancelled, { name: "AbortError" });
+    for (let i = 0; i < 20 && !serviceMessages.some(m => m.handle === "cancelled-deck"); i++) {
+      await new Promise(setImmediate);
+    }
+    assert.ok(serviceMessages.some(m => m.type === "closeDeck" && m.handle === "cancelled-deck"));
     deckCtrl.abort();
     await new Promise((r) => setImmediate(r));
     assert.ok(serviceMessages.some((m) => m.type === "closeDeck" && m.handle === "remote-deck:1"));
+
+    const oldOwner = new AbortController();
+    const oldDeck = await module.openPptxBitmapDeck(urlSource, oldOwner.signal);
+    const disconnected = new Promise(resolve => clientPort.addEventListener("close", resolve, {once: true}));
+    servicePort.close();
+    await disconnected;
+    assert.equal(await module.pptxSlideBitmap({key: "old", deckHandle: oldDeck}), null);
+    const replacement = await module.openPptxBitmapDeck(urlSource, new AbortController().signal);
+    assert.notEqual(oldDeck, replacement);
+    oldOwner.abort();
+    assert.ok(await module.renderPptxSlidePng({key: "new", deckHandle: replacement}));
   } finally {
     module.releasePptxBitmaps();
     servicePort?.close();

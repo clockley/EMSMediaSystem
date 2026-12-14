@@ -1,0 +1,710 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { RemoteRpcError } from "../src/main-process/remote_rpc_client.mjs";
+import { RemoteService } from "../src/main-process/remote_service.mjs";
+
+class FakeClient {
+  constructor() {
+    this.requestHandlers = new Map();
+    this.notificationHandlers = new Map();
+    this.exitListeners = [];
+    this.calls = [];
+    this.notifications = [];
+    this.stopped = 0;
+    this.closed = false;
+    this.startResult = { pairUrl: "https://remote.ems.church/#pair=s.t", pairingExpiresAt: Date.now() + 60000, expiresAt: 999 };
+    this.failStart = null;
+  }
+  setRequestHandler(method, fn) { this.requestHandlers.set(method, fn); }
+  setNotificationHandler(method, fn) { this.notificationHandlers.set(method, fn); }
+  onExit(fn) { this.exitListeners.push(fn); }
+  async call(method, params = {}) {
+    this.calls.push({ method, params });
+    if (method === "remote.start") {
+      if (this.failStart) throw this.failStart;
+      return this.startResult;
+    }
+    if (method === "remote.createPairing") return { pairUrl: "https://remote.ems.church/#pair=s.t2", pairingExpiresAt: Date.now() + 60000 };
+    return { ok: true };
+  }
+  notify(method, params) { this.notifications.push({ method, params }); return true; }
+  async stop() { this.stopped += 1; }
+  close() { this.closed = true; }
+  // Test helpers.
+  async fromSidecar(method, params) { return this.requestHandlers.get(method)(params); }
+  note(method, params) { return this.notificationHandlers.get(method)(params); }
+}
+
+function rig(overrides = {}) {
+  const client = new FakeClient();
+  const sent = [];
+  const timers = [];
+  const service = new RemoteService({
+    client,
+    sendToRenderer: (channel, payload) => sent.push({ channel, payload }),
+    getApiUrl: () => overrides.apiUrl ?? "",
+    actionTimeoutMs: 50,
+    restartBaseMs: 5,
+    setTimer: overrides.fakeTimers ? (fn, ms) => { timers.push({ fn, ms }); return timers.length; } : setTimeout,
+    clearTimer: overrides.fakeTimers ? () => {} : clearTimeout,
+    ...overrides.options,
+  });
+  return { client, service, sent, timers };
+}
+
+const snapshot = (extra = {}) => ({
+  items: [
+    { id: "sec", kind: "section", name: "Worship", displayable: false },
+    { id: "song1", kind: "song", name: "Amazing Grace", displayable: true },
+    { id: "vid", kind: "other", name: "Video", displayable: false },
+    { id: "verse", kind: "scripture", name: "John 3:16", displayable: true },
+  ],
+  selectedItemId: "song1",
+  liveItemId: "",
+  ...extra,
+});
+
+async function connectedRig(overrides) {
+  const r = rig(overrides);
+  await r.service.enable();
+  r.service.publishState(snapshot());
+  r.client.note("remote.pairingRequested", { deviceId: "dev1", name: "Pastor's phone", expiresAt: 1 });
+  r.client.note("remote.devicesChanged", { devices: [{ deviceId: "dev1", name: "Pastor's phone", status: "approved", connected: false }] });
+  r.client.note("remote.deviceConnected", { deviceId: "dev1", name: "Pastor's phone" });
+  return r;
+}
+
+/** Auto-answers renderer requests like the real control window would. */
+function answerRenderer(r, reply) {
+  const original = r.service.sendToRenderer;
+  r.service.sendToRenderer = (channel, payload) => {
+    original(channel, payload);
+    if (channel === "remote:request") queueMicrotask(() => r.service.handleRendererResponse({ requestId: payload.requestId, ...reply(payload) }));
+  };
+}
+
+const rejects = (promise, remoteCode) => assert.rejects(promise, (error) => error instanceof RemoteRpcError && error.data?.remoteCode === remoteCode);
+
+test("enable starts the sidecar session and exposes the pairing link only while on", async () => {
+  const r = rig({ apiUrl: "https://example.test" });
+  assert.equal(r.service.status().pairUrl, "");
+  const status = await r.service.enable();
+  assert.equal(status.state, "on");
+  assert.match(status.pairUrl, /#pair=/);
+  assert.deepEqual(r.client.calls[0], { method: "remote.start", params: { apiUrl: "https://example.test" } });
+  await r.service.disable();
+  assert.equal(r.service.status().pairUrl, "");
+  assert.equal(r.service.status().state, "off");
+  assert.equal(r.client.stopped >= 1, true);
+  assert.deepEqual(r.client.calls.map((c) => c.method), ["remote.start", "remote.stop"]);
+});
+
+test("a resumed phone can reconnect before Electron receives its initial roster", async () => {
+  const r = rig();
+  const slot = "24ce90ab-b950-4264-8f12-e7ad65e007bb";
+  r.client.call = async (method, params) => {
+    assert.equal(method, "remote.start");
+    assert.equal(params.resumeSlot, slot);
+    r.client.note("remote.deviceConnected", { deviceId: "dev1" });
+    return { ...r.client.startResult, resumed: true, remembered: true,
+      devices: [{ deviceId: "dev1", status: "approved", connected: false }] };
+  };
+  const status = await r.service.enable(slot);
+  assert.equal(status.devices[0].connected, true);
+  r.service.close();
+});
+
+test("a failed start leaves remote access off with an operator-safe message", async () => {
+  const r = rig();
+  r.client.failStart = new RemoteRpcError(-32001, "could not create a pairing session: network error");
+  const status = await r.service.enable();
+  assert.equal(status.state, "error");
+  assert.match(status.message, /pairing session/);
+  assert.equal(r.client.stopped, 1, "the sidecar is released after a failed start");
+  assert.equal(status.pairUrl, "");
+});
+
+test("pairing requests surface as pending devices and approval goes through the sidecar", async () => {
+  const r = rig();
+  await r.service.enable();
+  r.client.note("remote.pairingRequested", { deviceId: "dev1", name: "Pastor's phone\u202e", expiresAt: 1 });
+  const pending = r.service.status().devices;
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].status, "pending");
+  assert.equal(pending[0].name, "Pastor's phone");
+  await r.service.approve("dev1");
+  assert.deepEqual(r.client.calls.at(-1), { method: "remote.approveDevice", params: { deviceId: "dev1" } });
+  await assert.rejects(r.service.approve("ghost"), /Unknown device/);
+});
+
+test("renderer snapshots are validated, versioned and forwarded to the sidecar", async () => {
+  const r = rig();
+  await r.service.enable();
+  assert.equal(r.service.publishState({ items: [{ id: "../x", kind: "song", name: "n" }] }), false);
+  assert.equal(r.client.notifications.length, 0);
+  assert.equal(r.service.publishState(snapshot()), true);
+  assert.equal(r.client.notifications.length, 1);
+  assert.equal(r.client.notifications[0].method, "remote.updateState");
+  assert.equal(r.client.notifications[0].params.scheduleRevision, 1);
+  assert.equal(r.service.publishState(snapshot()), false, "identical snapshots are not re-sent");
+  assert.equal(r.service.publishState(snapshot({ liveItemId: "song1" })), true);
+  assert.equal(r.client.notifications.at(-1).params.stateRevision, 2);
+  assert.equal(r.client.notifications.at(-1).params.scheduleRevision, 1);
+});
+
+test("snapshots are ignored while remote access is off", async () => {
+  const r = rig();
+  assert.equal(r.service.publishState(snapshot()), false);
+  assert.equal(r.client.notifications.length, 0);
+});
+
+test("displaying a song asks the control renderer and returns confirmed state", async () => {
+  const r = await connectedRig();
+  answerRenderer(r, ({ action, itemId }) => {
+    assert.equal(action, "display");
+    assert.equal(itemId, "song1");
+    return { ok: true, snapshot: snapshot({ liveItemId: "song1" }) };
+  });
+  const result = await r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  assert.equal(result.liveItemId, "song1");
+  assert.equal(result.selectedItemId, "song1");
+  assert.ok(result.stateRevision >= 2);
+});
+
+test("selecting works for any item but display is refused for non song/scripture items", async () => {
+  const r = await connectedRig();
+  const requests = [];
+  answerRenderer(r, (payload) => { requests.push(payload); return { ok: true, snapshot: snapshot({ selectedItemId: payload.itemId }) }; });
+  const selected = await r.client.fromSidecar("schedule.selectItem", { deviceId: "dev1", itemId: "vid", scheduleRevision: 1 });
+  assert.equal(selected.selectedItemId, "vid");
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "vid", scheduleRevision: 1 }), "not_displayable");
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "sec", scheduleRevision: 1 }), "not_displayable");
+  assert.deepEqual(requests.map((q) => q.action), ["select"], "refused display requests never reach the renderer");
+});
+
+test("unauthorized, stale and unknown requests never reach the renderer", async () => {
+  const r = await connectedRig();
+  const seen = [];
+  answerRenderer(r, (payload) => { seen.push(payload); return { ok: true }; });
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "stranger", itemId: "song1", scheduleRevision: 1 }), "unauthorized");
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 0 }), "stale_schedule");
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "ghost", scheduleRevision: 1 }), "not_found");
+  await assert.rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "../..", scheduleRevision: 1 }), /invalid params/);
+  await assert.rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: "1" }), /invalid params/);
+  assert.equal(seen.length, 0);
+});
+
+test("a pending or disconnected device cannot act, and revocation takes effect immediately", async () => {
+  const r = await connectedRig();
+  answerRenderer(r, () => ({ ok: true, snapshot: snapshot({ liveItemId: "song1" }) }));
+  r.client.note("remote.deviceDisconnected", { deviceId: "dev1" });
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 }), "unauthorized");
+  r.client.note("remote.deviceConnected", { deviceId: "dev1" });
+  await r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  await r.service.revoke("dev1");
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 }), "unauthorized");
+  assert.deepEqual(r.client.calls.at(-1), { method: "remote.revokeDevice", params: { deviceId: "dev1" } });
+});
+
+test("a delayed device snapshot cannot undo a local revoke awaiting its RPC reply", async () => {
+  const r = await connectedRig();
+  const reply = Promise.withResolvers();
+  r.client.call = () => reply.promise;
+  const revoking = r.service.revoke("dev1");
+  try {
+    r.client.note("remote.devicesChanged", { devices: [] });
+    r.client.note("remote.devicesChanged", { devices: [{ deviceId: "dev1", status: "approved", connected: true }] });
+    r.client.note("remote.deviceConnected", { deviceId: "dev1" });
+    const [phone] = r.service.status().devices;
+    assert.equal(phone.status, "revoking");
+    assert.equal(phone.connected, false);
+  } finally {
+    reply.resolve({ ok: true });
+    await revoking;
+  }
+});
+
+test("a renderer failure is mapped to a stable remote code", async () => {
+  const r = await connectedRig();
+  answerRenderer(r, () => ({ ok: false, code: "something-weird" }));
+  await rejects(r.client.fromSidecar("schedule.selectItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 }), "unavailable");
+  const r2 = await connectedRig();
+  answerRenderer(r2, () => ({ ok: false, code: "not_found" }));
+  await rejects(r2.client.fromSidecar("schedule.selectItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 }), "not_found");
+});
+
+test("an unanswered display request reports a pending operator confirmation and frees the lock", async () => {
+  const r = await connectedRig();
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 }), "confirmation_pending");
+  answerRenderer(r, () => ({ ok: true, snapshot: snapshot({ liveItemId: "song1" }) }));
+  const result = await r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  assert.equal(result.liveItemId, "song1");
+});
+
+test("only one remote action runs at a time", async () => {
+  const r = await connectedRig();
+  const first = r.client.fromSidecar("schedule.selectItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  await rejects(r.client.fromSidecar("schedule.selectItem", { deviceId: "dev1", itemId: "vid", scheduleRevision: 1 }), "busy");
+  await rejects(first, "unavailable"); // times out with no renderer
+});
+
+test("late or forged renderer responses are ignored", async () => {
+  const r = await connectedRig();
+  assert.equal(r.service.handleRendererResponse({ requestId: 999, ok: true }), false);
+  assert.equal(r.service.handleRendererResponse(null), false);
+  assert.equal(r.service.handleRendererResponse({ requestId: "1", ok: true }), false);
+});
+
+test("requests are refused when remote access is off", async () => {
+  const r = rig();
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "a", scheduleRevision: 1 }), "unavailable");
+});
+
+test("disable fails any in-flight renderer request and clears devices", async () => {
+  const r = await connectedRig();
+  const pending = r.client.fromSidecar("schedule.selectItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  await r.service.disable();
+  await rejects(pending, "unavailable");
+  assert.equal(r.service.status().devices.length, 0);
+});
+
+test("a sidecar crash restarts with a fresh pairing session and bounded attempts", async () => {
+  const r = rig({ options: { maxRestarts: 2 } });
+  await r.service.enable();
+  r.client.note("remote.pairingRequested", { deviceId: "dev1", name: "P", expiresAt: 1 });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    r.client.exitListeners[0]({ expected: false });
+    assert.equal(r.service.status().devices.length, 0, "devices must re-pair after a restart");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(r.service.status().state, "on");
+  }
+  assert.equal(r.client.calls.filter((c) => c.method === "remote.start").length, 3);
+  r.client.exitListeners[0]({ expected: false });
+  assert.equal(r.service.status().state, "error");
+  assert.match(r.service.status().message, /Turn it on again/);
+});
+
+test("an expected exit does not trigger a restart", async () => {
+  const r = rig();
+  await r.service.enable();
+  r.client.exitListeners[0]({ expected: true });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(r.client.calls.filter((c) => c.method === "remote.start").length, 1);
+});
+
+test("the sidecar reporting an ended session moves the service to an error state", async () => {
+  const r = rig();
+  await r.service.enable();
+  r.client.note("remote.statusChanged", { state: "error", message: "The remote session ended. Turn remote access on again." });
+  assert.equal(r.service.status().state, "error");
+  r.client.note("remote.statusChanged", { state: "stopped" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(r.client.stopped >= 1, true);
+  assert.equal((await r.service.enable()).state, "on", "the operator can turn it back on");
+});
+
+test("close releases the sidecar permanently and stops UI updates", async () => {
+  const r = rig();
+  await r.service.enable();
+  const before = r.sent.length;
+  r.service.close();
+  assert.equal(r.client.closed, true);
+  r.service.emitStatus();
+  assert.equal(r.sent.length, before);
+});
+
+test("enable and disable are serialized", async () => {
+  const r = rig();
+  const results = await Promise.all([r.service.enable(), r.service.disable(), r.service.enable()]);
+  assert.deepEqual(results.map((s) => s.state), ["on", "off", "on"]);
+  assert.deepEqual(r.client.calls.filter((c) => c.method === "remote.start").length, 2);
+});
+
+test("stopping only ends the item that is live, and only songs and scripture", async () => {
+  const r = await connectedRig();
+  const requests = [];
+  answerRenderer(r, (payload) => {
+    requests.push(payload);
+    return { ok: true, snapshot: snapshot({ liveItemId: payload.action === "stop" ? "" : payload.itemId }) };
+  });
+  // Nothing live: refused without bothering the renderer.
+  await rejects(r.client.fromSidecar("presentation.stopItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 }), "not_live");
+  assert.equal(requests.length, 0);
+
+  await r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  // A different item is not the live one.
+  await rejects(r.client.fromSidecar("presentation.stopItem", { deviceId: "dev1", itemId: "verse", scheduleRevision: 1 }), "not_live");
+  await rejects(r.client.fromSidecar("presentation.stopItem", { deviceId: "dev1", itemId: "vid", scheduleRevision: 1 }), "not_displayable");
+  const stopped = await r.client.fromSidecar("presentation.stopItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 });
+  assert.equal(stopped.liveItemId, "");
+  assert.deepEqual(requests.map((q) => q.action), ["display", "stop"]);
+});
+
+test("a stop from an unknown or stale device is refused", async () => {
+  const r = await connectedRig();
+  await rejects(r.client.fromSidecar("presentation.stopItem", { deviceId: "stranger", itemId: "song1", scheduleRevision: 1 }), "unauthorized");
+  await rejects(r.client.fromSidecar("presentation.stopItem", { deviceId: "dev1", itemId: "song1", scheduleRevision: 0 }), "stale_schedule");
+});
+
+// ---- Any playable item, thumbnails and the Bible tab ----------------------
+
+const richSnapshot = (extra = {}) => ({
+  items: [
+    { id: "aud", kind: "audio", name: "Prelude", displayable: true },
+    { id: "vid", kind: "video", name: "Welcome", displayable: true, source: "/media/welcome.mp4" },
+    { id: "img", kind: "image", name: "Logo", displayable: true, source: "/media/logo.png" },
+    { id: "ppt", kind: "slides", name: "Announcements", displayable: true },
+    { id: "sec", kind: "section", name: "Worship", displayable: false },
+    { id: "odd", kind: "other", name: "Mystery", displayable: true },
+  ],
+  selectedItemId: "",
+  liveItemId: "",
+  ...extra,
+});
+
+test("audio, video, image and slides can be shown and stopped; sections and unknown items cannot", async () => {
+  const r = await connectedRig();
+  r.service.publishState(richSnapshot());
+  const rev = r.service.tracker.scheduleRevision;
+  answerRenderer(r, (p) => ({ ok: true, snapshot: richSnapshot({ liveItemId: p.action === "display" ? p.itemId : "" }) }));
+  for (const itemId of ["aud", "vid", "img", "ppt"]) {
+    const shown = await r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId, scheduleRevision: rev });
+    assert.equal(shown.liveItemId, itemId);
+  }
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "sec", scheduleRevision: rev }), "not_displayable");
+  await rejects(r.client.fromSidecar("presentation.displayItem", { deviceId: "dev1", itemId: "odd", scheduleRevision: rev }), "not_displayable");
+  r.service.publishState(richSnapshot({ liveItemId: "aud" }));
+  const stopped = await r.client.fromSidecar("presentation.stopItem", { deviceId: "dev1", itemId: "aud", scheduleRevision: rev });
+  assert.equal(stopped.liveItemId, "");
+});
+
+test("a thumbnail is made from the file main was told about and sent as a small JPEG", async () => {
+  const requested = [];
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
+  const r = await connectedRig({
+    options: { thumbnails: { get: async (source) => { requested.push(source); return { data: jpeg }; } } },
+  });
+  r.service.publishState(richSnapshot());
+  const item = r.service.tracker.item("vid");
+  assert.match(item.thumb, /^[0-9a-f]{16}$/);
+  assert.equal(JSON.stringify(r.service.tracker.toRpc()).includes("/media"), false, "paths never go to the sidecar");
+  const out = await r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" });
+  assert.deepEqual(requested, [{ kind: "video", path: "/media/welcome.mp4" }]);
+  assert.deepEqual(out, { thumb: item.thumb, mime: "image/jpeg", data: jpeg.toString("base64") });
+  await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "aud" }), "not_found");
+  await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "gone" }), "not_found");
+  await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "nobody", itemId: "vid" }), "unauthorized");
+  await assert.rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "../x" }), (e) => e.code === -32602);
+});
+
+test("a thumbnail that fails, is huge or is not ready is reported as not found", async () => {
+  for (const get of [async () => null, async () => { throw new Error("ffmpeg"); }, async () => ({ data: Buffer.alloc(30 * 1024, 1) })]) {
+    const r = await connectedRig({ options: { thumbnails: { get } } });
+    r.service.publishState(richSnapshot());
+    await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" }), "not_found");
+  }
+});
+
+test("thumbnail generation is limited to a couple at a time", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const r = await connectedRig({ options: { thumbnails: { get: async () => { await gate; return { data: Buffer.from([0xff, 0xd8, 1]) }; } } } });
+  r.service.publishState(richSnapshot());
+  const first = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" });
+  const second = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" });
+  await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" }), "busy");
+  release();
+  await Promise.all([first, second]);
+});
+
+test("Bible lookups are validated, forwarded to the renderer and the answers sanitized", async () => {
+  const r = await connectedRig();
+  const seen = [];
+  answerRenderer(r, (p) => {
+    seen.push(p);
+    if (p.action === "bible.versions") return { ok: true, data: { versions: [{ abbreviation: "KJV", version: "King James" }] } };
+    if (p.action === "bible.books") return { ok: true, data: { books: [{ name: "John", chapters: 21 }, { name: "<b>", chapters: 3 }] } };
+    return { ok: true, data: { verses: [{ n: 16, text: "For God so loved the world" }], credit: "PD" } };
+  });
+  const versions = await r.client.fromSidecar("bible.query", { deviceId: "dev1", op: "versions" });
+  assert.deepEqual(versions, { op: "versions", data: { versions: [{ id: "KJV", name: "King James" }] } });
+  const books = await r.client.fromSidecar("bible.query", { deviceId: "dev1", op: "books", version: "KJV" });
+  assert.deepEqual(books.data.books, [{ name: "John", abbreviation: "", chapters: 21 }]);
+  const chapter = await r.client.fromSidecar("bible.query", { deviceId: "dev1", op: "chapter", version: "KJV", book: "John", chapter: 3 });
+  assert.equal(chapter.data.verses[0].n, 16);
+  assert.deepEqual(seen.map((p) => p.action), ["bible.versions", "bible.books", "bible.chapter"]);
+  assert.equal(seen[2].book, "John");
+  assert.equal("deviceId" in seen[2], false, "the renderer is not told which phone asked");
+
+  for (const bad of [
+    { op: "present", version: "KJV", book: "John", chapter: 3, verses: [16] },
+    { op: "books", version: "../x" },
+    { op: "chapter", version: "KJV", book: "John", chapter: 999 },
+    { op: "nope" },
+  ]) {
+    await assert.rejects(r.client.fromSidecar("bible.query", { deviceId: "dev1", ...bad }), (e) => e.code === -32602);
+  }
+  await rejects(r.client.fromSidecar("bible.query", { deviceId: "nobody", op: "versions" }), "unauthorized");
+});
+
+test("Bible lookups the renderer cannot answer surface as unavailable or not found", async () => {
+  const r = await connectedRig();
+  answerRenderer(r, () => ({ ok: false, code: "unavailable" }));
+  await rejects(r.client.fromSidecar("bible.query", { deviceId: "dev1", op: "versions" }), "unavailable");
+  const empty = await connectedRig();
+  answerRenderer(empty, () => ({ ok: true, data: { books: [] } }));
+  await rejects(empty.client.fromSidecar("bible.query", { deviceId: "dev1", op: "books", version: "KJV" }), "not_found");
+});
+
+test("presenting a passage asks the renderer and returns the confirmed state", async () => {
+  const r = await connectedRig();
+  const live = { source: "bible", itemId: "", reference: "John 3:16", version: "KJV", text: "For God", index: 0, count: 1, canPrev: true, canNext: true };
+  let asked;
+  answerRenderer(r, (p) => { asked = p; return { ok: true, snapshot: snapshot({ scripture: live }) }; });
+  const out = await r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "present", version: "KJV", book: "John", chapter: 3, verses: [17, 16] });
+  assert.equal(asked.action, "bible.present");
+  assert.deepEqual(asked.verses, [16, 17]);
+  assert.equal(out.stateRevision, r.service.tracker.stateRevision);
+  assert.equal(r.service.tracker.scripture.reference, "John 3:16");
+  const rpc = r.client.notifications.filter((n) => n.method === "remote.updateState").pop().params;
+  assert.equal(rpc.scripture.text, "For God");
+});
+
+test("stepping only works on the scripture the phone saw, within its limits", async () => {
+  const r = await connectedRig();
+  const schedule = { source: "schedule", itemId: "verse", reference: "John 3:16", version: "KJV", text: "t", index: 1, count: 3, canPrev: true, canNext: false };
+  r.service.publishState(snapshot({ liveItemId: "verse", scripture: schedule }));
+  let asked;
+  answerRenderer(r, (p) => { asked = p; return { ok: true, snapshot: snapshot({ liveItemId: "verse", scripture: { ...schedule, index: 0, canPrev: false, canNext: true } }) }; });
+  await rejects(r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "verse" }), "no_more");
+  await rejects(r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "step", direction: -1, itemId: "other" }), "not_live");
+  await rejects(r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "step", direction: -1 }), "not_live");
+  await rejects(r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "stop" }), "not_live");
+  assert.equal(asked, undefined, "none of the refused requests reached the renderer");
+  await r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "step", direction: -1, itemId: "verse" });
+  assert.deepEqual([asked.action, asked.direction, asked.itemId], ["bible.step", -1, "verse"]);
+
+  const none = await connectedRig();
+  await rejects(none.client.fromSidecar("bible.act", { deviceId: "dev1", op: "step", direction: 1 }), "not_live");
+});
+
+test("a Bible-tab passage can be stopped, and only one change runs at a time", async () => {
+  const r = await connectedRig();
+  const live = { source: "bible", itemId: "", reference: "John 3:16", version: "KJV", text: "t", index: 0, count: 1, canPrev: true, canNext: true };
+  r.service.publishState(snapshot({ scripture: live }));
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const original = r.service.sendToRenderer;
+  r.service.sendToRenderer = (channel, payload) => {
+    original(channel, payload);
+    if (channel === "remote:request") gate.then(() => r.service.handleRendererResponse({ requestId: payload.requestId, ok: true, snapshot: snapshot() }));
+  };
+  const stop = r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "stop" });
+  await rejects(r.client.fromSidecar("bible.act", { deviceId: "dev1", op: "step", direction: 1 }), "busy");
+  release();
+  await stop;
+  assert.equal(r.service.tracker.scripture, null);
+});
+
+test("slides.query lists slides for a schedule or live item and sanitizes them", async () => {
+  const r = await connectedRig();
+  let asked;
+  answerRenderer(r, (p) => {
+    asked = p;
+    return {
+      ok: true,
+      data: {
+        itemId: "song1",
+        kind: "song",
+        title: "Grace\u0007",
+        activeIndex: 1,
+        slides: [
+          { index: 0, label: "Verse 1", kind: "verse", text: "Amazing grace" },
+          { index: 1, label: "Chorus", kind: "chorus", text: "My chains\r\nare gone" },
+        ],
+      },
+    };
+  });
+  const res = await r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "list", itemId: "song1" });
+  assert.equal(asked.action, "slides.list");
+  assert.equal(asked.itemId, "song1");
+  assert.equal(res.op, "list");
+  assert.equal(res.data.title, "Grace");
+  assert.equal(res.data.slides[1].text, "My chains\nare gone");
+
+  await rejects(r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "list", itemId: "ghost" }), "not_found");
+  await assert.rejects(r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "drop" }), /invalid params/);
+});
+
+test("slides.act steps live slides and selects slides on live or scheduled items", async () => {
+  const r = await connectedRig();
+  const liveSlides = {
+    source: "schedule",
+    itemId: "song1",
+    kind: "song",
+    title: "Grace",
+    label: "Verse 1",
+    text: "Amazing grace",
+    index: 0,
+    count: 3,
+    canPrev: false,
+    canNext: true,
+  };
+  r.service.publishState(snapshot({ liveItemId: "song1", slides: liveSlides }));
+  const requests = [];
+  answerRenderer(r, (p) => {
+    requests.push(p);
+    return {
+      ok: true,
+      snapshot: snapshot({
+        liveItemId: "song1",
+        slides: { ...liveSlides, index: p.index ?? 1, canPrev: true, canNext: true },
+      }),
+    };
+  });
+
+  // Bounds / mismatch checks before hitting renderer:
+  await rejects(r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: -1, itemId: "song1" }), "no_more");
+  await rejects(r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "verse" }), "not_live");
+  await rejects(r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "select", index: 5, itemId: "song1" }), "no_more");
+  assert.equal(requests.length, 0);
+
+  // Step forward & select slide on live item:
+  await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "song1" });
+  await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "select", index: 2, itemId: "song1" });
+  assert.deepEqual(requests.map((q) => [q.action, q.direction ?? q.index, q.isLive ?? null]), [
+    ["slides.step", 1, null],
+    ["slides.select", 2, true],
+  ]);
+
+  // Select slide on a non-live scheduled item (validates scheduleRevision & displayable):
+  const rev = r.service.tracker.scheduleRevision;
+  await rejects(r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "select", index: 0, itemId: "verse", scheduleRevision: rev - 1 }), "stale_schedule");
+  await rejects(r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "select", index: 0, itemId: "sec", scheduleRevision: rev }), "not_displayable");
+  await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "select", index: 1, itemId: "verse", scheduleRevision: rev });
+  assert.deepEqual(requests.at(-1), {
+    requestId: requests.at(-1).requestId,
+    action: "slides.select",
+    itemId: "verse",
+    index: 1,
+    isLive: false,
+  });
+});
+
+test("thumbnail timeouts retain capacity limits until the renders finish", async () => {
+  const render = Promise.withResolvers();
+  const r = await connectedRig({ fakeTimers: true, options: { thumbnails: { get: () => render.promise } } });
+  r.service.publishState(richSnapshot());
+  const get = () => r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" });
+  const reads = [rejects(get(), "busy"), rejects(get(), "busy")];
+  for (const timer of r.timers) timer.fn();
+  await Promise.all(reads);
+  await rejects(get(), "busy");
+  render.resolve({ data: Buffer.from([1]) });
+  await new Promise(setImmediate);
+  assert.equal((await get()).mime, "image/jpeg");
+});
+
+test("an in-flight thumbnail cannot return an item that was replaced", async () => {
+  const render = Promise.withResolvers();
+  const r = await connectedRig({ options: { thumbnails: { get: () => render.promise } } });
+  r.service.publishState(richSnapshot());
+  const reply = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" });
+  const replacement = richSnapshot();
+  replacement.items.find((item) => item.id === "img").source = "/media/new.png";
+  r.service.publishState(replacement);
+  render.resolve({ data: Buffer.from([1]) });
+  await rejects(reply, "not_found");
+});
+
+test("expired links disappear, retry offline, and share a manual refresh", async () => {
+  let now = 1000;
+  const r = rig({ fakeTimers: true, options: { now: () => now } });
+  r.client.startResult.pairingExpiresAt = 1100;
+  await r.service.enable();
+  assert.equal(r.timers[0].ms, 100);
+  now = 1100;
+  let response = Promise.withResolvers();
+  let rotations = 0;
+  r.client.call = async (method) => {
+    assert.equal(method, "remote.createPairing");
+    rotations++;
+    return response.promise;
+  };
+  r.timers[0].fn();
+  const manual = r.service.newPairing();
+  assert.equal(rotations, 1);
+  assert.equal(r.service.status().pairUrl, "");
+  response.reject(new Error("offline"));
+  await assert.rejects(manual, /offline/);
+  assert.equal(r.timers.at(-1).ms, 10000);
+  response = Promise.withResolvers();
+  r.timers.at(-1).fn();
+  const retry = r.service.newPairing();
+  response.resolve({ pairUrl: "fresh", pairingExpiresAt: 1200 });
+  assert.equal((await retry).pairUrl, "fresh");
+  assert.equal(rotations, 2);
+  r.service.close();
+});
+
+test("a rotation finishing after disable cannot replace the next session's link", async () => {
+  const r = rig();
+  await r.service.enable();
+  const response = Promise.withResolvers();
+  const original = r.client.call.bind(r.client);
+  r.client.call = (method, ...args) => method === "remote.createPairing" ? response.promise : original(method, ...args);
+  const rotation = r.service.newPairing();
+  await r.service.disable();
+  const current = await r.service.enable();
+  response.resolve({ pairUrl: "stale", pairingExpiresAt: Date.now() + 60000 });
+  await rotation;
+  assert.equal(r.service.status().pairUrl, current.pairUrl);
+  r.service.close();
+});
+
+test("quit during startup discards the late pairing link and refresh timer", async () => {
+  const r = rig({ fakeTimers: true });
+  const reply = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  r.client.call = () => { started.resolve(); return reply.promise; };
+  const enabling = r.service.enable();
+  await started.promise;
+  r.service.close();
+  reply.resolve(r.client.startResult);
+  const status = await enabling;
+  assert.equal(status.state, "off");
+  assert.equal(status.pairUrl, "");
+  assert.equal(r.timers.length, 0);
+});
+
+test("a failed start from an exited sidecar leaves its scheduled restart intact", async () => {
+  const r = rig({ fakeTimers: true });
+  const reply = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const call = r.client.call.bind(r.client);
+  r.client.call = () => { started.resolve(); return reply.promise; };
+  const enabling = r.service.enable();
+  await started.promise;
+  r.client.exitListeners[0]({ expected: false });
+  reply.reject(new Error("sidecar exited"));
+  assert.equal((await enabling).state, "starting");
+  r.client.call = call;
+  r.timers[0].fn();
+  await r.service.operation;
+  assert.equal(r.service.status().state, "on");
+  r.service.close();
+});
+
+test("a session ending before its start reply leaves no pairing refresh running", async () => {
+  const r = rig({ fakeTimers: true });
+  r.client.call = async () => {
+    r.client.note("remote.statusChanged", { state: "error", message: "Session expired." });
+    r.client.note("remote.statusChanged", { state: "stopped" });
+    return r.client.startResult;
+  };
+  const status = await r.service.enable();
+  assert.equal(status.state, "error");
+  assert.equal(status.pairUrl, "");
+  assert.equal(r.timers.length, 0);
+  assert.equal(r.client.stopped, 1);
+});

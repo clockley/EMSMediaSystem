@@ -398,6 +398,10 @@ import {
   recordSlideUndoCheckpoint,
   recordSlideUndoForMutation,
   redoSlideEdit,
+  remoteCurrentLiveSongOrDeckSlides,
+  remoteSongOrDeckListSlides,
+  remoteSongOrDeckSelectSlide,
+  remoteSongOrDeckStepSlide,
   refreshSlidesFolderList,
   refreshSlidesList,
   refreshSongFolders,
@@ -465,6 +469,7 @@ import {
 import {
   BIBLE_VERSE_DRAG_MIME,
   applyBiblePreview,
+  applyRememberedBibleVersion,
   applyBibleReferenceSuggestion,
   applyBibleStyleToCurrentText,
   applyBibleStyleToScheduledText,
@@ -531,6 +536,13 @@ import {
   setBibleStyleEditorVisible,
   showBibleTextContextMenu,
   installBibleVerseNavigation,
+  remoteBibleBooks,
+  remoteBibleChapter,
+  remoteBiblePresent,
+  remoteBibleVersions,
+  remoteScriptureListSlides,
+  remoteScriptureSelectSlide,
+  remoteScriptureStep,
   showBibleTextNow,
   showCuedBibleLowerThird,
   showScheduleBibleContextMenu,
@@ -599,6 +611,10 @@ import {
   loadPptxPreview,
   pptxStartSlideForItem,
   pptxPositionForItem,
+  remoteCurrentLivePptxSlides,
+  remotePptxListSlides,
+  remotePptxSelectSlide,
+  remotePptxStepSlide,
   restoreNonPptxPreviewSurface,
   restorePptxPreviewForMediaTab,
   schedulePptxThumbnailRefresh,
@@ -3366,7 +3382,9 @@ async function confirmLiveSwitchAccepted(targetItem) {
   });
 }
 
-async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
+// `skipSwitchConfirm` is for requests the operator already approved elsewhere,
+// such as the mobile remote, whose Show button asks on the phone.
+async function switchQueueItemLiveWithConfirmation(index, startTime = 0, opts = {}) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
   const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
@@ -3381,7 +3399,7 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
       showGnomeToast("No playable items in the schedule");
       return;
     }
-    return switchQueueItemLiveWithConfirmation(next, startTime);
+    return switchQueueItemLiveWithConfirmation(next, startTime, opts);
   }
   if (!(await ensurePendingMediaUpdateApproved(index, item))) return;
   if (!ownsRequest()) return;
@@ -3411,7 +3429,8 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0) {
   if (!presentationActive) {
     return takeQueueItemLive(index, itemStart);
   }
-  if (!(await confirmLiveSwitchAccepted(item)) || !ownsRequest()) return;
+  if (!opts.skipSwitchConfirm && !(await confirmLiveSwitchAccepted(item))) return;
+  if (!ownsRequest()) return;
 
   index = mediaQueue.indexOf(item);
   if (index < 0) {
@@ -3845,6 +3864,9 @@ function setSharedRendererState(patch) {
   if (Object.hasOwn(patch, "navigationStateBeforeStage")) navigationStateBeforeStage = patch.navigationStateBeforeStage;
   if (Object.hasOwn(patch, "lastAudienceBibleTextMessage")) lastAudienceBibleTextMessage = patch.lastAudienceBibleTextMessage;
   if (Object.hasOwn(patch, "lastAudienceSongTextMessage")) lastAudienceSongTextMessage = patch.lastAudienceSongTextMessage;
+  if (Object.hasOwn(patch, "lastAudienceBibleTextMessage") || Object.hasOwn(patch, "lastAudienceSongTextMessage")) {
+    window.dispatchEvent(new Event("ems-presentation-changed"));
+  }
   if (Object.hasOwn(patch, "lowerThirdOutputUpdateToken")) lowerThirdOutputUpdateToken = patch.lowerThirdOutputUpdateToken;
   if (Object.hasOwn(patch, "lowerThirdPreferenceChromaKeyColor")) lowerThirdPreferenceChromaKeyColor = patch.lowerThirdPreferenceChromaKeyColor;
   if (Object.hasOwn(patch, "bibleUiEnabled")) bibleUiEnabled = patch.bibleUiEnabled;
@@ -4012,6 +4034,10 @@ export {
   recordSlideUndoCheckpoint,
   recordSlideUndoForMutation,
   redoSlideEdit,
+  remoteCurrentLiveSongOrDeckSlides,
+  remoteSongOrDeckListSlides,
+  remoteSongOrDeckSelectSlide,
+  remoteSongOrDeckStepSlide,
   refreshSlidesFolderList,
   refreshSlidesList,
   refreshSongFolders,
@@ -4463,6 +4489,10 @@ export {
   loadPptxPreview,
   pptxStartSlideForItem,
   pptxPositionForItem,
+  remoteCurrentLivePptxSlides,
+  remotePptxListSlides,
+  remotePptxSelectSlide,
+  remotePptxStepSlide,
   restoreNonPptxPreviewSurface,
   restorePptxPreviewForMediaTab,
   schedulePptxThumbnailRefresh,
@@ -4588,6 +4618,7 @@ export {
   shiftQueueIndexesForInsertion,
   updatePreviewCueUI,
   applyBiblePreview,
+  applyRememberedBibleVersion,
   applyBibleReferenceSuggestion,
   applyBibleStyleToCurrentText,
   applyBibleStyleToScheduledText,
@@ -4652,6 +4683,13 @@ export {
   setBibleStyleEditorVisible,
   showBibleTextContextMenu,
   installBibleVerseNavigation,
+  remoteBibleBooks,
+  remoteBibleChapter,
+  remoteBiblePresent,
+  remoteBibleVersions,
+  remoteScriptureListSlides,
+  remoteScriptureSelectSlide,
+  remoteScriptureStep,
   showBibleTextNow,
   showCuedBibleLowerThird,
   showScheduleBibleContextMenu,

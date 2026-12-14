@@ -1,0 +1,13 @@
+name = "ems-remote-pwa"
+compatibility_date = "2026-07-08"
+workers_dev = false
+
+routes = [
+  { pattern = "remote.ems.church", custom_domain = true }
+]
+
+# Static files only; there is no Worker code. Single-page fallback keeps
+# "/#pair=..." and installed-app launches working.
+[assets]
+directory = "./public"
+not_found_handling = "single-page-application"

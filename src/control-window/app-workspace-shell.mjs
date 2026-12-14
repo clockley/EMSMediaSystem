@@ -137,6 +137,7 @@ import {
   renderSlideEditorState,
   renderSongSectionPreview,
   resetCurrentSongToThemeDefault,
+  applyRememberedBibleVersion,
   restoreBibleVersionFromSettings,
   saveBibleTextLayoutDefaults,
   saveCurrentDeck,
@@ -2056,10 +2057,10 @@ function installBibleMediaControls() {
       if (referenceSuggestions) {
         hideBibleReferenceSuggestions();
       }
-      await restoreBibleVersionFromSettings(versions);
+      // A project restored in parallel may have loaded an item from another
+      // translation; the translation the operator last chose still wins.
+      await applyRememberedBibleVersion(versions);
       syncBibleSearchControlsFromState();
-      await refreshBibleBrowser();
-      applyBiblePreview(bibleDesignerState, { show: false });
     })
     .catch((err) => {
       console.error("Failed to load Bible versions:", err);

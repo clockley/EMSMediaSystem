@@ -1,0 +1,8 @@
+/web/node_modules/
+/web/dist/
+/web/.yarn/
+.env
+.env.*
+*.local.json
+/remote-connectivity-spike
+/*.exe

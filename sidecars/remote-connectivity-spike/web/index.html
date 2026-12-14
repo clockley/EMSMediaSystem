@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>EMS Connectivity Spike</title>
+    <link rel="stylesheet" href="./app.css">
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">EMS / Phase 1 / Experimental</p>
+        <h1>Connectivity harness</h1>
+        <p>Browser-to-Go DataChannel diagnostics. No presentation actions, pairing, saved credentials, or automatic reconnect.</p>
+      </header>
+      <aside class="warning" aria-labelledby="security-heading">
+        <h2 id="security-heading">Short-lived diagnostic credentials only</h2>
+        <p>The JWT is sent only in Metered's documented WSS handshake at wss://rms.metered.ca/v1. Never log or capture the handshake URL, put credentials in page or QR URLs, or use provider keys or long-lived credentials.</p>
+      </aside>
+      <section aria-labelledby="session-heading">
+        <h2 id="session-heading">New diagnostic session</h2>
+        <p id="credential-help">Use distinct short-lived JWT subjects with subscribe, presence, and send permissions in one exact room. ICE servers must come from the authenticated welcome. Never paste a provider secret. Inputs stay in memory only and are cleared when the session ends.</p>
+        <form id="connect-form" autocomplete="off">
+          <fieldset id="inputs">
+            <legend>Runtime credentials and peer binding</legend>
+            <label for="token">Browser JWT</label>
+            <input id="token" type="password" required maxlength="16384" autocomplete="off" spellcheck="false" aria-describedby="credential-help">
+            <label for="self">Expected own peer ID</label>
+            <input id="self" type="text" required maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <label for="peer">Expected Go peer ID</label>
+            <input id="peer" type="text" required maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <label for="room">Exact shared room</label>
+            <input id="room" type="text" required maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <label class="checkbox" for="relay"><input id="relay" type="checkbox"> Relay-only (require selected local relay candidate)</label>
+          </fieldset>
+          <div class="actions">
+            <button id="connect" type="submit">Connect</button>
+            <button id="stop" type="button" disabled>Stop</button>
+          </div>
+        </form>
+      </section>
+      <section aria-labelledby="probe-heading">
+        <h2 id="probe-heading">Echo verification</h2>
+        <p>Each probe sends one short JSON ping and 16,384 random binary bytes over the reliable ordered <code>ems-spike</code> DataChannel. One probe at a time, a five-second deadline, and at most 16 probes per session.</p>
+        <button id="probe" type="button" disabled>Run text + binary probe</button>
+        <p>Setup deadline: 45 seconds. Session limit: ten minutes or token expiry, whichever comes first. Leaving this page stops the run.</p>
+      </section>
+      <section aria-labelledby="status-heading">
+        <h2 id="status-heading">Status and sanitized log</h2>
+        <p id="status" role="status">Idle. Enter fresh short-lived credentials to start a diagnostic session.</p>
+        <ol id="log" role="log" aria-label="Diagnostic events" aria-live="polite" aria-relevant="additions"></ol>
+      </section>
+      <footer>
+        <p>Offline tests are not a connectivity pass. Metered interoperability, TURN fallback, mobile browsers, quotas, and licensing remain pending. Proposed hosting: remote.ems.church. Nothing is deployed by this harness.</p>
+      </footer>
+      <noscript>JavaScript is required for this diagnostic harness.</noscript>
+    </main>
+  </body>
+</html>

@@ -5,6 +5,7 @@ import {
 } from "ooxml-ui/pptx";
 import { createDefaultRegistry, createEl, disposePptxRenderStage, renderSlideStage } from "ooxml-ui/pptx/dom";
 import { createTranslator } from "ooxml-ui/pptx/i18n";
+import { REMOTE_THUMBNAIL_MAX_BYTES, THUMBNAIL_BOX, THUMBNAIL_QUALITY } from "./remote-schedule.mjs";
 import viewerCss from "pptx-vanilla-viewer/styles.css";
 import { powerPointBufferIdentity } from "./ems-media-url.mjs";
 import { isDeferredPowerPointUrlSource } from "./pptx-range-reader.mjs";
@@ -20,6 +21,7 @@ let activeJobs = 0;
 const rasterPending = [];
 const bitmapRequests = new Map();
 const deckHandles = new Map();
+const rendererId = crypto.randomUUID();
 let nextDeckId = 0, nextHandleId = 0;
 let parserPool = null;
 const PAINT_TIMEOUT_MS = 5000;
@@ -527,7 +529,9 @@ function retainDeck(source) {
         entry.controller.signal.throwIfAborted();
         for (const candidate of candidates) {
           if (candidate === entry || candidate.retired || candidate.disposing) continue;
-          if ((await digestOfEntry(candidate)) === digest && !candidate.retired && !candidate.disposing) {
+          const candidateDigest = await digestOfEntry(candidate);
+          entry.controller.signal.throwIfAborted();
+          if (candidateDigest === digest && !candidate.retired && !candidate.disposing) {
             candidate.refs++;
             entry.sharedParent = candidate;
             deckHits++;
@@ -535,6 +539,7 @@ function retainDeck(source) {
           }
         }
       }
+      entry.controller.signal.throwIfAborted();
       deckLoads++;
       return openThumbnailPresentation(deckSource, entry.controller.signal, { preferWorkerOpen: true });
     })();
@@ -583,7 +588,7 @@ async function openThumbnailDeck(bytes, signal) {
     const deck = await waitBounded(entry.promise, signal, Infinity);
     check(signal);
     if (closed || entry.retired) throw new Error("Deck closed");
-    const handle = `pptx-deck:${++nextHandleId}`;
+    const handle = `pptx-deck:${rendererId}:${++nextHandleId}`;
     deckHandles.set(handle, entry);
     return {handle, slideCount: deck.slides.length};
   } catch (error) { releaseDeck(entry); throw error; }
@@ -819,6 +824,42 @@ window.renderPptxSlideBitmap = async function (source, slideIndex, cssWidth, ppi
   const signal = typeof ppi === "object" && ppi ? ppi.signal : options?.signal;
   return requestBitmap(source, slideIndex, cssWidth, 1, signal, readPpi(ppi));
 };
+async function encodeRemoteJpeg(blob, signal) {
+  check(signal);
+  const bitmap = await createImageBitmap(blob);
+  try {
+    check(signal);
+    const scale = Math.min(1, THUMBNAIL_BOX.width / bitmap.width, THUMBNAIL_BOX.height / bitmap.height);
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)),
+      Math.max(1, Math.round(bitmap.height * scale)));
+    const ctx = canvas.getContext("2d", { alpha: false });
+    for (;;) {
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality: THUMBNAIL_QUALITY / 100 });
+      check(signal);
+      if (jpeg.type !== "image/jpeg") throw new Error("JPEG encoding unavailable");
+      if (jpeg.size <= REMOTE_THUMBNAIL_MAX_BYTES) return jpeg.arrayBuffer();
+      if (canvas.width === 1 && canvas.height === 1) throw new Error("Thumbnail exceeds size limit");
+      canvas.width = Math.max(1, Math.floor(canvas.width / 2));
+      canvas.height = Math.max(1, Math.floor(canvas.height / 2));
+    }
+  } finally {
+    bitmap.close();
+  }
+}
+
+window.renderRemotePptxSlide = function (url, index) {
+  const signal = combined(AbortSignal.timeout(20000));
+  return track(window.renderPptxSlideBitmap({emsMediaUrl: url}, index, 240, PPI, {signal})
+    .then(({bytes}) => encodeRemoteJpeg(new Blob([bytes], {type: MIME_TYPE}), signal)));
+};
+
+window.encodeRemotePptxCover = function (base64) {
+  check(shutdown.signal);
+  return track(encodeRemoteJpeg(new Blob([Uint8Array.fromBase64(base64)]), shutdown.signal));
+};
 window.prefetchPptxSlideBitmaps = async function (
   source, slideCount, cssWidth = 128,
   {visibleIndices = [], cachedIndices = [], onThumbnail = () => {}, onError = () => {}, signal} = {}
@@ -990,8 +1031,10 @@ function attachThumbnailClientPort(port, clientId = "") {
     }
     clientHandles.clear();
     try { port.close(); } catch {}
+    if (clientId) window.notifyPptxThumbnailClientClosed?.(clientId);
   }
 
+  if (closed) { cleanupClient(); return; }
   activeClientCleanups.add(cleanupClient);
   if (clientId) clientCleanupsById.set(clientId, cleanupClient);
 

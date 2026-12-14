@@ -1,0 +1,276 @@
+package protocol
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestParseClientAccepts(t *testing.T) {
+	c, err := ParseClient([]byte(`{"v":1,"type":"schedule.select","requestId":"req-42","itemId":"i17","scheduleRevision":12}`))
+	if err != nil || c.Type != TypeSelect || c.ItemID != "i17" || c.ScheduleRevision != 12 || c.RequestID != "req-42" {
+		t.Fatalf("unexpected: %+v %v", c, err)
+	}
+	if _, err := ParseClient([]byte(`{"v":1,"type":"hello"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseClient([]byte(`{"v":1,"type":"ping","requestId":"p1"}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParseClientRejects(t *testing.T) {
+	bad := map[string]string{
+		"empty":         ``,
+		"not json":      `nope`,
+		"no version":    `{"type":"hello"}`,
+		"wrong version": `{"v":2,"type":"hello"}`,
+		"unknown type":  `{"v":1,"type":"shell.exec"}`,
+		"unknown field": `{"v":1,"type":"hello","path":"/etc/passwd"}`,
+		"trailing":      `{"v":1,"type":"hello"}{"v":1,"type":"hello"}`,
+		"select no id":  `{"v":1,"type":"schedule.select","requestId":"r","scheduleRevision":1}`,
+		"select no req": `{"v":1,"type":"schedule.select","itemId":"a","scheduleRevision":1}`,
+		"select no rev": `{"v":1,"type":"schedule.select","requestId":"r","itemId":"a"}`,
+		"neg rev":       `{"v":1,"type":"presentation.display","requestId":"r","itemId":"a","scheduleRevision":-1}`,
+		"bad id chars":  `{"v":1,"type":"presentation.display","requestId":"r","itemId":"../a","scheduleRevision":1}`,
+		"long id":       `{"v":1,"type":"presentation.display","requestId":"r","itemId":"` + strings.Repeat("a", 65) + `","scheduleRevision":1}`,
+		"hello w/ item": `{"v":1,"type":"hello","itemId":"a"}`,
+		"oversized":     `{"v":1,"type":"hello","requestId":"` + strings.Repeat("a", MaxInboundBytes) + `"}`,
+	}
+	for name, in := range bad {
+		if _, err := ParseClient([]byte(in)); err == nil {
+			t.Errorf("%s: expected rejection", name)
+		}
+	}
+}
+
+func TestValidateItemsRestrictsDisplayable(t *testing.T) {
+	items, err := ValidateItems([]Item{
+		{ID: "a", Kind: KindSong, Name: "  Amazing\x00 Grace ", Displayable: true},
+		{ID: "b", Kind: KindOther, Name: "Video", Displayable: true},
+		{ID: "c", Kind: KindSection, Name: "Worship"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items[0].Name != "Amazing Grace" || !items[0].Displayable {
+		t.Fatalf("song: %+v", items[0])
+	}
+	if items[1].Displayable {
+		t.Fatal("non song/scripture items must never be displayable")
+	}
+	if _, err := ValidateItems([]Item{{ID: "a", Kind: KindSong}, {ID: "a", Kind: KindSong}}); err == nil {
+		t.Fatal("duplicate ids must fail")
+	}
+	if _, err := ValidateItems([]Item{{ID: "a", Kind: "exec"}}); err == nil {
+		t.Fatal("unknown kind must fail")
+	}
+	if _, err := ValidateItems([]Item{{ID: "bad id", Kind: KindSong}}); err == nil {
+		t.Fatal("invalid id must fail")
+	}
+	many := make([]Item, MaxItems+1)
+	for i := range many {
+		many[i] = Item{ID: "i" + strings.Repeat("x", 1) + string(rune('a'+i%26)) + strings.Repeat("0", i/26), Kind: KindOther}
+	}
+	if _, err := ValidateItems(many); err == nil {
+		t.Fatal("too many items must fail")
+	}
+}
+
+func TestSanitizeNameStripsSpoofingControls(t *testing.T) {
+	if got := SanitizeName("\u202e\u0007  hi\u200b  "); got != "hi" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSanitizeNameBoundsRunes(t *testing.T) {
+	long := strings.Repeat("é", 500)
+	if got := SanitizeName(long); len([]rune(got)) != MaxNameRunes {
+		t.Fatalf("len=%d", len([]rune(got)))
+	}
+}
+
+func TestSnapshotTruncatesToFit(t *testing.T) {
+	items := make([]Item, 0, MaxItems)
+	for i := 0; i < MaxItems; i++ {
+		items = append(items, Item{ID: "item-" + strings.Repeat("a", 50) + string(rune('A'+i%26)), Kind: KindSong,
+			Name: strings.Repeat("N", MaxNameRunes), Displayable: true})
+	}
+	b, _ := Snapshot(3, items)
+	if len(b) > MaxSnapshotBytes {
+		t.Fatalf("snapshot too large: %d", len(b))
+	}
+	var got struct {
+		Revision  int64  `json:"revision"`
+		Items     []Item `json:"items"`
+		Truncated bool   `json:"truncated"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil || got.Revision != 3 {
+		t.Fatalf("%v %+v", err, got)
+	}
+	if !got.Truncated && len(got.Items) != len(items) {
+		t.Fatal("truncated snapshot must be flagged")
+	}
+}
+
+func TestOutboundShapes(t *testing.T) {
+	var m map[string]any
+	_ = json.Unmarshal(Ack("r1"), &m)
+	if m["type"] != "ack" || m["ok"] != true || m["requestId"] != "r1" || m["v"].(float64) != 1 {
+		t.Fatalf("ack: %v", m)
+	}
+	_ = json.Unmarshal(Error("r1", CodeStaleSchedule, "stale"), &m)
+	if m["code"] != "stale_schedule" {
+		t.Fatalf("error: %v", m)
+	}
+	frame, _ := Snapshot(1, nil)
+	_ = json.Unmarshal(frame, &m)
+	if _, ok := m["items"].([]any); !ok {
+		t.Fatalf("empty snapshot must have items array, got %v", m["items"])
+	}
+}
+
+func TestParseClientAcceptsStop(t *testing.T) {
+	c, err := ParseClient([]byte(`{"v":1,"type":"presentation.stop","requestId":"r1","itemId":"a","scheduleRevision":2}`))
+	if err != nil || c.Type != TypeStop || c.ItemID != "a" || c.ScheduleRevision != 2 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	if _, err := ParseClient([]byte(`{"v":1,"type":"presentation.stop","itemId":"a","scheduleRevision":2}`)); err == nil {
+		t.Fatal("stop needs a requestId")
+	}
+}
+
+func TestParseClientThumbnailAndBibleRequests(t *testing.T) {
+	good := map[string]func(Client) bool{
+		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"i1"}`: func(c Client) bool { return c.Type == TypeThumbnailGet && c.ItemID == "i1" },
+		`{"v":1,"type":"bible","requestId":"b1","op":"versions"}`:       func(c Client) bool { return c.Op == BibleVersions },
+		`{"v":1,"type":"bible","requestId":"b1","op":"books","version":"KJV"}`: func(c Client) bool {
+			return c.Version == "KJV"
+		},
+		`{"v":1,"type":"bible","requestId":"b1","op":"chapter","version":"KJV","book":" 1 John ","chapter":3}`: func(c Client) bool {
+			return c.Book == "1 John" && c.Chapter == 3
+		},
+		`{"v":1,"type":"bible","requestId":"b1","op":"present","version":"NIV 2011","book":"John","chapter":3,"verses":[18,16,16,17]}`: func(c Client) bool {
+			return len(c.Verses) == 3 && c.Verses[0] == 16 && c.Verses[2] == 18
+		},
+		`{"v":1,"type":"bible","requestId":"b1","op":"step","direction":-1}`:              func(c Client) bool { return c.Direction == -1 && c.ItemID == "" },
+		`{"v":1,"type":"bible","requestId":"b1","op":"step","direction":1,"itemId":"i1"}`: func(c Client) bool { return c.Direction == 1 && c.ItemID == "i1" },
+		`{"v":1,"type":"bible","requestId":"b1","op":"stop"}`:                             func(c Client) bool { return c.Op == BibleStop },
+	}
+	for raw, check := range good {
+		c, err := ParseClient([]byte(raw))
+		if err != nil || !check(c) {
+			t.Errorf("%s: %+v %v", raw, c, err)
+		}
+	}
+	bad := []string{
+		`{"v":1,"type":"thumbnail.get","itemId":"i1"}`,
+		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"../x"}`,
+		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"i1","scheduleRevision":1}`,
+		`{"v":1,"type":"bible","op":"versions"}`,
+		`{"v":1,"type":"bible","requestId":"b1"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"delete"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"versions","version":"KJV"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"versions","scheduleRevision":1}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"books"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"books","version":"../etc"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"books","version":"KJV","book":"John"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"chapter","version":"KJV","book":"John"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"chapter","version":"KJV","book":"John","chapter":0}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"chapter","version":"KJV","book":"John","chapter":201}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"chapter","version":"KJV","book":"<b>","chapter":1}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"chapter","version":"KJV","book":"","chapter":1}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"present","version":"KJV","book":"John","chapter":3}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"present","version":"KJV","book":"John","chapter":3,"verses":[]}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"present","version":"KJV","book":"John","chapter":3,"verses":[0]}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"present","version":"KJV","book":"John","chapter":3,"verses":[201]}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"present","version":"KJV","book":"John","chapter":3,"verses":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"step"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"step","direction":0}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"step","direction":2}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"step","direction":1,"itemId":"../x"}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"stop","direction":1}`,
+		`{"v":1,"type":"bible","requestId":"b1","op":"stop","itemId":"i1"}`,
+		`{"v":1,"type":"ping","op":"versions"}`,
+		`{"v":1,"type":"presentation.display","requestId":"d","itemId":"i","scheduleRevision":1,"book":"John"}`,
+	}
+	for _, raw := range bad {
+		if c, err := ParseClient([]byte(raw)); err == nil {
+			t.Errorf("accepted %s as %+v", raw, c)
+		}
+	}
+}
+
+func TestOutboundThumbnailAndBibleMessagesAreBounded(t *testing.T) {
+	if Thumbnail("r", "i", "0123456789abcdef", "image/jpeg", "") != nil ||
+		Thumbnail("r", "i", "nope", "image/jpeg", "AAAA") != nil ||
+		Thumbnail("r", "i", "0123456789abcdef", "text/html", "AAAA") != nil ||
+		Thumbnail("r", "i", "0123456789abcdef", "image/jpeg", strings.Repeat("A", MaxThumbBytes+1)) != nil {
+		t.Fatal("an unusable thumbnail must not be built")
+	}
+	if b := Thumbnail("r", "i", "0123456789abcdef", "image/jpeg", "AAAA"); b == nil || !strings.Contains(string(b), `"type":"thumbnail"`) {
+		t.Fatalf("thumbnail: %s", b)
+	}
+	if BibleResult("r", "versions", json.RawMessage(`{bad`)) != nil || BibleResult("r", "versions", nil) != nil ||
+		BibleResult("r", "versions", json.RawMessage(`"`+strings.Repeat("x", MaxBibleBytes)+`"`)) != nil {
+		t.Fatal("an unusable Bible answer must not be built")
+	}
+	if b := BibleResult("r", "versions", json.RawMessage(`{"versions":[]}`)); b == nil || !strings.Contains(string(b), `"type":"bible.result"`) {
+		t.Fatalf("bible result: %s", b)
+	}
+}
+
+func TestHelloAdvertisesThumbnailsAndBible(t *testing.T) {
+	h := string(Hello("r"))
+	for _, want := range []string{CapabilityStop, CapabilityThumbs, CapabilityBible, CapabilitySlides} {
+		if !strings.Contains(h, want) {
+			t.Errorf("hello lacks %s: %s", want, h)
+		}
+	}
+}
+
+func TestSlidesRequestsAndState(t *testing.T) {
+	good := map[string]func(Client) bool{
+		`{"v":1,"type":"slides","requestId":"s1","op":"list"}`:                                func(c Client) bool { return c.Op == SlidesList && c.ItemID == "" },
+		`{"v":1,"type":"slides","requestId":"s1","op":"list","itemId":"song1"}`:               func(c Client) bool { return c.Op == SlidesList && c.ItemID == "song1" },
+		`{"v":1,"type":"slides","requestId":"s1","op":"step","direction":1,"itemId":"song1"}`: func(c Client) bool { return c.Op == SlidesStep && c.Direction == 1 },
+		`{"v":1,"type":"slides","requestId":"s1","op":"select","index":0,"itemId":"song1"}`:   func(c Client) bool { return c.Op == SlidesSelect && c.Index == 0 && !c.HasScheduleRevision },
+		`{"v":1,"type":"slides","requestId":"s1","op":"select","index":2,"itemId":"s1","scheduleRevision":4}`: func(c Client) bool {
+			return c.Op == SlidesSelect && c.Index == 2 && c.HasScheduleRevision && c.ScheduleRevision == 4
+		},
+	}
+	for raw, check := range good {
+		c, err := ParseClient([]byte(raw))
+		if err != nil || !check(c) {
+			t.Errorf("%s: %+v %v", raw, c, err)
+		}
+	}
+	bad := []string{
+		`{"v":1,"type":"slides","op":"list"}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"drop"}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"list","index":0}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"step","direction":2}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"select","index":-1}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"select","index":200}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"select","index":0,"scheduleRevision":-1}`,
+		`{"v":1,"type":"ping","requestId":"p1","index":0}`,
+	}
+	for _, raw := range bad {
+		if c, err := ParseClient([]byte(raw)); err == nil {
+			t.Errorf("accepted %s as %+v", raw, c)
+		}
+	}
+	if _, err := ValidateSlides(&Slides{Source: "evil", Kind: KindSong, Title: "x", Count: 1}); err == nil {
+		t.Fatal("invalid source should fail")
+	}
+	clean, err := ValidateSlides(&Slides{Source: "schedule", Kind: KindSong, Title: "Grace\u202e", Label: "Chorus\n1", Text: "a\u0000b\nc", Index: 0, Count: 2, CanNext: true})
+	if err != nil || clean.Title != "Grace" || clean.Label != "Chorus 1" || clean.Text != "ab\nc" {
+		t.Fatalf("sanitized: %+v %v", clean, err)
+	}
+	if SlidesResult("r", "list", json.RawMessage(`{bad`)) != nil {
+		t.Fatal("invalid json must not be sent")
+	}
+	if b := SlidesResult("r", "list", json.RawMessage(`{"slides":[]}`)); b == nil || !strings.Contains(string(b), `"type":"slides.result"`) {
+		t.Fatalf("slides result: %s", b)
+	}
+}

@@ -754,6 +754,8 @@ function sectionChildShouldShowWhenCollapsed(index, item, selectedQueueIndex, se
 function renderQueue() {
   const listContainer = document.getElementById("mediaQueueList");
   if (!listContainer) return;
+  // Lets the mobile remote publish promptly without importing this module.
+  queueMicrotask(() => window.dispatchEvent(new Event("ems-schedule-rendered")));
 
   for (const item of selectedQueueItems) {
     if (!mediaQueue.includes(item)) selectedQueueItems.delete(item);

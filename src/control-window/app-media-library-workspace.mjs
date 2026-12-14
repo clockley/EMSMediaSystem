@@ -660,7 +660,7 @@ function syncPathBarOverflow() {
 async function refreshSnapshot() {
   const request = ++snapshotRequest;
   const snapshot = await bridge.invoke("media-library:snapshot");
-  if (request !== snapshotRequest) return false;
+  if (snapshot === null || request !== snapshotRequest) return false;
   state.snapshot = snapshot;
   renderSources();
   return true;

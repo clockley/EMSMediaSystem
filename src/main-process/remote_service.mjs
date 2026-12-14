@@ -1,0 +1,784 @@
+/*
+Copyright (C) 2026 Christian Lockley
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
+
+import {
+  RPC_REJECTED,
+  RemoteRpcError,
+} from "./remote_rpc_client.mjs";
+import {
+  REMOTE_THUMBNAIL_MAX_BYTES,
+  RemoteStateTracker,
+  isValidRemoteId,
+  sanitizeRemoteName,
+  sanitizeRemoteSnapshot,
+} from "../shared/remote-schedule.mjs";
+import {
+  BIBLE_ACTION_OPS,
+  BIBLE_OP_BOOKS,
+  BIBLE_OP_CHAPTER,
+  BIBLE_OP_STEP,
+  BIBLE_OP_STOP,
+  BIBLE_OP_VERSIONS,
+  BIBLE_QUERY_OPS,
+  sanitizeBibleBooks,
+  sanitizeBibleChapter,
+  sanitizeBibleVersions,
+  validateBibleRequest,
+} from "../shared/remote-bible.mjs";
+import {
+  SLIDES_ACTION_OPS,
+  SLIDES_MAX_COUNT,
+  SLIDES_OP_SELECT,
+  SLIDES_OP_STEP,
+  SLIDES_QUERY_OPS,
+  sanitizeSlidesListResult,
+  validateSlidesRequest,
+} from "../shared/remote-slides.mjs";
+
+/*
+ * Main-process owner of the mobile remote. It is the trust boundary: the
+ * sidecar (and through it, a phone) can only ask for a few narrow things:
+ * select a schedule item, show or stop a playable item, fetch a thumbnail for
+ * an item, read Bible text, and present or step a Bible passage. Every request
+ * is validated here against the authorized device registry, the current
+ * schedule revision and the latest snapshot before the control renderer is
+ * asked to act. The renderer remains the only place presentation state changes.
+ */
+
+export const REMOTE_REQUEST_CHANNEL = "remote:request";
+export const REMOTE_STATUS_CHANNEL = "remote:status";
+
+const ACTION_TIMEOUT_MS = 8000;
+const THUMBNAIL_TIMEOUT_MS = 8000;
+const THUMBNAIL_PENDING = Symbol("thumbnail pending");
+const THUMBNAIL_MAX_CONCURRENT = 2;
+// The pairing HTTP client allows 7s for its first attempt and 15s for its retry.
+const MANAGEMENT_TIMEOUT_MS = 30000;
+const START_TIMEOUT_MS = 20000;
+const MAX_RESTARTS = 3;
+const RESTART_BASE_MS = 1000;
+const HEALTHY_UPTIME_MS = 60000;
+
+function remoteError(remoteCode, message) {
+  return new RemoteRpcError(RPC_REJECTED, message, { remoteCode });
+}
+
+function sanitizeDevice(raw) {
+  if (!raw || typeof raw !== "object" || typeof raw.deviceId !== "string" || !raw.deviceId || raw.deviceId.length > 128) {
+    return null;
+  }
+  return {
+    deviceId: raw.deviceId,
+    name: sanitizeRemoteName(raw.name) || "Phone",
+    status: typeof raw.status === "string" ? raw.status.slice(0, 16) : "pending",
+    connected: raw.connected === true,
+  };
+}
+
+export class RemoteService {
+  constructor({
+    client,
+    sendToRenderer,
+    getApiUrl = () => "",
+    thumbnails = null,
+    actionTimeoutMs = ACTION_TIMEOUT_MS,
+    startTimeoutMs = START_TIMEOUT_MS,
+    maxRestarts = MAX_RESTARTS,
+    restartBaseMs = RESTART_BASE_MS,
+    now = () => Date.now(),
+    setTimer = setTimeout,
+    clearTimer = clearTimeout,
+  }) {
+    this.client = client;
+    this.sendToRenderer = sendToRenderer;
+    this.getApiUrl = getApiUrl;
+    this.thumbnails = thumbnails;
+    this.thumbnailsRunning = 0;
+    this.actionTimeoutMs = actionTimeoutMs;
+    this.startTimeoutMs = startTimeoutMs;
+    this.maxRestarts = maxRestarts;
+    this.restartBaseMs = restartBaseMs;
+    this.now = now;
+    this.setTimer = setTimer;
+    this.clearTimer = clearTimer;
+
+    this.state = "off"; // off | starting | on | stopping | error
+    this.message = "";
+    this.pairing = { url: "", expiresAt: 0 };
+    this.pairTimer = null;
+    this.pairRequest = null;
+    this.devices = new Map();
+    this.locallyRevoked = new Set();
+    this.tracker = new RemoteStateTracker();
+    this.operation = Promise.resolve();
+    this.actionInFlight = false;
+    this.requestId = 0;
+    this.rendererRequests = new Map();
+    this.restartAttempts = 0;
+    this.restartTimer = null;
+    this.startedAt = 0;
+    this.closed = false;
+
+    this.registerHandlers();
+    this.client.onExit((event) => this.handleSidecarExit(event));
+  }
+
+  registerHandlers() {
+    const c = this.client;
+    c.setRequestHandler("schedule.selectItem", (params) => this.runAction("select", params));
+    c.setRequestHandler("presentation.displayItem", (params) => this.runAction("display", params));
+    c.setRequestHandler("presentation.stopItem", (params) => this.runAction("stop", params));
+    c.setRequestHandler("schedule.thumbnail", (params) => this.getThumbnail(params));
+    c.setRequestHandler("bible.query", (params) => this.runBibleQuery(params));
+    c.setRequestHandler("bible.act", (params) => this.runBibleAction(params));
+    c.setRequestHandler("slides.query", (params) => this.runSlidesQuery(params));
+    c.setRequestHandler("slides.act", (params) => this.runSlidesAction(params));
+    const sessionEvent = (method, handle) => c.setNotificationHandler(method, (params) => {
+      if (this.startupEvents) this.startupEvents.push(() => handle(params));
+      else handle(params);
+    });
+    sessionEvent("remote.pairingRequested", (params) => this.onPairingRequested(params));
+    sessionEvent("remote.devicesChanged", (params) => this.onDevicesChanged(params));
+    sessionEvent("remote.deviceConnected", (params) => this.onConnection(params, true));
+    sessionEvent("remote.deviceDisconnected", (params) => this.onConnection(params, false));
+    sessionEvent("remote.statusChanged", (params) => this.onStatusChanged(params));
+  }
+
+  /** Snapshot for the operator UI. Contains the single-use pairing link. */
+  status() {
+    const hasLink = this.state === "on" && this.pairing.expiresAt > this.now();
+    const devices = [...this.devices.values()].map((d) => ({ ...d }));
+    return {
+      state: this.state,
+      enabled: this.state === "on" || this.state === "starting",
+      message: this.message,
+      pairUrl: hasLink ? this.pairing.url : "",
+      pairingExpiresAt: hasLink ? this.pairing.expiresAt : 0,
+      devices,
+    };
+  }
+
+  emitStatus() {
+    if (this.closed) return;
+    try {
+      this.sendToRenderer(REMOTE_STATUS_CHANNEL, this.status());
+    } catch (error) {
+      console.error("[remote] Could not update the control window:", error);
+    }
+  }
+
+  serialize(task) {
+    const run = this.operation.then(task, task);
+    this.operation = run.catch(() => {});
+    return run;
+  }
+
+  enable(slot = "") {
+    if (typeof slot !== "string" || (slot && !/^[a-f0-9-]{36}$/i.test(slot))) throw new Error("Invalid Mobile Remote setting.");
+    return this.serialize(() => {
+      if (this.state !== "on") this.resumeSlot = slot;
+      return this.enableNow();
+    });
+  }
+
+  disable() {
+    return this.serialize(() => this.disableNow());
+  }
+
+  async enableNow() {
+    if (this.closed || this.state === "on") return this.status();
+    this.cancelRestart();
+    this.state = "starting";
+    this.message = "";
+    this.emitStatus();
+    try {
+      await this.startSession();
+    } catch (error) {
+      this.state = "error";
+      this.message = friendlyMessage(error, "Could not start remote access.");
+      await this.client.stop().catch(() => {});
+    }
+    this.emitStatus();
+    return this.status();
+  }
+
+  async startSession() {
+    const apiUrl = String(this.getApiUrl() || "").trim();
+    // The host captures its initial roster before starting its polling and signaling loops.
+    // Notifications from those loops can reach Electron ahead of the start reply.
+    const events = [];
+    this.startupEvents = events;
+    let result;
+    try {
+      result = await this.client.call(
+        "remote.start",
+        { ...(apiUrl && { apiUrl }), ...(this.resumeSlot && { resumeSlot: this.resumeSlot }) },
+        { timeoutMs: this.startTimeoutMs },
+      );
+      if (this.startupEvents !== events) return;
+    } catch (error) {
+      if (this.startupEvents !== events) return;
+      throw error;
+    } finally {
+      if (this.startupEvents === events) this.startupEvents = null;
+    }
+    if (!result || typeof result.pairUrl !== "string") throw new Error("The remote service returned an invalid response.");
+    this.pairing = {
+      url: result.pairUrl,
+      expiresAt: Number.isFinite(result.pairingExpiresAt) ? result.pairingExpiresAt : 0,
+    };
+    this.devices.clear();
+    this.locallyRevoked.clear();
+    this.state = "on";
+    for (const raw of result.devices || []) {
+      const device = sanitizeDevice(raw);
+      if (device) this.devices.set(device.deviceId, device);
+    }
+    this.message = this.resumeSlot && result.remembered === false
+      ? "Remote access is on. Secure storage is unavailable. Phones will need to pair again after restart."
+      : "";
+    for (const deliver of events) deliver();
+    if (this.state !== "on" || this.closed) return;
+    this.startedAt = this.now();
+    this.schedulePairingRefresh();
+    this.pushState();
+    return result.resumed === true;
+  }
+
+  async disableNow() {
+    this.cancelRestart();
+    this.restartAttempts = 0;
+    if (this.state === "off") return this.status();
+    this.cancelPairingRefresh();
+    this.state = "stopping";
+    this.emitStatus();
+    this.failRendererRequests();
+    try {
+      const apiUrl = String(this.getApiUrl() || "").trim();
+      const params = this.resumeSlot ? { resumeSlot: this.resumeSlot, ...(apiUrl && { apiUrl }) } : {};
+      await this.client.call("remote.stop", params, { timeoutMs: 8000 });
+    } catch {
+      // The sidecar is stopped below regardless.
+    }
+    await this.client.stop().catch(() => {});
+    this.state = "off";
+    this.message = "";
+    this.pairing = { url: "", expiresAt: 0 };
+    this.devices.clear();
+    this.emitStatus();
+    return this.status();
+  }
+
+  cancelPairingRefresh() {
+    this.clearTimer(this.pairTimer);
+    this.pairTimer = null;
+    this.pairRequest = null;
+  }
+
+  schedulePairingRefresh(delay = this.pairing.expiresAt - this.now()) {
+    this.clearTimer(this.pairTimer);
+    this.pairTimer = this.setTimer(() => {
+      this.pairTimer = null;
+      if (this.state !== "on" || this.closed) return;
+      this.emitStatus();
+      void this.newPairing().catch(() => {}); // refresh schedules its own retry
+    }, Math.max(0, delay));
+    this.pairTimer?.unref?.();
+  }
+
+  async newPairing() {
+    this.requireOn();
+    if (this.pairRequest) return this.pairRequest;
+    const request = this.client.call("remote.createPairing", {}, { timeoutMs: MANAGEMENT_TIMEOUT_MS });
+    const pending = request.then(result => {
+      if (this.pairRequest === pending) {
+        if (!result?.pairUrl || !Number.isFinite(result.pairingExpiresAt) || result.pairingExpiresAt <= this.now()) {
+          throw new Error("The remote service returned an expired pairing link.");
+        }
+        this.pairing = { url: result.pairUrl, expiresAt: result.pairingExpiresAt };
+        this.schedulePairingRefresh();
+        this.emitStatus();
+      }
+      return this.status();
+    }).catch(error => {
+      if (this.pairRequest === pending && this.pairing.expiresAt <= this.now()) {
+        this.schedulePairingRefresh(10000);
+      }
+      throw error;
+    }).finally(() => {
+      if (this.pairRequest === pending) this.pairRequest = null;
+    });
+    this.pairRequest = pending;
+    return pending;
+  }
+
+  async approve(deviceId) {
+    this.requireDevice(deviceId, "pending");
+    await this.client.call("remote.approveDevice", { deviceId }, { timeoutMs: MANAGEMENT_TIMEOUT_MS });
+    return this.status();
+  }
+
+  async reject(deviceId) {
+    this.requireDevice(deviceId, "pending");
+    await this.client.call("remote.rejectDevice", { deviceId }, { timeoutMs: MANAGEMENT_TIMEOUT_MS });
+    return this.status();
+  }
+
+  async revoke(deviceId) {
+    this.requireDevice(deviceId);
+    const device = this.devices.get(deviceId);
+    // Local state first: the device loses control the moment it is revoked.
+    this.locallyRevoked.add(deviceId);
+    device.status = "revoking";
+    device.connected = false;
+    this.emitStatus();
+    await this.client.call("remote.revokeDevice", { deviceId }, { timeoutMs: MANAGEMENT_TIMEOUT_MS });
+    return this.status();
+  }
+
+  requireOn() {
+    if (this.state !== "on") throw new Error("Remote access is not on.");
+  }
+
+  requireDevice(deviceId, expectedStatus) {
+    this.requireOn();
+    if (typeof deviceId !== "string" || !this.devices.has(deviceId)) throw new Error("Unknown device.");
+    if (expectedStatus && this.devices.get(deviceId).status !== expectedStatus) {
+      throw new Error("That device is no longer waiting for approval.");
+    }
+  }
+
+  // ---- Renderer state --------------------------------------------------
+
+  /** Receive the control renderer's schedule snapshot. Invalid input is dropped. */
+  publishState(raw) {
+    if (this.state !== "on") return false;
+    let snapshot;
+    try {
+      snapshot = sanitizeRemoteSnapshot(raw);
+    } catch (error) {
+      console.warn("[remote] Ignored an invalid schedule snapshot:", error.message);
+      return false;
+    }
+    if (!this.tracker.update(snapshot)) return false;
+    this.pushState();
+    return true;
+  }
+
+  pushState() {
+    if (this.state !== "on" || !this.tracker.hasState) return;
+    this.client.notify("remote.updateState", this.tracker.toRpc());
+  }
+
+  // ---- Phone actions (requested by the sidecar) --------------------------
+
+  /** The approved, currently connected device behind a request, or a rejection. */
+  authorize(params) {
+    if (this.state !== "on") throw remoteError("unavailable", "Remote access is not on.");
+    const deviceId = params?.deviceId;
+    const device = typeof deviceId === "string" ? this.devices.get(deviceId) : null;
+    if (!device || device.status !== "approved" || !device.connected) {
+      throw remoteError("unauthorized", "This device is not authorized.");
+    }
+    return device;
+  }
+
+  async runAction(action, params) {
+    this.authorize(params);
+    const itemId = params?.itemId;
+    const revision = params?.scheduleRevision;
+    if (!isValidRemoteId(itemId) || !Number.isSafeInteger(revision)) {
+      throw new RemoteRpcError(-32602, "invalid params");
+    }
+    if (revision !== this.tracker.scheduleRevision) {
+      throw remoteError("stale_schedule", "The schedule changed.");
+    }
+    const item = this.tracker.item(itemId);
+    if (!item) throw remoteError("not_found", "Unknown item.");
+    if ((action === "display" || action === "stop") && !item.displayable) {
+      throw remoteError("not_displayable", "That item cannot be shown from the remote.");
+    }
+    if (action === "stop" && this.tracker.liveItemId !== itemId) {
+      // Never end whatever is live now because of an out-of-date view.
+      throw remoteError("not_live", "That item is not being shown.");
+    }
+    return this.runExclusive(action, { itemId });
+  }
+
+  /** One state-changing request at a time, and then the confirmed state. */
+  async runExclusive(action, fields) {
+    if (this.actionInFlight) throw remoteError("busy", "Another remote request is running.");
+    this.actionInFlight = true;
+    try {
+      const response = await this.askRenderer(action, fields);
+      if (response.timedOut) {
+        const waiting = action === "display" || action === "bible.present";
+        throw remoteError(waiting ? "confirmation_pending" : "unavailable", "The operator has not responded.");
+      }
+      if (response.snapshot) this.publishState(response.snapshot);
+      if (!response.ok) {
+        const code = ["not_found", "not_displayable", "stale_schedule", "busy", "not_live", "no_more"].includes(response.code)
+          ? response.code
+          : "unavailable";
+        throw remoteError(code, "EMS could not complete that request.");
+      }
+      return {
+        stateRevision: this.tracker.stateRevision,
+        selectedItemId: this.tracker.selectedItemId,
+        liveItemId: this.tracker.liveItemId,
+      };
+    } finally {
+      this.actionInFlight = false;
+    }
+  }
+
+  // ---- Bible tab ---------------------------------------------------------------
+
+  /** Read-only lookups: translations, books of a translation, one chapter. */
+  async runBibleQuery(params) {
+    this.authorize(params);
+    const op = params?.op;
+    if (!BIBLE_QUERY_OPS.has(op)) throw new RemoteRpcError(-32602, "invalid params");
+    let request;
+    try {
+      request = validateBibleRequest(op, params);
+    } catch {
+      throw new RemoteRpcError(-32602, "invalid params");
+    }
+    const response = await this.askRenderer(`bible.${op}`, request);
+    if (response.timedOut || !response.ok || !response.data) {
+      const code = response.code === "not_found" ? "not_found" : "unavailable";
+      throw remoteError(code, "EMS could not look that up.");
+    }
+    let data;
+    if (op === BIBLE_OP_VERSIONS) data = sanitizeBibleVersions(response.data);
+    else if (op === BIBLE_OP_BOOKS) data = sanitizeBibleBooks(response.data, request.version);
+    else data = sanitizeBibleChapter(response.data, request);
+    if (op === BIBLE_OP_BOOKS && data.books.length === 0) throw remoteError("not_found", "No such Bible.");
+    if (op === BIBLE_OP_CHAPTER && data.verses.length === 0) throw remoteError("not_found", "No such chapter.");
+    return { op, data };
+  }
+
+  /** Present a passage, step through the live scripture, or stop a Bible-tab passage. */
+  async runBibleAction(params) {
+    this.authorize(params);
+    const op = params?.op;
+    if (!BIBLE_ACTION_OPS.has(op)) throw new RemoteRpcError(-32602, "invalid params");
+    let request;
+    try {
+      request = validateBibleRequest(op, params);
+    } catch {
+      throw new RemoteRpcError(-32602, "invalid params");
+    }
+    if (op === BIBLE_OP_STEP || op === BIBLE_OP_STOP) {
+      // The phone names what it believes is on screen; never act on a stale view.
+      const live = this.tracker.scripture;
+      if (!live) throw remoteError("not_live", "No scripture is being shown.");
+      if (op === BIBLE_OP_STOP && live.source !== "bible") {
+        throw remoteError("not_live", "That scripture is part of the schedule.");
+      }
+      if (op === BIBLE_OP_STEP && (live.itemId || "") !== request.itemId) {
+        throw remoteError("not_live", "That is not the scripture being shown.");
+      }
+      if (op === BIBLE_OP_STEP && !(request.direction > 0 ? live.canNext : live.canPrev)) {
+        throw remoteError("no_more", "There is no verse in that direction.");
+      }
+    }
+    return this.runExclusive(`bible.${op}`, request);
+  }
+
+  // ---- Slides tab / live slides ------------------------------------------------
+
+  /** Read-only slide list lookup for a scheduled or live presentation. */
+  async runSlidesQuery(params) {
+    this.authorize(params);
+    const op = params?.op;
+    if (!SLIDES_QUERY_OPS.has(op)) throw new RemoteRpcError(-32602, "invalid params");
+    let request;
+    try {
+      request = validateSlidesRequest(op, params);
+    } catch {
+      throw new RemoteRpcError(-32602, "invalid params");
+    }
+    if (request.itemId && !this.tracker.item(request.itemId)) {
+      throw remoteError("not_found", "Unknown item.");
+    }
+    const response = await this.askRenderer(`slides.${op}`, request);
+    if (response.timedOut || !response.ok || !response.data) {
+      const code = ["not_found", "not_live"].includes(response.code) ? response.code : "unavailable";
+      throw remoteError(code, "EMS could not read slides for that item.");
+    }
+    const data = sanitizeSlidesListResult(response.data);
+    return { op, data };
+  }
+
+  /** Step forward/back in the live presentation or jump to a specific slide. */
+  async runSlidesAction(params) {
+    this.authorize(params);
+    const op = params?.op;
+    if (!SLIDES_ACTION_OPS.has(op)) throw new RemoteRpcError(-32602, "invalid params");
+    let request;
+    try {
+      request = validateSlidesRequest(op, params);
+    } catch {
+      throw new RemoteRpcError(-32602, "invalid params");
+    }
+    if (op === SLIDES_OP_STEP) {
+      const live = this.tracker.slides;
+      if (!live || (live.itemId || "") !== request.itemId) {
+        throw remoteError("not_live", "That presentation is not being shown.");
+      }
+      if (!(request.direction > 0 ? live.canNext : live.canPrev)) {
+        throw remoteError("no_more", "There is no slide in that direction.");
+      }
+      return this.runExclusive("slides.step", request);
+    }
+    if (op === SLIDES_OP_SELECT) {
+      const live = this.tracker.slides;
+      const isLive = Boolean(live) && (live.itemId || "") === request.itemId;
+      if (isLive) {
+        if (request.index >= live.count) {
+          throw remoteError("no_more", "That slide does not exist.");
+        }
+        return this.runExclusive("slides.select", {
+          itemId: request.itemId,
+          index: request.index,
+          isLive: true,
+        });
+      }
+      if (!request.itemId) {
+        throw remoteError("not_live", "That presentation is not being shown.");
+      }
+      if (request.scheduleRevision === null) {
+        throw new RemoteRpcError(-32602, "invalid params");
+      }
+      if (request.scheduleRevision !== this.tracker.scheduleRevision) {
+        throw remoteError("stale_schedule", "The schedule changed.");
+      }
+      const item = this.tracker.item(request.itemId);
+      if (!item) throw remoteError("not_found", "Unknown item.");
+      if (!item.displayable) {
+        throw remoteError("not_displayable", "That item cannot be shown from the remote.");
+      }
+      return this.runExclusive("slides.select", {
+        itemId: request.itemId,
+        index: request.index,
+        isLive: false,
+      });
+    }
+    throw new RemoteRpcError(-32602, "invalid params");
+  }
+
+  // ---- Thumbnails --------------------------------------------------------------
+
+  /** A small JPEG for an image or video item, made from its file in main. */
+  async getThumbnail(params) {
+    this.authorize(params);
+    const itemId = params?.itemId;
+    if (!isValidRemoteId(itemId)) throw new RemoteRpcError(-32602, "invalid params");
+    const item = this.tracker.item(itemId);
+    const source = this.tracker.source(itemId);
+    if (!item || !item.thumb || !source || !this.thumbnails) throw remoteError("not_found", "No thumbnail.");
+    const index = params.index === undefined ? 0 : params.index;
+    if (!Number.isSafeInteger(index) || index < 0 || index >= SLIDES_MAX_COUNT || (index && item.kind !== "slides")) {
+      throw new RemoteRpcError(-32602, "invalid thumbnail index");
+    }
+    if (this.thumbnailsRunning >= THUMBNAIL_MAX_CONCURRENT) throw remoteError("busy", "Busy.");
+    this.thumbnailsRunning += 1;
+    let image = null;
+    let timer = null;
+    try {
+      image = await Promise.race([
+        Promise.resolve().then(() => this.thumbnails.get(source, index)).finally(() => {
+          this.thumbnailsRunning -= 1;
+        }),
+        new Promise((resolve) => {
+          timer = this.setTimer(() => resolve(THUMBNAIL_PENDING), THUMBNAIL_TIMEOUT_MS);
+        }),
+      ]);
+    } catch {
+      image = null;
+    } finally {
+      if (timer !== null) this.clearTimer(timer);
+    }
+    this.authorize(params);
+    if (this.tracker.item(itemId)?.thumb !== item.thumb) throw remoteError("not_found", "The item changed.");
+    if (image === THUMBNAIL_PENDING) throw remoteError("busy", "Thumbnail is still being generated.");
+    const bytes = image?.data;
+    if (!bytes || !bytes.length || bytes.length > REMOTE_THUMBNAIL_MAX_BYTES) {
+      throw remoteError("not_found", "No thumbnail.");
+    }
+    return { thumb: item.thumb, mime: "image/jpeg", data: Buffer.from(bytes).toString("base64") };
+  }
+
+  askRenderer(action, fields = {}) {
+    return new Promise((resolve) => {
+      this.requestId += 1;
+      const requestId = this.requestId;
+      const timer = this.setTimer(() => {
+        if (this.rendererRequests.delete(requestId)) resolve({ ok: false, timedOut: true });
+      }, this.actionTimeoutMs);
+      this.rendererRequests.set(requestId, { resolve, timer });
+      try {
+        this.sendToRenderer(REMOTE_REQUEST_CHANNEL, { ...fields, requestId, action });
+      } catch {
+        this.clearTimer(timer);
+        this.rendererRequests.delete(requestId);
+        resolve({ ok: false, code: "unavailable" });
+      }
+    });
+  }
+
+  /** Called with the control renderer's reply to a remote:request. */
+  handleRendererResponse(payload) {
+    if (!payload || typeof payload !== "object" || !Number.isSafeInteger(payload.requestId)) return false;
+    const pending = this.rendererRequests.get(payload.requestId);
+    if (!pending) return false;
+    this.rendererRequests.delete(payload.requestId);
+    this.clearTimer(pending.timer);
+    pending.resolve({
+      ok: payload.ok === true,
+      code: typeof payload.code === "string" ? payload.code.slice(0, 32) : "",
+      snapshot: payload.snapshot && typeof payload.snapshot === "object" ? payload.snapshot : null,
+      data: payload.data && typeof payload.data === "object" ? payload.data : null,
+    });
+    return true;
+  }
+
+  failRendererRequests() {
+    for (const [id, pending] of this.rendererRequests) {
+      this.clearTimer(pending.timer);
+      this.rendererRequests.delete(id);
+      pending.resolve({ ok: false, code: "unavailable" });
+    }
+  }
+
+  // ---- Sidecar notifications -----------------------------------------------
+
+  onPairingRequested(params) {
+    const device = sanitizeDevice({ ...params, status: "pending" });
+    if (!device || this.state !== "on" || this.locallyRevoked.has(device.deviceId)) return;
+    if (!this.devices.has(device.deviceId)) this.devices.set(device.deviceId, device);
+    this.emitStatus();
+  }
+
+  onDevicesChanged(params) {
+    if (this.state !== "on" || !Array.isArray(params?.devices)) return;
+    const next = new Map();
+    for (const raw of params.devices.slice(0, 32)) {
+      const device = sanitizeDevice(raw);
+      if (!device) continue;
+      if (this.locallyRevoked.has(device.deviceId)) {
+        device.connected = false;
+        if (device.status === "approved" || device.status === "pending") device.status = "revoking";
+      }
+      next.set(device.deviceId, device);
+    }
+    this.devices = next;
+    this.emitStatus();
+  }
+
+  onConnection(params, connected) {
+    const device = typeof params?.deviceId === "string" ? this.devices.get(params.deviceId) : null;
+    if (!device) return;
+    device.connected = connected && device.status === "approved";
+    this.emitStatus();
+  }
+
+  onStatusChanged(params) {
+    const state = params?.state;
+    const message = typeof params?.message === "string" ? params.message.slice(0, 200) : "";
+    if (state === "degraded" && this.state === "on") {
+      this.message = message;
+      this.emitStatus();
+    } else if (state === "error" && this.state === "on") {
+      this.cancelPairingRefresh();
+      this.message = message || "Remote access stopped.";
+      this.state = "error";
+      this.emitStatus();
+    } else if (state === "stopped" && this.state === "error") {
+      void this.client.stop().catch(() => {});
+    }
+  }
+
+  // ---- Supervision -----------------------------------------------------------
+
+  handleSidecarExit({ expected }) {
+    if (expected || this.closed || (this.state !== "on" && this.state !== "starting")) return;
+    this.startupEvents = null;
+    this.cancelPairingRefresh();
+    this.failRendererRequests();
+    this.devices.clear();
+    if (this.startedAt && this.now() - this.startedAt > HEALTHY_UPTIME_MS) this.restartAttempts = 0;
+    if (this.restartAttempts >= this.maxRestarts) {
+      this.state = "error";
+      this.message = "Remote access stopped unexpectedly. Turn it on again to retry.";
+      this.emitStatus();
+      return;
+    }
+    const delay = this.restartBaseMs * 2 ** this.restartAttempts;
+    this.restartAttempts += 1;
+    this.state = "starting";
+    this.message = "Restarting remote access…";
+    this.emitStatus();
+    this.restartTimer = this.setTimer(() => {
+      this.restartTimer = null;
+      void this.serialize(async () => {
+        if (this.closed || this.state !== "starting") return;
+        try {
+          const resumed = await this.startSession();
+          if (resumed === false && !this.message) this.message = "Remote access restarted. Phones must scan the new link.";
+        } catch (error) {
+          this.state = "error";
+          this.message = friendlyMessage(error, "Remote access could not restart.");
+          await this.client.stop().catch(() => {});
+        }
+        this.emitStatus();
+      });
+    }, delay);
+  }
+
+  cancelRestart() {
+    if (this.restartTimer) {
+      this.clearTimer(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
+  /** Permanent shutdown for app quit. */
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.startupEvents = null;
+    this.pairing = { url: "", expiresAt: 0 };
+    this.devices.clear();
+    this.locallyRevoked.clear();
+    this.state = "off";
+    this.cancelPairingRefresh();
+    this.cancelRestart();
+    this.failRendererRequests();
+    return this.client.close();
+  }
+}
+
+function friendlyMessage(error, fallback) {
+  const text = String(error?.message || "");
+  // Sidecar errors are written for operators; transport errors are not.
+  if (error instanceof RemoteRpcError && text) return text.slice(0, 200);
+  if (/not found/i.test(text)) return "The remote component is missing from this installation.";
+  return fallback;
+}

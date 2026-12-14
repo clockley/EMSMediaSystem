@@ -75,12 +75,15 @@ test("library close settles startup and pending requests and blocks late IPC", a
   const client = new MediaLibraryRpcClient({ app: { getPath: () => root }, devRoot: root });
   client.binaryPath = () => process.execPath;
   t.after(() => client.close());
+  const snapshot = client.snapshot();
   const ready = client.ready();
   const rejected = assert.rejects(ready, /closed|stopped/);
   const pending = client.request("pending", [], 1000);
   const pendingRejected = assert.rejects(pending, /closed/);
   client.close();
   await Promise.all([rejected, pendingRejected]);
+  assert.equal(await snapshot, null);
+  assert.equal(await client.snapshot(), null);
   children[0].emit("spawn");
   await assert.rejects(client.query({}), /closed/);
   await assert.rejects(client.ready(), /closed/);
@@ -101,4 +104,31 @@ test("library close between spawn resolution and ready continuation does not ini
   await assert.rejects(ready, /closed/);
   assert.equal(requests, 0);
   assert.equal(client.initialized, false);
+});
+
+test("snapshot returns library data and propagates sidecar failures", async () => {
+  const client = new MediaLibraryRpcClient({});
+  client.initialized = true;
+  client.child = { stdin: { write() {} } };
+  const snapshot = client.snapshot();
+  await new Promise(setImmediate);
+  client.handleData(JSON.stringify({ id: 1, result: { sources: [] } }) + "\n");
+  assert.deepEqual(await snapshot, { sources: [] });
+
+  const failed = client.snapshot();
+  await new Promise(setImmediate);
+  client.reset(new Error("unexpected exit"));
+  await assert.rejects(failed, /unexpected exit/);
+});
+
+test("shutdown cancels a snapshot awaiting its RPC reply", async () => {
+  const client = new MediaLibraryRpcClient({});
+  client.initialized = true;
+  const sent = Promise.withResolvers();
+  client.child = { stdin: { write: sent.resolve }, kill() {} };
+  const snapshot = client.snapshot();
+  assert.equal(JSON.parse(await sent.promise).method, "library.snapshot");
+  client.close();
+  assert.equal(await snapshot, null);
+  assert.equal(client.pending.size, 0);
 });

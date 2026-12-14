@@ -141,6 +141,7 @@ function openRemoteThumbnailService(connect) {
   const { promise, resolve, reject } = Promise.withResolvers();
   const requestId = `pptx-thumb-port-${++remotePortSeq}`;
   let port = null;
+  const disconnected = new AbortController();
   let nextRpcId = 0;
   const pendingRpc = new Map();
 
@@ -160,12 +161,14 @@ function openRemoteThumbnailService(connect) {
   );
   const handle = {
     promise,
+    disconnected: disconnected.signal,
     cancel: () => failStartup(new Error("PowerPoint thumbnails are closed")),
   };
   frames.set("remoteBitmap", handle);
 
   function closePort(reason = new Error("PowerPoint thumbnails are closed")) {
     if (frames.get("remoteBitmap") === handle) frames.delete("remoteBitmap");
+    disconnected.abort(reason);
     for (const entry of pendingRpc.values()) {
       entry.detach?.();
       entry.reject(reason);
@@ -223,7 +226,11 @@ function openRemoteThumbnailService(connect) {
     port = receivedPort;
     port.onmessage = ({ data }) => {
       const entry = pendingRpc.get(data?.id);
-      if (!entry) return;
+      if (!entry) {
+        // The caller can abort after the renderer posts a successful open.
+        if (typeof data?.handle === "string") handle.closeDeck(data.handle);
+        return;
+      }
       pendingRpc.delete(data.id);
       entry.detach?.();
       if (data.error) {
@@ -305,6 +312,7 @@ export async function openPptxBitmapDeck(bytes, signal) {
   if (closed) throw new Error("PowerPoint thumbnails are closed");
   const frame = await waitForBitmapFrame(signal, bytes);
   signal.throwIfAborted();
+  if (frame.disconnected) signal = AbortSignal.any([signal, frame.disconnected]);
   const {handle} = await frame.openDeck(bytes, {signal});
   if (closed || signal.aborted) {
     frame.closeDeck(handle);

@@ -138,6 +138,7 @@ import {
   queueBasename,
   queueBiblePreviewMediaWindowSizeRefresh,
   queueIndexInRange,
+  queueItemStageLabel,
   readSlideTransitionControls,
   refreshBiblePreviewMediaWindowSize,
   renderLowerThirdPreview,
@@ -4379,7 +4380,8 @@ async function loadBibleEntryIntoEditor(entry = bibleDesignerState, opts = {}) {
     return false;
   }
   Object.assign(bibleDesignerState, resolvedEntry);
-  setBibleDesignerVersion(bibleDesignerState.version, { syncControls: false });
+  // Showing a schedule item must not replace the translation the operator last chose.
+  setBibleDesignerVersion(bibleDesignerState.version, { syncControls: false, persist: false });
   setBibleVerseSelectionFromEntry(bibleDesignerState);
   syncBibleSelectorsFromState();
   syncBibleStyleControlsFromState();
@@ -5451,6 +5453,39 @@ async function restoreBibleVersionFromSettings(availableVersions = null) {
   return bibleDesignerState.version;
 }
 
+// The translation shown at startup is the one the operator last chose. Loading
+// a schedule item shows that item's own translation but never replaces the
+// remembered one. Startup runs this in parallel with the project restore, so
+// both call it when they finish; it is safe to run twice. A passage already in
+// the editor may not exist in the remembered translation (a project item can be
+// from a different Bible), so it moves to the same reference when the
+// translation has it, or to the translation's first passage when it does not.
+async function applyRememberedBibleVersion(availableVersions = null) {
+  if (!document.getElementById("bibleVersionSelect")) return bibleDesignerState.version;
+  const versions =
+    availableVersions ??
+    (await loadBibleVersionMetadataFromSidecar().catch(() => []));
+  const version = await resolveStoredBibleVersion(versions);
+  const held = normalizeScriptureReference(bibleDesignerState.reference || "");
+  const preferredReference = bibleDesignerState.reference;
+  setBibleDesignerVersion(version, { persist: false, syncControls: true });
+  hideBibleReferenceSuggestions();
+  if (held) await selectBibleReferenceForVersion(version, preferredReference);
+  // The operator chose something else while this was looking things up.
+  if (bibleDesignerState.version !== version) return bibleDesignerState.version;
+  syncBibleSelectorsFromState();
+  const reference = bibleDesignerState.reference;
+  if (await refreshBibleBrowser() && bibleDesignerState.version === version &&
+      bibleDesignerState.reference === reference) {
+    // Selecting the translation clears the old body. Resolve the selected
+    // passage for the operator previews without sending it to live outputs.
+    if (!reference || !(await refreshBibleLookupPreview({ liveSync: false }))) {
+      applyBiblePreview(bibleDesignerState, { show: false });
+    }
+  }
+  return bibleDesignerState.version;
+}
+
 function bibleAttributionText(attribution, fallbackVersion = "") {
   if (typeof attribution === "string") return attribution.trim();
   if (attribution && typeof attribution === "object") {
@@ -6396,6 +6431,219 @@ async function splitScheduledBiblePassageIntoVerses(index) {
   return true;
 }
 
+// ---- Mobile remote support ---------------------------------------------------
+//
+// The phone's Bible tab and the live-scripture Previous/Next controls. They go
+// through the operator's own paths (the designer state, Show Now, and slide
+// selection), so the desktop shows exactly what the phone did and the existing
+// output, stage and lower-third syncing all keep working. Main validates every
+// parameter before the bridge calls these.
+
+async function remoteBibleVersions() {
+  const raw = await bibleAPI.getVersions();
+  return { versions: normalizedBibleVersions(raw).map(normalizeBibleVersionMetadata) };
+}
+
+async function remoteBibleBooks(version) {
+  const metadata = await bibleAPI.getBookMetadata(version);
+  if (!metadata || metadata.error || !Array.isArray(metadata.books)) {
+    throw new Error(metadata?.error || "Could not load Bible books");
+  }
+  return { books: metadata.books };
+}
+
+async function remoteBibleChapter(version, book, chapter) {
+  const response = await bibleAPI.getText(version, book, String(chapter));
+  if (!response || response.error) throw new Error(response?.error || "Could not load Bible chapter");
+  return {
+    verses: bibleTextVerseRows(response).map((row) => ({ n: row.verseNumber, text: row.text })),
+    credit: response.attribution?.shortText || response.attribution?.text || "",
+  };
+}
+
+/** Load an entry into the Bible workspace the way navigating to a verse does. */
+async function applyRemoteBibleEntry(entry) {
+  if (entry.version !== bibleDesignerState.version) setBibleDesignerVersion(entry.version);
+  Object.assign(bibleDesignerState, entry, getBibleDesignerStyle());
+  setBibleVerseSelectionFromEntry(entry);
+  setBibleNavigatorMode("browse", { runSearch: false });
+  syncBibleSelectorsFromState();
+  await renderBibleVerseList();
+  applyBiblePreview(bibleDesignerState, { show: false });
+  scrollBibleViewerToCurrentVerse();
+}
+
+/** Show a passage that is not in the schedule. Resolves true once it is on the output. */
+async function remoteBiblePresent({ version, book, chapter, verses }) {
+  const [text, metadata] = await Promise.all([
+    bibleAPI.getText(version, book, String(chapter)),
+    bibleAPI.getBookMetadata(version),
+  ]);
+  if (!text || text.error) throw new Error(text?.error || "Could not load Bible chapter");
+  if (!metadata || metadata.error || !Array.isArray(metadata.books)) {
+    throw new Error(metadata?.error || "Could not load Bible books");
+  }
+  const meta = metadata.books.find((candidate) => candidate?.name === book);
+  if (!meta) throw new Error("Unknown book");
+  const byNumber = new Map(bibleTextVerseRows(text).map((row) => [row.verseNumber, row]));
+  const rows = verses.map((number) => byNumber.get(number)).filter(Boolean);
+  if (rows.length === 0) throw new Error("Those verses do not exist");
+  const entry = bibleEntryForVerseRows(
+    {
+      ...bibleDesignerState,
+      version,
+      book: meta.name,
+      bookAbbreviation: meta.abbreviation || "",
+      chapter,
+      attribution: text.attribution || metadata.attribution || bibleDesignerState.attribution,
+    },
+    rows,
+  );
+  await applyRemoteBibleEntry(entry);
+  return isScripturePresentationLive()
+    ? performShowBibleTextNow({ followLive: true })
+    : showBibleTextNow();
+}
+
+async function ensureBibleDesignerSyncedToLive() {
+  const message = lastAudienceBibleTextMessage;
+  if (!isBiblePresentationActive() || !message) return null;
+  const scheduled = isScheduledBiblePresentationActive();
+  if (scheduled) {
+    const item = mediaQueue[currentQueueIndex];
+    if (!bibleEntryMatchesQueueItemShallow(bibleDesignerState, item)) {
+      if (!(await loadBibleEntryIntoEditor({ ...item.bible }))) return null;
+    }
+  } else if (
+    normalizeScriptureReference(bibleDesignerState.reference || "") !==
+      normalizeScriptureReference(message.reference || "") ||
+    (bibleDesignerState.version || "KJV") !== (message.version || "KJV")
+  ) {
+    // The operator browsed elsewhere while this passage stayed live.
+    const first = Number.isFinite(message.verse) && message.verse > 0 ? message.verse : 0;
+    const last = Number.isFinite(message.verseEnd) && message.verseEnd > first ? message.verseEnd : first;
+    const selectedVerses = [];
+    for (let verse = first; verse > 0 && verse <= last && selectedVerses.length < 500; verse += 1) {
+      selectedVerses.push(verse);
+    }
+    await applyRemoteBibleEntry({
+      ...bibleDesignerState,
+      version: message.version || bibleDesignerState.version,
+      book: message.book || bibleDesignerState.book,
+      chapter: message.chapter || bibleDesignerState.chapter,
+      verse: first,
+      verseEnd: last > first ? last : 0,
+      reference: message.reference,
+      text: message.fullBodyText || bibleDesignerState.text,
+      selectedVerses,
+      verseRows: [],
+      currentSlideId: null,
+      lowerThirdSegmentIndex: 0,
+      currentLowerThirdSlideId: null,
+    });
+  }
+  const presentation = buildBibleTextMessage(bibleDesignerState, {
+    look: SCRIPTURE_LOOK_FULLSCREEN,
+  }).resolvedPresentation;
+  return { message, scheduled, presentation };
+}
+
+/**
+ * Move the live scripture one verse (slide) back or forward. A scheduled item
+ * stays inside its own passage. A passage shown from the Bible tab continues
+ * into the neighbouring verse of the Bible when its own slides run out.
+ */
+async function remoteScriptureStep(direction) {
+  const synced = await ensureBibleDesignerSyncedToLive();
+  if (!synced) return false;
+  const { message, scheduled, presentation } = synced;
+  const slides = presentation?.slides || [];
+  const activeId =
+    message.resolvedUnit?.slideId || message.slideId || bibleDesignerState.currentSlideId;
+  const found = slides.findIndex((slide) => slide.slideId === activeId);
+  const target = slides[(found >= 0 ? found : 0) + direction];
+  if (target) return selectScriptureResolvedSlide(bibleDesignerState, presentation, target.slideId);
+  if (scheduled) return false;
+  const next = await adjacentBibleVerseEntry(
+    { ...bibleDesignerState, selectedVerses: selectedBibleVerseNumbers() },
+    direction,
+    bibleAPI,
+  );
+  if (!next) return false;
+  await applyRemoteBibleEntry(next);
+  return performShowBibleTextNow({ followLive: true });
+}
+
+async function remoteScriptureListSlides(item = null) {
+  let presentation = null;
+  let activeSlideId = null;
+  let title = "";
+  if (item) {
+    const entry = item.bible?.text ? item.bible : await resolvedBibleEntryForItem(item);
+    if (!entry) return null;
+    item.bible = { ...entry };
+    presentation = buildBibleTextMessage(entry, {
+      look: SCRIPTURE_LOOK_FULLSCREEN,
+    }).resolvedPresentation;
+    activeSlideId = entry.currentSlideId || presentation?.navigation?.activeSlideId || null;
+    title = queueItemStageLabel(item) || entry.reference || item.name || "Scripture";
+  } else {
+    const message = lastAudienceBibleTextMessage;
+    if (!isBiblePresentationActive() || !message) return null;
+    presentation = message.resolvedPresentation || null;
+    activeSlideId =
+      message.resolvedUnit?.slideId ||
+      message.slideId ||
+      presentation?.navigation?.activeSlideId ||
+      null;
+    title = message.reference ? `${message.reference}${message.version ? ` (${message.version})` : ""}` : "Scripture";
+  }
+  const slides = Array.isArray(presentation?.slides) ? presentation.slides : [];
+  const found = activeSlideId ? slides.findIndex((slide) => slide?.slideId === activeSlideId) : -1;
+  const activeIndex = found >= 0 ? found : 0;
+  return {
+    kind: "scripture",
+    title,
+    activeIndex,
+    count: slides.length,
+    unloaded: false,
+    slides: slides.map((slide, index) => ({
+      index,
+      label: slide?.referenceText || `Verse ${index + 1}`,
+      kind: "scripture",
+      text: typeof slide?.bodyText === "string" ? slide.bodyText : "",
+    })),
+  };
+}
+
+async function remoteScriptureSelectSlide(targetIndex, { item = null, isLive = false } = {}) {
+  if (!Number.isSafeInteger(targetIndex) || targetIndex < 0) {
+    return { ok: false, code: "no_more" };
+  }
+  if (!isLive) {
+    if (!item) return { ok: false, code: "not_found" };
+    const entry = item.bible?.text ? item.bible : await resolvedBibleEntryForItem(item);
+    if (!entry) return { ok: false, code: "unavailable" };
+    const presentation = buildBibleTextMessage(entry, {
+      look: SCRIPTURE_LOOK_FULLSCREEN,
+    }).resolvedPresentation;
+    const slides = presentation?.slides || [];
+    if (targetIndex >= slides.length) return { ok: false, code: "no_more" };
+    item.bible = { ...entry, currentSlideId: slides[targetIndex].slideId };
+    return { ok: true };
+  }
+  const synced = await ensureBibleDesignerSyncedToLive();
+  if (!synced) return { ok: false, code: "not_live" };
+  const slides = synced.presentation?.slides || [];
+  if (targetIndex >= slides.length) return { ok: false, code: "no_more" };
+  const ok = await selectScriptureResolvedSlide(
+    bibleDesignerState,
+    synced.presentation,
+    slides[targetIndex].slideId,
+  );
+  return ok ? { ok: true } : { ok: false, code: "unavailable" };
+}
+
 export {
   BIBLE_RECENT_LIMIT,
   BIBLE_RECENT_STORAGE_KEY,
@@ -6412,6 +6660,7 @@ export {
   applyBibleFontToAllProjectText,
   applyBiblePreview,
   applyBibleReferenceSuggestion,
+  applyRememberedBibleVersion,
   applyBibleSearchResult,
   applyBibleStylePayloadToEntry,
   applyBibleStyleToCurrentText,
@@ -6546,6 +6795,13 @@ export {
   refreshBibleBrowser,
   refreshBibleLookupPreview,
   rememberRecentScripture,
+  remoteBibleBooks,
+  remoteBibleChapter,
+  remoteBiblePresent,
+  remoteBibleVersions,
+  remoteScriptureListSlides,
+  remoteScriptureSelectSlide,
+  remoteScriptureStep,
   renderBibleLowerThirdCueList,
   renderBibleReferenceSuggestions,
   renderBibleSearchPlaceholder,

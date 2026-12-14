@@ -38,8 +38,10 @@ export function createPptxThumbnailWindowService({
   let thumbnailSession = null;
   let protocolReadyPromise = null;
   let thumbnailWindow = null;
+  const windowLifetimes = new WeakMap();
   let windowReadyPromise = null;
   let nextClientId = 0;
+  const clientCleanups = new Map();
   let destroyed = false;
 
   async function ensureSession() {
@@ -89,7 +91,10 @@ export function createPptxThumbnailWindowService({
         },
       });
       thumbnailWindow = win;
+      const lifetime = new AbortController();
+      windowLifetimes.set(win, lifetime.signal);
       const clearWindow = () => {
+        lifetime.abort(new Error("PowerPoint thumbnail window closed"));
         if (thumbnailWindow === win) {
           thumbnailWindow = null;
         }
@@ -147,27 +152,37 @@ export function createPptxThumbnailWindowService({
       if (destroyed || sender.isDestroyed() || targetWin.isDestroyed()) return;
       const clientId = `pptx-client-${++nextClientId}`;
       const { port1, port2 } = new MessageChannelMain();
-      targetWin.webContents.postMessage("pptx-thumbnail-client", { clientId }, [port2]);
-      sender.postMessage("pptx-thumbnail-port", { requestId }, [port1]);
+
       let notified = false;
-      const detachTargetClose = () => {
+      const detach = () => {
+        clientCleanups.delete(clientId);
+        targetWin.removeListener?.("closed", detach);
         sender.removeListener?.("destroyed", notifyDisconnect);
         sender.removeListener?.("render-process-gone", notifyDisconnect);
       };
       const notifyDisconnect = () => {
         if (notified) return;
         notified = true;
-        targetWin.removeListener?.("closed", detachTargetClose);
-        detachTargetClose();
+        detach();
         if (!destroyed && !targetWin.isDestroyed()) {
           try {
             targetWin.webContents.send("pptx-thumbnail-client-disconnect", { clientId });
           } catch {}
         }
       };
+      try {
+        targetWin.webContents.postMessage("pptx-thumbnail-client", { clientId }, [port2]);
+        sender.postMessage("pptx-thumbnail-port", { requestId }, [port1]);
+      } catch (error) {
+        try { port1.close(); } catch {}
+        try { port2.close(); } catch {}
+        notifyDisconnect();
+        throw error;
+      }
       sender.once?.("destroyed", notifyDisconnect);
       sender.once?.("render-process-gone", notifyDisconnect);
-      targetWin.once?.("closed", detachTargetClose);
+      targetWin.once?.("closed", detach);
+      clientCleanups.set(clientId, detach);
     } catch (error) {
       if (!sender.isDestroyed()) {
         sender.send("pptx-thumbnail-port-error", {
@@ -178,14 +193,40 @@ export function createPptxThumbnailWindowService({
     }
   };
 
+  const handleClientClosed = (event, clientId) => {
+    if (event.sender === thumbnailWindow?.webContents) clientCleanups.get(clientId)?.();
+  };
+  ipcMain?.on("pptx-thumbnail-client-closed", handleClientClosed);
   ipcMain?.on("pptx-thumbnail-connect", handleConnect);
+
+  async function runRemoteEncoder(script) {
+    const win = await ensureWindow();
+    const signal = windowLifetimes.get(win);
+    signal.throwIfAborted();
+    const interrupted = Promise.withResolvers();
+    const onClosed = () => interrupted.reject(signal.reason);
+    signal.addEventListener("abort", onClosed, { once: true });
+    try {
+      return Buffer.from(await Promise.race([win.webContents.executeJavaScript(script), interrupted.promise]));
+    } finally {
+      signal.removeEventListener("abort", onClosed);
+    }
+  }
 
   return {
     ensureWindow,
+    renderRemoteSlide(url, index) {
+      return runRemoteEncoder(`window.renderRemotePptxSlide(${JSON.stringify(url)}, ${JSON.stringify(index)})`);
+    },
+    encodeRemoteCover(bytes) {
+      return runRemoteEncoder(`window.encodeRemotePptxCover(${JSON.stringify(bytes.toString("base64"))})`);
+    },
     getWindow: () => thumbnailWindow,
     destroy() {
       destroyed = true;
       ipcMain?.removeListener?.("pptx-thumbnail-connect", handleConnect);
+      ipcMain?.removeListener?.("pptx-thumbnail-client-closed", handleClientClosed);
+      for (const detach of clientCleanups.values()) detach();
       const current = thumbnailWindow;
       thumbnailWindow = null;
       windowReadyPromise = null;

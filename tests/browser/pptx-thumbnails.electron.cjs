@@ -401,6 +401,26 @@ async function main() {
     assert.equal(remoteResult.blobOk, true, "Out-of-process deck bitmap must produce a valid blob: WebP URL");
     const remoteColors = colorCounts(await decodeThumbnail(remoteResult.bytes));
     assert.ok(remoteColors.red > 100 && remoteColors.blue > 100 && remoteColors.green > 10, JSON.stringify(remoteColors));
+    const { createRemoteThumbnailService } = await import("../../src/main-process/remote_thumbnails.mjs");
+    const remoteThumbs = createRemoteThumbnailService({
+      resolveLocalPath: (p) => p,
+      renderPowerPointSlide: (p, index) => service.renderRemoteSlide(registry.registerPath(p), index),
+      encodePowerPointCover: bytes => service.encodeRemoteCover(bytes),
+    });
+    const first = await remoteThumbs.get({kind: "slides", path: posterPath}, 0);
+    const second = await remoteThumbs.get({kind: "slides", path: posterPath}, 1);
+    assert.ok(first?.data.length && second?.data.length);
+    assert.ok(first.data.length <= 24576 && second.data.length <= 24576);
+    assert.ok(!first.data.equals(second.data), "Different slides must have different JPEG previews");
+    const remoteFirst = colorCounts(nativeImage.createFromBuffer(first.data));
+    assert.ok(remoteFirst.red > 100 && remoteFirst.blue > 100, JSON.stringify(remoteFirst));
+    assert.deepEqual([...first.data.subarray(0, 2)], [0xff, 0xd8]);
+    const coverPath = path.join(directory, "cover-only.pptx");
+    await fs.writeFile(coverPath, zipSync({"docProps/thumbnail.png": picture.toPNG()}));
+    const cover = await remoteThumbs.get({kind: "slides", path: coverPath}, 0);
+    assert.ok(cover?.data.length && cover.data.length <= 24576);
+    assert.deepEqual([...cover.data.subarray(0, 2)], [0xff, 0xd8]);
+    assert.deepEqual(nativeImage.createFromBuffer(cover.data).getSize(), {width: 384, height: 216});
     const thumbWin = service.getWindow();
     assert.ok(thumbWin && !thumbWin.isDestroyed());
     const clientPid = clientWin.webContents.getOSProcessId();

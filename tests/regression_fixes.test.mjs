@@ -105,7 +105,7 @@ test("shipped Go sidecars pin the original AMD64 CPU baseline", async () => {
   const sidecarBuilds = makefile
     .split("\n")
     .filter((line) => /\$\(GO\).* build -C/.test(line));
-  assert.equal(sidecarBuilds.length, 8);
+  assert.equal(sidecarBuilds.length, 10);
   for (const build of sidecarBuilds) {
     assert.match(build, /GOAMD64.*GOAMD64_BASELINE/);
   }

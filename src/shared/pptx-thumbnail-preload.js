@@ -15,7 +15,11 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-const { ipcRenderer } = require("electron/renderer");
+const { contextBridge, ipcRenderer } = require("electron/renderer");
+
+contextBridge.exposeInMainWorld("notifyPptxThumbnailClientClosed", clientId => {
+  ipcRenderer.send("pptx-thumbnail-client-closed", clientId);
+});
 
 ipcRenderer.on("pptx-thumbnail-client", (event, data) => {
   const port = event.ports?.[0];

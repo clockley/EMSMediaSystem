@@ -1,6 +1,7 @@
 import test from "node:test";
 import vm from "node:vm";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 
 const bibleWorkspace = await readFile(
@@ -293,4 +294,79 @@ test("the renderer keeps no Bible metadata cache", () => {
   );
   assert.match(displayName, /bible\.bookAbbreviation/);
   assert.doesNotMatch(displayName, /getBookMetadata|new Map/);
+});
+
+test("startup applies the remembered Bible version over a restored schedule item and keeps its passage valid", async () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "async function applyRememberedBibleVersion(",
+    "function bibleAttributionText(",
+  );
+  const run = async ({ reference, operatorChanges = false }) => {
+    const state = { version: "KJVA", reference };
+    const calls = [];
+    const context = vm.createContext({
+      bibleDesignerState: state,
+      document: { getElementById: () => ({}) },
+      normalizeScriptureReference: (value) => String(value || "").trim(),
+      normalizedProjectBibleVersion: (value) => value,
+      loadBibleVersionMetadataFromSidecar: async () => [],
+      resolveStoredBibleVersion: async () => "NIV-EW",
+      setBibleDesignerVersion: (version, options) => {
+        calls.push(["version", version, options.persist]);
+        state.version = version;
+      },
+      hideBibleReferenceSuggestions: () => {},
+      selectBibleReferenceForVersion: async (version, preferred) => {
+        calls.push(["reference", version, preferred]);
+        if (operatorChanges) state.version = "ASV";
+      },
+      syncBibleSelectorsFromState: () => calls.push(["sync"]),
+      refreshBibleBrowser: async () => calls.push(["refresh"]),
+      refreshBibleLookupPreview: async ({ liveSync }) => {
+        calls.push(["lookup", state.version, state.reference, liveSync]);
+        return true;
+      },
+      applyBiblePreview: () => calls.push(["preview"]),
+    });
+    vm.runInContext(`${source}; globalThis.apply = applyRememberedBibleVersion;`, context);
+    return { version: await context.apply([]), calls };
+  };
+
+  const withItem = await run({ reference: "1 Esdras 1:1" });
+  assert.equal(withItem.version, "NIV-EW");
+  // The remembered version is applied without being written back as a new choice,
+  // and the loaded passage is re-resolved for that translation.
+  assert.deepEqual(withItem.calls.slice(0, 2), [
+    ["version", "NIV-EW", false],
+    ["reference", "NIV-EW", "1 Esdras 1:1"],
+  ]);
+  assert.ok(withItem.calls.some((call) => call[0] === "refresh"));
+
+  assert.deepEqual(withItem.calls.at(-1), ["lookup", "NIV-EW", "1 Esdras 1:1", false]);
+
+  const empty = await run({ reference: "" });
+  assert.equal(empty.version, "NIV-EW");
+  assert.ok(!empty.calls.some((call) => call[0] === "lookup"));
+  assert.ok(!empty.calls.some((call) => call[0] === "reference"));
+
+  const changed = await run({ reference: "John 3:16", operatorChanges: true });
+  assert.equal(changed.version, "ASV");
+  assert.ok(!changed.calls.some((call) => call[0] === "refresh"));
+});
+
+test("loading a schedule item into the Bible editor does not replace the remembered version", () => {
+  const body = functionSource(
+    bibleWorkspace,
+    "async function loadBibleEntryIntoEditor(",
+    "function currentBibleEditorTargetIndex()",
+  );
+  assert.match(body, /setBibleDesignerVersion\(bibleDesignerState\.version, \{ syncControls: false, persist: false \}\)/);
+});
+
+test("startup and project restore both reapply the remembered Bible version", () => {
+  const shell = readFileSync(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8");
+  const session = readFileSync(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
+  assert.match(shell, /await applyRememberedBibleVersion\(versions\)/);
+  assert.match(session, /await applyRememberedBibleVersion\(\)/);
 });

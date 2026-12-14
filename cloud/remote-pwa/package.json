@@ -1,0 +1,11 @@
+{
+  "name": "ems-remote-pwa",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "serve": "node scripts/serve.mjs",
+    "demo": "node scripts/serve.mjs --demo",
+    "deploy": "wrangler deploy"
+  }
+}

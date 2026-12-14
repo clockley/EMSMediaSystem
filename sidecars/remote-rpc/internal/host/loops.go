@@ -1,0 +1,905 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sort"
+	"time"
+
+	"emsmediasystem/remote-rpc/internal/pairing"
+	"emsmediasystem/remote-rpc/internal/peer"
+	"emsmediasystem/remote-rpc/internal/protocol"
+	"emsmediasystem/remote-rpc/internal/rpc"
+	"emsmediasystem/remote-rpc/internal/signaling"
+)
+
+type bucket struct {
+	tokens, max, perSecond float64
+	last                   time.Time
+}
+
+func newBucket(max, perSecond float64, now time.Time) *bucket {
+	return &bucket{tokens: max, max: max, perSecond: perSecond, last: now}
+}
+
+func (b *bucket) allow(now time.Time) bool {
+	if elapsed := now.Sub(b.last).Seconds(); elapsed > 0 {
+		b.tokens = min(b.max, b.tokens+elapsed*b.perSecond)
+		b.last = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+// pollLoop mirrors the Worker's device list. It is the only source of
+// authorization: a device is allowed to connect only while the Worker reports
+// it approved and it has not been revoked locally.
+func (s *Service) pollLoop(ctx context.Context) {
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-s.kickChan():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		}
+		sess, err := s.session()
+		if err != nil {
+			return
+		}
+		st, err := s.apiv().Status(ctx, sess)
+		interval := s.cfg.PollIdle
+		switch {
+		case err == nil:
+			failures = 0
+			if st.PairingActive || hasPending(st) {
+				interval = s.cfg.PollActive
+			}
+			s.resumeStore.Contact(s.cfg.Now())
+			s.applyStatus(st)
+			for _, d := range st.Devices {
+				s.mu.Lock()
+				blocked := s.revoked[d.PeerID]
+				s.mu.Unlock()
+				if blocked && (d.Status == "approved" || d.Status == "pending") {
+					if _, err := s.apiv().Revoke(ctx, sess, d.DeviceID); err != nil && ctx.Err() == nil {
+						s.logf("host: revocation awaiting confirmation: %s", briefError(err))
+					}
+				}
+			}
+		case ctx.Err() != nil:
+			return
+		case sessionGone(err):
+			s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "error", "message": "The remote session ended. Turn remote access on again."})
+			go func() {
+				c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				_ = s.stopSession(c, sess, false)
+			}()
+			return
+		default:
+			failures++
+			if failures == 3 {
+				s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "degraded", "message": "Cannot reach the remote service. Retrying."})
+			}
+			interval = min(30*time.Second, s.cfg.PollIdle*time.Duration(min(failures, 6)))
+		}
+		timer.Reset(interval)
+	}
+}
+
+func (s *Service) kickChan() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kick
+}
+
+func hasPending(st pairing.SessionStatus) bool {
+	for _, d := range st.Devices {
+		if d.Status == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+func sessionGone(err error) bool {
+	if api, ok := err.(*pairing.APIError); ok {
+		return api.Status == 401 || api.Status == 403 || api.Status == 404 || api.Status == 410
+	}
+	return false
+}
+
+func (s *Service) applyStatus(st pairing.SessionStatus) {
+	type pendingNote struct {
+		id, name string
+		expires  int64
+	}
+	var notes []pendingNote
+	var closing []*livePeer
+
+	s.mu.Lock()
+	if !s.running {
+		s.mu.Unlock()
+		return
+	}
+	next := make(map[string]pairing.Device, len(st.Devices))
+	for _, d := range st.Devices {
+		next[d.DeviceID] = d
+		if d.Status == "pending" && !s.notified[d.DeviceID] {
+			s.notified[d.DeviceID] = true
+			notes = append(notes, pendingNote{d.DeviceID, protocol.SanitizeName(d.Name), d.PendingExpiresAt.UnixMilli()})
+		}
+	}
+	for peerID, lp := range s.peers {
+		d, present := next[lp.deviceID]
+		if !present || d.Status != "approved" || d.PeerID != peerID || s.revoked[peerID] {
+			delete(s.peers, peerID)
+			closing = append(closing, lp)
+		}
+	}
+	changed := !sameDevices(s.devices, next)
+	s.devices = next
+	// Queue notifications in mutation order. Transport cleanup can call back
+	// into the service and must happen after unlocking.
+	for _, lp := range closing {
+		s.cfg.Main.Notify("remote.deviceDisconnected", map[string]any{"deviceId": lp.deviceID})
+	}
+	for _, n := range notes {
+		s.cfg.Main.Notify("remote.pairingRequested", map[string]any{"deviceId": n.id, "name": n.name, "expiresAt": n.expires})
+	}
+	if changed || len(closing) > 0 {
+		var pairingExpires int64 // zero when no pairing link is active
+		if st.PairingActive && !st.PairingExpiresAt.IsZero() {
+			pairingExpires = st.PairingExpiresAt.UnixMilli()
+		}
+		s.cfg.Main.Notify("remote.devicesChanged", map[string]any{
+			"devices":          s.devicesLocked(),
+			"pairingActive":    st.PairingActive,
+			"pairingExpiresAt": pairingExpires,
+		})
+	}
+	s.mu.Unlock()
+	for _, lp := range closing {
+		lp.cancelWork()
+		lp.conn.Close()
+	}
+	s.wakeSignal()
+}
+
+func sameDevices(a, b map[string]pairing.Device) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, d := range a {
+		o, ok := b[id]
+		if !ok || o.Status != d.Status || o.Name != d.Name || o.PeerID != d.PeerID {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) wakeSignal() {
+	select {
+	case s.sigWakeChan() <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Service) approvedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, d := range s.devices {
+		if d.Status == "approved" && !s.revoked[d.PeerID] {
+			n++
+		}
+	}
+	return n
+}
+
+// approvedPeer returns the device bound to peerID if it is currently authorized.
+func (s *Service) approvedPeer(peerID string) (pairing.Device, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running || s.revoked[peerID] {
+		return pairing.Device{}, false
+	}
+	for _, d := range s.devices {
+		if d.PeerID == peerID && d.Status == "approved" {
+			return d, true
+		}
+	}
+	return pairing.Device{}, false
+}
+
+// signalLoop keeps one signaling session open while any device is approved.
+// Established peer connections survive signaling reconnects.
+func (s *Service) signalLoop(ctx context.Context) {
+	backoff := s.cfg.Backoff
+	for {
+		if !s.waitForApproved(ctx) {
+			return
+		}
+		uptime := s.runSignaling(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if uptime > 10*time.Second {
+			backoff = s.cfg.Backoff
+			continue // promptly replace a previously healthy signaling session
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+			backoff = min(backoff*2, 30*time.Second)
+		}
+	}
+}
+
+func (s *Service) waitForApproved(ctx context.Context) bool {
+	for {
+		if s.approvedCount() > 0 {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-s.sigWakeChan():
+		}
+	}
+}
+
+func (s *Service) runSignaling(ctx context.Context) time.Duration {
+	sess, err := s.session()
+	if err != nil {
+		return 0
+	}
+	creds, err := s.apiv().HostCredentials(ctx, sess)
+	if err != nil {
+		return 0
+	}
+	conn, err := s.cfg.Dial(ctx, signaling.Config{Token: creds.Token, Room: creds.Room, SelfID: creds.SelfID})
+	if err != nil {
+		return 0
+	}
+	connectedAt := s.cfg.Now()
+	s.mu.Lock()
+	s.sigConn = conn
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.sigConn == conn {
+			s.sigConn = nil
+		}
+		s.mu.Unlock()
+		conn.Close()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return s.cfg.Now().Sub(connectedAt)
+		case <-conn.Done():
+			return s.cfg.Now().Sub(connectedAt)
+		case <-s.sigWakeChan():
+			if s.approvedCount() == 0 {
+				return s.cfg.Now().Sub(connectedAt)
+			}
+		case ev, ok := <-conn.Events():
+			if !ok {
+				return s.cfg.Now().Sub(connectedAt)
+			}
+			if ev.Kind == signaling.EventDirect {
+				s.handleDirect(conn, ev)
+			}
+		}
+	}
+}
+
+func (s *Service) handleDirect(conn SignalConn, ev signaling.Event) {
+	dev, ok := s.approvedPeer(ev.PeerID)
+	if !ok {
+		return // unknown, pending, revoked or expired peers are ignored silently
+	}
+	var head struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(ev.Data, &head) != nil {
+		return
+	}
+	if head.Kind == "offer" {
+		s.acceptOffer(conn, ev, dev)
+		return
+	}
+	s.mu.Lock()
+	lp := s.peers[ev.PeerID]
+	s.mu.Unlock()
+	if lp == nil {
+		return
+	}
+	if err := lp.conn.HandleSignal(ev.Data); err != nil {
+		lp.conn.Close()
+	}
+}
+
+func (s *Service) acceptOffer(conn SignalConn, ev signaling.Event, dev pairing.Device) {
+	now := s.cfg.Now()
+	s.mu.Lock()
+	b := s.offers[ev.PeerID]
+	if b == nil {
+		b = newBucket(6, 0.1, now)
+		s.offers[ev.PeerID] = b
+	}
+	allowed := b.allow(now)
+	s.mu.Unlock()
+	if !allowed {
+		return
+	}
+	peerCtx, cancel := context.WithCancel(context.Background())
+	lp := &livePeer{ctx: peerCtx, cancel: cancel, peerID: ev.PeerID, deviceID: dev.DeviceID, name: protocol.SanitizeName(dev.Name),
+		limiter: newBucket(20, 8, now), thumbs: newBucket(60, 30, now), queries: make(chan struct{}, 3),
+		seen: map[string]cached{}, ready: make(chan struct{})}
+	s.logf("host: offer from device %s (%d ICE servers)", shortID(dev.DeviceID), len(conn.ICEServers()))
+	pc, err := s.cfg.NewPeer(peer.Config{ICEServers: conn.ICEServers(), RelayOnly: s.cfg.RelayOnly, Logf: s.cfg.Logf}, peer.Handlers{
+		SendSignal: func(data any) error {
+			s.mu.Lock()
+			current := s.sigConn == conn && s.peers[ev.PeerID] == lp
+			s.mu.Unlock()
+			if current {
+				_ = conn.Send(ev.PeerID, data) // best effort: trickle ICE may outlive signaling
+			}
+			return nil
+		},
+		OnOpen:    func() { s.onOpen(lp) },
+		OnMessage: func(b []byte) { s.onMessage(lp, b) },
+		OnClosed:  func(error) { s.peerClosed(lp) },
+	})
+	if err != nil {
+		cancel()
+		return
+	}
+	lp.conn = pc
+	close(lp.ready)
+	s.mu.Lock()
+	old := s.peers[ev.PeerID]
+	current := s.devices[dev.DeviceID]
+	if !s.running || current.Status != "approved" || current.PeerID != ev.PeerID || s.revoked[ev.PeerID] {
+		s.mu.Unlock()
+		cancel()
+		pc.Close()
+		return
+	}
+	s.peers[ev.PeerID] = lp
+	s.mu.Unlock()
+	if old != nil {
+		old.cancelWork()
+		old.conn.Close() // its OnClosed sees it is no longer current
+	}
+	if err := pc.HandleSignal(ev.Data); err != nil {
+		pc.Close()
+	}
+}
+
+func (s *Service) logf(format string, args ...any) {
+	if s.cfg.Logf != nil {
+		s.cfg.Logf(format, args...)
+	}
+}
+
+func shortID(id string) string {
+	if len(id) > 6 {
+		return id[:6]
+	}
+	return id
+}
+
+func (s *Service) onOpen(lp *livePeer) {
+	s.logf("host: data channel open for device %s", shortID(lp.deviceID))
+	s.mu.Lock()
+	if s.peers[lp.peerID] != lp {
+		s.mu.Unlock()
+		return
+	}
+	lp.mu.Lock()
+	lp.open = true
+	lp.helloTimer = time.AfterFunc(s.cfg.HelloWait, func() {
+		lp.mu.Lock()
+		done := lp.helloed
+		lp.mu.Unlock()
+		if !done {
+			lp.c().Close()
+		}
+	})
+	lp.mu.Unlock()
+	s.cfg.Main.Notify("remote.deviceConnected", map[string]any{"deviceId": lp.deviceID, "name": lp.name})
+	s.mu.Unlock()
+}
+
+func (s *Service) peerClosed(lp *livePeer) {
+	lp.cancelWork()
+	s.mu.Lock()
+	current := s.peers[lp.peerID] == lp
+	if current {
+		delete(s.peers, lp.peerID)
+	}
+	lp.mu.Lock()
+	wasOpen := lp.open
+	lp.open = false
+	lp.mu.Unlock()
+	if current && wasOpen {
+		s.cfg.Main.Notify("remote.deviceDisconnected", map[string]any{"deviceId": lp.deviceID})
+	}
+	s.mu.Unlock()
+}
+
+func (s *Service) send(lp *livePeer, b []byte) {
+	if lp.ctx.Err() != nil {
+		return
+	}
+	if err := lp.c().SendText(b); err != nil {
+		lp.c().Close()
+	}
+}
+
+func (s *Service) onMessage(lp *livePeer, raw []byte) {
+	s.mu.Lock()
+	current := s.peers[lp.peerID] == lp
+	s.mu.Unlock()
+	if !current {
+		return
+	}
+	now := s.cfg.Now()
+	msg, parseErr := protocol.ParseClient(raw)
+	// Thumbnail requests arrive in bursts as a phone scrolls, so they have their
+	// own limiter. Being told to slow down is not a violation, but a phone that
+	// ignores it for long enough is dropped.
+	thumb := parseErr == nil && msg.Type == protocol.TypeThumbnailGet
+	lp.mu.Lock()
+	var allowed, tooMany bool
+	if thumb {
+		allowed = lp.thumbs.allow(now)
+		if allowed {
+			lp.thumbDenied = 0
+		} else {
+			lp.thumbDenied++
+		}
+		tooMany = lp.thumbDenied >= 100
+	} else {
+		allowed = lp.limiter.allow(now)
+		if !allowed {
+			lp.violations++
+		}
+		tooMany = lp.violations >= 5
+	}
+	lp.mu.Unlock()
+	if tooMany {
+		lp.c().Close()
+		return
+	}
+	if !allowed {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeRateLimited, "Too many requests. Slow down."))
+		return
+	}
+	if parseErr != nil {
+		lp.mu.Lock()
+		lp.violations++
+		lp.mu.Unlock()
+		s.send(lp, protocol.Error("", protocol.CodeBadRequest, "Invalid message."))
+		return
+	}
+	switch msg.Type {
+	case protocol.TypePing:
+		s.send(lp, protocol.Pong(msg.RequestID))
+	case protocol.TypeHello:
+		lp.mu.Lock()
+		lp.helloed = true
+		if lp.helloTimer != nil {
+			lp.helloTimer.Stop()
+		}
+		lp.mu.Unlock()
+		s.send(lp, protocol.Hello(msg.RequestID))
+		s.sendCurrent(lp, msg.SnapshotToken)
+	case protocol.TypeSelect, protocol.TypeDisplay, protocol.TypeStop, protocol.TypeThumbnailGet, protocol.TypeBible, protocol.TypeSlides:
+		lp.mu.Lock()
+		ready := lp.helloed
+		lp.mu.Unlock()
+		if !ready {
+			s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBadRequest, "Say hello first."))
+			return
+		}
+		switch {
+		case msg.Type == protocol.TypeThumbnailGet:
+			go s.runThumbnail(lp, msg)
+		case msg.Type == protocol.TypeBible && protocol.IsBibleQuery(msg.Op):
+			go s.runBibleQuery(lp, msg)
+		case msg.Type == protocol.TypeSlides && protocol.IsSlidesQuery(msg.Op):
+			go s.runSlidesQuery(lp, msg)
+		default:
+			go s.runAction(lp, msg)
+		}
+	}
+}
+
+func (s *Service) sendCurrent(lp *livePeer, cachedToken string) {
+	s.mu.Lock()
+	st := s.state
+	snapshot, token := s.snapshot, s.snapshotToken
+	s.mu.Unlock()
+	if cachedToken != "" && cachedToken == token {
+		snapshot = protocol.SnapshotCurrent(token)
+	} else if snapshot == nil {
+		snapshot, _ = protocol.Snapshot(st.ScheduleRevision, st.Items)
+	}
+	s.send(lp, snapshot)
+	s.send(lp, protocol.State(st.StateRevision, st.ScheduleRevision, st.SelectedItemID, st.LiveItemID, st.Scripture, st.Slides))
+}
+
+// runThumbnail answers one thumbnail request. Thumbnails are idempotent; the
+// separate limiter that bounds them is applied where messages arrive.
+func (s *Service) runThumbnail(lp *livePeer, msg protocol.Client) {
+	s.mu.Lock()
+	var item *protocol.Item
+	for i := range s.state.Items {
+		if s.state.Items[i].ID == msg.ItemID {
+			item = &s.state.Items[i]
+			break
+		}
+	}
+	thumb := ""
+	if item != nil && (msg.Index == 0 || item.Kind == protocol.KindSlides) {
+		thumb = item.Thumb
+	}
+	s.mu.Unlock()
+	if thumb == "" {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeNotFound, "No thumbnail for that item."))
+		return
+	}
+	if !s.acquireQuery(lp) {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
+		return
+	}
+	defer s.releaseQuery(lp)
+	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
+	defer cancel()
+	res, err := s.cfg.Main.Thumbnail(ctx, ThumbnailRequest{DeviceID: lp.deviceID, ItemID: msg.ItemID, Index: msg.Index})
+	if err != nil {
+		code, text := mapActionError(err)
+		s.send(lp, protocol.Error(msg.RequestID, code, text))
+		return
+	}
+	// The token the phone asked about may have moved on; only send a match.
+	reply := protocol.Thumbnail(msg.RequestID, msg.ItemID, res.Thumb, res.MIME, res.Data)
+	if reply == nil || res.Thumb != thumb {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeNotFound, "No thumbnail for that item."))
+		return
+	}
+	s.send(lp, reply)
+}
+
+// runBibleQuery answers a read-only Bible lookup. Lookups are idempotent, so a
+// phone may repeat one freely; a few run at once.
+func (s *Service) runBibleQuery(lp *livePeer, msg protocol.Client) {
+	if !s.acquireQuery(lp) {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
+		return
+	}
+	defer s.releaseQuery(lp)
+	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
+	defer cancel()
+	res, err := s.cfg.Main.BibleQuery(ctx, bibleRequest(lp, msg))
+	if err != nil {
+		code, text := mapActionError(err)
+		s.send(lp, protocol.Error(msg.RequestID, code, text))
+		return
+	}
+	reply := protocol.BibleResult(msg.RequestID, msg.Op, res.Data)
+	if reply == nil || res.Op != msg.Op {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeUnavailable, "EMS could not look that up."))
+		return
+	}
+	s.send(lp, reply)
+}
+
+func (s *Service) acquireQuery(lp *livePeer) bool {
+	select {
+	case lp.queries <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) releaseQuery(lp *livePeer) { <-lp.queries }
+
+func bibleRequest(lp *livePeer, msg protocol.Client) BibleRequest {
+	return BibleRequest{
+		DeviceID: lp.deviceID, Op: msg.Op, Version: msg.Version, Book: msg.Book, Chapter: msg.Chapter,
+		Verses: msg.Verses, Direction: msg.Direction, ItemID: msg.ItemID,
+	}
+}
+
+// runSlidesQuery answers a read-only slide list lookup for a schedule or live item.
+func (s *Service) runSlidesQuery(lp *livePeer, msg protocol.Client) {
+	if msg.ItemID != "" {
+		s.mu.Lock()
+		found := false
+		for i := range s.state.Items {
+			if s.state.Items[i].ID == msg.ItemID {
+				found = true
+				break
+			}
+		}
+		s.mu.Unlock()
+		if !found {
+			s.send(lp, protocol.Error(msg.RequestID, protocol.CodeNotFound, "That item is no longer in the schedule."))
+			return
+		}
+	}
+	if !s.acquireQuery(lp) {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
+		return
+	}
+	defer s.releaseQuery(lp)
+	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
+	defer cancel()
+	res, err := s.cfg.Main.SlidesQuery(ctx, SlidesRequest{DeviceID: lp.deviceID, Op: msg.Op, ItemID: msg.ItemID})
+	if err != nil {
+		code, text := mapActionError(err)
+		s.send(lp, protocol.Error(msg.RequestID, code, text))
+		return
+	}
+	reply := protocol.SlidesResult(msg.RequestID, msg.Op, res.Data)
+	if reply == nil || res.Op != msg.Op {
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeUnavailable, "EMS could not read slides for that item."))
+		return
+	}
+	s.send(lp, reply)
+}
+
+func (s *Service) runAction(lp *livePeer, msg protocol.Client) {
+	lp.mu.Lock()
+	if c, ok := lp.seen[msg.RequestID]; ok {
+		lp.mu.Unlock()
+		s.send(lp, c.reply) // retried command: replay the answer, never re-execute
+		return
+	}
+	if lp.inflight {
+		lp.mu.Unlock()
+		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Another request is still running."))
+		return
+	}
+	lp.inflight = true
+	lp.mu.Unlock()
+	reply, resync, cacheable := s.executeAction(lp, msg)
+	lp.mu.Lock()
+	lp.inflight = false
+	if cacheable {
+		lp.seen[msg.RequestID] = cached{reply}
+		lp.seenOrder = append(lp.seenOrder, msg.RequestID)
+		if len(lp.seenOrder) > 32 {
+			delete(lp.seen, lp.seenOrder[0])
+			lp.seenOrder = lp.seenOrder[1:]
+		}
+	}
+	lp.mu.Unlock()
+	s.send(lp, reply)
+	if resync {
+		s.sendCurrent(lp, "")
+	}
+}
+
+// executeAction reports the reply, whether the phone needs a fresh snapshot, and
+// whether the reply is deterministic enough to replay for a retried requestId.
+func (s *Service) executeAction(lp *livePeer, msg protocol.Client) (reply []byte, resync, cacheable bool) {
+	s.mu.Lock()
+	st, have, running := s.state, s.haveState, s.running
+	s.mu.Unlock()
+	fail := func(code, text string) []byte { return protocol.Error(msg.RequestID, code, text) }
+	if !running || !have {
+		return fail(protocol.CodeUnavailable, "EMS is not ready yet."), false, false
+	}
+	if msg.Type == protocol.TypeBible {
+		return s.executeBibleAction(lp, msg, st)
+	}
+	if msg.Type == protocol.TypeSlides {
+		return s.executeSlidesAction(lp, msg, st)
+	}
+	if msg.ScheduleRevision != st.ScheduleRevision {
+		return fail(protocol.CodeStaleSchedule, "The schedule changed. Review it and try again."), true, true
+	}
+	var item *protocol.Item
+	for i := range st.Items {
+		if st.Items[i].ID == msg.ItemID {
+			item = &st.Items[i]
+			break
+		}
+	}
+	if item == nil {
+		return fail(protocol.CodeNotFound, "That item is no longer in the schedule."), true, true
+	}
+	if (msg.Type == protocol.TypeDisplay || msg.Type == protocol.TypeStop) && !item.Displayable {
+		return fail(protocol.CodeNotDisplay, "That item cannot be shown from the remote."), false, true
+	}
+	if msg.Type == protocol.TypeStop && st.LiveItemID != msg.ItemID {
+		// Never stop whatever happens to be live now on the strength of an old view.
+		return fail(protocol.CodeNotLive, "That item is not being shown."), false, false
+	}
+	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
+	defer cancel()
+	req := ItemRequest{DeviceID: lp.deviceID, ItemID: msg.ItemID, ScheduleRevision: msg.ScheduleRevision}
+	var res ActionResult
+	var err error
+	switch msg.Type {
+	case protocol.TypeDisplay:
+		res, err = s.cfg.Main.Display(ctx, req)
+	case protocol.TypeStop:
+		res, err = s.cfg.Main.Stop(ctx, req)
+	default:
+		res, err = s.cfg.Main.Select(ctx, req)
+	}
+	if err != nil {
+		code, text := mapActionError(err)
+		deterministic := code == protocol.CodeStaleSchedule || code == protocol.CodeNotFound || code == protocol.CodeNotDisplay
+		return fail(code, text), deterministic, deterministic
+	}
+	s.adoptResult(res)
+	return protocol.Ack(msg.RequestID), false, true
+}
+
+// executeBibleAction runs one passage change: present, step or stop. Stepping and
+// stopping name what the phone believes is on screen, and are refused when the
+// screen has moved on.
+func (s *Service) executeBibleAction(lp *livePeer, msg protocol.Client, st StateUpdate) (reply []byte, resync, cacheable bool) {
+	fail := func(code, text string) []byte { return protocol.Error(msg.RequestID, code, text) }
+	live := st.Scripture
+	switch msg.Op {
+	case protocol.BibleStep, protocol.BibleStop:
+		if live == nil {
+			return fail(protocol.CodeNotLive, "No scripture is being shown."), false, false
+		}
+		if msg.Op == protocol.BibleStop && live.Source != "bible" {
+			return fail(protocol.CodeNotLive, "That scripture is part of the schedule."), false, false
+		}
+		if msg.Op == protocol.BibleStep && live.ItemID != msg.ItemID {
+			return fail(protocol.CodeNotLive, "That is not the scripture being shown."), false, false
+		}
+	}
+	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
+	defer cancel()
+	res, err := s.cfg.Main.BibleAct(ctx, bibleRequest(lp, msg))
+	if err != nil {
+		code, text := mapActionError(err)
+		return fail(code, text), false, code == protocol.CodeNoMore
+	}
+	s.adoptResult(res)
+	return protocol.Ack(msg.RequestID), false, true
+}
+
+// executeSlidesAction runs slide stepping or direct slide selection.
+func (s *Service) executeSlidesAction(lp *livePeer, msg protocol.Client, st StateUpdate) (reply []byte, resync, cacheable bool) {
+	fail := func(code, text string) []byte { return protocol.Error(msg.RequestID, code, text) }
+	live := st.Slides
+	req := SlidesRequest{DeviceID: lp.deviceID, Op: msg.Op, ItemID: msg.ItemID}
+	switch msg.Op {
+	case protocol.SlidesStep:
+		if live == nil || live.ItemID != msg.ItemID {
+			return fail(protocol.CodeNotLive, "That presentation is not being shown."), false, false
+		}
+		if !(msg.Direction > 0 && live.CanNext || msg.Direction < 0 && live.CanPrev) {
+			return fail(protocol.CodeNoMore, "There is no slide in that direction."), false, true
+		}
+		req.Direction = msg.Direction
+	case protocol.SlidesSelect:
+		idx := msg.Index
+		req.Index = &idx
+		isLive := live != nil && live.ItemID == msg.ItemID
+		if isLive {
+			if msg.Index >= live.Count {
+				return fail(protocol.CodeNoMore, "That slide does not exist."), false, true
+			}
+		} else {
+			if msg.ItemID == "" {
+				return fail(protocol.CodeNotLive, "That presentation is not being shown."), false, false
+			}
+			if !msg.HasScheduleRevision {
+				return fail(protocol.CodeBadRequest, "That request was not understood."), false, true
+			}
+			if msg.ScheduleRevision != st.ScheduleRevision {
+				return fail(protocol.CodeStaleSchedule, "The schedule changed. Review it and try again."), true, true
+			}
+			var item *protocol.Item
+			for i := range st.Items {
+				if st.Items[i].ID == msg.ItemID {
+					item = &st.Items[i]
+					break
+				}
+			}
+			if item == nil {
+				return fail(protocol.CodeNotFound, "That item is no longer in the schedule."), true, true
+			}
+			if !item.Displayable {
+				return fail(protocol.CodeNotDisplay, "That item cannot be shown from the remote."), false, true
+			}
+			rev := msg.ScheduleRevision
+			req.ScheduleRevision = &rev
+		}
+	}
+	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
+	defer cancel()
+	res, err := s.cfg.Main.SlidesAct(ctx, req)
+	if err != nil {
+		code, text := mapActionError(err)
+		deterministic := code == protocol.CodeNoMore || code == protocol.CodeStaleSchedule || code == protocol.CodeNotFound || code == protocol.CodeNotDisplay
+		return fail(code, text), code == protocol.CodeStaleSchedule || code == protocol.CodeNotFound, deterministic
+	}
+	s.adoptResult(res)
+	return protocol.Ack(msg.RequestID), false, true
+}
+
+// adoptResult applies state confirmed by main and fans it out to every phone.
+func (s *Service) adoptResult(res ActionResult) {
+	s.mu.Lock()
+	if res.StateRevision <= s.state.StateRevision {
+		s.mu.Unlock()
+		return
+	}
+	s.partialState = true
+	s.state.StateRevision = res.StateRevision
+	s.state.SelectedItemID = res.SelectedItemID
+	s.state.LiveItemID = res.LiveItemID
+	st := s.state
+	targets := s.readyPeersLocked()
+	s.mu.Unlock()
+	for _, lp := range targets {
+		s.send(lp, protocol.State(st.StateRevision, st.ScheduleRevision, st.SelectedItemID, st.LiveItemID, st.Scripture, st.Slides))
+	}
+}
+
+func mapActionError(err error) (code, text string) {
+	var re *rpc.Error
+	if errors.As(err, &re) && len(re.Data) > 0 {
+		var d struct {
+			RemoteCode string `json:"remoteCode"`
+		}
+		if json.Unmarshal(re.Data, &d) == nil {
+			switch d.RemoteCode {
+			case protocol.CodeStaleSchedule:
+				return d.RemoteCode, "The schedule changed. Review it and try again."
+			case protocol.CodeNotFound:
+				return d.RemoteCode, "That item is no longer in the schedule."
+			case protocol.CodeNotDisplay:
+				return d.RemoteCode, "That item cannot be shown from the remote."
+			case protocol.CodeNoMore:
+				return d.RemoteCode, "There is no slide in that direction."
+			case protocol.CodeNotLive:
+				return d.RemoteCode, "That item is not being shown."
+			case protocol.CodeConfirmation:
+				return d.RemoteCode, "Waiting for the operator at the computer to confirm."
+			case protocol.CodeUnauthorized:
+				return d.RemoteCode, "This device is no longer authorized."
+			case protocol.CodeBusy:
+				return d.RemoteCode, "EMS is busy. Try again."
+			}
+		}
+	}
+	return protocol.CodeUnavailable, "EMS could not complete that. Try again."
+}
+
+func sortedDevices(d []DeviceInfo) []DeviceInfo {
+	sort.Slice(d, func(i, j int) bool { return d[i].DeviceID < d[j].DeviceID })
+	return d
+}

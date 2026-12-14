@@ -1,0 +1,10 @@
+{
+  "name": "ems-remote-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev --local --ip 127.0.0.1 --port 8787",
+    "smoke": "node scripts/smoke.mjs"
+  }
+}

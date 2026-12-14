@@ -146,6 +146,7 @@
       </button>
       <ul id="gtkDropdownMenu" class="gtk-dropdown hidden">
         <li><button id="menuCcliReport" class="menu-item" type="button">CCLI Projection Report</button></li>
+        <li><button id="menuMobileRemote" class="menu-item" type="button">Mobile Remote…</button></li>
         <li><button id="menuThemeManager" class="menu-item" type="button">Themes</button></li>
         <li><button id="menuPreferences" class="menu-item" type="button">Preferences</button></li>
         <li class="menu-separator" role="separator"></li>
@@ -341,6 +342,32 @@
         <div class="audience-output-dialog__actions">
           <button id="ccliClose" type="button">Close</button>
           <button id="ccliExport" class="suggested-action" type="button" disabled>Export summary CSV…</button>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="mobileRemote" class="audience-output-dialog mobile-remote" aria-labelledby="mobileRemoteTitle">
+      <div class="audience-output-dialog__content">
+        <header>
+          <h2 id="mobileRemoteTitle">Mobile remote</h2>
+          <p>Let an approved phone browse the schedule, select items, and show songs and scripture. The phone cannot change anything else.</p>
+        </header>
+        <p id="mobileRemoteStatus" role="status"></p>
+        <div id="mobileRemotePairing" hidden>
+          <canvas id="mobileRemoteQr" class="mobile-remote__qr" role="img" aria-label="QR code for the pairing link" hidden></canvas>
+          <p class="mobile-remote__meta mobile-remote__qr-note">Scan with the phone's camera, or use the link.</p>
+          <label for="mobileRemoteLink">Pairing link</label>
+          <div class="mobile-remote__link">
+            <input id="mobileRemoteLink" type="text" readonly spellcheck="false">
+            <button id="mobileRemoteCopy" type="button">Copy link</button>
+            <button id="mobileRemoteNewLink" type="button">New link</button>
+          </div>
+          <p id="mobileRemotePairingNote" class="mobile-remote__meta"></p>
+        </div>
+        <ul id="mobileRemotePending" class="mobile-remote__list" hidden></ul>
+        <ul id="mobileRemoteDevices" class="mobile-remote__list" hidden></ul>
+        <div class="audience-output-dialog__actions">
+          <button id="mobileRemoteClose" type="button">Close</button>
+          <button id="mobileRemoteToggle" type="button">Turn on</button>
         </div>
       </div>
     </dialog>

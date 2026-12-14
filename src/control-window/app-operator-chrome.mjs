@@ -12,6 +12,7 @@ the Free Software Foundation, either version 3 of the License, or
  */
 
 import { installCcliReport } from "./app-ccli-report.mjs";
+import { installMobileRemote } from "./app-remote-bridge.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import {
   LIVE_COMMANDS,
@@ -2456,6 +2457,7 @@ async function loadOpMode(mode) {
       });
 
       installCcliReport(invoke);
+      installMobileRemote({ invoke, on, send });
       const menuItems = dropdownMenu.querySelectorAll(".menu-item");
       menuItems.forEach((item) => {
         item.addEventListener("click", () => {

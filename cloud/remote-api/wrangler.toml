@@ -1,0 +1,45 @@
+name = "ems-remote-api"
+main = "src/index.js"
+compatibility_date = "2026-07-08"
+workers_dev = false
+
+routes = [
+  { pattern = "remote-api.ems.church", custom_domain = true }
+]
+
+[vars]
+ALLOWED_ORIGINS = "https://remote.ems.church"
+PWA_ORIGIN = "https://remote.ems.church"
+
+[[durable_objects.bindings]]
+name = "REMOTE_SESSION"
+class_name = "RemoteSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RemoteSession"]
+
+# Rate limits per 60s window (Cloudflare Worker Rate Limiting API).
+[[ratelimits]]
+name = "SESSION_LIMITER"
+namespace_id = "4201"
+simple = { limit = 5, period = 60 }
+
+[[ratelimits]]
+name = "PAIR_LIMITER"
+namespace_id = "4202"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "CRED_LIMITER"
+namespace_id = "4203"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "POLL_LIMITER"
+namespace_id = "4204"
+simple = { limit = 120, period = 60 }
+
+# Secrets provisioned via `wrangler secret put`:
+# - METERED_SECRET_KEY_ID
+# - METERED_SECRET_KEY

@@ -17,3 +17,6 @@ docs/*
 /models/tokenizer.json
 /sidecars/aero-peek/bin/
 /sidecars/aero-peek/obj/
+cloud/remote-api/.dev.vars
+cloud/remote-api/.wrangler/
+/secrets/

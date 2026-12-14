@@ -16,6 +16,10 @@ export function mediaLibraryBinaryName(platform = process.platform, arch = proce
   return name;
 }
 
+class MediaLibraryClosedError extends Error {
+  constructor() { super("Media Library sidecar closed"); }
+}
+
 export class MediaLibraryRpcClient {
   constructor({ app, devRoot, notify }) {
     this.app = app;
@@ -40,7 +44,7 @@ export class MediaLibraryRpcClient {
 
   async ready() {
     await this.ensureStarted();
-    if (this.closed) throw new Error("Media Library sidecar closed");
+    if (this.closed) throw new MediaLibraryClosedError();
     if (this.initializing) return this.initializing;
     if (!this.initialized) {
       const child = this.child;
@@ -63,6 +67,15 @@ export class MediaLibraryRpcClient {
     return this.request("library.snapshot", []);
   }
 
+  async snapshot() {
+    try {
+      return await this.ready();
+    } catch (error) {
+      if (error instanceof MediaLibraryClosedError) return null;
+      throw error;
+    }
+  }
+
   async call(method, params = [], options) {
     const ready = this.ready();
     const child = this.child;
@@ -72,7 +85,7 @@ export class MediaLibraryRpcClient {
   }
 
   async ensureStarted() {
-    if (this.closed) throw new Error("Media Library sidecar closed");
+    if (this.closed) throw new MediaLibraryClosedError();
     if (this.startPromise) return this.startPromise;
     if (this.child && !this.child.killed) return;
     const opening = this.start();
@@ -84,7 +97,7 @@ export class MediaLibraryRpcClient {
 
   start() {
     return new Promise((resolve, reject) => {
-      if (this.closed) { reject(new Error("Media Library sidecar closed")); return; }
+      if (this.closed) { reject(new MediaLibraryClosedError()); return; }
       const binary = this.binaryPath();
       const fallback = !existsSync(binary) && !this.app?.isPackaged;
       const command = fallback ? "go" : binary;
@@ -144,7 +157,7 @@ export class MediaLibraryRpcClient {
 
   request(method, params = [], timeoutMs = RPC_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
-      if (this.closed) { reject(new Error("Media Library sidecar closed")); return; }
+      if (this.closed) { reject(new MediaLibraryClosedError()); return; }
       const child = this.child;
       if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) { reject(new Error("Media Library sidecar is not running")); return; }
       const id = this.nextId++;
@@ -198,7 +211,7 @@ export class MediaLibraryRpcClient {
   close() {
     this.closed = true;
     const child = this.child;
-    if (child) this.retireSession(child, new Error("Media Library sidecar closed"));
-    else this.reset(new Error("Media Library sidecar closed"));
+    if (child) this.retireSession(child, new MediaLibraryClosedError());
+    else this.reset(new MediaLibraryClosedError());
   }
 }

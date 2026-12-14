@@ -68,6 +68,9 @@ import { projectionReportCsv } from "../shared/ccli-report.min.mjs";
 import writeFileAtomic from "write-file-atomic";
 import { SongsRpcClient } from "./songs_rpc_client.min.mjs";
 import { AtemService } from "./atem_service.min.mjs";
+import { RemoteRpcClient } from "./remote_rpc_client.min.mjs";
+import { RemoteService } from "./remote_service.min.mjs";
+import { createRemoteThumbnailService } from "./remote_thumbnails.min.mjs";
 import { SlidesStore } from "./slides_store.min.mjs";
 import { ThemeLibrary } from "../shared/theme-manager.min.mjs";
 import { EMS_SAFE_DEFAULT_THEME } from "../shared/theme-resolver.min.mjs";
@@ -265,6 +268,32 @@ const bibleRpcClient = new BibleRpcClient({
   includeInstalledEasyWorship: () => readSettings()[USE_INSTALLED_EASYWORSHIP_KEY] === true,
   app,
   devRoot: derivedRoot,
+});
+const remoteRpcClient = new RemoteRpcClient({ app, devRoot: derivedRoot });
+// The control window restores the operator’s local Mobile Remote preference.
+const remoteService = new RemoteService({
+  client: remoteRpcClient,
+  sendToRenderer(channel, payload) {
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
+      throw new Error("The control window is not available");
+    }
+    win.webContents.send(channel, payload);
+  },
+  // Development override for testing against a local Worker.
+  getApiUrl: () => String(process.env.EMS_REMOTE_API_URL || ""),
+  // Phone thumbnails for image and video items are made here, never in the control window.
+  // The helpers below are declared further down; they are only read when a phone asks.
+  thumbnails: createRemoteThumbnailService({
+    resolveLocalPath: (rawPath) => resolveStageMediaLocalPath(rawPath),
+    nativeImage,
+    async renderPowerPointSlide(localPath, index) {
+      const url = emsMediaPathRegistry.registerPath(localPath);
+      if (!url || !pptxThumbnailService) return null;
+      return pptxThumbnailService.renderRemoteSlide(url, index);
+    },
+    encodePowerPointCover: bytes => pptxThumbnailService?.encodeRemoteCover(bytes),
+    generateVideoPoster: (localPath) => generateVideoPoster(localPath, videoPosterOptions),
+  }),
 });
 const songsRpcClient = new SongsRpcClient({
   onInstalledImportFinished() {
@@ -2302,6 +2331,32 @@ function scheduleAlertDeadline() {
       scheduleAlertDeadline();
     }
   }, Math.min(2147483647, Math.max(0, deadline - Date.now())));
+}
+
+function isControlSender(event) {
+  return Boolean(win && !win.isDestroyed() && event?.sender === win.webContents);
+}
+
+// Mobile remote. Only the control window may operate it, and the renderer can
+// only publish a schedule snapshot or answer a request main made of it.
+function registerRemoteIpc() {
+  const control = (handler) => (event, ...args) => {
+    assertControlSender(event);
+    return handler(...args);
+  };
+  ipcMain.handle("remote:get-status", control(() => remoteService.status()));
+  ipcMain.handle("remote:enable", control((slot) => remoteService.enable(slot)));
+  ipcMain.handle("remote:disable", control(() => remoteService.disable()));
+  ipcMain.handle("remote:new-pairing", control(() => remoteService.newPairing()));
+  ipcMain.handle("remote:approve", control((deviceId) => remoteService.approve(deviceId)));
+  ipcMain.handle("remote:reject", control((deviceId) => remoteService.reject(deviceId)));
+  ipcMain.handle("remote:revoke", control((deviceId) => remoteService.revoke(deviceId)));
+  ipcMain.on("remote:publish-state", (event, snapshot) => {
+    if (isControlSender(event)) remoteService.publishState(snapshot);
+  });
+  ipcMain.on("remote:response", (event, payload) => {
+    if (isControlSender(event)) remoteService.handleRendererResponse(payload);
+  });
 }
 
 function assertControlSender(event) {
@@ -6559,7 +6614,7 @@ function setIPC() {
   ipcMain.handle("get-all-displays", handleGetAllDisplays);
   ipcMain.handle("show-media-files-dialog", handleShowMediaFilesDialog);
   ipcMain.handle("show-background-audio-dialog", handleShowBackgroundAudioDialog);
-  ipcMain.handle("media-library:snapshot", () => mediaLibrary.ready());
+  ipcMain.handle("media-library:snapshot", () => mediaLibrary.snapshot());
   ipcMain.handle("media-library:changes", (_event, revision) => mediaLibrary.changesSince(revision));
   ipcMain.handle("media-library:query", async (_event, options) => {
     const result = await mediaLibrary.query(options);
@@ -6591,6 +6646,7 @@ function setIPC() {
     sourceId ? mediaLibrary.scanSource(sourceId) : mediaLibrary.refreshAll());
   ipcMain.handle("media-library:record-activity", (_event, activity) => mediaLibrary.recordActivity(activity));
   ipcMain.handle("media-library:thumbnail", (_event, request) => mediaLibrary.thumbnail(request));
+  registerRemoteIpc();
   ipcMain.handle("show-import-song-dialog", handleShowImportSongDialog);
   ipcMain.handle("show-song-import-results-dialog", handleShowSongImportResultsDialog);
   ipcMain.handle("show-renderer-message-box", handleShowRendererMessageBox);
@@ -7264,10 +7320,11 @@ app.on("before-quit", (event) => {
   quitCleanupStarted = true;
   pptxThumbnailService?.destroy();
   bibleRpcClient.close();
+  const remoteShutdown = remoteService.close();
   atemService.stop();
   mediaWatcher.closeAll();
   mediaLibrary.close();
-  const cleanupTasks = [cleanupMediaStagingDir(), settings.flush()];
+  const cleanupTasks = [remoteShutdown, cleanupMediaStagingDir(), settings.flush()];
   if (unsavedProjections.size) cleanupTasks.push(flushProjectionWrites());
   if (activeProjectSnapshot) {
     const snapshotToClean = activeProjectSnapshot;

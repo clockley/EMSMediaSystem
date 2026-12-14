@@ -51,6 +51,7 @@ import {
   refreshStageNotesForLiveItem,
   resolveQueuePresentationVideo,
   restoreLivePreview,
+  restorePreviewToLiveOutput,
   scheduleAutosaveProjectState,
   send,
   sendCachedStageContent,
@@ -907,6 +908,7 @@ function pptxStartSlideForItem(item) {
 }
 
 function publishPptxPosition() {
+  window.dispatchEvent(new Event("ems-presentation-changed"));
   if (pptxFilePath && rememberPptxSlide(pptxFilePath, pptxCurrentSlide)) scheduleAutosaveProjectState();
   if (isActiveMediaWindow() && activeMediaWindowContentType === "pptx") {
     sendPptxSlideToMediaWindow(pptxCurrentSlide, undefined, pptxPlayback.clickCount, true, pptxPlayback.triggers);
@@ -1125,6 +1127,136 @@ function isNonPptxPreviewCueActive() {
   return Boolean(cue && !isQueueItemPptx(cue.item));
 }
 
+function isLivePptxPreviewLoaded(item) {
+  return Boolean(
+    pptxPlayback?.viewer &&
+      pptxSlideCount > 0 &&
+      pptxFilePath &&
+      item?.path &&
+      normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(item.path),
+  );
+}
+
+function pptxCanStep(direction) {
+  if (!pptxPlayback?.viewer || pptxSlideCount <= 0) return false;
+  if (direction < 0) {
+    return !(pptxCurrentSlide === 0 && pptxPlayback.clickCount !== -1);
+  }
+  return !(
+    pptxCurrentSlide >= pptxSlideCount - 1 &&
+    Boolean(pptxPlayback.viewer.renderer?.presentationPlayback?.isComplete?.())
+  );
+}
+
+function remoteCurrentLivePptxSlides(item, itemId) {
+  if (!item) return null;
+  const title = queueItemStageLabel(item) || item.name || "";
+  if (isLivePptxPreviewLoaded(item)) {
+    return {
+      source: "schedule",
+      itemId,
+      kind: "slides",
+      title,
+      label: `Slide ${pptxCurrentSlide + 1}`,
+      text: "",
+      index: pptxCurrentSlide,
+      count: pptxSlideCount,
+      canPrev: pptxCanStep(-1),
+      canNext: pptxCanStep(1),
+    };
+  }
+  const saved = savedPptxSlideForPath(item.path);
+  const index = isSavedPptxSlideIndex(saved)
+    ? saved
+    : isSavedPptxSlideIndex(item.pptxSlideIndex)
+      ? item.pptxSlideIndex
+      : 0;
+  return {
+    source: "schedule",
+    itemId,
+    kind: "slides",
+    title,
+    label: `Slide ${index + 1}`,
+    text: "",
+    index,
+    count: Math.max(index + 1, 1),
+    canPrev: true,
+    canNext: true,
+  };
+}
+
+function remotePptxListSlides(item) {
+  if (!item) return null;
+  const title = queueItemStageLabel(item) || item.name || "";
+  if (isLivePptxPreviewLoaded(item)) {
+    return {
+      kind: "slides",
+      title,
+      activeIndex: pptxCurrentSlide,
+      count: pptxSlideCount,
+      unloaded: false,
+      slides: Array.from({ length: pptxSlideCount }, (_, index) => ({
+        index,
+        label: `Slide ${index + 1}`,
+        kind: "slide",
+        text: "",
+      })),
+    };
+  }
+  const saved = savedPptxSlideForPath(item.path);
+  const activeIndex = isSavedPptxSlideIndex(saved)
+    ? saved
+    : isSavedPptxSlideIndex(item.pptxSlideIndex)
+      ? item.pptxSlideIndex
+      : 0;
+  return {
+    kind: "slides",
+    title,
+    activeIndex,
+    count: 0,
+    unloaded: true,
+    slides: [],
+  };
+}
+
+async function remotePptxStepSlide(item, queueIndex, direction) {
+  if (!item) return { ok: false, code: "not_found" };
+  if (!isLivePptxPreviewLoaded(item)) {
+    await restorePreviewToLiveOutput(queueIndex);
+  }
+  if (!isLivePptxPreviewLoaded(item)) {
+    return { ok: false, code: "unavailable" };
+  }
+  if (!pptxCanStep(direction)) {
+    return { ok: false, code: "no_more" };
+  }
+  await stepPptxPreview(direction > 0);
+  return { ok: true };
+}
+
+async function remotePptxSelectSlide(item, queueIndex, targetIndex, { isLive = false } = {}) {
+  if (!item) return { ok: false, code: "not_found" };
+  if (!Number.isSafeInteger(targetIndex) || targetIndex < 0) {
+    return { ok: false, code: "no_more" };
+  }
+  if (!isLive) {
+    item.pptxSlideIndex = targetIndex;
+    if (item.path) rememberPptxSlide(item.path, targetIndex);
+    return { ok: true };
+  }
+  if (!isLivePptxPreviewLoaded(item)) {
+    await restorePreviewToLiveOutput(queueIndex);
+  }
+  if (!isLivePptxPreviewLoaded(item)) {
+    return { ok: false, code: "unavailable" };
+  }
+  if (targetIndex >= pptxSlideCount) {
+    return { ok: false, code: "no_more" };
+  }
+  await jumpToPptxSlide(targetIndex);
+  return { ok: true };
+}
+
 export {
   applyPptxSidebarWidth,
   bindPptxSidebarResize,
@@ -1160,6 +1292,10 @@ export {
   pptxThumbnailObserver,
   refreshVisiblePptxThumbnails,
   rememberPptxSlide,
+  remoteCurrentLivePptxSlides,
+  remotePptxListSlides,
+  remotePptxSelectSlide,
+  remotePptxStepSlide,
   renderPptxThumbnail,
   resolvePptxPreviewStartSlide,
   restoreNonPptxPreviewSurface,

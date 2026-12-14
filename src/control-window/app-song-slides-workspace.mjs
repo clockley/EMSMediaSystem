@@ -9018,6 +9018,127 @@ function setCurrentWorkspaceSong(value) {
   currentWorkspaceSong = value;
 }
 
+function resolveSongOrDeckSlides(item, { preferLive = false } = {}) {
+  const liveSlides = preferLive && Array.isArray(lastAudienceSongTextMessage?.resolvedPresentation?.slides)
+    ? lastAudienceSongTextMessage.resolvedPresentation.slides
+    : null;
+  if (liveSlides && liveSlides.length > 0) {
+    return {
+      slides: liveSlides,
+      activeSlideId:
+        lastAudienceSongTextMessage.resolvedUnit?.slideId ||
+        lastAudienceSongTextMessage.slideId ||
+        lastAudienceSongTextMessage.resolvedPresentation?.navigation?.activeSlideId ||
+        liveSlides[0]?.slideId ||
+        null,
+    };
+  }
+  const presentation = resolvedSongPresentation(songItemForAudienceResolution(item));
+  const slides = Array.isArray(presentation?.resolvedPresentation?.slides)
+    ? presentation.resolvedPresentation.slides
+    : [];
+  const activeSlideId =
+    presentation?.activeUnit?.slideId ||
+    presentation?.resolvedPresentation?.navigation?.activeSlideId ||
+    item?.currentSlideId ||
+    item?.render?.currentSlideId ||
+    slides[0]?.slideId ||
+    null;
+  return { slides, activeSlideId };
+}
+
+function remoteSongOrDeckListSlides(item, { isLive = false } = {}) {
+  if (!item) return null;
+  const deck = isQueueItemDeck(item);
+  const { slides, activeSlideId } = resolveSongOrDeckSlides(item, { preferLive: isLive });
+  const found = activeSlideId ? slides.findIndex((slide) => slide?.slideId === activeSlideId) : -1;
+  const activeIndex = found >= 0 ? found : 0;
+  const fallbackKind = deck ? "slide" : "verse";
+  return {
+    kind: deck ? "slides" : "song",
+    title: queueItemStageLabel(item) || item.name || "",
+    activeIndex,
+    count: slides.length,
+    unloaded: false,
+    slides: slides.map((slide, index) => ({
+      index,
+      label: slide?.sectionLabel || `Slide ${index + 1}`,
+      kind: slide?.sectionKind || fallbackKind,
+      text: typeof slide?.bodyText === "string" ? slide.bodyText : "",
+    })),
+  };
+}
+
+function remoteCurrentLiveSongOrDeckSlides(item, itemId) {
+  if (!item) return null;
+  const deck = isQueueItemDeck(item);
+  const { slides, activeSlideId } = resolveSongOrDeckSlides(item, { preferLive: true });
+  if (slides.length === 0) return null;
+  const found = activeSlideId ? slides.findIndex((slide) => slide?.slideId === activeSlideId) : -1;
+  const index = found >= 0 ? found : 0;
+  const activeSlide = slides[index] || slides[0];
+  return {
+    source: "schedule",
+    itemId,
+    kind: deck ? "slides" : "song",
+    title: queueItemStageLabel(item) || item.name || "",
+    label: activeSlide?.sectionLabel || `Slide ${index + 1}`,
+    text: typeof activeSlide?.bodyText === "string" ? activeSlide.bodyText : "",
+    index,
+    count: slides.length,
+    canPrev: index > 0,
+    canNext: index < slides.length - 1,
+  };
+}
+
+async function remoteSongOrDeckSelectSlide(item, targetIndex, { isLive = false } = {}) {
+  if (!item) return { ok: false, code: "not_found" };
+  const { slides } = resolveSongOrDeckSlides(item, { preferLive: isLive });
+  if (!Number.isSafeInteger(targetIndex) || targetIndex < 0 || targetIndex >= slides.length) {
+    return { ok: false, code: "no_more" };
+  }
+  const target = slides[targetIndex];
+  if (!item.render || typeof item.render !== "object") item.render = {};
+  item.currentSlideId = target.slideId || null;
+  item.currentSequenceEntryId = target.sequenceEntryId || null;
+  item.render.currentSlideId = target.slideId || null;
+  item.render.currentSectionId = target.sectionId || null;
+  item.render.currentSequenceEntryId = target.sequenceEntryId || null;
+  if (item.sequence && typeof item.sequence === "object") {
+    item.sequence.currentSequenceEntryId = target.sequenceEntryId || null;
+  }
+  if (isQueueItemDeck(item)) {
+    if (!item.source || typeof item.source !== "object") item.source = {};
+    item.source.pageId = target.sectionId || null;
+  }
+  if (!isLive) {
+    return { ok: true };
+  }
+  if (currentSongQueueItem === item && currentWorkspaceSong) {
+    const ok = await selectSongSection(target.sectionId, {
+      sequenceEntryId: target.sequenceEntryId,
+      slideId: target.slideId,
+    });
+    return ok ? { ok: true } : { ok: false, code: "unavailable" };
+  }
+  if (isQueueItemDeck(item) && currentDeck && queueItemMatchesDeck(item, currentDeck)) {
+    await selectDeckPage(target.sectionId);
+    return { ok: true };
+  }
+  const sent = await sendSongTextToOutput(item);
+  return sent ? { ok: true } : { ok: false, code: "unavailable" };
+}
+
+async function remoteSongOrDeckStepSlide(item, direction) {
+  const current = remoteCurrentLiveSongOrDeckSlides(item, "");
+  if (!current) return { ok: false, code: "not_live" };
+  const nextIndex = current.index + direction;
+  if (nextIndex < 0 || nextIndex >= current.count) {
+    return { ok: false, code: "no_more" };
+  }
+  return remoteSongOrDeckSelectSlide(item, nextIndex, { isLive: true });
+}
+
 export {
   SONG_FOLDER_UNFILED,
   addDeckPage,
@@ -9084,6 +9205,10 @@ export {
   recordSlideUndoCheckpoint,
   recordSlideUndoForMutation,
   redoSlideEdit,
+  remoteCurrentLiveSongOrDeckSlides,
+  remoteSongOrDeckListSlides,
+  remoteSongOrDeckSelectSlide,
+  remoteSongOrDeckStepSlide,
   refreshSlidesFolderList,
   refreshSlidesList,
   refreshSongFolders,
@@ -9241,6 +9366,7 @@ import {
   queueEntryFromSong,
   queueIndexInRange,
   queueItemCueStartTime,
+  queueItemStageLabel,
   queueItemSupportsCueStartTime,
   readSlideTransitionControls,
   reconcileSongPlayOrder,

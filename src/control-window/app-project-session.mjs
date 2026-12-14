@@ -28,6 +28,7 @@ import {
   currentQueueIndex,
   deckQueuePath,
   deckToTransientSong,
+  applyRememberedBibleVersion,
   fallbackUnavailableBibleTranslationsOnLoad,
   generateProjectGuid,
   getOutputHoldLogoSettings,
@@ -1296,6 +1297,10 @@ async function restoreAutosavedProjectState() {
     if (await applyProjectStateSnapshot(state, { skipStagingCleanup: true })) {
       currentProjectNeedsSaveAs = true;
       await fallbackUnavailableBibleTranslationsOnLoad();
+      // The restored schedule must not leave the Bible editor on another
+      // translation than the one the operator last chose.
+      await applyRememberedBibleVersion().catch((error) =>
+        console.error("Failed to restore the Bible translation:", error));
       await refreshMissingFlagsAndWarn();
     }
   } catch (err) {
