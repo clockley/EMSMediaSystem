@@ -17,7 +17,7 @@ are server-stamped in signaling.
 | `remote.ping` | none | `{ok}` |
 | `remote.start` | `{apiUrl?, resumeSlot?}` | `{sessionId, pairUrl, pairingExpiresAt, expiresAt, resumed, remembered, devices}` |
 | `remote.stop` | `{apiUrl?, resumeSlot?}` | `{ok}` |
-| `remote.createPairing` | none | new single-use pairing info |
+| `remote.createPairing` | `{pairingExpiresAt?}` | current link if the supplied expiry has already been replaced, otherwise newly rotated pairing info |
 | `remote.listDevices` | none | `{devices:[{deviceId,name,status,connected}]}` |
 | `remote.approveDevice` / `rejectDevice` / `revokeDevice` | `{deviceId}` | `{ok}` |
 | `remote.updateState` (notification) | `{scheduleRevision,stateRevision,items,selectedItemId,liveItemId,scripture,slides}` | none |
@@ -60,6 +60,7 @@ tab passage); at either end it answers `no_more`.
 Errors use JSON-RPC `error.data.code` from the stable set below.
 
 Notifications: `remote.statusChanged {state,message?}`,
+`remote.pairingChanged {pairUrl,pairingExpiresAt}` (empty URL on expiry, refreshed URL on successful rotation),
 `remote.pairingRequested {deviceId,name,expiresAt}`,
 `remote.devicesChanged`, `remote.deviceConnected`, `remote.deviceDisconnected`.
 

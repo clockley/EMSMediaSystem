@@ -281,13 +281,14 @@ func (m *fakeMain) Stop(ctx context.Context, r ItemRequest) (ActionResult, error
 	m.mu.Unlock()
 	return res, err
 }
-func (m *fakeMain) Notify(method string, params any) {
+func (m *fakeMain) Notify(method string, params any) error {
 	b, _ := json.Marshal(params)
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	m.mu.Lock()
 	m.notes = append(m.notes, note{method, p})
 	m.mu.Unlock()
+	return nil
 }
 func (m *fakeMain) count(method string) int {
 	m.mu.Lock()

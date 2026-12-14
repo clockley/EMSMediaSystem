@@ -617,33 +617,30 @@ test("an in-flight thumbnail cannot return an item that was replaced", async () 
   await rejects(reply, "not_found");
 });
 
-test("expired links disappear, retry offline, and share a manual refresh", async () => {
-  let now = 1000;
-  const r = rig({ fakeTimers: true, options: { now: () => now } });
-  r.client.startResult.pairingExpiresAt = 1100;
+test("sidecar pairing changes clear and update the displayed link", async () => {
+  const r = rig({ fakeTimers: true });
   await r.service.enable();
-  assert.equal(r.timers[0].ms, 100);
-  now = 1100;
-  let response = Promise.withResolvers();
-  let rotations = 0;
-  r.client.call = async (method) => {
-    assert.equal(method, "remote.createPairing");
-    rotations++;
-    return response.promise;
-  };
-  r.timers[0].fn();
-  const manual = r.service.newPairing();
-  assert.equal(rotations, 1);
+  assert.equal(r.timers.length, 0);
+  r.client.note("remote.pairingChanged", { pairUrl: "", pairingExpiresAt: Date.now() });
+  assert.equal(r.sent.at(-1).payload.pairUrl, "");
+  const fresh = { pairUrl: "fresh", pairingExpiresAt: Date.now() + 60000 };
+  r.client.note("remote.pairingChanged", fresh);
+  assert.equal(r.sent.at(-1).payload.pairUrl, "fresh");
+  await r.service.newPairing();
+  assert.deepEqual(r.client.calls.at(-1).params, { pairingExpiresAt: fresh.pairingExpiresAt });
+  await r.service.disable();
+  r.client.note("remote.pairingChanged", fresh);
   assert.equal(r.service.status().pairUrl, "");
-  response.reject(new Error("offline"));
-  await assert.rejects(manual, /offline/);
-  assert.equal(r.timers.at(-1).ms, 10000);
-  response = Promise.withResolvers();
-  r.timers.at(-1).fn();
-  const retry = r.service.newPairing();
-  response.resolve({ pairUrl: "fresh", pairingExpiresAt: 1200 });
-  assert.equal((await retry).pairUrl, "fresh");
-  assert.equal(rotations, 2);
+});
+
+test("a renewal received during startup supersedes the initial QR link", async () => {
+  const r = rig();
+  const fresh = { pairUrl: "fresh", pairingExpiresAt: Date.now() + 60000 };
+  r.client.call = async () => {
+    r.client.note("remote.pairingChanged", fresh);
+    return r.client.startResult;
+  };
+  assert.equal((await r.service.enable()).pairUrl, "fresh");
   r.service.close();
 });
 

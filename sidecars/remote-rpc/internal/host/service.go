@@ -69,7 +69,7 @@ type Main interface {
 	// SlidesAct steps forward/back or selects a specific slide.
 	SlidesAct(ctx context.Context, req SlidesRequest) (ActionResult, error)
 	// Notify enqueues a one-way event without blocking or calling back into Service.
-	Notify(method string, params any)
+	Notify(method string, params any) error
 }
 
 // ItemRequest is a validated phone action forwarded to main.
@@ -253,6 +253,7 @@ type Service struct {
 	running       bool
 	api           PairingAPI
 	sess          *pairing.HostSession
+	renewal       *pairingRenewal
 	cancel        context.CancelFunc
 	wg            sync.WaitGroup
 	devices       map[string]pairing.Device // by device ID
@@ -337,6 +338,8 @@ func (s *Service) start(ctx context.Context, baseURL, slot string) (StartResult,
 	s.api = api
 	s.sess = sess
 	s.cancel = cancel
+	renewal := &pairingRenewal{ctx: runCtx, api: api, session: sess, current: sess.Pairing, wake: make(chan struct{}, 1)}
+	s.renewal = renewal
 	s.devices = map[string]pairing.Device{}
 	s.notified = map[string]bool{}
 	s.revoked = blocked
@@ -351,7 +354,8 @@ func (s *Service) start(ctx context.Context, baseURL, slot string) (StartResult,
 	initialDevices := s.devicesLocked()
 	s.mu.Unlock()
 
-	s.wg.Add(2)
+	s.wg.Add(3)
+	go func() { defer s.wg.Done(); s.renewPairingLoop(renewal) }()
 	go func() { defer s.wg.Done(); s.pollLoop(runCtx) }()
 	go func() { defer s.wg.Done(); s.signalLoop(runCtx) }()
 	s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "running"})
@@ -418,6 +422,7 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 	s.peers = map[string]*livePeer{}
 	s.sigConn = nil
 	s.sess = nil
+	s.renewal = nil
 	s.mu.Unlock()
 
 	cancel()
@@ -443,22 +448,6 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 	}
 	s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "stopped"})
 	return err
-}
-
-// CreatePairing rotates the single-use pairing link.
-func (s *Service) CreatePairing(ctx context.Context) (PairingResult, error) {
-	s.lifecycle.RLock()
-	defer s.lifecycle.RUnlock()
-	sess, err := s.session()
-	if err != nil {
-		return PairingResult{}, err
-	}
-	info, err := s.apiv().RotatePairing(ctx, sess)
-	if err != nil {
-		return PairingResult{}, rpc.NewError(rpc.CodeRejected, "could not create a pairing link: "+briefError(err))
-	}
-	s.pokePoll()
-	return PairingResult{PairURL: info.URL, PairingExpiresAt: info.ExpiresAt.UnixMilli()}, nil
 }
 
 // Approve approves a pending device that main has shown to the operator.

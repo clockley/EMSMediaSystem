@@ -119,8 +119,6 @@ export class RemoteService {
     this.state = "off"; // off | starting | on | stopping | error
     this.message = "";
     this.pairing = { url: "", expiresAt: 0 };
-    this.pairTimer = null;
-    this.pairRequest = null;
     this.devices = new Map();
     this.locallyRevoked = new Set();
     this.tracker = new RemoteStateTracker();
@@ -151,6 +149,7 @@ export class RemoteService {
       if (this.startupEvents) this.startupEvents.push(() => handle(params));
       else handle(params);
     });
+    sessionEvent("remote.pairingChanged", (params) => this.onPairingChanged(params));
     sessionEvent("remote.pairingRequested", (params) => this.onPairingRequested(params));
     sessionEvent("remote.devicesChanged", (params) => this.onDevicesChanged(params));
     sessionEvent("remote.deviceConnected", (params) => this.onConnection(params, true));
@@ -254,7 +253,6 @@ export class RemoteService {
     for (const deliver of events) deliver();
     if (this.state !== "on" || this.closed) return;
     this.startedAt = this.now();
-    this.schedulePairingRefresh();
     this.pushState();
     return result.resumed === true;
   }
@@ -263,7 +261,6 @@ export class RemoteService {
     this.cancelRestart();
     this.restartAttempts = 0;
     if (this.state === "off") return this.status();
-    this.cancelPairingRefresh();
     this.state = "stopping";
     this.emitStatus();
     this.failRendererRequests();
@@ -283,47 +280,22 @@ export class RemoteService {
     return this.status();
   }
 
-  cancelPairingRefresh() {
-    this.clearTimer(this.pairTimer);
-    this.pairTimer = null;
-    this.pairRequest = null;
-  }
-
-  schedulePairingRefresh(delay = this.pairing.expiresAt - this.now()) {
-    this.clearTimer(this.pairTimer);
-    this.pairTimer = this.setTimer(() => {
-      this.pairTimer = null;
-      if (this.state !== "on" || this.closed) return;
-      this.emitStatus();
-      void this.newPairing().catch(() => {}); // refresh schedules its own retry
-    }, Math.max(0, delay));
-    this.pairTimer?.unref?.();
+  onPairingChanged(result) {
+    if (this.closed || this.state !== "on") return;
+    if (typeof result?.pairUrl !== "string" || !Number.isFinite(result.pairingExpiresAt)) return;
+    this.pairing = { url: result.pairUrl, expiresAt: result.pairingExpiresAt };
+    this.emitStatus();
   }
 
   async newPairing() {
     this.requireOn();
-    if (this.pairRequest) return this.pairRequest;
-    const request = this.client.call("remote.createPairing", {}, { timeoutMs: MANAGEMENT_TIMEOUT_MS });
-    const pending = request.then(result => {
-      if (this.pairRequest === pending) {
-        if (!result?.pairUrl || !Number.isFinite(result.pairingExpiresAt) || result.pairingExpiresAt <= this.now()) {
-          throw new Error("The remote service returned an expired pairing link.");
-        }
-        this.pairing = { url: result.pairUrl, expiresAt: result.pairingExpiresAt };
-        this.schedulePairingRefresh();
-        this.emitStatus();
-      }
-      return this.status();
-    }).catch(error => {
-      if (this.pairRequest === pending && this.pairing.expiresAt <= this.now()) {
-        this.schedulePairingRefresh(10000);
-      }
-      throw error;
-    }).finally(() => {
-      if (this.pairRequest === pending) this.pairRequest = null;
-    });
-    this.pairRequest = pending;
-    return pending;
+    const previous = this.pairing;
+    const result = await this.client.call("remote.createPairing", {
+      pairingExpiresAt: previous.expiresAt,
+    }, { timeoutMs: MANAGEMENT_TIMEOUT_MS });
+    // A notification or a session restart may have superseded this reply.
+    if (this.pairing === previous) this.onPairingChanged(result);
+    return this.status();
   }
 
   async approve(deviceId) {
@@ -706,7 +678,6 @@ export class RemoteService {
       this.message = message;
       this.emitStatus();
     } else if (state === "error" && this.state === "on") {
-      this.cancelPairingRefresh();
       this.message = message || "Remote access stopped.";
       this.state = "error";
       this.emitStatus();
@@ -720,7 +691,6 @@ export class RemoteService {
   handleSidecarExit({ expected }) {
     if (expected || this.closed || (this.state !== "on" && this.state !== "starting")) return;
     this.startupEvents = null;
-    this.cancelPairingRefresh();
     this.failRendererRequests();
     this.devices.clear();
     if (this.startedAt && this.now() - this.startedAt > HEALTHY_UPTIME_MS) this.restartAttempts = 0;
@@ -768,7 +738,6 @@ export class RemoteService {
     this.devices.clear();
     this.locallyRevoked.clear();
     this.state = "off";
-    this.cancelPairingRefresh();
     this.cancelRestart();
     this.failRendererRequests();
     return this.client.close();

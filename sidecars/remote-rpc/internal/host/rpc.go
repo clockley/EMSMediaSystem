@@ -3,7 +3,6 @@ package host
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"emsmediasystem/remote-rpc/internal/rpc"
 )
@@ -81,8 +80,14 @@ func Register(c *rpc.Conn, s *Service) {
 		}
 		return map[string]bool{"ok": true}, s.disable(ctx, in.APIURL, in.ResumeSlot)
 	})
-	c.Handle(MethodCreatePairing, func(ctx context.Context, _ json.RawMessage) (any, error) {
-		return s.CreatePairing(ctx)
+	c.Handle(MethodCreatePairing, func(ctx context.Context, p json.RawMessage) (any, error) {
+		var in struct {
+			ExpiresAt int64 `json:"pairingExpiresAt"`
+		}
+		if err := decode(p, &in); err != nil {
+			return nil, err
+		}
+		return s.createPairing(ctx, in.ExpiresAt)
 	})
 	c.Handle(MethodListDevices, func(context.Context, json.RawMessage) (any, error) {
 		return map[string]any{"devices": s.Devices()}, nil
@@ -182,10 +187,7 @@ func (m RPCMain) SlidesAct(ctx context.Context, req SlidesRequest) (ActionResult
 	return res, nil
 }
 
-// Notify implements Main. Dropped notifications are acceptable: main always
-// re-reads device state via remote.listDevices and the periodic devicesChanged.
-func (m RPCMain) Notify(method string, params any) {
-	if err := m.Conn.Notify(method, params); err != nil && !errors.Is(err, rpc.ErrClosed) {
-		_ = err
-	}
+// Notify enqueues an event on the bounded RPC output queue.
+func (m RPCMain) Notify(method string, params any) error {
+	return m.Conn.Notify(method, params)
 }
