@@ -3864,9 +3864,6 @@ function setSharedRendererState(patch) {
   if (Object.hasOwn(patch, "navigationStateBeforeStage")) navigationStateBeforeStage = patch.navigationStateBeforeStage;
   if (Object.hasOwn(patch, "lastAudienceBibleTextMessage")) lastAudienceBibleTextMessage = patch.lastAudienceBibleTextMessage;
   if (Object.hasOwn(patch, "lastAudienceSongTextMessage")) lastAudienceSongTextMessage = patch.lastAudienceSongTextMessage;
-  if (Object.hasOwn(patch, "lastAudienceBibleTextMessage") || Object.hasOwn(patch, "lastAudienceSongTextMessage")) {
-    window.dispatchEvent(new Event("ems-presentation-changed"));
-  }
   if (Object.hasOwn(patch, "lowerThirdOutputUpdateToken")) lowerThirdOutputUpdateToken = patch.lowerThirdOutputUpdateToken;
   if (Object.hasOwn(patch, "lowerThirdPreferenceChromaKeyColor")) lowerThirdPreferenceChromaKeyColor = patch.lowerThirdPreferenceChromaKeyColor;
   if (Object.hasOwn(patch, "bibleUiEnabled")) bibleUiEnabled = patch.bibleUiEnabled;
@@ -3956,6 +3953,12 @@ function setSharedRendererState(patch) {
   }
   if (Object.hasOwn(patch, "userStopPresentationPending")) {
     userStopPresentationPending = patch.userStopPresentationPending;
+  }
+  if (["lastAudienceBibleTextMessage", "lastAudienceSongTextMessage", "currentQueueIndex",
+       "isPlaying", "isQueuePlaying", "userStopPresentationPending", "isActiveMediaWindowCache",
+       "activeMediaWindowContentType", "bibleShowNowModeActive", "bibleLowerThirdOutputActive",
+       "pendingQueueSwitchIndex"].some((key) => Object.hasOwn(patch, key))) {
+    window.dispatchEvent(new Event("ems-presentation-changed"));
   }
 }
 

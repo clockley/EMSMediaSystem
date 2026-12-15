@@ -407,3 +407,23 @@ func TestFullStateAfterSameRevisionActionResultSendsSlideDetails(t *testing.T) {
 		t.Fatalf("missing slide details after action confirmation: %v", state)
 	}
 }
+
+func TestSlideStepRetainsSchedule(t *testing.T) {
+	r := newRig(t)
+	r.pushState(1, 1)
+	p, _ := r.pairAndConnect()
+	hello(r, p)
+	before := r.svc.snapshotToken
+	step := StateUpdate{StateOnly: true, ScheduleRevision: 1, StateRevision: 2, LiveItemID: "song1",
+		Slides: &protocol.Slides{Source: "schedule", Kind: "song", ItemID: "song1", Title: "Grace", Index: 1, Count: 2}}
+	if err := r.svc.UpdateState(step); err != nil {
+		t.Fatal(err)
+	}
+	if r.svc.snapshotToken != before || len(r.svc.state.Items) == 0 || p.lastOf("presentation.state")["slides"] == nil {
+		t.Fatal("slide step lost the schedule or failed to publish slide details")
+	}
+	step.ScheduleRevision++
+	if err := r.svc.UpdateState(step); err == nil {
+		t.Fatal("accepted slide update for an unknown schedule revision")
+	}
+}

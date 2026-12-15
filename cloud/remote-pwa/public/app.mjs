@@ -49,6 +49,8 @@ const el = {
   nowMedia: $("now-media"), nowHint: $("now-hint"), nowReturn: $("now-return"), nowReturnText: $("now-return-text"),
   tabs: $("tabs"), tabSchedule: $("tab-schedule"), tabBible: $("tab-bible"),
   panelSchedule: $("panel-schedule"), list: $("schedule"), empty: $("empty"), truncated: $("truncated"),
+  browsePage: $("browse-page"), itemPage: $("item-page"), itemTitle: $("item-title"), itemMeta: $("item-meta"),
+  itemPreview: $("item-preview"), itemStop: $("item-stop"), itemBack: $("item-back"),
   slidesWrap: $("slides-wrap"), slidesStatus: $("slides-status"), slideList: $("slide-list"),
   panelBible: $("panel-bible"),
   upNext: $("up-next"), upNextName: $("up-next-name"),
@@ -126,12 +128,12 @@ let tab = "schedule";
 let bibleTab = null;
 let pickedId = ""; // the service item that is open on this phone
 let pickedSlide = -1; // a slide chosen inside it, or -1 for the item as a whole
-let pickedArmed = false; // the open item was tapped to be shown and has not been on screen since
 let lastScheduled = null; // { itemId, index }: where the service order was left for an unscheduled passage
 let anchorId = ""; // the scheduled item that was on screen last: "Up next" is the one after it
 const slideCache = new Map(); // itemId -> { data, pending, error, scheduleRev, liveSig }
 let lastScrolledKey = "";
 let lastLiveRow = "";
+let scheduleScrollTop = 0;
 
 // ---- Storage ----------------------------------------------------------------
 
@@ -208,6 +210,7 @@ function liveChip() {
 // ---- UI helpers -------------------------------------------------------------
 
 function show(screen) {
+  if (screen !== el.remote && !el.itemPage.hidden) leaveItem();
   for (const s of [el.welcome, el.pair, el.wait, el.remote]) s.hidden = s !== screen;
   el.forgetWrap.hidden = !device;
   if (screen === el.remote) showTab(tab);
@@ -274,7 +277,7 @@ function isBusy() {
 }
 
 function render() {
-  if (pickedId && !pickedItem()) {
+  if (pickedId && (!pickedItem()?.displayable || tab !== "schedule" || el.remote.hidden)) {
     pickedId = "";
     pickedSlide = -1;
   }
@@ -342,14 +345,9 @@ function buildSchedule() {
       body.append(text);
     }
     pick.append(thumb, body);
-    if (item.displayable && SLIDE_KINDS.has(item.kind)) {
-      // Only an item with slides has something to open.
-      pick.setAttribute("aria-expanded", "false");
-      const chevron = makeIcon("chevron", 18);
-      chevron.classList.add("chevron");
-      pick.append(chevron);
-    } else if (item.displayable) {
-      pick.setAttribute("aria-pressed", "false");
+    if (item.displayable) {
+      pick.setAttribute("aria-controls", "item-page");
+      pick.append(makeIcon("chevron", 18));
     }
     li.append(pick);
     scheduleRows.set(item.id, { li, pick, chip });
@@ -370,8 +368,6 @@ function updateScheduleRows() {
     row.li.classList.toggle("live", id === view.liveId);
     row.li.classList.toggle("open", id === pickedId);
     row.li.classList.toggle("pending", id === pendingId);
-    if (row.pick.hasAttribute("aria-expanded")) row.pick.setAttribute("aria-expanded", String(id === pickedId));
-    if (row.pick.hasAttribute("aria-pressed")) row.pick.setAttribute("aria-pressed", String(id === pickedId));
     row.chip.hidden = id !== view.liveId;
   }
   rowState = next;
@@ -380,10 +376,10 @@ function updateScheduleRows() {
 function renderSchedule() {
   if (paintedItems !== view.items) buildSchedule();
   updateScheduleRows();
-  renderOpenRow();
+  renderItemPage();
   if (view.liveId !== lastLiveRow) {
     lastLiveRow = view.liveId;
-    if (!el.panelSchedule.hidden) scheduleRows.get(view.liveId)?.li.scrollIntoView?.({ block: "nearest" });
+    if (!pickedId && !el.panelSchedule.hidden) scheduleRows.get(view.liveId)?.li.scrollIntoView?.({ block: "nearest" });
   }
 }
 
@@ -422,21 +418,46 @@ function ensureSlidesLoaded(item) {
 
 let paintedSlides = null;
 
-function renderOpenRow() {
+function renderItemPage() {
   const item = pickedItem();
-  const row = item ? scheduleRows.get(item.id) : null;
-  const record = row && item.displayable && SLIDE_KINDS.has(item.kind) ? ensureSlidesLoaded(item) : null;
+  if (!item) {
+    if (!el.itemPage.hidden) {
+      el.itemPage.hidden = true;
+      el.browsePage.hidden = false;
+      if (history.state?.emsItem) history.replaceState(null, "");
+      el.list.parentElement.scrollTop = scheduleScrollTop;
+      lastScrolledKey = "";
+    }
+    clearSlideCards();
+    return;
+  }
+  const isLive = item.id === view.liveId;
+  const liveSlides = isLive ? activeLiveSlides() : null;
+  el.itemTitle.textContent = item.name || "(untitled)";
+  el.itemMeta.textContent = [KIND_LABELS[item.kind] || "Item", isLive && "On screen",
+    liveSlides && `${liveSlides.index + 1} of ${liveSlides.count}`].filter(Boolean).join(" · ");
+  const preview = liveSlides?.text || item.text || "";
+  el.itemPreview.textContent = preview;
+  el.itemPreview.hidden = !preview;
+  el.itemStop.hidden = !isLive || !capabilities.has("presentation.stop");
+  el.itemStop.disabled = isBusy();
+  if (el.itemPage.hidden) {
+    scheduleScrollTop = el.list.parentElement.scrollTop;
+    el.browsePage.hidden = true;
+    el.itemPage.hidden = false;
+    if (history.state?.emsItem !== item.id) history.pushState({ emsItem: item.id }, "");
+    el.itemBack.focus({ preventScroll: true });
+    el.itemTitle.parentElement.scrollTop = 0;
+  }
+  const record = SLIDE_KINDS.has(item.kind) ? ensureSlidesLoaded(item) : null;
   if (!record) {
     el.slidesWrap.hidden = true;
     clearSlideCards();
     return;
   }
-  if (el.slidesWrap.parentElement !== row.li) row.li.append(el.slidesWrap);
   el.slidesWrap.hidden = false;
 
   const data = record.data;
-  const liveSlides = activeLiveSlides();
-  const isLive = item.id === view.liveId;
   const liveIndex = isLive && liveSlides?.itemId === item.id ? liveSlides.index : -1;
   let note = "";
   if (!data) note = record.pending ? "Loading…" : record.error;
@@ -538,8 +559,6 @@ function returnTarget() {
 /** Remembers the slide-by-slide item that is on screen, so an unscheduled detour can return to it. */
 function rememberScheduled() {
   if (view.liveId) anchorId = view.liveId;
-  // An item that has been on screen stays open, but it is no longer waiting to be shown.
-  if (view.liveId && view.liveId === pickedId) pickedArmed = false;
   const liveSlides = activeLiveSlides();
   // Nothing on screen, or the detour itself: keep what was remembered.
   if (!view.liveId || liveSlides?.source === "bible") return;
@@ -642,15 +661,10 @@ function armedTarget() {
     : null;
   // The item on screen has nothing more to show unless another of its slides is chosen.
   if (isLive && (!slide || (liveSlides?.itemId === item.id && liveSlides.index === slide.index))) return null;
-  // Neither has one that was cleared from the screen and only stays open.
-  if (!slide && !pickedArmed) return null;
   const done = (ok) => {
     if (!ok) return;
     if (pickedId === item.id && pickedSlide === (slide?.index ?? -1)) {
       pickedSlide = -1;
-      pickedArmed = false;
-      // A picture or a video has nothing more to choose once it is on screen.
-      if (!SLIDE_KINDS.has(item.kind)) pickedId = "";
     }
   };
   const cancel = () => {
@@ -677,13 +691,14 @@ function armedTarget() {
 function renderDock() {
   const busy = isBusy();
   const liveSlides = activeLiveSlides();
-  el.transport.hidden = !(liveSlides && (liveSlides.count > 1 || liveSlides.canPrev || liveSlides.canNext));
+  el.transport.hidden = Boolean(pickedId && liveSlides?.itemId !== pickedId) || !(liveSlides && (liveSlides.count > 1 || liveSlides.canPrev || liveSlides.canNext));
   el.stepPrev.disabled = busy || !liveSlides?.canPrev;
   el.stepNext.disabled = busy || !liveSlides?.canNext;
   const unit = liveSlides?.kind === "scripture" ? "verse" : liveSlides?.kind === "song" ? "section" : "slide";
   el.stepPrev.querySelector("span").textContent = `Previous ${unit}`;
   el.stepNext.querySelector("span").textContent = `Next ${unit}`;
   const target = armedTarget();
+  el.armCancel.hidden = Boolean(pickedId);
   el.arm.hidden = !target;
   el.armShow.disabled = busy;
   if (target) {
@@ -691,7 +706,7 @@ function renderDock() {
     el.armShow.setAttribute("aria-label", `${target.verb} ${target.label}`);
   }
   // A choice made in the list comes first; otherwise the service order carries on.
-  const next = target ? null : upNext();
+  const next = target || pickedId ? null : upNext();
   el.upNext.hidden = !next;
   el.upNext.disabled = busy;
   if (next) {
@@ -712,11 +727,10 @@ function showUpNext() {
   if (!item || isBusy() || armedTarget()) return;
   request("presentation.display", item.id, {
     done: (ok) => {
-      if (!ok) return;
+      if (!ok || pickedId) return;
       // Back in the service order, with the new item open on its slides.
       pickedId = SLIDE_KINDS.has(item.kind) ? item.id : "";
       pickedSlide = -1;
-      pickedArmed = false;
       showTab("schedule");
     },
   });
@@ -805,10 +819,9 @@ function returnToScheduled() {
   if (!back) return;
   // Back in the service order, with the item open at the slide it was left on.
   const done = (ok) => {
-    if (!ok) return;
+    if (!ok || pickedId) return;
     pickedId = back.item.id;
     pickedSlide = -1;
-    pickedArmed = false;
     showTab("schedule");
   };
   if (back.index >= 0 && capabilities.has("slides")) {
@@ -835,7 +848,33 @@ el.armCancel.addEventListener("click", () => {
   render();
 });
 
-el.list.addEventListener("click", (event) => {
+function leaveItem() {
+  const previous = pickedId;
+  pickedId = "";
+  pickedSlide = -1;
+  render();
+  scheduleRows.get(previous)?.pick.focus({ preventScroll: true });
+}
+
+el.itemBack.addEventListener("click", () => {
+  if (history.state?.emsItem) history.back();
+  else leaveItem();
+});
+window.addEventListener("popstate", (event) => {
+  const item = findItem(event.state?.emsItem);
+  if (item?.displayable && !el.remote.hidden) {
+    pickedId = item.id;
+    pickedSlide = -1;
+    showTab("schedule");
+  } else {
+    if (event.state?.emsItem) history.replaceState(null, "");
+    leaveItem();
+  }
+});
+el.itemStop.addEventListener("click", () => {
+  if (pickedId && pickedId === view.liveId && !isBusy()) stopLive();
+});
+el.slideList.addEventListener("click", (event) => {
   const card = event.target.closest("button.slide-card");
   if (card) {
     // Choose a slide of the open item. The one on screen has nothing to choose.
@@ -843,8 +882,10 @@ el.list.addEventListener("click", (event) => {
     const onScreen = card.getAttribute("aria-current") === "true";
     pickedSlide = onScreen ? -1 : index;
     render();
-    return;
   }
+});
+
+el.list.addEventListener("click", (event) => {
   const item = findItem(event.target.closest("button.item")?.dataset.id);
   if (!item) return;
   if (!item.displayable) {
@@ -852,13 +893,7 @@ el.list.addEventListener("click", (event) => {
     return;
   }
   pickedSlide = -1;
-  if (pickedId === item.id) {
-    pickedId = "";
-    render();
-    return;
-  }
   pickedId = item.id;
-  pickedArmed = true;
   // The operator sees the same item selected on the desktop.
   request("schedule.select", item.id, { soft: true });
   render();
@@ -886,6 +921,7 @@ el.now.addEventListener("touchend", (event) => {
 // Arrow keys and presenter clickers.
 document.addEventListener("keydown", (event) => {
   if (el.remote.hidden || document.querySelector("dialog[open]") || isBusy()) return;
+  if (pickedId && pickedId !== activeLiveSlides()?.itemId) return;
   const tag = event.target?.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || event.target?.getAttribute?.("role") === "tab") return;
   const liveSlides = activeLiveSlides();
@@ -1130,7 +1166,7 @@ setupScanner(showPairingForm);
 
 async function boot() {
   const code = parsePairing(location.hash);
-  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+  if (location.hash || history.state?.emsItem) history.replaceState(null, "", location.pathname + location.search);
   if (code) {
     showPairingForm(code);
     return;
@@ -1387,7 +1423,6 @@ function sessionReset() {
   view = emptyView();
   pickedId = "";
   pickedSlide = -1;
-  pickedArmed = false;
   queued = null;
   thumbs.clear();
   dropQueries();

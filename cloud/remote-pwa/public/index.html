@@ -82,100 +82,113 @@
     <section id="screen-remote" class="screen remote" hidden>
       <p id="banner" class="banner" role="status" aria-live="polite" hidden></p>
 
-      <!-- What the audience sees right now. Always visible. -->
-      <section id="now" class="now card" data-state="idle" aria-label="On screen now">
-        <div class="now-head">
-          <span class="now-state">
-            <span class="pulse-dot" aria-hidden="true"></span>
-            <span id="now-state-text">Nothing on screen</span>
-          </span>
-          <span id="now-pos" class="now-pos" aria-live="polite" hidden></span>
-          <button id="now-clear" class="btn small clear-btn" type="button" hidden>Stop</button>
-        </div>
-        <div id="now-body" class="now-body" hidden>
-          <div class="now-title-row">
-            <h2 id="now-title" class="now-title"></h2>
-            <span id="now-label" class="slide-tag" hidden></span>
+      <div id="browse-page">
+        <!-- What the audience sees right now. -->
+        <section id="now" class="now card" data-state="idle" aria-label="On screen now">
+          <div class="now-head">
+            <span class="now-state">
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span id="now-state-text">Nothing on screen</span>
+            </span>
+            <span id="now-pos" class="now-pos" aria-live="polite" hidden></span>
+            <button id="now-clear" class="btn small clear-btn" type="button" hidden>Stop</button>
           </div>
-          <p id="now-text" class="now-text" tabindex="0" hidden></p>
-          <div id="now-media" class="now-media" hidden></div>
-        </div>
-        <p id="now-hint" class="now-hint muted">Choose something below, then press Show.</p>
-        <button id="now-return" class="btn return-btn" type="button" hidden>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 14L4 9l5-5"></path>
-            <path d="M4 9h10a6 6 0 0 1 0 12h-3"></path>
-          </svg>
-          <span id="now-return-text"></span>
-        </button>
-      </section>
+          <div id="now-body" class="now-body" hidden>
+            <div class="now-title-row">
+              <h2 id="now-title" class="now-title"></h2>
+              <span id="now-label" class="slide-tag" hidden></span>
+            </div>
+            <p id="now-text" class="now-text" tabindex="0" hidden></p>
+            <div id="now-media" class="now-media" hidden></div>
+          </div>
+          <p id="now-hint" class="now-hint muted">Choose something below, then press Show.</p>
+          <button id="now-return" class="btn return-btn" type="button" hidden>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 14L4 9l5-5"></path>
+              <path d="M4 9h10a6 6 0 0 1 0 12h-3"></path>
+            </svg>
+            <span id="now-return-text"></span>
+          </button>
+        </section>
 
-      <!-- Where the next thing comes from -->
-      <div id="tabs" class="tabs" hidden role="tablist" aria-label="Choose what to show">
-        <button id="tab-schedule" class="tab-btn" role="tab" type="button" aria-selected="true" aria-controls="panel-schedule">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>
-          </svg>
-          <span>Service order</span>
-        </button>
-        <button id="tab-bible" class="tab-btn" role="tab" type="button" aria-selected="false" aria-controls="panel-bible">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-          </svg>
-          <span>Bible</span>
-        </button>
-      </div>
-
-      <!-- Service order -->
-      <section id="panel-schedule" class="panel" role="tabpanel" aria-labelledby="tab-schedule">
-        <div class="panel-scroll">
-          <ul id="schedule" class="schedule" role="list" aria-label="Service order"></ul>
-          <div id="empty" class="empty-state" hidden>
-            <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <!-- Where the next thing comes from -->
+        <div id="tabs" class="tabs" hidden role="tablist" aria-label="Choose what to show">
+          <button id="tab-schedule" class="tab-btn" role="tab" type="button" aria-selected="true" aria-controls="panel-schedule">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>
             </svg>
-            <h3>The service order is empty</h3>
-            <p>Add songs, scripture, or media on the EMS computer to show them from here.</p>
-          </div>
-          <p id="truncated" class="muted note" hidden>Only the first part of a long service order is shown.</p>
+            <span>Service order</span>
+          </button>
+          <button id="tab-bible" class="tab-btn" role="tab" type="button" aria-selected="false" aria-controls="panel-bible">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+            </svg>
+            <span>Bible</span>
+          </button>
         </div>
-        <!-- The slides of the item that is open. Moved into its row by app.mjs. -->
-        <div id="slides-wrap" class="row-slides" hidden>
-          <p id="slides-status" class="muted small-text" hidden></p>
-          <ol id="slide-list" class="slide-list" role="list" aria-label="Slides"></ol>
-        </div>
-      </section>
 
-      <!-- Bible: anything that is not in the service order -->
-      <section id="panel-bible" class="panel bible" role="tabpanel" aria-labelledby="tab-bible" hidden>
-        <div class="bible-nav">
-          <button id="bible-where" class="btn where-btn" type="button" aria-haspopup="dialog" disabled>
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5" stroke-linecap="round"/></svg>
-            <span id="bible-where-text" class="where-text">Go to a passage</span>
-          </button>
-          <button id="bible-chapter-prev" class="btn icon-btn" type="button" aria-label="Previous chapter" disabled>
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M15 18l-6-6 6-6"></path>
-            </svg>
-          </button>
-          <button id="bible-chapter-next" class="btn icon-btn" type="button" aria-label="Next chapter" disabled>
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M9 18l6-6-6-6"></path>
-            </svg>
-          </button>
-          <!-- Shows the short name; the list that opens has the full names. -->
-          <span class="version-pick">
-            <span id="bible-version-text" class="version-text" aria-hidden="true"></span>
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            <select id="bible-version" class="version-select" aria-label="Translation" disabled></select>
-          </span>
+        <!-- Service order -->
+        <section id="panel-schedule" class="panel" role="tabpanel" aria-labelledby="tab-schedule">
+          <div class="panel-scroll">
+            <ul id="schedule" class="schedule" role="list" aria-label="Service order"></ul>
+            <div id="empty" class="empty-state" hidden>
+              <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"></path>
+              </svg>
+              <h3>The service order is empty</h3>
+              <p>Add songs, scripture, or media on the EMS computer to show them from here.</p>
+            </div>
+            <p id="truncated" class="muted note" hidden>Only the first part of a long service order is shown.</p>
+          </div>
+        </section>
+
+        <!-- Bible: anything that is not in the service order -->
+        <section id="panel-bible" class="panel bible" role="tabpanel" aria-labelledby="tab-bible" hidden>
+          <div class="bible-nav">
+            <button id="bible-where" class="btn where-btn" type="button" aria-haspopup="dialog" disabled>
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5 5" stroke-linecap="round"/></svg>
+              <span id="bible-where-text" class="where-text">Go to a passage</span>
+            </button>
+            <button id="bible-chapter-prev" class="btn icon-btn" type="button" aria-label="Previous chapter" disabled>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 18l-6-6 6-6"></path>
+              </svg>
+            </button>
+            <button id="bible-chapter-next" class="btn icon-btn" type="button" aria-label="Next chapter" disabled>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 18l6-6-6-6"></path>
+              </svg>
+            </button>
+            <!-- Shows the short name; the list that opens has the full names. -->
+            <span class="version-pick">
+              <span id="bible-version-text" class="version-text" aria-hidden="true"></span>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              <select id="bible-version" class="version-select" aria-label="Translation" disabled></select>
+            </span>
+          </div>
+          <div id="bible-recents" class="recents" aria-label="Recently shown" hidden></div>
+          <div class="panel-scroll">
+            <p id="bible-status" class="muted note" role="status" aria-live="polite" hidden></p>
+            <ol id="bible-verses" class="verses" role="list" aria-label="Verses"></ol>
+            <p id="bible-credit" class="muted credit" hidden></p>
+          </div>
+        </section>
+      </div>
+
+      <section id="item-page" hidden aria-labelledby="item-title">
+        <div class="item-nav">
+          <button id="item-back" class="btn small" type="button" aria-label="Back to schedule"><svg width="13" height="22" viewBox="0 0 13 22" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m11 2-9 9 9 9"/></svg>Schedule</button>
+          <button id="item-stop" class="btn small clear-btn" type="button" hidden>Stop</button>
         </div>
-        <div id="bible-recents" class="recents" aria-label="Recently shown" hidden></div>
-        <div class="panel-scroll">
-          <p id="bible-status" class="muted note" role="status" aria-live="polite" hidden></p>
-          <ol id="bible-verses" class="verses" role="list" aria-label="Verses"></ol>
-          <p id="bible-credit" class="muted credit" hidden></p>
+        <div class="item-content">
+          <p id="item-meta" class="muted small-text"></p>
+          <h2 id="item-title"></h2>
+          <p id="item-preview"></p>
+          <div id="slides-wrap" hidden>
+            <p id="slides-status" class="muted small-text" role="status" hidden></p>
+            <ol id="slide-list" class="slide-list" role="list" aria-label="Slides"></ol>
+          </div>
         </div>
       </section>
 

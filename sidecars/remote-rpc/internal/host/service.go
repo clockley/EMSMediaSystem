@@ -204,6 +204,7 @@ type PairingResult struct {
 
 // StateUpdate is main's authoritative schedule and selection state.
 type StateUpdate struct {
+	StateOnly        bool                `json:"stateOnly,omitempty"`
 	ScheduleRevision int64               `json:"scheduleRevision"`
 	StateRevision    int64               `json:"stateRevision"`
 	Items            []protocol.Item     `json:"items"`
@@ -545,11 +546,13 @@ func (s *Service) devicesLocked() []DeviceInfo {
 
 // UpdateState stores main's authoritative state and pushes changes to phones.
 func (s *Service) UpdateState(u StateUpdate) error {
-	items, err := protocol.ValidateItems(u.Items)
-	if err != nil {
-		return rpc.NewError(rpc.CodeInvalidParams, err.Error())
+	if !u.StateOnly {
+		items, err := protocol.ValidateItems(u.Items)
+		if err != nil {
+			return rpc.NewError(rpc.CodeInvalidParams, err.Error())
+		}
+		u.Items = items
 	}
-	u.Items = items
 	scripture, err := protocol.ValidateScripture(u.Scripture)
 	if err != nil {
 		return rpc.NewError(rpc.CodeInvalidParams, err.Error())
@@ -565,8 +568,15 @@ func (s *Service) UpdateState(u StateUpdate) error {
 	}
 	s.mu.Lock()
 	prev, had, partial := s.state, s.haveState, s.partialState
+	if u.StateOnly {
+		if !had || prev.ScheduleRevision != u.ScheduleRevision {
+			s.mu.Unlock()
+			return rpc.NewError(rpc.CodeInvalidParams, "unknown schedule revision")
+		}
+		u.Items = prev.Items
+	}
 	s.state, s.haveState, s.partialState = u, true, false
-	scheduleChanged := !had || prev.ScheduleRevision != u.ScheduleRevision || !slices.Equal(prev.Items, u.Items)
+	scheduleChanged := !had || prev.ScheduleRevision != u.ScheduleRevision || (!u.StateOnly && !slices.Equal(prev.Items, u.Items))
 	if scheduleChanged {
 		s.snapshot, s.snapshotToken = protocol.Snapshot(u.ScheduleRevision, u.Items)
 	}

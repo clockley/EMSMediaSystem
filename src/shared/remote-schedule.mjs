@@ -345,11 +345,29 @@ export class RemoteStateTracker {
     return true;
   }
 
-  toRpc() {
+  updateSlideState(raw) {
+    const slides = sanitizeRemoteLiveSlides(raw.slides);
+    const scripture = sanitizeRemoteScripture(raw.scripture);
+    if (!slides || (slides.itemId && slides.itemId !== this.liveItemId) ||
+        (scripture?.itemId && scripture.itemId !== this.liveItemId)) {
+      throw new TypeError("Invalid remote slide update");
+    }
+    const slidesKey = JSON.stringify(slides);
+    const scriptureKey = JSON.stringify(scripture);
+    if (slidesKey === this.slidesKey && scriptureKey === this.scriptureKey) return false;
+    this.slides = slides;
+    this.scripture = scripture;
+    this.slidesKey = slidesKey;
+    this.scriptureKey = scriptureKey;
+    this.stateRevision += 1;
+    return true;
+  }
+
+  toRpc({ stateOnly = false } = {}) {
     return {
       scheduleRevision: this.scheduleRevision,
       stateRevision: this.stateRevision,
-      items: this.items,
+      ...(stateOnly ? { stateOnly: true } : { items: this.items }),
       selectedItemId: this.selectedItemId,
       liveItemId: this.liveItemId,
       scripture: this.scripture,

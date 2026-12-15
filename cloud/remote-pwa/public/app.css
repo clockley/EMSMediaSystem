@@ -611,14 +611,38 @@ main:has(.remote:not([hidden])) {
 
 /* ---- Slides of the open item -------------------------------------------- */
 
-.row-slides {
-  padding: 8px;
-  border-top: 1px solid var(--line);
-  background: rgba(0, 0, 0, 0.2);
-  display: grid;
-  gap: 6px;
+#browse-page { display: contents; }
+.remote:has(#item-page:not([hidden])) { display: flex; }
+#item-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-.row-slides > p { margin: 4px 6px; }
+#item-page, #item-page:not([hidden]) ~ .dock {
+  width: min(100%, 760px);
+  align-self: center;
+}
+.item-nav {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+#item-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--accent);
+  font-size: 1rem;
+}
+.item-content { flex: 1; padding: 16px 2px; overflow: auto; overscroll-behavior: contain; }
+.item-content h2 { margin: 4px 0 12px; font-size: clamp(1.6rem, 5vw, 2.25rem); overflow-wrap: anywhere; }
+#item-meta { margin: 0; }
 
 .slide-list {
   list-style: none;

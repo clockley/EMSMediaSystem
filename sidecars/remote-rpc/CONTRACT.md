@@ -20,7 +20,9 @@ are server-stamped in signaling.
 | `remote.createPairing` | `{pairingExpiresAt?}` | current link if the supplied expiry has already been replaced, otherwise newly rotated pairing info |
 | `remote.listDevices` | none | `{devices:[{deviceId,name,status,connected}]}` |
 | `remote.approveDevice` / `rejectDevice` / `revokeDevice` | `{deviceId}` | `{ok}` |
-| `remote.updateState` (notification) | `{scheduleRevision,stateRevision,items,selectedItemId,liveItemId,scripture,slides}` | none |
+| `remote.updateState` (notification) | `{scheduleRevision,stateRevision,items?,stateOnly?,selectedItemId,liveItemId,scripture,slides}` | none |
+
+A slide step can send `stateOnly: true` and omit `items` for an already published schedule revision. Initial publication, schedule changes and resync send the complete item list.
 
 The control window keeps a non-secret enable-cycle ID in local storage. The sidecar scopes its OS vault entry to that ID, the desktop profile and the API endpoint. A recent signed checkpoint (under ten minutes since host contact) permits server-validated session recovery. EOF preserves a resumable session. Explicit stop forgets it and requests server closure. Without a usable vault, a new pairing is required after restart.
 

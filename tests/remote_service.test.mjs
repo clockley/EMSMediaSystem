@@ -554,6 +554,9 @@ test("slides.act steps live slides and selects slides on live or scheduled items
   const requests = [];
   answerRenderer(r, (p) => {
     requests.push(p);
+    if (p.action === "slides.step") {
+      return { ok: true, slideState: { slides: { ...liveSlides, index: 1, canPrev: true }, scripture: null } };
+    }
     return {
       ok: true,
       snapshot: snapshot({
@@ -570,7 +573,15 @@ test("slides.act steps live slides and selects slides on live or scheduled items
   assert.equal(requests.length, 0);
 
   // Step forward & select slide on live item:
+  const scheduleRevision = r.service.tracker.scheduleRevision;
   await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "song1" });
+  assert.equal(r.service.tracker.slides.index, 1);
+  const update = r.client.notifications.at(-1).params;
+  assert.equal(update.stateOnly, true);
+  assert.equal(Object.hasOwn(update, "items"), false);
+  assert.equal(update.stateRevision, r.service.tracker.stateRevision);
+  assert.equal(r.service.tracker.scheduleRevision, scheduleRevision);
+  assert.equal(r.service.tracker.item("song1").name, "Amazing Grace");
   await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "select", index: 2, itemId: "song1" });
   assert.deepEqual(requests.map((q) => [q.action, q.direction ?? q.index, q.isLive ?? null]), [
     ["slides.step", 1, null],

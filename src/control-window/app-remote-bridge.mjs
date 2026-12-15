@@ -24,9 +24,11 @@ the Free Software Foundation, either version 3 of the License, or
  * remains the single owner of presentation state.
  */
 
+import { waitForStop } from "./remote-stop.mjs";
 import { blocksToText } from "../shared/app-slide-utils.mjs";
 import { drawQr, encodeQr } from "../shared/qr.mjs";
 import {
+  REMOTE_MAX_ITEMS,
   buildRemoteSnapshot,
   createRemoteItemIds,
 } from "../shared/remote-schedule.mjs";
@@ -225,6 +227,7 @@ export function installMobileRemote({ invoke, on, send }) {
   let publishTimer = null;
   let queuedPublish = null;
   let lastPublished = "";
+  let lastSlideState = "";
   let announcedPending = new Set();
 
   function publish(force = false) {
@@ -235,8 +238,11 @@ export function installMobileRemote({ invoke, on, send }) {
       console.error("Could not build the remote schedule snapshot:", error);
       return;
     }
-    const key = JSON.stringify(snapshot);
-    if (!force && key === lastPublished) return;
+    const { slides, scripture, ...schedule } = snapshot;
+    const key = JSON.stringify(schedule);
+    const slideKey = JSON.stringify({ slides, scripture });
+    if (!force && key === lastPublished && slideKey === lastSlideState) return;
+    lastSlideState = slideKey;
     lastPublished = key;
     send("remote:publish-state", snapshot);
   }
@@ -273,9 +279,23 @@ export function installMobileRemote({ invoke, on, send }) {
     const requestId = payload?.requestId;
     if (!Number.isSafeInteger(requestId)) return;
     const readOnly = READ_ONLY_REQUESTS.has(payload.action);
+    const scheduleBefore = lastPublished;
     const reply = (result) => {
       let snapshot = null;
       try {
+        if (result.ok && lastPublished === scheduleBefore && (payload.action === "slides.step" || payload.action === "bible.step")) {
+          const idAt = (index) => queueIndexInRange(index) && index < REMOTE_MAX_ITEMS
+            ? remoteItemIds.idFor(mediaQueue[index]) : "";
+          const liveId = queueIndexIsLiveForDisplay(currentQueueIndex) ? idAt(currentQueueIndex) : "";
+          if (liveId === payload.liveItemId && idAt(selectedQueueIndexForDisplay()) === payload.selectedItemId) {
+            const slideState = { slides: currentRemoteSlides(), scripture: currentRemoteScripture() };
+            if (slideState.slides && slideState.slides.itemId === payload.itemId) {
+              lastSlideState = JSON.stringify(slideState);
+              send("remote:response", { requestId, slideState, ...result });
+              return;
+            }
+          }
+        }
         if (!readOnly) snapshot = currentRemoteSnapshot();
       } catch {
         // The reply still carries its result.
@@ -306,7 +326,7 @@ export function installMobileRemote({ invoke, on, send }) {
         // when it reads "Present" would start something instead.
         if (!isPlaying) return reply({ ok: false, code: "unavailable" });
         await playMedia(); // the operator's own Stop path
-        const ended = await waitFor(() => {
+        const ended = await waitForStop(() => {
           const now = mediaQueue.indexOf(item);
           return now < 0 || !queueIndexIsLiveForDisplay(now);
         }, STOP_WAIT_MS);
@@ -362,7 +382,7 @@ export function installMobileRemote({ invoke, on, send }) {
         if (!live || live.source !== "bible") return { ok: false, code: "not_live" };
         if (!isPlaying) return { ok: false, code: "unavailable" };
         await playMedia();
-        const ended = await waitFor(() => currentRemoteScripture() === null, STOP_WAIT_MS);
+        const ended = await waitForStop(() => currentRemoteScripture() === null, STOP_WAIT_MS);
         return ended ? { ok: true } : { ok: false, code: "unavailable" };
       }
       default:

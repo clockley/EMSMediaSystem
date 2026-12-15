@@ -396,7 +396,10 @@ export class RemoteService {
     if (this.actionInFlight) throw remoteError("busy", "Another remote request is running.");
     this.actionInFlight = true;
     try {
-      const response = await this.askRenderer(action, fields);
+      const step = action === "slides.step" || action === "bible.step";
+      const response = await this.askRenderer(action, step ? {
+        ...fields, liveItemId: this.tracker.liveItemId, selectedItemId: this.tracker.selectedItemId,
+      } : fields);
       if (response.timedOut) {
         const waiting = action === "display" || action === "bible.present";
         throw remoteError(waiting ? "confirmation_pending" : "unavailable", "The operator has not responded.");
@@ -618,6 +621,17 @@ export class RemoteService {
   /** Called with the control renderer's reply to a remote:request. */
   handleRendererResponse(payload) {
     if (!payload || typeof payload !== "object" || !Number.isSafeInteger(payload.requestId)) return false;
+    // The renderer also publishes through a step reply. Keep the live view
+    // current even when the originating phone command has already timed out.
+    if (payload.ok === true && payload.slideState && this.state === "on" && this.tracker.hasState) {
+      try {
+        if (this.tracker.updateSlideState(payload.slideState)) {
+          this.client.notify("remote.updateState", this.tracker.toRpc({ stateOnly: true }));
+        }
+      } catch {
+        payload = { requestId: payload.requestId, ok: false, code: "unavailable" };
+      }
+    }
     const pending = this.rendererRequests.get(payload.requestId);
     if (!pending) return false;
     this.rendererRequests.delete(payload.requestId);
