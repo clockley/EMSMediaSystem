@@ -444,7 +444,7 @@ test("packed Save As publishes a self-contained copy before changing the session
       assert.equal(state.currentProjectPath, original);
       assert.equal(state.currentProjectGuid, loaded.projectGuid);
       if (simulateFailure) throw new Error("disk unavailable");
-      return saveEmprojSnapshot(copy, JSON.parse(payload.data), {}, { packMedia: payload.mode === "packed" });
+      return saveEmprojSnapshot(copy, payload.snapshot, {}, { packMedia: payload.mode === "packed" });
     },
     scheduleAutosaveProjectState() {}, refreshBaselinesAfterSave() {}, showGnomeToast() {},
     console: { error() {} },

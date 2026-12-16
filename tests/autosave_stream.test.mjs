@@ -1,0 +1,119 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import vm from "node:vm";
+import { AUTOSAVE_CHUNK_LENGTH, writeAutosaveChunks } from "../src/shared/autosave-stream.mjs";
+
+test("autosave splits a large single cue, preserves JSON data and yields to other tasks", async () => {
+  const snapshot = {
+    name: "a".repeat(4095) + "🎵",
+    mediaQueue: [{ deckSnapshot: { pages: Array.from({ length: 4000 }, (_, index) => ({
+      id: index, text: 'a"\n\\\u0000'.repeat(30), optional: undefined,
+    })) } }],
+    sparse: [NaN, undefined, null],
+  };
+  let turns = 0;
+  const timer = setInterval(() => { turns++; }, 0);
+  const chunks = [];
+  try {
+    await writeAutosaveChunks(snapshot, async chunk => chunks.push(chunk), () => {});
+  } finally {
+    clearInterval(timer);
+  }
+  assert.ok(turns > 0);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every(chunk => chunk.length <= AUTOSAVE_CHUNK_LENGTH));
+  assert.deepEqual(JSON.parse(chunks.join("")), JSON.parse(JSON.stringify(snapshot)));
+});
+
+const session = await readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
+function section(start, end) {
+  return session.slice(session.indexOf(start), session.indexOf(end, session.indexOf(start)));
+}
+
+for (const phase of ["upload", "commit"]) {
+  test(`edit and close during autosave ${phase} acknowledge the most recent durable snapshot`, async () => {
+    const entered = Promise.withResolvers();
+    const proceed = Promise.withResolvers();
+    const chunks = new Map();
+    const saved = [];
+    const discarded = [];
+    let count = 0;
+    const context = vm.createContext({
+      console, performance, setTimeout, clearTimeout, writeAutosaveChunks,
+      autosaveRevision: 0, committedAutosaveRevision: -1, autosaveInFlight: null,
+      autosaveWriteWaiters: [], autosaveWriteTimer: null, AUTOSAVE_WRITE_DEBOUNCE_MS: 0,
+      projectSessionRevision: 1, mediaQueue: [{ name: "first" }],
+      projectQueueIdentitySteps: function* () {}, buildProjectQueueItemSnapshot: item => item,
+      buildProjectStateSnapshot: ({ queue }) => ({ mediaQueue: queue }),
+      async invoke(channel, token, chunk) {
+        if (channel === "begin-autosave-upload") {
+          chunks.set(++count, []);
+          return count;
+        }
+        if (channel === "discard-autosave-upload") {
+          discarded.push(token);
+          chunks.delete(token);
+          return;
+        }
+        if (token === 1 && channel === (phase === "upload" ? "append-autosave-chunk" : "save-autosave-project-state")) {
+          entered.resolve();
+          await proceed.promise;
+        }
+        if (channel === "append-autosave-chunk") chunks.get(token).push(chunk);
+        else if (channel === "save-autosave-project-state") {
+          saved.push(JSON.parse(chunks.get(token).join("")).mediaQueue[0].name);
+          chunks.delete(token);
+          return { ok: true };
+        }
+      },
+    });
+    vm.runInContext(section("async function persistAutosave()", "async function stampBaseline") +
+      section("async function flushAutosaveOnClose()", "/** Re-stamp"), context);
+    const first = context.scheduleAutosaveProjectState();
+    await entered.promise;
+    context.mediaQueue[0].name = "latest";
+    const edit = context.scheduleAutosaveProjectState();
+    const close = context.flushAutosaveOnClose();
+    proceed.resolve();
+    assert.deepEqual(await Promise.all([first, edit, close]), [true, true, undefined]);
+    assert.deepEqual(saved, phase === "upload" ? ["latest"] : ["first", "latest"]);
+    assert.deepEqual(discarded, phase === "upload" ? [1] : []);
+    assert.equal(chunks.size, 0);
+  });
+}
+
+test("a new project can flush while the previous project is discarding an upload", async () => {
+  const entered = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  const commits = [];
+  let uploads = 0;
+  const context = vm.createContext({
+    performance, writeAutosaveChunks,
+    autosaveRevision: 1, committedAutosaveRevision: -1, autosaveInFlight: null,
+    projectSessionRevision: 1, mediaQueue: [],
+    projectQueueIdentitySteps: function* () {},
+    buildProjectStateSnapshot: ({ queue }) => ({ mediaQueue: queue }),
+    async invoke(channel, token) {
+      if (channel === "begin-autosave-upload") return ++uploads;
+      if (channel === "append-autosave-chunk" && token === 1) {
+        entered.resolve();
+        await proceed.promise;
+      }
+      if (channel === "save-autosave-project-state") {
+        commits.push(token);
+        return { ok: true };
+      }
+    },
+  });
+  vm.runInContext(section("async function persistAutosave()", "function scheduleAutosaveProjectState"), context);
+  const oldSave = assert.rejects(context.commitLatestAutosave(), /Project changed/);
+  await entered.promise;
+  context.projectSessionRevision++;
+  context.autosaveRevision++;
+  const newSave = context.commitLatestAutosave();
+  proceed.resolve();
+  await Promise.all([oldSave, newSave]);
+  assert.deepEqual(commits, [2]);
+  assert.equal(context.committedAutosaveRevision, context.autosaveRevision);
+});

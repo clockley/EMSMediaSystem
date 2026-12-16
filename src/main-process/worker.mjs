@@ -33,6 +33,13 @@ import {
 } from "../shared/media-file-hash.mjs";
 import { MediaWatcher } from "./media-watcher.mjs";
 
+import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.mjs";
+import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
+import { normalizeSlideDeck } from "../shared/app-slide-utils.mjs";
+import { SlidesStore } from "./slides_store.mjs";
+import { importThemeAsset } from "../shared/theme-assets.mjs";
+
+let slidesStore;
 const hostPort = process.parentPort ?? threadParentPort;
 
 function postToHost(message) {
@@ -169,6 +176,33 @@ async function computeMediaBaseline(p, resolvedFsPath = "") {
     modifiedTime: mediaFileMtimeIso(info),
     ...baselineFileHashFields(fileHash),
   };
+}
+
+// Only the control frame owns the recovery slot. Starting another upload or
+// losing its owner releases an incomplete buffer without touching the archive.
+let autosaveUpload = null;
+
+async function commitAutosave({ token, filePath, stagingDir, appInfo }) {
+  if (!autosaveUpload || token !== autosaveUpload.token) throw new Error("Autosave upload expired");
+  const chunks = autosaveUpload.chunks;
+  autosaveUpload = null;
+  const state = JSON.parse(chunks.join(""));
+  chunks.length = 0;
+  if (!Array.isArray(state?.mediaQueue)) throw new Error("Invalid autosave queue");
+  for (const item of state.mediaQueue) {
+    if (item.deckSnapshot) item.deckSnapshot = normalizeSlideDeck(item.deckSnapshot);
+    if (item.bible?.itemTheme) item.bible.itemTheme = normalizeItemTheme(item.bible.itemTheme);
+    if (item.type !== "section") item.itemTheme = normalizeItemTheme(item.itemTheme);
+  }
+  const result = await saveEmprojSnapshot(filePath, state, appInfo, {
+    packMedia: state.projectStorageMode === "packed", stagingDir,
+  });
+  const projectGuid = normalizeProjectGuid(result.projectGuid) || projectGuidFromSnapshot(state);
+  await enqueueStagingMutation(() => reconcileStagingForProject({
+    projectGuid, projectPath: filePath, queue: state.mediaQueue,
+    autosave: true, detectProtected: false, stagingDir, activeProjectGuid: projectGuid,
+  })).catch(error => console.error("Autosave staging reconciliation failed:", error));
+  return { ...result, projectGuid, sourceProjectPath: state.projectPath };
 }
 
 // 1. Project actions
@@ -985,6 +1019,30 @@ hostPort?.on("message", async (rawEvent) => {
     try {
       let result;
       switch (action) {
+        case "beginAutosave":
+          autosaveUpload = { token: payload.token, chunks: [] };
+          result = true;
+          break;
+        case "appendAutosave":
+          if (!autosaveUpload || payload.token !== autosaveUpload.token) throw new Error("Autosave upload expired");
+          if (typeof payload.chunk !== "string" || payload.chunk.length > AUTOSAVE_CHUNK_LENGTH) throw new Error("Invalid autosave chunk");
+          autosaveUpload.chunks.push(payload.chunk);
+          result = true;
+          break;
+        case "discardAutosave":
+          if (autosaveUpload?.token === payload.token) autosaveUpload = null;
+          result = true;
+          break;
+        case "commitAutosave":
+          result = await commitAutosave(payload);
+          break;
+        case "slideStoreOperation":
+          slidesStore ??= new SlidesStore({ userDataPath: payload.userDataPath });
+          result = await slidesStore[payload.method](...payload.args);
+          break;
+        case "importThemeAsset":
+          result = await importThemeAsset(payload.sourcePath, payload.assetsDir, payload.metadata);
+          break;
         case "loadEmprojSnapshot":
           result = await loadProject(payload);
           break;

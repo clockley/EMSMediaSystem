@@ -28,7 +28,6 @@ import {
   dialog,
   ipcMain,
   MessageChannelMain,
-  nativeImage,
   nativeTheme,
   net as electronNet,
   screen,
@@ -71,11 +70,10 @@ import { AtemService } from "./atem_service.min.mjs";
 import { RemoteRpcClient } from "./remote_rpc_client.min.mjs";
 import { RemoteService } from "./remote_service.min.mjs";
 import { createRemoteThumbnailService } from "./remote_thumbnails.min.mjs";
-import { SlidesStore } from "./slides_store.min.mjs";
 import { ThemeLibrary } from "../shared/theme-manager.min.mjs";
 import { EMS_SAFE_DEFAULT_THEME } from "../shared/theme-resolver.min.mjs";
 import { exportThemePack, importThemePack } from "../shared/theme-pack.min.mjs";
-import { importThemeAsset, resolveManagedThemeAsset } from "../shared/theme-assets.min.mjs";
+import { resolveManagedThemeAsset } from "../shared/theme-assets.min.mjs";
 import { isWindowOnConnectedDisplay, isWindowTiled } from "../shared/window-layout.min.mjs";
 import settings from "./settings.min.mjs";
 import {
@@ -115,6 +113,7 @@ import {
   revertLiveBackground,
   setLiveBackground,
 } from "../shared/live-background.min.mjs";
+import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.min.mjs";
 import { createOutputStatus, mergeOutputStatus } from "../shared/output-status.min.mjs";
 import {
   StagingIndex,
@@ -172,10 +171,9 @@ const mainWorker = createMainWorkerClient({
 });
 const workerSnapshotMeta = new WeakMap();
 
-async function loadEmprojSnapshotOffThread(projectPath, { includeSerialized = false } = {}) {
+async function loadEmprojSnapshotOffThread(projectPath) {
   const result = await mainWorker.call("loadEmprojSnapshot", {
     projectPath,
-    includeSerialized,
   });
   const snapshot = result?.snapshot ?? null;
   if (snapshot && typeof snapshot === "object") {
@@ -184,7 +182,7 @@ async function loadEmprojSnapshotOffThread(projectPath, { includeSerialized = fa
       extractedRoot: typeof result?.extractedRoot === "string" ? result.extractedRoot : "",
     });
   }
-  return includeSerialized ? { snapshot, data: result?.data ?? "" } : snapshot;
+  return snapshot;
 }
 
 async function saveEmprojSnapshotOffThread(payload) {
@@ -333,9 +331,6 @@ async function flushProjectionWrites() {
 const atemService = new AtemService({
   app,
   devRoot: derivedRoot,
-});
-const slidesStore = new SlidesStore({
-  userDataPath: app.getPath("userData"),
 });
 const themeLibrary = new ThemeLibrary(path.join(app.getPath("userData"), "themes"));
 let themeLibraryReady = null;
@@ -510,7 +505,7 @@ function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0, excludeSender 
   return pairs;
 }
 
-settings.init(app.getPath("userData"));
+const settingsReady = settings.init(app.getPath("userData"));
 
 /**
  * Fullscreen presentation window must not use {@link session.defaultSession}.
@@ -549,7 +544,8 @@ async function measurePerformanceAsync(operation, func) {
 const appStartTime = isDevMode ? performance.now() : null;
 
 function getWindowBounds() {
-  return settings.getSync("windowBounds");
+  const { x = 0, y = 0, width = 960, height = 548 } = settings.getSync("windowBounds") || {};
+  return { x, y, width, height };
 }
 
 //not ideal but this is necessary to keep compatibility with older config file
@@ -666,7 +662,6 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
     },
   };
 }
-let windowBounds = measurePerformance("Getting window bounds", getWindowBounds);
 let win = null;
 emsMediaBroadcastReady = true;
 const mediaWatcher = new MediaWatcher({
@@ -743,7 +738,7 @@ function savePreferencesWindowBounds() {
 
 async function checkHelpWindowState() {
   const bounds = helpWindow.getBounds();
-  saveHelpWindowBounds(bounds);
+  saveHelpWindowBounds(helpWindow.getNormalBounds());
   const targetScreen = screen.getDisplayMatching(bounds);
 
   if (helpWindow.isMaximized()) {
@@ -756,7 +751,7 @@ async function checkHelpWindowState() {
 
 async function checkWindowState() {
   const bounds = win.getBounds();
-  saveWindowBounds(bounds);
+  saveWindowBounds(win.getNormalBounds());
   const targetScreen = screen.getDisplayMatching(bounds);
 
   if (win.isMaximized()) {
@@ -792,13 +787,13 @@ function restoreStageOutputAtStartup() {
 }
 
 function handleMaximizeChange(isMaximized) {
-  saveWindowBounds();
+  saveWindowBounds(win.getNormalBounds());
   win.setBackgroundColor("#00000000");
   win?.webContents.send("maximize-change", isMaximized);
 }
 
 function handleMaximizeChangeHelpWindow(isMaximized) {
-  saveHelpWindowBounds();
+  saveHelpWindowBounds(helpWindow.getNormalBounds());
   helpWindow.setBackgroundColor("#00000000");
   helpWindow?.webContents.send("maximize-change", isMaximized);
 }
@@ -807,7 +802,7 @@ function createWindow() {
   if (!gotSingleInstanceLock) return;
   win = measurePerformance(
     "Creating BrowserWindow",
-    () => new BrowserWindow(mainWindowOptions),
+    () => new BrowserWindow({ ...mainWindowOptions, ...getWindowBounds() }),
   );
   win.webContents.setWindowOpenHandler(({ url, frameName }) => {
     if (url !== "about:blank" || frameName !== "ems-confidence-monitor") {
@@ -2708,12 +2703,8 @@ async function handleStageItemThumbnail(event, request = {}) {
     const output = path.join(outputDir, `${cacheKey}.jpg`);
     const existing = await stat(output).catch(() => null);
     if (!existing?.isFile()) {
-      const source = nativeImage.createFromPath(localPath);
-      if (source.isEmpty()) return null;
-      const size = source.getSize();
-      const resized =
-        size.width > 640 ? source.resize({ width: 640, quality: "good" }) : source;
-      await writeFile(output, resized.toJPEG(86));
+      const jpeg = await pptxThumbnailService.renderStageImage(pathToFileURL(localPath).href);
+      await writeFileAtomic(output, jpeg);
       await pruneStageThumbnailCache(outputDir, output);
     }
     return { thumbnailUrl: pathToFileURL(output).href };
@@ -5145,9 +5136,7 @@ async function handleReadProjectFile(event, filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) {
     throw new Error("Invalid project path");
   }
-  const { snapshot, data } = await loadEmprojSnapshotOffThread(filePath, {
-    includeSerialized: true,
-  });
+  const snapshot = await loadEmprojSnapshotOffThread(filePath);
   const sender = event?.sender;
   const senderId = sender?.id;
   if (!Number.isInteger(senderId) || sender?.isDestroyed?.()) {
@@ -5163,7 +5152,7 @@ async function handleReadProjectFile(event, filePath) {
   pendingProjectLoadsBySender.set(senderId, pending);
   watchPendingProjectLoadSender(sender);
   await cleanupPendingProjectLoad(previousPending);
-  return { filePath, data, openToken: pending.openToken };
+  return { filePath, snapshot, openToken: pending.openToken };
 }
 
 async function handleCommitProjectFileOpen(event, payload = {}) {
@@ -5221,11 +5210,12 @@ async function handleWriteProjectFile(_, payload) {
   const mode = payload?.mode === "packed" ? "packed" : "working";
   const activateProject = payload?.activateProject !== false;
   if (!filePath) throw new Error("Invalid project path");
-  if (!data) throw new Error("Project data is empty");
+  const snapshot = payload?.snapshot;
+  if (!data && (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot))) throw new Error("Project data is empty");
   const result = await saveEmprojSnapshotOffThread({
     projectPath: filePath,
-    serializedSnapshot: data,
-    returnMetadata: true,
+    ...(data ? { serializedSnapshot: data } : { snapshot }),
+    returnMetadata: Boolean(data),
     appInfo: projectWriterAppInfo(),
     options: {
       packMedia: mode === "packed",
@@ -5247,7 +5237,7 @@ async function handleWriteProjectFile(_, payload) {
         await reconcileStagingForProject({
           projectGuid: activeProjectGuid,
           projectPath: filePath,
-          queue: Array.isArray(result?.mediaQueue) ? result.mediaQueue : [],
+          queue: data ? result.mediaQueue : snapshot.mediaQueue,
           detectProtected: false,
         });
       }
@@ -5269,57 +5259,19 @@ async function handleWriteProjectFile(_, payload) {
   };
 }
 
-async function handleSaveAutosaveProjectState(_, state) {
-  if (!state || typeof state !== "object") return { ok: false };
-  if (typeof state.projectPath === "string") {
-    activeProjectPath = state.projectPath;
-  }
+async function handleSaveAutosaveProjectState(token) {
   const filePath = autosaveProjectFilePath();
-  const packAutosaveMedia = state.projectStorageMode === "packed";
-  const result = await saveEmprojSnapshotOffThread({
-    projectPath: filePath,
-    snapshot: state,
-    appInfo: projectWriterAppInfo(),
-    options: {
-      packMedia: packAutosaveMedia,
-      stagingDir: mediaStagingDir(),
-    },
+  const result = await mainWorker.call("commitAutosave", {
+    token, filePath, stagingDir: mediaStagingDir(), appInfo: projectWriterAppInfo(),
   });
-  const projectGuid =
-    normalizeProjectGuid(result?.projectGuid) ||
-    projectGuidFromSnapshot(state) ||
-    activeProjectGuid;
-  const autosaveSnapshot = {
-    ...state,
-    projectPath: filePath,
-    projectGuid,
-    projectCreated: result?.projectCreated || state.projectCreated,
-    projectStorageMode: packAutosaveMedia ? "packed" : "working",
-    project: {
-      ...(state.project && typeof state.project === "object" ? state.project : {}),
-      guid: projectGuid,
-      created: result?.projectCreated || state.project?.created,
-    },
-  };
-  activeProjectGuid = projectGuid;
-  await writeSettings({ [AUTOSAVE_PROJECT_PATH_KEY]: filePath });
-  await mainWorker.call("reconcileStagingForProject", {
-    projectGuid,
-    projectPath: filePath,
-    queue: normalizeQueueForWorkerStaging(autosaveSnapshot.mediaQueue),
-    autosave: true,
-    detectProtected: false,
-    stagingDir: mediaStagingDir(),
-    activeProjectGuid,
-  }).catch((err) => {
-    console.error("autosave staging reconciliation failed:", err);
-  });
-  return {
-    ok: true,
-    filePath,
-    projectGuid,
-    projectCreated: result?.projectCreated,
-  };
+  if (typeof result.sourceProjectPath === "string") activeProjectPath = result.sourceProjectPath;
+  activeProjectGuid = result.projectGuid;
+  if (settings.getSync(AUTOSAVE_PROJECT_PATH_KEY) !== filePath) {
+    await writeSettings({ [AUTOSAVE_PROJECT_PATH_KEY]: filePath });
+  } else {
+    await settings.flush();
+  }
+  return { ok: true, filePath, projectGuid: result.projectGuid, projectCreated: result.projectCreated };
 }
 
 async function handleSetActiveProjectPath(_, payload = {}) {
@@ -5417,19 +5369,25 @@ function queueItemOriginalPathForStaging(item) {
 
 function normalizeQueueForWorkerStaging(queue) {
   if (!Array.isArray(queue)) return queue;
-  return queue.map((item) => {
-    if (!item || typeof item !== "object") return item;
-    const rawPath = queueItemOriginalPathForStaging(item);
-    if (!rawPath || !isEmsMediaUrl(rawPath.trim())) return item;
-    try {
-      return {
-        ...item,
-        resolvedOriginalFsPath: localFileSystemPathFromMediaPath(rawPath),
-      };
-    } catch {
-      return item;
+  const pins = [];
+  for (const item of queue) {
+    const source = item?.liveSource;
+    if (source?.mode !== "linked" || source.strategy !== "snapshot" || source.stagingTier !== "full") continue;
+    const originalPath = queueItemOriginalPathForStaging(item);
+    const pin = {
+      originalPath,
+      liveSource: {
+        mode: source.mode, strategy: source.strategy, stagingTier: source.stagingTier,
+        snapshotId: source.snapshotId, pinnedFileHash: source.pinnedFileHash,
+        previousSnapshotId: source.previousSnapshotId,
+      },
+    };
+    if (isEmsMediaUrl(originalPath.trim())) {
+      try { pin.resolvedOriginalFsPath = localFileSystemPathFromMediaPath(originalPath); } catch {}
     }
-  });
+    pins.push(pin);
+  }
+  return pins;
 }
 
 async function rememberSessionProject(projectGuid, projectPath, queue) {
@@ -6670,8 +6628,64 @@ function setIPC() {
     enqueueActiveProjectOperation(() => handleDiscardProjectFileOpen(...args)));
   ipcMain.handle("write-project-file", (...args) =>
     enqueueActiveProjectOperation(() => handleWriteProjectFile(...args)));
-  ipcMain.handle("save-autosave-project-state", (...args) =>
-    enqueueActiveProjectOperation(() => handleSaveAutosaveProjectState(...args)));
+  let pendingAutosave = null;
+  function releaseAutosave(owner) {
+    if (pendingAutosave !== owner) return;
+    pendingAutosave = null;
+    owner.sender.removeListener("destroyed", owner.abandon);
+    owner.sender.removeListener("render-process-gone", owner.abandon);
+    owner.sender.removeListener("did-navigate", owner.abandon);
+  }
+  function assertAutosaveFrame(event) {
+    assertControlSender(event);
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) throw new Error("Autosave requires the control frame");
+  }
+  function autosaveOwner(event, token) {
+    assertAutosaveFrame(event);
+    if (!pendingAutosave || pendingAutosave.sender !== event.sender || pendingAutosave.token !== token) {
+      throw new Error("Autosave upload expired");
+    }
+    return pendingAutosave;
+  }
+  ipcMain.handle("begin-autosave-upload", async event => {
+    assertAutosaveFrame(event);
+    pendingAutosave?.abandon();
+    const owner = { sender: event.sender, token: randomUUID() };
+    owner.abandon = () => {
+      releaseAutosave(owner);
+      void mainWorker.call("discardAutosave", { token: owner.token }).catch(() => {});
+    };
+    pendingAutosave = owner;
+    owner.sender.once("destroyed", owner.abandon);
+    owner.sender.once("render-process-gone", owner.abandon);
+    owner.sender.once("did-navigate", owner.abandon);
+    try {
+      await mainWorker.call("beginAutosave", { token: owner.token });
+      return owner.token;
+    } catch (error) {
+      releaseAutosave(owner);
+      throw error;
+    }
+  });
+  ipcMain.handle("append-autosave-chunk", (event, token, chunk) => {
+    autosaveOwner(event, token);
+    if (typeof chunk !== "string" || chunk.length > AUTOSAVE_CHUNK_LENGTH) throw new Error("Invalid autosave chunk");
+    return mainWorker.call("appendAutosave", { token, chunk });
+  });
+  ipcMain.handle("discard-autosave-upload", (event, token) => {
+    autosaveOwner(event, token).abandon();
+  });
+  ipcMain.handle("save-autosave-project-state", (event, token) => {
+    const owner = autosaveOwner(event, token);
+    return enqueueActiveProjectOperation(async () => {
+      autosaveOwner(event, token);
+      try {
+        return await handleSaveAutosaveProjectState(token);
+      } finally {
+        releaseAutosave(owner);
+      }
+    });
+  });
   ipcMain.handle("set-active-project-path", (...args) =>
     enqueueActiveProjectOperation(() => handleSetActiveProjectPath(...args)));
   ipcMain.handle("load-autosave-project-state", (...args) =>
@@ -6721,17 +6735,17 @@ function setIPC() {
     if (!result.canceled && result.filePath) await writeFileAtomic(result.filePath, csv, "utf8");
     return !result.canceled && Boolean(result.filePath);
   });
-  ipcMain.handle("slides:list", (_e, opts) => slidesStore.list(opts || {}));
-  ipcMain.handle("slides:get", (_e, id) => slidesStore.get(id));
-  ipcMain.handle("slides:save", (_e, deck) => slidesStore.save(deck));
-  ipcMain.handle("slides:delete", (_e, id) => slidesStore.delete(id));
-  ipcMain.handle("slides:duplicate", (_e, id, opts) => slidesStore.duplicate(id, opts || {}));
-  ipcMain.handle("slides:list-folders", () => slidesStore.listFolders());
-  ipcMain.handle("slides:create-folder", (_e, name) => slidesStore.createFolder(name));
-  ipcMain.handle("slides:rename-folder", (_e, id, name) => slidesStore.renameFolder(id, name));
-  ipcMain.handle("slides:delete-folder", (_e, id) => slidesStore.deleteFolder(id));
-  ipcMain.handle("slides:move-to-folder", (_e, deckId, folderId) => slidesStore.moveToFolder(deckId, folderId));
-  ipcMain.handle("slides:ready", () => slidesStore.ready());
+  for (const [channel, method] of Object.entries({
+    list: "list", get: "get", save: "save", delete: "delete", duplicate: "duplicate",
+    "list-folders": "listFolders", "create-folder": "createFolder", "rename-folder": "renameFolder",
+    "delete-folder": "deleteFolder", "move-to-folder": "moveToFolder", ready: "ready",
+  })) {
+    ipcMain.handle(`slides:${channel}`, (_event, ...args) => {
+      if (method === "list") args[0] ??= {};
+      if (method === "duplicate") args[1] ??= {};
+      return mainWorker.call("slideStoreOperation", { userDataPath: app.getPath("userData"), method, args });
+    });
+  }
   ipcMain.on("remoteplaypause", handleRemotePlayPause);
   ipcMain.on("localMediaState", localMediaStateUpdate);
   ipcMain.on("playback-state-change", handlePlaybackStateChange);
@@ -7124,11 +7138,11 @@ function setIPC() {
         },
       };
     }
-    const asset = await importThemeAsset(
-      selected.filePaths[0],
-      path.join(themeLibrary.themeDir(id), "assets"),
-      { type: "image" },
-    );
+    const asset = await mainWorker.call("importThemeAsset", {
+      sourcePath: selected.filePaths[0],
+      assetsDir: path.join(themeLibrary.themeDir(id), "assets"),
+      metadata: { type: "image" },
+    });
     const managedPath = await resolveManagedThemeAsset(themeLibrary.themeDir(id), asset);
     if (managedPath) {
       trackPendingThemeAsset(event.sender.id, id, asset.id, managedPath);
@@ -7346,14 +7360,9 @@ app.on("before-quit", (event) => {
   });
 });
 
-app.on("activate", () => {
-  if (!win) {
-    measurePerformance("Creating window on activate", createWindow);
-  }
-});
-
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
+  await settingsReady;
   const disposeSystemAppearance = await installSystemAppearance({ nativeTheme });
   app.once("will-quit", disposeSystemAppearance);
   await purgeEmbeddedAutosaveProjectState().catch((err) => {
@@ -7531,7 +7540,11 @@ app.whenReady().then(async () => {
     handleAudienceSelfDisplayMediaRequest,
     { useSystemPicker: false },
   );
+  if (quitCleanupStarted) return;
   measurePerformance("Creating window", createWindow);
+  app.on("activate", () => {
+    if (!win && !quitCleanupStarted) measurePerformance("Creating window on activate", createWindow);
+  });
   if (isDevMode) {
     const appReadyTime = performance.now();
     console.log(
@@ -7551,10 +7564,6 @@ app.whenReady().then(async () => {
 const mainWindowOptions = {
   frame: false,
   transparent: true,
-  width: windowBounds ? windowBounds.width : 960,
-  height: windowBounds ? windowBounds.height : 548,
-  x: windowBounds ? windowBounds.x : 0,
-  y: windowBounds ? windowBounds.y : 0,
   minWidth: 960,
   minHeight: 548,
   icon: `${derivedSrcDir}/icon.png`,

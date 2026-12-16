@@ -4206,16 +4206,16 @@ function projectBibleReferenceOnlyEntry(entry = {}, opts = {}) {
   };
   if (selectedVerses.length > 0) result.selectedVerses = selectedVerses;
   if (source.itemTheme && typeof source.itemTheme === "object") {
-    result.itemTheme = normalizeItemTheme(source.itemTheme);
+    result.itemTheme = opts.deferThemeNormalization ? source.itemTheme : normalizeItemTheme(source.itemTheme);
   }
   return result;
 }
 
-function projectBibleReferenceEntryForQueueItem(item) {
+function projectBibleReferenceEntryForQueueItem(item, deferThemeNormalization = false) {
   const pathEntry = parseBibleQueuePath(item?.path);
   return projectBibleReferenceOnlyEntry(
     item?.bible && typeof item.bible === "object" ? item.bible : {},
-    { pathEntry },
+    { pathEntry, deferThemeNormalization },
   );
 }
 

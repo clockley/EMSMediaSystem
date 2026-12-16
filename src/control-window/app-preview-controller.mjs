@@ -703,6 +703,7 @@ function refreshVisiblePptxThumbnails() {
 }
 
 function schedulePptxThumbnailRefresh() {
+  if (pptxThumbnailObserver) return;
   const renderToken = pptxThumbnailRenderToken;
   requestAnimationFrame(() => {
     if (renderToken !== pptxThumbnailRenderToken || !pptxPlayback) return;

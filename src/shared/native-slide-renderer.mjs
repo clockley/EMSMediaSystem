@@ -220,28 +220,38 @@ export function renderSlideTextObjectBackground(box, object) {
   box.appendChild(bgEl);
 }
 
+// Preserve the existing 8% shrink steps and design minimum while bounding
+// the number of forced layouts for very long text.
+function fitTextAtSizes(base, preferredMinimum, apply, overflows) {
+  apply(base);
+  if (!overflows()) return;
+  const sizes = [base];
+  for (const floor of [preferredMinimum, 8]) {
+    let size = sizes.at(-1);
+    while (size > floor) {
+      size = Math.max(floor, Math.floor(size * 0.92));
+      sizes.push(size);
+    }
+  }
+  let low = 1;
+  let high = sizes.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    apply(sizes[middle]);
+    if (overflows()) low = middle + 1;
+    else high = middle;
+  }
+  apply(sizes[high]);
+}
+
 export function fitTextElementToBox(box, textEl, { baseSize, minSize, mode = "fit" } = {}) {
   if (!box || !textEl) return;
-  const boxWidth = Math.max(1, box.clientWidth || box.getBoundingClientRect().width || 0);
-  const boxHeight = Math.max(1, box.clientHeight || box.getBoundingClientRect().height || 0);
-  if (!boxWidth || !boxHeight) return;
-  let size = Math.max(1, Number(baseSize) || 1);
-  const min = Math.max(1, Math.min(size, Number(minSize) || size));
-  const hardMin = Math.min(size, 8);
-  textEl.style.fontSize = `${size}px`;
-  const overflows = () =>
-    textEl.scrollHeight > Math.ceil(boxHeight) + 1 ||
-    textEl.scrollWidth > Math.ceil(boxWidth) + 1;
-  const normalMin = mode === "none" ? size : min;
-  while (size > normalMin && overflows()) {
-    size = Math.max(normalMin, Math.floor(size * 0.92));
-    textEl.style.fontSize = `${size}px`;
-  }
-  // Match the audience emergency floor even when autosizing is disabled.
-  while (size > hardMin && overflows()) {
-    size = Math.max(hardMin, Math.floor(size * 0.92));
-    textEl.style.fontSize = `${size}px`;
-  }
+  const width = Math.ceil(Math.max(1, box.clientWidth || box.getBoundingClientRect().width || 0));
+  const height = Math.ceil(Math.max(1, box.clientHeight || box.getBoundingClientRect().height || 0));
+  const base = Number.isFinite(Number(baseSize)) ? Math.max(1, Number(baseSize)) : 1;
+  const min = mode === "none" ? base : Math.max(1, Math.min(base, Number(minSize) || base));
+  fitTextAtSizes(base, min, size => { textEl.style.fontSize = `${size}px`; },
+    () => textEl.scrollHeight > height + 1 || textEl.scrollWidth > width + 1);
 }
 
 export function renderSlideObjects(textContent, objects, message = {}) {
@@ -348,7 +358,7 @@ export function fitFullscreenScriptureRender(content, message = {}) {
   const attribution = box.querySelector(".scripture-render__attribution");
   const base = normalizeScriptureFontSize(message.fontSize, 66);
   const resolvedSize = message.resolvedLayout?.measurementMode === "dom" ? message.resolvedLayout.resolvedFontSize : null;
-  let size = Number.isFinite(resolvedSize) ? resolvedSize : Number.isFinite(message.autosizeGroupFontSize)
+  const initialSize = Number.isFinite(resolvedSize) ? resolvedSize : Number.isFinite(message.autosizeGroupFontSize)
     ? Math.min(base, Math.max(message.minFontSize || 38, message.autosizeGroupFontSize)) : base;
   const referenceBase = Math.max(14, Math.round(message.referenceFontSize || 38));
   const computed = content.ownerDocument.defaultView?.getComputedStyle?.(box);
@@ -357,7 +367,7 @@ export function fitFullscreenScriptureRender(content, message = {}) {
   const height = Math.max(1, box.clientHeight - px(computed?.paddingTop) - px(computed?.paddingBottom));
   const visible = [body, reference, attribution].filter((el) => el && !el.hidden);
   const gap = px(computed?.rowGap ?? computed?.gap ?? "22");
-  const apply = () => {
+  const apply = size => {
     const refSize = Math.max(20, Math.round(size * referenceBase / base));
     body.style.fontSize = `${size}px`;
     reference.style.fontSize = `${refSize}px`;
@@ -366,13 +376,9 @@ export function fitFullscreenScriptureRender(content, message = {}) {
     content.style.setProperty("--scripture-reference-font-size", `${refSize}px`);
     content.style.setProperty("--scripture-attribution-font-size", attribution.style.fontSize);
   };
-  apply();
   const overflows = () => visible.some((el) => el.scrollWidth > Math.ceil(width) + 1) ||
     visible.reduce((sum, el) => sum + el.scrollHeight, gap * (visible.length - 1)) > Math.ceil(height) + 1;
-  while (size > 8 && overflows()) {
-    size = Math.max(8, Math.floor(size * 0.92));
-    apply();
-  }
+  fitTextAtSizes(initialSize, 8, apply, overflows);
 }
 
 function resolvedMessage(input, defaultOutputSize) {

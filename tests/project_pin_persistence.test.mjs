@@ -8,6 +8,7 @@ import vm from "node:vm";
 import { Worker } from "node:worker_threads";
 import { createMainWorkerClient } from "../src/main-process/worker-client.mjs";
 import { autosaveStagingGuid, normalizeProjectGuid, StagingIndex } from "../src/main-process/staging-index.mjs";
+import { writeAutosaveChunks } from "../src/shared/autosave-stream.mjs";
 import { readEmprojProjectGuid } from "../src/main-process/emproj.mjs";
 
 function pcmWav(sample) {
@@ -59,6 +60,7 @@ test("production autosaves retain saved working pins through removal, quit, and 
     projectWriterAppInfo: () => ({ name: "EMS", version: "test" }),
     saveEmprojSnapshotOffThread: payload => client.call("saveEmprojSnapshot", payload),
     normalizeQueueForWorkerStaging: queue => queue,
+    settings: { getSync: () => autosavePath, flush: async () => {} },
     writeSettings: async () => {}, rememberProjectFolder: async () => {},
     AUTOSAVE_PROJECT_PATH_KEY: "autosaveProjectPath", projectGuidFromSnapshot: state => state.projectGuid,
   };
@@ -66,12 +68,25 @@ test("production autosaves retain saved working pins through removal, quit, and 
     ...payload, stagingDir, activeProjectGuid: context.activeProjectGuid,
   });
   const api = vm.runInNewContext(`${handlers}\n({ handleWriteProjectFile, handleSaveAutosaveProjectState })`, context);
+  async function autosave(snapshot) {
+    const token = randomUUID();
+    await client.call("beginAutosave", { token });
+    await writeAutosaveChunks(snapshot, chunk => client.call("appendAutosave", { token, chunk }), () => {});
+    return api.handleSaveAutosaveProjectState(token);
+  }
   const state = { schemaVersion: 2, projectPath, projectGuid: guid, project: { guid }, projectStorageMode: "working", mediaQueue: [cue] };
   await api.handleWriteProjectFile(null, { filePath: projectPath, data: JSON.stringify(state), mode: "working", activateProject: true });
-  await api.handleSaveAutosaveProjectState(null, state);
+  await autosave(state);
   const savedBytes = await readFile(projectPath);
+  const recoveryBeforeFailure = await readFile(autosavePath);
+  const incomplete = randomUUID();
+  await client.call("beginAutosave", { token: incomplete });
+  await client.call("appendAutosave", { token: incomplete, chunk: '{"mediaQueue":[' });
+  await assert.rejects(api.handleSaveAutosaveProjectState(incomplete));
+  assert.deepEqual(await readFile(autosavePath), recoveryBeforeFailure);
+
   await writeFile(source, pcmWav(200));
-  await api.handleSaveAutosaveProjectState(null, { ...state, mediaQueue: [] });
+  await autosave({ ...state, mediaQueue: [] });
   assert.deepEqual(await readFile(projectPath), savedBytes);
   assert.equal(await readEmprojProjectGuid(projectPath), guid);
   assert.equal(await readEmprojProjectGuid(autosavePath), guid);

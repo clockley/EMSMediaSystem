@@ -141,7 +141,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     pptxMediaLoad: null,
     window: { _pptxMediaViewer: null },
     // No registry bridge: projectionVideoUrl() passes sources through unchanged.
-    emsMediaUrlForPath: registry ? (source) => `ems-media://registered/${source.split("/").pop()}` : null,
+    emsMediaUrlForPath: registry ? () => "" : null,
     registeredProjectionMediaUrls: new Map(),
     localPathFromFileUrl: (source) => source.slice(7),
     isEmsMediaEligiblePath: (source) => /\.mp4$/i.test(source),
@@ -150,9 +150,14 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     HTMLMediaElement: { HAVE_METADATA: 1 },
     Date: { now: () => 2000125 },
     ipcRenderer: {
-      invoke: async (channel) => channel === "get-system-time"
-        ? { systemTime: 1000.75, ipcTimestamp: 2000000 }
-        : "linux",
+      async invoke(channel, paths) {
+        if (channel === "ems-media-register-paths") {
+          assert.deepEqual([...paths], ["/clip.mp4"]);
+          return [["/clip.mp4", "ems-media://registered/clip.mp4"]];
+        }
+        if (channel === "get-system-time") return { systemTime: 1000.75, ipcTimestamp: 2000000 };
+        return "linux";
+      },
       send(channel, payload) {
         assert.equal(channel, "stage-local-media");
         stageMedia.push({ ...payload });
@@ -173,6 +178,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     argumentParser[0],
     ...[
       "projectionVideoUrl",
+      "prepareProjectionVideoSource",
       "setProjectionVideoSource",
       "publishStageLocalMedia",
       "disposePptxMediaLoad",

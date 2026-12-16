@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "crypto";
-import { copyFile, mkdir, readFile, realpath, stat } from "fs/promises";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, realpath, stat } from "fs/promises";
 import path from "path";
 
 export async function hashThemeAsset(filePath) {
   const hash = createHash("sha256");
-  hash.update(await readFile(filePath));
+  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
   return hash.digest("hex");
 }
 

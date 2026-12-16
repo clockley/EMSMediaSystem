@@ -824,23 +824,23 @@ window.renderPptxSlideBitmap = async function (source, slideIndex, cssWidth, ppi
   const signal = typeof ppi === "object" && ppi ? ppi.signal : options?.signal;
   return requestBitmap(source, slideIndex, cssWidth, 1, signal, readPpi(ppi));
 };
-async function encodeRemoteJpeg(blob, signal) {
+async function encodeRemoteJpeg(blob, signal, stage = false) {
   check(signal);
   const bitmap = await createImageBitmap(blob);
   try {
     check(signal);
-    const scale = Math.min(1, THUMBNAIL_BOX.width / bitmap.width, THUMBNAIL_BOX.height / bitmap.height);
+    const scale = stage ? Math.min(1, 640 / bitmap.width) : Math.min(1, THUMBNAIL_BOX.width / bitmap.width, THUMBNAIL_BOX.height / bitmap.height);
     const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)),
       Math.max(1, Math.round(bitmap.height * scale)));
     const ctx = canvas.getContext("2d", { alpha: false });
     for (;;) {
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = stage ? "#000" : "#fff";
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality: THUMBNAIL_QUALITY / 100 });
+      const jpeg = await canvas.convertToBlob({ type: "image/jpeg", quality: stage ? 0.86 : THUMBNAIL_QUALITY / 100 });
       check(signal);
       if (jpeg.type !== "image/jpeg") throw new Error("JPEG encoding unavailable");
-      if (jpeg.size <= REMOTE_THUMBNAIL_MAX_BYTES) return jpeg.arrayBuffer();
+      if (stage || jpeg.size <= REMOTE_THUMBNAIL_MAX_BYTES) return jpeg.arrayBuffer();
       if (canvas.width === 1 && canvas.height === 1) throw new Error("Thumbnail exceeds size limit");
       canvas.width = Math.max(1, Math.floor(canvas.width / 2));
       canvas.height = Math.max(1, Math.floor(canvas.height / 2));
@@ -857,17 +857,17 @@ window.renderRemotePptxSlide = function (url, index) {
 };
 
 // Chromium handles image formats outside the Go decoder set in this renderer.
-window.renderRemoteImage = function (url) {
+window.renderRemoteImage = function (url, stage = false) {
   const signal = combined(AbortSignal.timeout(20000));
   return track(fetch(url, { signal }).then(response => {
     if (!response.ok) throw new Error("Could not read thumbnail source");
     return response.blob();
-  }).then(blob => encodeRemoteJpeg(blob, signal)));
+  }).then(blob => encodeRemoteJpeg(blob, signal, stage)));
 };
 
-window.encodeRemotePptxCover = function (base64) {
+window.encodeRemotePptxCover = function (id) {
   check(shutdown.signal);
-  return track(encodeRemoteJpeg(new Blob([Uint8Array.fromBase64(base64)]), shutdown.signal));
+  return track(window.readPptxThumbnailCover(id).then(bytes => encodeRemoteJpeg(new Blob([bytes]), shutdown.signal)));
 };
 window.prefetchPptxSlideBitmaps = async function (
   source, slideCount, cssWidth = 128,

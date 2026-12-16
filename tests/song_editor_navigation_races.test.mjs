@@ -167,13 +167,14 @@ function navigationHarness() {
     checkIfSongInLibrary: () => lookup.promise,
     parseSongQueuePath: () => null,
     bibleUiEnabled: true,
+    isPptxPreviewVisible: () => false,
     NAVIGATION_STATES: { MEDIA: "media", BIBLE: "bible", SONGS: "songs", SLIDES: "slides" },
     navigationState: { state: "songs", transition(state) { this.state = state; } },
     PREVIEW_SURFACE_BIBLE: "bible",
     PREVIEW_SURFACE_SLIDES: "slides",
   });
   for (const name of [
-    "markSongEditorChanged", "restoreSongWorkspaceView", "hideMediaLibraryWorkspace",
+    "markSongEditorChanged", "restoreSongWorkspaceView", "closeSongSlidesOverview", "hideMediaLibraryWorkspace",
     "showMediaLibraryWorkspace", "syncPreviewStackSurface", "setBibleStyleEditorVisible",
     "setMediaCountdownOverlayVisible", "setMediaCountdownText", "setPreviewStackSurface",
     "syncLowerThirdFeatureAvailability", "installBibleWorkspaceEventGuards",
@@ -188,6 +189,23 @@ function navigationHarness() {
   ].join("\n"), context);
   return { context, elements, lookup };
 }
+
+test("returning from Songs to Media restores the open slide selector before browsing the library", () => {
+  const { context, elements } = navigationHarness();
+  let libraryVisible = false;
+  context.isPptxPreviewVisible = () => true;
+  context.showMediaLibraryWorkspace = () => { libraryVisible = true; };
+  context.hideMediaLibraryWorkspace = () => { libraryVisible = false; };
+  elements.get("songsWorkspace").hidden = false;
+
+  context.showMediaWorkspace();
+  assert.equal(elements.get("songsWorkspace").hidden, true);
+  assert.equal(libraryVisible, false);
+  assert.equal(context.navigationState.state, "media");
+
+  context.showMediaWorkspace();
+  assert.equal(libraryVisible, true);
+});
 
 for (const destination of ["Media", "Bible", "Slides"]) {
   for (const visible of [false, true]) {

@@ -319,6 +319,8 @@ test("createPptxThumbnailWindowService isolates thumbnails in a dedicated partit
     BrowserWindow: MockBrowserWindow,
     MessageChannelMain: MockMessageChannelMain,
     ipcMain: {
+      handle: (ch, fn) => ipcHandlers.set(ch, fn),
+      removeHandler: ch => ipcHandlers.delete(ch),
       on: (ch, fn) => ipcHandlers.set(ch, fn),
       removeListener: (ch) => ipcHandlers.delete(ch),
     },

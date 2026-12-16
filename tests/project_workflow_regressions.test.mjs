@@ -52,7 +52,7 @@ function sessionHarness() {
     invoke: async (channel, payload) => {
       calls.push(channel);
       if (channel === "read-project-file") return {
-        data: JSON.stringify({ mediaQueue: [], currentMode: 0 }), openToken: "pending",
+        snapshot: { mediaQueue: [], currentMode: 0 }, openToken: "pending",
       };
       return { ok: true };
     },
@@ -161,7 +161,7 @@ test("portable export writes a separate packed copy without activating it", asyn
   assert.equal(write.filePath, "/projects/old-Portable.emproj");
   assert.equal(write.mode, "packed");
   assert.equal(write.activateProject, false);
-  assert.equal(JSON.parse(write.data).projectGuid, "new-guid");
+  assert.equal(write.snapshot.projectGuid, "new-guid");
   assert.equal(context.currentProjectPath, "/projects/old.emproj");
   assert.equal(context.currentProjectGuid, "old-guid");
 });

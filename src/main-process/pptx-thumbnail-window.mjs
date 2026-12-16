@@ -41,6 +41,17 @@ export function createPptxThumbnailWindowService({
   const windowLifetimes = new WeakMap();
   let windowReadyPromise = null;
   let nextClientId = 0;
+  let nextCoverId = 0;
+  const covers = new Map();
+  ipcMain.handle("pptx-thumbnail-read-cover", (event, id) => {
+    if (event.sender !== thumbnailWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Unauthorized thumbnail request");
+    }
+    const bytes = covers.get(id);
+    if (!bytes) throw new Error("Thumbnail cover expired");
+    covers.delete(id);
+    return bytes;
+  });
   const clientCleanups = new Map();
   let destroyed = false;
 
@@ -218,15 +229,26 @@ export function createPptxThumbnailWindowService({
     renderRemoteSlide(url, index) {
       return runRemoteEncoder(`window.renderRemotePptxSlide(${JSON.stringify(url)}, ${JSON.stringify(index)})`);
     },
+    renderStageImage(url) {
+      return runRemoteEncoder(`window.renderRemoteImage(${JSON.stringify(url)}, true)`);
+    },
     renderRemoteImage(url) {
       return runRemoteEncoder(`window.renderRemoteImage(${JSON.stringify(url)})`);
     },
-    encodeRemoteCover(bytes) {
-      return runRemoteEncoder(`window.encodeRemotePptxCover(${JSON.stringify(bytes.toString("base64"))})`);
+    async encodeRemoteCover(bytes) {
+      const id = ++nextCoverId;
+      covers.set(id, bytes);
+      try {
+        return await runRemoteEncoder(`window.encodeRemotePptxCover(${id})`);
+      } finally {
+        covers.delete(id);
+      }
     },
     getWindow: () => thumbnailWindow,
     destroy() {
       destroyed = true;
+      covers.clear();
+      ipcMain.removeHandler("pptx-thumbnail-read-cover");
       ipcMain?.removeListener?.("pptx-thumbnail-connect", handleConnect);
       ipcMain?.removeListener?.("pptx-thumbnail-client-closed", handleClientClosed);
       for (const detach of clientCleanups.values()) detach();

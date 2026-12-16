@@ -68,15 +68,23 @@ export function synchronizeScheduleGroupMembership(
   { preserveExisting = false } = {},
 ) {
   const list = Array.isArray(items) ? items : [];
-  const sectionIds = new Set(
-    list
-      .filter(isScheduleSectionItem)
-      .map((item) => normalizedScheduleIdentity(item.id))
-      .filter(Boolean),
-  );
+  for (const _ of scheduleGroupMembershipSteps(list, preserveExisting)) {}
+  return list;
+}
+
+export function* scheduleGroupMembershipSteps(list, preserveExisting) {
+  const sectionIds = new Set();
+  for (const item of list) {
+    if (isScheduleSectionItem(item)) {
+      const id = normalizedScheduleIdentity(item.id);
+      if (id) sectionIds.add(id);
+    }
+    yield;
+  }
   let activeGroupId = "";
 
   for (const item of list) {
+    yield;
     if (!item || typeof item !== "object") continue;
     if (isScheduleSectionItem(item)) {
       activeGroupId = normalizedScheduleIdentity(item.id);
@@ -90,7 +98,6 @@ export function synchronizeScheduleGroupMembership(
         : activeGroupId || null;
     item.groupId = groupId;
   }
-  return list;
 }
 
 export function scheduleSectionIndexesForItems(items) {

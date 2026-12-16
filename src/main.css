@@ -1208,6 +1208,11 @@ footer {
     z-index: 10;
 }
 
+/* Browse Media owns input while open, including over a retained PPTX preview. */
+.preview-stack > #mediaLibraryWorkspace:not([hidden]) {
+    z-index: 11;
+}
+
 /* Workspace overlays sit above the live preview mirror; keep the hidden
    media layers from receiving stray clicks that would toggle playback. */
 .preview-stack:has(#bibleWorkspace:not([hidden]))>video#preview,

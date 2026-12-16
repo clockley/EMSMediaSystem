@@ -141,6 +141,6 @@ test("only audience applyTextMessage publishes native resolved text at audience 
   const publish = mediaWindow.match(/^function publishStageLocalMedia\([^\n]*\) \{[\s\S]*?^\}/m)?.[0];
   assert.ok(publish);
   assert.match(publish, /if \(isLowerThirdOutput\) return;/);
-  assert.match(publish, /\.\.\.\(presentation \? \{ presentation \} : \{\}\)/);
+  assert.match(publish, /\.\.\.\(presentation \? \{ presentation: stagePresentationFields\(presentation\) \} : \{\}\)/);
   assert.doesNotMatch(liveOutputs, /publishStageLocalMedia\("native"/);
 });

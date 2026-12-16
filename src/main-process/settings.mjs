@@ -23,8 +23,7 @@ SOFTWARE.
 */
 
 import writeFileAtomic from 'write-file-atomic';
-import { readFileSync, existsSync, renameSync } from 'fs';
-import { mkdir } from 'fs/promises';
+import { mkdir, readFile, rename } from 'fs/promises';
 
 // Memory cache
 const cache = {
@@ -51,7 +50,7 @@ function init(settingsDirPath) {
     cache.loadError = null;
     cache.revision = 0;
     cache.flushedRevision = 0;
-    loadSettings();
+    return loadSettings(cache.filePath, cache.generation);
 }
 
 function getSettingsDirPath() {
@@ -107,19 +106,10 @@ function setValueByPath(obj, path, value) {
 }
 
 // Load settings from disk
-function loadSettings() {
-    if (cache.data) {
-        return cache.data;
-    }
-
+async function loadSettings(filePath, generation) {
     try {
-        const filePath = getSettingsFilePath();
-        if (!existsSync(filePath)) {
-            cache.data = {};
-            return cache.data;
-        }
-
-        const data = readFileSync(filePath, 'utf-8');
+        const data = await readFile(filePath, 'utf-8');
+        if (generation !== cache.generation) return;
         const parsed = JSON.parse(data);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             const invalid = new TypeError('Settings file must contain a JSON object');
@@ -129,14 +119,16 @@ function loadSettings() {
         cache.data = parsed;
         return cache.data;
     } catch (err) {
-        const filePath = getSettingsFilePath();
+        if (generation !== cache.generation) return;
         const isCorrupt = err instanceof SyntaxError || err?.code === 'EMS_INVALID_SETTINGS';
         if (isCorrupt) {
             const backupPath = `${filePath}.corrupt-${Date.now()}-${process.pid}`;
             try {
-                renameSync(filePath, backupPath);
+                await rename(filePath, backupPath);
+                if (generation !== cache.generation) return;
                 console.error(`Settings file was corrupt and was preserved at ${backupPath}:`, err);
             } catch (backupError) {
+                if (generation !== cache.generation) return;
                 cache.writeBlocked = true;
                 cache.loadError = backupError;
                 console.error('Settings file was corrupt and could not be preserved; writes are disabled:', backupError);

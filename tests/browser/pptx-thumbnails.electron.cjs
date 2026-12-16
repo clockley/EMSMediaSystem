@@ -415,6 +415,11 @@ async function main() {
     const remoteFirst = colorCounts(nativeImage.createFromBuffer(first.data));
     assert.ok(remoteFirst.red > 100 && remoteFirst.blue > 100, JSON.stringify(remoteFirst));
     assert.deepEqual([...first.data.subarray(0, 2)], [0xff, 0xd8]);
+    const stageImagePath = path.join(directory, "stage image.png");
+    await fs.writeFile(stageImagePath, picture.resize({ width: 1280 }).toPNG());
+    const stageImage = await service.renderStageImage(require("node:url").pathToFileURL(stageImagePath).href);
+    assert.deepEqual([...stageImage.subarray(0, 2)], [0xff, 0xd8]);
+    assert.deepEqual(nativeImage.createFromBuffer(stageImage).getSize(), { width: 640, height: 360 });
     const coverPath = path.join(directory, "cover-only.pptx");
     await fs.writeFile(coverPath, zipSync({"docProps/thumbnail.png": picture.toPNG()}));
     const cover = await remoteThumbs.get({kind: "slides", path: coverPath}, 0);

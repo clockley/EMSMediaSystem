@@ -751,6 +751,38 @@ function sectionChildShouldShowWhenCollapsed(index, item, selectedQueueIndex, se
   );
 }
 
+// Track the markup used to create each row. Live progress and drag indicators
+// can update the DOM independently between schedule renders.
+const scheduleRowMarkup = new WeakMap();
+
+function updateScheduleRows(container, rows) {
+  if (!container.firstElementChild || !scheduleRowMarkup.has(container.firstElementChild)) {
+    container.innerHTML = rows.join("");
+    rows.forEach((html, i) => scheduleRowMarkup.set(container.children[i], html));
+    return;
+  }
+  let row = container.firstElementChild;
+  for (const html of rows) {
+    if (!row) {
+      container.insertAdjacentHTML("beforeend", html);
+      scheduleRowMarkup.set(container.lastElementChild, html);
+      continue;
+    }
+    const next = row.nextElementSibling;
+    if (scheduleRowMarkup.get(row) !== html) {
+      row.insertAdjacentHTML("beforebegin", html);
+      scheduleRowMarkup.set(row.previousElementSibling, html);
+      row.remove();
+    }
+    row = next;
+  }
+  while (row) {
+    const next = row.nextElementSibling;
+    row.remove();
+    row = next;
+  }
+}
+
 function renderQueue() {
   const listContainer = document.getElementById("mediaQueueList");
   if (!listContainer) return;
@@ -835,7 +867,7 @@ function renderQueue() {
   } else {
     // Queue order is the primary source of truth. Badges show live/cued
     // state, plus an optional start-offset label for non-zero cue starts.
-    listContainer.innerHTML = visibleQueueItems
+    const rows = visibleQueueItems
       .map(({ item, index, inSection, sectionIndex, collapsedPreview }, visibleIndex) => {
         const cueStartTime = queueItemCueStartTime(item);
         const hasCueStart = cueStartTime > 0;
@@ -985,8 +1017,8 @@ function renderQueue() {
       </span>
       ${liveProgressMarkup}
     </div>`;
-      })
-      .join("");
+      });
+    updateScheduleRows(listContainer, rows);
   }
   updateClearQueueButtonState();
   updateQueueStartControls();

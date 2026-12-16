@@ -893,7 +893,7 @@ function refreshSongEditorAfterStyleChange() {
       currentWorkspaceSong,
       currentSongRenderState,
     );
-    slideThumbnailCache.clear();
+    clearSlideThumbnailState();
   }
   const activeSection = songEditorSections[songEditorActiveIndex];
   if (activeSection) {
@@ -4286,6 +4286,8 @@ function slideThumbnailPixelRatio() {
 const SLIDE_THUMBNAIL_IDLE_MS = 3000;
 const slideThumbnailCache = new Map();
 const slideThumbnailTimers = new Map();
+const readySlideThumbnails = new Set();
+let renderingSlideThumbnails = false;
 
 const SLIDE_LAYOUT_TEMPLATES = Object.freeze([
   {
@@ -5406,10 +5408,10 @@ function renderDeckPageThumbnail(thumb, page, deck = currentDeck) {
   thumb.innerHTML = "";
   const signature = slideThumbnailSignature(page, deck);
   const cached = slideThumbnailCache.get(page?.id);
-  if (cached?.signature === signature && cached.dataUrl) {
+  if (cached?.signature === signature && cached.url) {
     thumb.classList.add("slides-page-list__thumb--rendered");
     thumb.style.backgroundColor = "#000";
-    thumb.style.backgroundImage = `url("${cached.dataUrl}")`;
+    thumb.style.backgroundImage = `url("${cached.url}")`;
     thumb.style.backgroundRepeat = "no-repeat";
     thumb.style.backgroundSize = "contain";
     thumb.style.backgroundPosition = "center";
@@ -5529,37 +5531,57 @@ function clearSlideThumbnailState() {
     clearTimeout(timer);
   }
   slideThumbnailTimers.clear();
+  readySlideThumbnails.clear();
+  for (const { url } of slideThumbnailCache.values()) URL.revokeObjectURL(url);
   slideThumbnailCache.clear();
 }
 
 function queueSlideThumbnailRender(pageId, delayMs = SLIDE_THUMBNAIL_IDLE_MS) {
   if (!currentDeck || !pageId) return;
-  const page = findPage(currentDeck, pageId);
-  if (!page) return;
-  const signature = slideThumbnailSignature(page, currentDeck);
-  const cached = slideThumbnailCache.get(pageId);
-  if (cached?.signature === signature && cached.dataUrl) return;
-  const existingTimer = slideThumbnailTimers.get(pageId);
-  if (existingTimer) clearTimeout(existingTimer);
+  readySlideThumbnails.delete(pageId);
+  clearTimeout(slideThumbnailTimers.get(pageId));
   const timer = setTimeout(() => {
     slideThumbnailTimers.delete(pageId);
-    void renderSlideThumbnailForPage(pageId, signature).catch((err) => {
-      console.warn("Failed to render slide thumbnail:", err);
-    });
+    readySlideThumbnails.add(pageId);
+    void drainSlideThumbnailQueue();
   }, Math.max(0, delayMs));
   slideThumbnailTimers.set(pageId, timer);
 }
 
-async function renderSlideThumbnailForPage(pageId, scheduledSignature) {
+async function drainSlideThumbnailQueue() {
+  if (renderingSlideThumbnails) return;
+  renderingSlideThumbnails = true;
+  try {
+    for (const pageId of readySlideThumbnails) {
+      readySlideThumbnails.delete(pageId);
+      try {
+        await renderSlideThumbnailForPage(pageId);
+      } catch (err) {
+        console.warn("Failed to render slide thumbnail:", err);
+      }
+      if (readySlideThumbnails.size) await scheduler.yield();
+    }
+  } finally {
+    renderingSlideThumbnails = false;
+  }
+}
+
+async function renderSlideThumbnailForPage(pageId) {
   const deck = currentDeck;
   const page = findPage(deck, pageId);
   if (!deck || !page) return;
-  if (slideThumbnailSignature(page, deck) !== scheduledSignature) return;
-  const dataUrl = await renderSlidePageThumbnailDataUrl(page, deck);
-  if (!dataUrl) return;
-  if (slideThumbnailSignature(page, deck) !== scheduledSignature) return;
-  slideThumbnailCache.set(pageId, { signature: scheduledSignature, dataUrl });
-  if (isSlidesWorkspaceVisible()) renderDeckPageStrip();
+  const scheduledSignature = slideThumbnailSignature(page, deck);
+  if (slideThumbnailCache.get(pageId)?.signature === scheduledSignature) return;
+  const blob = await renderSlidePageThumbnail(page, deck);
+  if (!blob || deck !== currentDeck || findPage(deck, pageId) !== page ||
+      slideThumbnailSignature(page, deck) !== scheduledSignature) return;
+  const previous = slideThumbnailCache.get(pageId);
+  if (previous) URL.revokeObjectURL(previous.url);
+  slideThumbnailCache.set(pageId, { signature: scheduledSignature, url: URL.createObjectURL(blob) });
+  if (isSlidesWorkspaceVisible()) {
+    const thumb = document.querySelector(`#slidesPageList [data-page-id="${CSS.escape(pageId)}"] .slides-page-list__thumb`);
+    if (thumb) renderDeckPageThumbnail(thumb, page, deck);
+  }
 }
 
 function slideThumbnailRectForFrame(frame) {
@@ -5748,7 +5770,7 @@ async function drawSlideThumbnailObject(ctx, object, deck) {
   ctx.restore();
 }
 
-async function renderSlidePageThumbnailDataUrl(page, deck) {
+async function renderSlidePageThumbnail(page, deck) {
   if (typeof document === "undefined") return "";
   const canvas = document.createElement("canvas");
   const pixelRatio = slideThumbnailPixelRatio();
@@ -5766,7 +5788,7 @@ async function renderSlidePageThumbnailDataUrl(page, deck) {
   try {
     // PNG keeps text edges and per-segment colors exact; JPEG introduces
     // visible color shifts and halos in small lyric thumbnails.
-    return canvas.toDataURL("image/png");
+    return await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
   } catch {
     return "";
   }

@@ -60,10 +60,19 @@ test("a disconnected lower-third display closes its fullscreen window", async ()
   assert.doesNotMatch(lowerThird, /getPrimaryDisplay\(\)/);
 });
 
+test("startup restores saved bounds and creates the control window before handling activation", async () => {
+  const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
+  const startup = source.slice(source.indexOf("app.whenReady().then"));
+  const initialWindow = startup.indexOf('measurePerformance("Creating window", createWindow)');
+  assert.ok(startup.indexOf("await settingsReady") >= 0 && initialWindow > startup.indexOf("await settingsReady"));
+  assert.ok(source.indexOf('app.on("activate"') > source.indexOf("app.whenReady().then") + initialWindow);
+  assert.match(source, /new BrowserWindow\(\{ \.\.\.mainWindowOptions, \.\.\.getWindowBounds\(\) \}\)/);
+});
+
 test("application shutdown includes settings persistence in awaited cleanup", async () => {
   const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
-  const beforeQuit = source.slice(source.indexOf('app.on("before-quit"'), source.indexOf('app.on("activate"'));
-  assert.match(beforeQuit, /const cleanupTasks = \[cleanupMediaStagingDir\(\), settings\.flush\(\)\]/);
+  const beforeQuit = source.slice(source.indexOf('app.on("before-quit"'), source.indexOf("app.whenReady().then"));
+  assert.match(beforeQuit, /const cleanupTasks = \[remoteShutdown, cleanupMediaStagingDir\(\), settings\.flush\(\)\]/);
   assert.ok(beforeQuit.indexOf("win.close()") < beforeQuit.indexOf("cleanupMediaStagingDir()"));
   assert.match(beforeQuit, /Promise\.allSettled\(cleanupTasks\)\.finally\(\(\) => \{\s*quitCleanupComplete = true;\s*app\.quit\(\)/);
 });

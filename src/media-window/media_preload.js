@@ -193,11 +193,7 @@ contextBridge.exposeInMainWorld("electron", {
   birth: mediaWindowBirth(process.argv),
   emsMediaUrlForPath: (filePath) => {
     if (typeof filePath !== "string" || filePath.length === 0) return "";
-    const cached = emsMediaUrlCache.get(filePath);
-    if (cached !== undefined) return cached;
-    const registered = ipcRenderer.sendSync("ems-media-register-path", filePath) || "";
-    if (registered) rememberEmsMediaUrl(filePath, registered);
-    return registered;
+    return emsMediaUrlCache.get(filePath) || "";
   },
 
   createFadeOut: (duration = 3, debug = false) => {

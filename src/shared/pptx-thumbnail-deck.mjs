@@ -1,6 +1,6 @@
 import { loadPresentation, SelectedSlideSource, revokeBlobUrls } from "ooxml-ui/pptx/dom";
 import { isDeferredPowerPointUrlSource, openPowerPointSource } from "./pptx-range-reader.mjs";
-import { parseDeckSlide, thumbnailLoadOptions } from "./pptx-slide-parser.mjs";
+import { parseDeckSlide } from "./pptx-slide-parser.mjs";
 import { documentSlideAssets, openSlideWorker } from "./pptx-slide-worker.mjs";
 
 function collectZoomTargets(elements, targets) {
@@ -32,7 +32,8 @@ export async function openThumbnailPresentation(bytes, openingSignal, { preferWo
         if (typeof resolved?.read === "function") archive = resolved;
         else bytes = resolved;
       }
-      const options = {...thumbnailLoadOptions, ...ensureDocumentAssets().options};
+      // Use the yielding archive reader for the document fallback.
+      const options = {slideIndices: [], allowExternalImages: false, thumbnailOnly: true, ...ensureDocumentAssets().options};
       const source = archive
         ? new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {...options, rangeArchive: archive})
         : new SelectedSlideSource(bytes, options);

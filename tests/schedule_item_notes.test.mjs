@@ -359,6 +359,6 @@ test("clearing a note clears its stage opt-in and Saved waits for autosave", asy
   const autosaveEnd = project.indexOf("\nasync function stampBaselineForQueueItems", autosaveStart);
   const autosave = project.slice(autosaveStart, autosaveEnd);
   assert.match(autosave, /const completion = new Promise/);
-  assert.match(autosave, /await autosaveWriteQueue\.run/);
+  assert.match(autosave, /await commitLatestAutosave\(/);
   assert.match(autosave, /return completion;/);
 });

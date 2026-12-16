@@ -73,7 +73,8 @@ import { tickerDurationSeconds, tickerPhaseDelaySeconds } from "../shared/alert-
 import { createSerializedAsyncQueue } from "../shared/async-operation-ownership.min.mjs";
 import { LocalVideoRelay } from "../shared/local-video-relay.min.mjs";
 import { createProjectionTracker } from "../shared/song-projection.min.mjs";
-import { renderSongSectionHTML } from "../shared/native-slide-renderer.min.mjs";
+import { stagePresentationFields } from "../shared/stage-native-presentation.min.mjs";
+import { fitTextElementToBox, renderSongSectionHTML } from "../shared/native-slide-renderer.min.mjs";
 let hlsInstance = null;
 let dashPlayer = null;
 let previewRtcPeer = null;
@@ -274,6 +275,21 @@ function projectionVideoUrl(source) {
   return source;
 }
 
+// Startup arguments and slipstream normally include the URL already. On a
+// cold miss keep the renderer responsive while main registers the clip.
+async function prepareProjectionVideoSource(source) {
+  const localPath = /^file:\/\//i.test(source) ? localPathFromFileUrl(source) : source;
+  if (emsMediaUrlForPath && isEmsMediaEligiblePath(localPath) && projectionVideoUrl(source) === source) {
+    const isCurrent = currentVideoSourceOwner();
+    const pairs = await ipcRenderer.invoke("ems-media-register-paths", [localPath]);
+    if (!isCurrent()) return null;
+    const registered = pairs.find(([candidate]) => candidate === localPath)?.[1];
+    if (registered) registeredProjectionMediaUrls.set(localPath, registered);
+  }
+  setProjectionVideoSource(source);
+  return currentVideoSourceOwner();
+}
+
 /**
  * Point the projection <video> at `url`, or detach it entirely when `url` is
  * empty. Routing every source change through here keeps `videoSourceGeneration`
@@ -307,7 +323,7 @@ function publishStageLocalMedia(kind, url = "", slideIndex = 0, presentation = n
     playbackId: audiencePlaybackId,
     audienceSessionId,
     sourceGeneration: videoSourceGeneration,
-    ...(presentation ? { presentation } : {}),
+    ...(presentation ? { presentation: stagePresentationFields(presentation) } : {}),
   });
 }
 /** Whether the operator last asked the projection clip to play (vs. pause). */
@@ -1274,9 +1290,9 @@ async function activateVideoTarget(data) {
   if (data.startVolume != null && video) {
     video.volume = data.startVolume;
   }
-  setProjectionVideoSource(mediaFile);
-  const isCurrent = currentVideoSourceOwner();
   const pauseRevision = explicitPauseRevision;
+  const isCurrent = await prepareProjectionVideoSource(mediaFile);
+  if (!isCurrent?.()) return false;
   // The previous clip's natural end hid this element; a slipstreamed clip is
   // only ever seen again if the surface is explicitly restored here.
   setProjectionVideoVisible(true);
@@ -3540,32 +3556,6 @@ function renderSlideTextObjectBackground(box, object) {
   box.appendChild(bgEl);
 }
 
-function fitTextElementToBox(box, textEl, { baseSize, minSize, mode = "fit" } = {}) {
-  if (!box || !textEl) return;
-  const boxWidth = Math.max(1, box.clientWidth || box.getBoundingClientRect().width || 0);
-  const boxHeight = Math.max(1, box.clientHeight || box.getBoundingClientRect().height || 0);
-  if (!boxWidth || !boxHeight) return;
-  let size = Math.max(1, Number(baseSize) || 1);
-  const min = Math.max(1, Math.min(size, Number(minSize) || size));
-  const hardMin = Math.min(size, TEXT_OUTPUT_HARD_MIN_FONT_SIZE);
-  textEl.style.fontSize = `${size}px`;
-  const overflows = () =>
-    textEl.scrollHeight > Math.ceil(boxHeight) + 1 ||
-    textEl.scrollWidth > Math.ceil(boxWidth) + 1;
-  const normalMin = mode === "none" ? size : min;
-  while (size > normalMin && overflows()) {
-    size = Math.max(normalMin, Math.floor(size * 0.92));
-    textEl.style.fontSize = `${size}px`;
-  }
-  // The configured minimum is a design preference, not permission to crop
-  // live text. Continue to an emergency floor when the real output is smaller
-  // or shaped differently from the operator-side measurement surface.
-  while (size > hardMin && overflows()) {
-    size = Math.max(hardMin, Math.floor(size * 0.92));
-    textEl.style.fontSize = `${size}px`;
-  }
-}
-
 function renderSlideObjects(textContent, objects, message) {
   textContent.textContent = "";
   textContent.classList.add("scripture-render--slide-objects");
@@ -3727,10 +3717,10 @@ function textPresentationSignature(message, bodyText, referenceText, attribution
       ? message.lowerThirdSegments.map((segment) => segment?.text || segment).join("|")
       : "",
     slideObjects: Array.isArray(message.slideObjects)
-      ? JSON.stringify(message.slideObjects)
+      ? message.slideObjects
       : "",
     slideTextObjects: Array.isArray(message.slideTextObjects)
-      ? JSON.stringify(message.slideTextObjects)
+      ? message.slideTextObjects
       : "",
     textBoxPosition: message.textBoxPosition && message.textBoxPosition.left !== undefined 
       ? `${message.textBoxPosition.left},${message.textBoxPosition.top},${message.textBoxPosition.width},${message.textBoxPosition.height}`
@@ -4444,10 +4434,9 @@ async function loadMedia() {
   if (autoPlay) {
     beginPlaybackStateStabilizing();
   }
-  setProjectionVideoSource(mediaFile);
-
-  const isCurrent = currentVideoSourceOwner();
   const pauseRevision = explicitPauseRevision;
+  const isCurrent = await prepareProjectionVideoSource(mediaFile);
+  if (!isCurrent?.()) return false;
   const ts = await ipcRenderer.invoke("get-system-time");
   if (!isCurrent()) return false;
   if (strtTm != 0) {

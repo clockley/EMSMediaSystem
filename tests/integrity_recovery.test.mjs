@@ -33,7 +33,7 @@ test("corrupt settings are preserved before replacement settings are written", a
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path.join(root, "settings.json"), "{broken", "utf8");
 
-  settings.init(root);
+  await settings.init(root);
   await settings.set("fresh", true);
   await settings.flush();
 
@@ -201,7 +201,7 @@ test("Bible sidecar can restart after an executable spawn error", async t => {
 test("replacing settings during a flush preserves the replacement for the next flush", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-settings-flush-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  settings.init(root);
+  await settings.init(root);
   settings.setSync({ label: "before" });
   const first = settings.flush();
   settings.setSync({ label: "after" });

@@ -153,7 +153,7 @@ test("closing during a packed soundtrack change flushes the committed selection"
   const source = readFileSync(path.join(root, "src/control-window/app-project-session.mjs"), "utf8");
   const projectQueue = createSerializedAsyncQueue();
   const edit = source.slice(source.indexOf("const editProjectBackgroundAudio ="), source.indexOf("const requestProjectSave ="));
-  const ownership = source.slice(source.indexOf("function forCurrentProject("), source.indexOf("// Autosave IPC writes"));
+  const ownership = source.slice(source.indexOf("function forCurrentProject("), source.indexOf("let autosaveInFlight"));
   for (const saved of [true, false]) {
     let finishSave;
     let saving;

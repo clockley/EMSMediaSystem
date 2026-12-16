@@ -153,8 +153,7 @@ test("control and main wire schedule thumbnails through guarded IPC", () => {
   assert.match(liveOutputs, /invoke\("stage-item-thumbnail", \{ kind, path: filePath, revision \}\)/);
   assert.match(liveOutputs, /kind === "image" \|\| kind === "video"/);
   assert.match(main, /assertControlSender\(event\);\s+if \(request\?\.kind !== "video" && request\?\.kind !== "image"\)/);
-  assert.match(main, /nativeImage\.createFromPath\(localPath\)/);
-  assert.match(main, /source\.resize\(\{ width: 640, quality: "good" \}\)/);
+  assert.match(main, /pptxThumbnailService\.renderStageImage\(pathToFileURL\(localPath\)\.href\)/);
   assert.match(main, /STAGE_IMAGE_THUMBNAIL_CACHE_LIMIT = 200/);
   assert.match(main, /rm\(entry\.filePath, \{ force: true \}\)/);
   assert.match(main, /event\.sender !== stageWindow\.webContents/);

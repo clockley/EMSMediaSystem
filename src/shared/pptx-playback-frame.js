@@ -1,6 +1,5 @@
 import { documentSlideAssets, openSlideWorker } from "./pptx-slide-worker.mjs";
 import { openPowerPointSource } from "./pptx-range-reader.mjs";
-import { readSelectedEntry } from "./pptx-selected-entry.mjs";
 import { createPptxViewer } from "pptx-vanilla-viewer";
 import { SelectedSlideSource, loadPresentation, resolveSlideAssets, revokeBlobUrls } from "ooxml-ui/pptx/dom";
 import { collectImagePaths, describeFontEmbedding, finishAnimationGroupSteps, partitionTemplateElements, PresentationAnimationController, resolveAuthoredCustomShowId } from "ooxml-ui/pptx";
@@ -521,7 +520,6 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
             ...ensureAssets().options,
             metafilePreviewSize,
             slideIndices: [],
-            readSelectedEntry,
             rangeArchive: fallbackArchive,
           },
         );
@@ -615,7 +613,7 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         }
       }
       const opening = new SelectedSlideSource(buffer, {
-        ...ensureAssets().options, metafilePreviewSize, slideIndices: [index], readSelectedEntry, rangeArchive: archive,
+        ...ensureAssets().options, metafilePreviewSize, slideIndices: [index], rangeArchive: archive,
       }, archive && ((handler, progress) => prepareOpeningSlideImages(handler, archive, progress)));
       await viewer.loadFile(opening);
       signal?.throwIfAborted();

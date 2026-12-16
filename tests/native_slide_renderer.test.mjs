@@ -187,7 +187,7 @@ test("song operator preview plays video backgrounds without restarting on slide 
 
 test("audience and stage share AST formatting and safe escaping", async () => {
   const audience = await readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8");
-  assert.match(audience, /import \{ renderSongSectionHTML \} from "\.\.\/shared\/native-slide-renderer\.min\.mjs"/);
+  assert.match(audience, /import \{ fitTextElementToBox, renderSongSectionHTML \} from "\.\.\/shared\/native-slide-renderer\.min\.mjs"/);
   assert.equal(escapeHtml(`<>&"'`), "&lt;&gt;&amp;&quot;&#039;");
   assert.equal(escapeHtml(0), ""); // Deliberately retain audience falsy semantics.
   const imported = { ...line("Lyrics", { fontSizePt: 24 }), align: "right", paragraphStyle: { beforePt: 6 } };

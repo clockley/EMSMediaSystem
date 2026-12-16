@@ -97,6 +97,7 @@ import {
   isBibleWorkspaceVisible,
   isLocalAppWindowPresentationActive,
   isPresentationActiveForBibleLowerThird,
+  isPptxPreviewVisible,
   isQueuePresentationActive,
   jumpBibleReferenceToBrowser,
   loadBibleVersionMetadataFromSidecar,
@@ -478,10 +479,13 @@ function bindDeckPagesResize(workspace = document.getElementById("slidesWorkspac
 }
 
 function showMediaWorkspace() {
+  const returningToDeck = [NAVIGATION_STATES.SONGS, NAVIGATION_STATES.BIBLE, NAVIGATION_STATES.SLIDES]
+    .includes(navigationState.state) && isPptxPreviewVisible();
   hideBibleWorkspace();
   hideSongsWorkspace();
   hideSlidesWorkspace();
-  showMediaLibraryWorkspace();
+  if (returningToDeck) hideMediaLibraryWorkspace();
+  else showMediaLibraryWorkspace();
   syncPreviewStackSurface();
   document.getElementById("customControls")?.style.setProperty("visibility", "hidden");
   setMediaCountdownOverlayVisible(false);

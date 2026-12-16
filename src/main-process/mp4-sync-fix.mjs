@@ -819,8 +819,8 @@ export async function analyzeMp4SyncSamplesUncached(filePath) {
   let slot;
   try {
     slot = acquireMp4WorkerSlot();
-  } catch {
-    return analyzeMp4SyncSamplesInline(filePath);
+  } catch (error) {
+    throw createMp4LifecycleError(`Could not start MP4 sync worker: ${error.message}`);
   }
   return new Promise((resolve, reject) => {
     const id = nextMp4TaskId++;

@@ -102,8 +102,10 @@ import { createSerializedAsyncQueue } from "../shared/async-operation-ownership.
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
 import {
   DEFAULT_SCHEDULE_GROUP_NAME,
-  synchronizeScheduleGroupMembership,
+  scheduleGroupMembershipSteps,
 } from "../shared/schedule-item-availability.mjs";
+
+import { writeAutosaveChunks } from "../shared/autosave-stream.mjs";
 
 const PROJECT_SCHEMA_VERSION = 2;
 
@@ -115,6 +117,8 @@ const PROJECT_GUID_RE =
 let autosaveWriteTimer = null;
 
 let autosaveWriteWaiters = [];
+let autosaveRevision = 0;
+let committedAutosaveRevision = -1;
 
 let currentProjectPath = "";
 
@@ -147,9 +151,7 @@ function forCurrentProject(action) {
   };
 }
 
-// Autosave IPC writes must complete in submission order. Otherwise a slow,
-// older snapshot can finish after a newer note edit and overwrite it.
-const autosaveWriteQueue = createSerializedAsyncQueue();
+let autosaveInFlight = null;
 
 function projectGuidFromState(state) {
   return (
@@ -315,10 +317,10 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
   }
   try {
     await syncCurrentPptxSlideForProjectSnapshot();
-    const data = JSON.stringify({ ...buildProjectStateSnapshot(), backgroundAudio }, null, 2);
+    const snapshot = { ...buildProjectStateSnapshot(), backgroundAudio };
     const result = await invoke("write-project-file", {
       filePath: currentProjectPath,
-      data,
+      snapshot,
       mode: currentProjectStorageMode === "packed" ? "packed" : "working",
       activateProject: true,
     });
@@ -369,26 +371,29 @@ function ensureProjectQueueItemId(item, prefix, usedIds = null) {
   return id;
 }
 
-function ensureProjectQueueIdentityAndGroups({ preserveExistingGroups = false } = {}) {
+function* projectQueueIdentitySteps(preserveExistingGroups) {
   const usedIds = new Set();
   for (const item of mediaQueue) {
+    yield;
     if (!item || typeof item !== "object") continue;
     ensureProjectQueueItemId(item, item.type === "section" ? "section" : "cue", usedIds);
     if (item.type === "section" && item.parentId == null) item.parentId = null;
   }
-  synchronizeScheduleGroupMembership(mediaQueue, {
-    preserveExisting: preserveExistingGroups,
-  });
+  yield* scheduleGroupMembershipSteps(mediaQueue, preserveExistingGroups);
+}
+
+function ensureProjectQueueIdentityAndGroups({ preserveExistingGroups = false } = {}) {
+  for (const _ of projectQueueIdentitySteps(preserveExistingGroups)) {}
 }
 
 function buildProjectQueueSnapshot() {
   // Save the membership that was loaded or deliberately assigned by queue
   // mutations. Only missing or dangling group ids fall back to position.
   ensureProjectQueueIdentityAndGroups({ preserveExistingGroups: true });
-  return mediaQueue.map(buildProjectQueueItemSnapshot);
+  return mediaQueue.map(item => buildProjectQueueItemSnapshot(item));
 }
 
-function buildProjectQueueItemSnapshot(item) {
+function buildProjectQueueItemSnapshot(item, deferNormalization = false) {
   if (item?.type === "section") {
     return {
       id: ensureProjectQueueItemId(item, "section"),
@@ -400,7 +405,7 @@ function buildProjectQueueItemSnapshot(item) {
     };
   }
   const bibleEntry = isQueueItemBible(item)
-    ? projectBibleReferenceEntryForQueueItem(item)
+    ? projectBibleReferenceEntryForQueueItem(item, deferNormalization)
     : null;
   const songEntry = isQueueItemSong(item) ? item : null;
   const deckBackedEntry = songEntry?.deckSnapshot ? songEntry : null;
@@ -461,10 +466,10 @@ function buildProjectQueueItemSnapshot(item) {
     bible: bibleEntry || undefined,
     source: songEntry?.source,
     songSnapshot: deckBackedEntry ? undefined : songEntry?.songSnapshot,
-    deckSnapshot: songEntry?.deckSnapshot ? normalizeSlideDeck(songEntry.deckSnapshot) : undefined,
+    deckSnapshot: songEntry?.deckSnapshot && !deferNormalization ? normalizeSlideDeck(songEntry.deckSnapshot) : songEntry?.deckSnapshot || undefined,
     sequence: songEntry?.sequence,
     render: songEntry?.render,
-    itemTheme: normalizeItemTheme(item.itemTheme || bibleEntry?.itemTheme),
+    itemTheme: deferNormalization ? item.itemTheme || bibleEntry?.itemTheme : normalizeItemTheme(item.itemTheme || bibleEntry?.itemTheme),
   };
 }
 
@@ -516,7 +521,7 @@ function buildProjectStateSnapshot(opts = {}) {
     currentMode,
     currentQueueIndex,
     previewCueIndex,
-    mediaQueue: buildProjectQueueSnapshot(),
+    mediaQueue: opts.queue ?? buildProjectQueueSnapshot(),
   };
 }
 
@@ -935,7 +940,66 @@ function applyProjectStateSnapshot(state, opts = {}) {
   });
 }
 
+// A yielded snapshot may span operator edits. Discard that upload and capture
+// the newer state before acknowledging any caller, including a close flush.
+async function persistAutosave() {
+  const session = projectSessionRevision;
+  for (;;) {
+    const revision = autosaveRevision;
+    const superseded = new Error("Autosave changed during capture");
+    function checkpoint() {
+      if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
+      if (revision !== autosaveRevision) throw superseded;
+    }
+    let upload;
+    try {
+      let deadline = performance.now() + 4;
+      for (const _ of projectQueueIdentitySteps(true)) {
+        if (performance.now() < deadline) continue;
+        await scheduler.yield();
+        checkpoint();
+        deadline = performance.now() + 4;
+      }
+      function* queueItems() {
+        for (const item of mediaQueue) yield buildProjectQueueItemSnapshot(item, true);
+      }
+      const snapshot = buildProjectStateSnapshot({ queue: queueItems() });
+      upload = await invoke("begin-autosave-upload");
+      checkpoint();
+      await writeAutosaveChunks(snapshot, chunk => invoke("append-autosave-chunk", upload, chunk), checkpoint);
+      const result = await invoke("save-autosave-project-state", upload);
+      if (result?.ok !== true) throw new Error("Autosave was not committed");
+      upload = null;
+      checkpoint();
+      committedAutosaveRevision = revision;
+      return;
+    } catch (error) {
+      if (error !== superseded) throw error;
+    } finally {
+      if (upload) await invoke("discard-autosave-upload", upload).catch(() => {});
+    }
+  }
+}
+
+async function commitLatestAutosave() {
+  const session = projectSessionRevision;
+  while (committedAutosaveRevision !== autosaveRevision) {
+    if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
+    if (autosaveInFlight && autosaveInFlight.session !== session) {
+      // The previous project still owns the upload slot until its cleanup finishes.
+      await autosaveInFlight.completion.catch(() => {});
+      continue;
+    }
+    autosaveInFlight ??= {
+      session,
+      completion: persistAutosave().finally(() => { autosaveInFlight = null; }),
+    };
+    await autosaveInFlight.completion;
+  }
+}
+
 function scheduleAutosaveProjectState() {
+  autosaveRevision++;
   const completion = new Promise((resolve) => {
     autosaveWriteWaiters.push(resolve);
   });
@@ -948,9 +1012,7 @@ function scheduleAutosaveProjectState() {
     autosaveWriteWaiters = [];
     let saved = true;
     try {
-      const snapshot = buildProjectStateSnapshot();
-      const result = await autosaveWriteQueue.run(() => invoke("save-autosave-project-state", snapshot));
-      if (result?.ok !== true) throw new Error("Autosave was not committed");
+      await commitLatestAutosave();
     } catch (err) {
       saved = false;
       console.error("autosave failed:", err);
@@ -990,6 +1052,7 @@ async function stampBaselineForQueueItems(items, opts = {}) {
 
 /** Persist pending autosave on app close without re-reading baselines from disk. */
 async function flushAutosaveOnClose() {
+  autosaveRevision++;
   if (autosaveWriteTimer !== null) {
     clearTimeout(autosaveWriteTimer);
     autosaveWriteTimer = null;
@@ -997,9 +1060,7 @@ async function flushAutosaveOnClose() {
   const waiters = autosaveWriteWaiters;
   autosaveWriteWaiters = [];
   try {
-    const snapshot = buildProjectStateSnapshot();
-    const result = await autosaveWriteQueue.run(() => invoke("save-autosave-project-state", snapshot));
-    if (result?.ok !== true) throw new Error("Autosave was not committed");
+    await commitLatestAutosave();
     for (const resolve of waiters) resolve(true);
   } catch (error) {
     for (const resolve of waiters) resolve(false);
@@ -1177,7 +1238,7 @@ async function openProjectByPathSerialized(filePath) {
   const project = await invoke("read-project-file", filePath);
   let committed = false;
   try {
-    const parsed = JSON.parse(project.data);
+    const parsed = project.snapshot;
     assertProjectSwitchContentUnchanged(outgoingFingerprint);
     if (!(
       await applyProjectStateSnapshot(
@@ -1218,7 +1279,7 @@ async function saveProjectAsDialog() {
     });
     const result = await invoke("write-project-file", {
       filePath: res.filePath,
-      data: JSON.stringify(snapshot, null, 2),
+      snapshot,
       mode: snapshot.projectStorageMode,
       activateProject: true,
     });
@@ -1256,17 +1317,13 @@ async function exportPortableProjectDialog() {
       return false;
     }
     await syncCurrentPptxSlideForProjectSnapshot();
-    const data = JSON.stringify(
-      buildProjectStateSnapshot({
-        projectGuid: generateProjectGuid(),
-        projectCreated: new Date().toISOString(),
-      }),
-      null,
-      2,
-    );
+    const snapshot = buildProjectStateSnapshot({
+      projectGuid: generateProjectGuid(),
+      projectCreated: new Date().toISOString(),
+    });
     await invoke("write-project-file", {
       filePath: res.filePath,
-      data,
+      snapshot,
       mode: "packed",
       activateProject: false,
     });

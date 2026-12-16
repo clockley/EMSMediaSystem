@@ -17,6 +17,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const { contextBridge, ipcRenderer } = require("electron/renderer");
 
+contextBridge.exposeInMainWorld("readPptxThumbnailCover", id => ipcRenderer.invoke("pptx-thumbnail-read-cover", id));
+
 contextBridge.exposeInMainWorld("notifyPptxThumbnailClientClosed", clientId => {
   ipcRenderer.send("pptx-thumbnail-client-closed", clientId);
 });

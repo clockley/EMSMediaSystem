@@ -234,7 +234,7 @@ test("settings.flush serializes concurrent async writes without losing in-flight
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-settings-async-"));
   t.after(() => rm(root, { recursive: true, force: true }));
 
-  settings.init(path.join(root, "nested-profile"));
+  await settings.init(path.join(root, "nested-profile"));
   settings.setSync("step", 1);
   const f1 = settings.flush();
   await settings.set("step", 2);

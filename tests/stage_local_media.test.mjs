@@ -8,6 +8,7 @@ import { stageDeckKey } from "../src/main-process/stage-item-media.mjs";
 
 // Production imports built modules; load the sanitizer against its source dependency.
 const source = (await readFile(new URL("../src/main-process/stage-local-media.mjs", import.meta.url), "utf8"))
+  .replace('"../shared/stage-native-presentation.min.mjs"', JSON.stringify(new URL("../src/shared/stage-native-presentation.mjs", import.meta.url).href))
   .replace('"./stage-item-media.min.mjs"', JSON.stringify(new URL("../src/main-process/stage-item-media.mjs", import.meta.url).href));
 const { sanitizeStageLocalMedia } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
