@@ -1,6 +1,7 @@
 package host
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -425,5 +426,68 @@ func TestSlideStepRetainsSchedule(t *testing.T) {
 	step.ScheduleRevision++
 	if err := r.svc.UpdateState(step); err == nil {
 		t.Fatal("accepted slide update for an unknown schedule revision")
+	}
+}
+
+// Pause the first snapshot after capture but before the transport accepts it.
+type pausedSnapshotPeer struct {
+	fakePeer
+	captured chan struct{}
+	resume   chan struct{}
+}
+
+func (p *pausedSnapshotPeer) SendText(data []byte) error {
+	var frame struct {
+		Type     string
+		Revision int64
+	}
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return err
+	}
+	if frame.Type == protocol.TypeSnapshot && frame.Revision == 1 {
+		close(p.captured)
+		<-p.resume
+	}
+	return p.fakePeer.SendText(data)
+}
+
+func TestHelloSnapshotCannotOvertakeConcurrentScheduleUpdate(t *testing.T) {
+	p := &pausedSnapshotPeer{captured: make(chan struct{}), resume: make(chan struct{})}
+	lp := &livePeer{ctx: context.Background(), conn: p, ready: make(chan struct{}), open: true,
+		peerID: "phone", limiter: newBucket(20, 8, time.Now())}
+	close(lp.ready)
+	s := New(Config{})
+	s.peers = map[string]*livePeer{lp.peerID: lp}
+	if err := s.UpdateState(StateUpdate{ScheduleRevision: 1, StateRevision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	helloDone := make(chan struct{})
+	go func() {
+		s.onMessage(lp, []byte(`{"v":1,"type":"hello"}`))
+		close(helloDone)
+	}()
+	select {
+	case <-p.captured:
+	case <-time.After(time.Second):
+		t.Fatal("initial snapshot was not sent")
+	}
+	updated := make(chan error, 1)
+	go func() { updated <- s.UpdateState(StateUpdate{ScheduleRevision: 2, StateRevision: 2}) }()
+	select {
+	case err := <-updated:
+		close(p.resume)
+		<-helloDone
+		t.Fatalf("update overtook the initial snapshot: %v", err)
+	case <-time.After(30 * time.Millisecond):
+		close(p.resume)
+	}
+	<-helloDone
+	if err := <-updated; err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{protocol.TypeSnapshot, protocol.TypeState} {
+		if got := p.lastOf(typ)["revision"]; got != float64(2) {
+			t.Errorf("final %s revision = %v", typ, got)
+		}
 	}
 }

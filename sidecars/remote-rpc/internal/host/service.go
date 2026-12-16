@@ -256,6 +256,7 @@ type Service struct {
 	cfg            Config
 
 	lifecycle     sync.RWMutex // serializes session creation and teardown, including worker joins
+	publication   sync.Mutex   // orders state capture and delivery across snapshots, updates and action results
 	mu            sync.Mutex
 	running       bool
 	api           PairingAPI
@@ -574,6 +575,8 @@ func (s *Service) UpdateState(u StateUpdate) error {
 	if u.SelectedItemID != "" && !protocol.ValidID(u.SelectedItemID) || u.LiveItemID != "" && !protocol.ValidID(u.LiveItemID) {
 		return rpc.NewError(rpc.CodeInvalidParams, "invalid item id")
 	}
+	s.publication.Lock()
+	defer s.publication.Unlock()
 	s.mu.Lock()
 	prev, had, partial := s.state, s.haveState, s.partialState
 	if u.StateOnly {

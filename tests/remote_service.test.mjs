@@ -284,6 +284,28 @@ test("a sidecar crash restarts with a fresh pairing session and bounded attempts
   assert.match(r.service.status().message, /Turn it on again/);
 });
 
+test("a restart that crashes during startup cannot reuse the previous session's healthy uptime", async () => {
+  let now = 1;
+  const r = rig({ fakeTimers: true, options: { maxRestarts: 1, now: () => now } });
+  await r.service.enable();
+  now += 61000;
+  const crash = () => r.client.exitListeners[0]({ expected: false });
+  crash();
+  const call = r.client.call.bind(r.client);
+  r.client.call = async () => { crash(); throw new Error("sidecar exited during startup"); };
+  r.timers[0].fn();
+  await r.service.operation;
+  assert.equal(r.service.status().state, "error");
+  assert.equal(r.timers.length, 1);
+
+  r.client.call = call;
+  await r.service.enable();
+  crash();
+  assert.equal(r.service.status().state, "starting");
+  assert.equal(r.timers.length, 2);
+  r.service.close();
+});
+
 test("an expected exit does not trigger a restart", async () => {
   const r = rig();
   await r.service.enable();
@@ -301,6 +323,21 @@ test("the sidecar reporting an ended session moves the service to an error state
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(r.client.stopped >= 1, true);
   assert.equal((await r.service.enable()).state, "on", "the operator can turn it back on");
+});
+
+test("an immediate retry waits for the expired sidecar to finish stopping", async () => {
+  const r = rig();
+  await r.service.enable();
+  const stopped = Promise.withResolvers();
+  r.client.stop = () => stopped.promise;
+  r.client.note("remote.statusChanged", { state: "error" });
+  r.client.note("remote.statusChanged", { state: "stopped" });
+  const retry = r.service.enable();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(r.client.calls.length, 1);
+  stopped.resolve();
+  assert.equal((await retry).state, "on");
+  assert.equal(r.client.calls.length, 2);
 });
 
 test("close releases the sidecar permanently and stops UI updates", async () => {
@@ -714,6 +751,7 @@ test("a session ending before its start reply leaves no pairing refresh running"
   assert.equal(status.state, "error");
   assert.equal(status.pairUrl, "");
   assert.equal(r.timers.length, 0);
+  await r.service.operation;
   assert.equal(r.client.stopped, 1);
 });
 
@@ -784,4 +822,18 @@ test("a sidecar thumbnail miss resolves only the scheduled source and returns it
     sourcePath: "/media/welcome.mp4", version: "123:456",
   });
   assert.deepEqual(calls, [["/media/welcome.mp4", 0, true], ["/media/welcome.mp4", 0, false]]);
+});
+
+test("supervised restart waits for the failed process even after backoff expires", async () => {
+  const r = await connectedRig({ fakeTimers: true });
+  const child = Promise.withResolvers();
+  r.client.exitListeners[0]({ expected: false, exited: child.promise });
+  r.timers.at(-1).fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(r.client.calls.length, 1);
+  child.resolve();
+  await r.service.operation;
+  assert.equal(r.client.calls.length, 2);
+  assert.equal(r.service.status().state, "on");
+  r.service.close();
 });

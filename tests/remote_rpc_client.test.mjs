@@ -149,6 +149,30 @@ test("an unexpected exit rejects pending calls and notifies listeners", async (t
   await again;
 });
 
+test("a call between process exit and stdio close cannot replace the dying session", async (t) => {
+  const { client, children } = harness(t);
+  const first = client.call("remote.ping");
+  const child = children[0];
+  child.exitCode = 1;
+  const retry = client.call("remote.ping");
+  child.emit("close", 1, null);
+  await assert.rejects(first, /exited with code 1/);
+  await assert.rejects(retry, /stopping/);
+  assert.equal(children.length, 1);
+  const next = client.call("remote.ping");
+  const [request] = children[1].written;
+  emit(children[1], { jsonrpc: "2.0", id: request.id, result: {} });
+  await next;
+});
+
+test("shutdown refuses new calls even while the process is still alive", async (t) => {
+  const { client } = harness(t);
+  client.start();
+  const stopped = client.stop();
+  await assert.rejects(client.call("remote.ping"), /stopping/);
+  await stopped;
+});
+
 test("stop closes stdin gracefully and reports an expected exit", async (t) => {
   const { client, children } = harness(t, { exitOnStdinEnd: true });
   const exits = [];
@@ -176,6 +200,17 @@ test("an oversized message from the sidecar ends the session", async (t) => {
   assert.equal(children[0].killed, true);
 });
 
+test("the stdout limit counts UTF-8 bytes in a partial line after a valid message", async (t) => {
+  const { client, children } = harness(t);
+  const pending = client.call("remote.ping");
+  const child = children[0];
+  child.stdout.write('{"jsonrpc":"2.0","method":"ignored"}\n' + "é".repeat(512 * 1024));
+  assert.equal(child.killed, false);
+  child.stdout.write(" ");
+  assert.equal(child.killed, true);
+  await assert.rejects(pending, /oversized/);
+});
+
 test("calls time out and a closed client refuses new work", async (t) => {
   const { client } = harness(t);
   await assert.rejects(client.call("remote.ping", {}, { timeoutMs: 20 }), /timed out/);
@@ -200,4 +235,47 @@ test("close ignores late output and kills a process that ignores stdin EOF", asy
   t.mock.timers.tick(STOP_GRACE_MS);
   await closing;
   assert.equal(children[0].killed, true);
+});
+
+test("a failed pipe retains its child until close, across concurrent shutdown calls", async (t) => {
+  const { client, children } = harness(t, { exitOnStdinEnd: false });
+  const pending = client.call("remote.ping");
+  const child = children[0];
+  const kill = t.mock.method(child, "kill", () => true);
+  child.stdin.emit("error", new Error("pipe failed"));
+  await assert.rejects(pending, /pipe failed/);
+  assert.equal(kill.mock.callCount(), 1);
+  assert.equal(client.running, false);
+  await assert.rejects(client.call("remote.ping"), /stopping/);
+  const stopping = client.stop();
+  assert.equal(client.close(), stopping);
+  let finished = false;
+  stopping.then(() => { finished = true; });
+  await tick();
+  assert.equal(finished, false);
+  child.emit("close", null, "SIGKILL");
+  await stopping;
+  assert.equal(children.length, 1);
+});
+
+test("a forced stop ignores late commands and waits for the child to close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { client, children } = harness(t, { exitOnStdinEnd: false });
+  const handler = t.mock.fn();
+  client.setRequestHandler("command", handler);
+  client.start();
+  const child = children[0];
+  const kill = t.mock.method(child, "kill", () => true);
+  const stopping = client.stop({ graceMs: 10 });
+  emit(child, { jsonrpc: "2.0", id: 1, method: "command" });
+  assert.equal(handler.mock.callCount(), 0);
+  t.mock.timers.tick(10);
+  await tick();
+  assert.deepEqual(kill.mock.calls[0].arguments, ["SIGKILL"]);
+  await assert.rejects(client.call("remote.ping"), /stopping/);
+  child.emit("close", null, "SIGKILL");
+  await stopping;
+  client.start();
+  assert.equal(children.length, 2);
+  children[1].emit("close", 0, null);
 });

@@ -437,10 +437,10 @@ func (s *Service) peerClosed(lp *livePeer) {
 		delete(s.peers, lp.peerID)
 	}
 	lp.mu.Lock()
-	wasOpen := lp.open
 	lp.open = false
 	lp.mu.Unlock()
-	if current && wasOpen {
+	// A replacement can fail before opening while main still shows the old connection.
+	if current {
 		s.cfg.Main.Notify("remote.deviceDisconnected", map[string]any{"deviceId": lp.deviceID})
 	}
 	s.mu.Unlock()
@@ -505,6 +505,8 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 	case protocol.TypePing:
 		s.send(lp, protocol.Pong(msg.RequestID))
 	case protocol.TypeHello:
+		s.publication.Lock()
+		defer s.publication.Unlock()
 		lp.mu.Lock()
 		lp.helloed = true
 		if lp.helloTimer != nil {
@@ -512,7 +514,7 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 		}
 		lp.mu.Unlock()
 		s.send(lp, protocol.Hello(msg.RequestID))
-		s.sendCurrent(lp, msg.SnapshotToken)
+		s.sendCurrentLocked(lp, msg.SnapshotToken)
 	case protocol.TypeSelect, protocol.TypeDisplay, protocol.TypeStop, protocol.TypeThumbnailGet, protocol.TypeBible, protocol.TypeSlides:
 		lp.mu.Lock()
 		ready := lp.helloed
@@ -534,7 +536,8 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 	}
 }
 
-func (s *Service) sendCurrent(lp *livePeer, cachedToken string) {
+// Caller holds publication through both messages.
+func (s *Service) sendCurrentLocked(lp *livePeer, cachedToken string) {
 	s.mu.Lock()
 	st := s.state
 	snapshot, token := s.snapshot, s.snapshotToken
@@ -656,7 +659,9 @@ func (s *Service) runAction(lp *livePeer, msg protocol.Client) {
 	lp.mu.Unlock()
 	s.send(lp, reply)
 	if resync {
-		s.sendCurrent(lp, "")
+		s.publication.Lock()
+		defer s.publication.Unlock()
+		s.sendCurrentLocked(lp, "")
 	}
 }
 
@@ -810,6 +815,8 @@ func (s *Service) executeSlidesAction(lp *livePeer, msg protocol.Client, st Stat
 
 // adoptResult applies state confirmed by main and fans it out to every phone.
 func (s *Service) adoptResult(res ActionResult) {
+	s.publication.Lock()
+	defer s.publication.Unlock()
 	s.mu.Lock()
 	if res.StateRevision <= s.state.StateRevision {
 		s.mu.Unlock()

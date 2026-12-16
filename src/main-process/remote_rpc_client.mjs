@@ -85,7 +85,7 @@ export class RemoteRpcClient {
 
   get running() {
     const child = this.session?.child;
-    return Boolean(child && child.exitCode === null && child.signalCode == null && !child.killed);
+    return Boolean(child && !this.session.ended && !this.session.expected && child.exitCode === null && child.signalCode == null && !child.killed);
   }
 
   /** Handle a request from the sidecar. The handler's result is the response. */
@@ -98,7 +98,7 @@ export class RemoteRpcClient {
     this.notificationHandlers.set(method, handler);
   }
 
-  /** Called once per sidecar process end: ({ code, signal, expected }). */
+  /** Called when RPC ends. The exited promise settles after the child closes. */
   onExit(listener) {
     this.exitListeners.add(listener);
     return () => this.exitListeners.delete(listener);
@@ -107,6 +107,7 @@ export class RemoteRpcClient {
   start() {
     if (this.closed) throw new Error("Remote sidecar closed");
     if (this.running) return this.session;
+    if (this.session) throw new Error("Remote sidecar is stopping");
     const binaryPath = this.binaryPath();
     if (!existsSync(binaryPath)) {
       throw new Error(`Remote sidecar not found: ${binaryPath}`);
@@ -116,7 +117,7 @@ export class RemoteRpcClient {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
-    const session = { child, buffer: "", pending: new Map(), inbound: 0, expected: false, ended: false };
+    const session = { child, buffer: "", bufferedBytes: 0, pending: new Map(), inbound: 0, expected: false, ended: false };
     this.session = session;
 
     child.stdout.setEncoding("utf8");
@@ -128,16 +129,17 @@ export class RemoteRpcClient {
       if (this.onDiagnostic) this.onDiagnostic(message);
       else console.error(`[remote-rpc] ${message}`);
     });
-    const fail = (error) => {
-      this.endSession(session, error);
-      if (child.exitCode === null && child.signalCode == null && !child.killed) child.kill();
-    };
+    const fail = (error) => this.failSession(session, error);
     child.stdin.on("error", fail);
     child.stdout.on("error", fail);
     child.stderr.on("error", fail);
     child.on("error", fail);
-    child.once("close", (code, signal) => {
-      this.endSession(session, new Error(`Remote sidecar exited with ${signal ? `signal ${signal}` : `code ${code}`}`), { code, signal });
+    session.exited = new Promise((resolve) => {
+      child.once("close", (code, signal) => {
+        if (this.session === session) this.session = null;
+        this.endSession(session, new Error(`Remote sidecar exited with ${signal ? `signal ${signal}` : `code ${code}`}`), { code, signal });
+        resolve();
+      });
     });
     return session;
   }
@@ -151,35 +153,40 @@ export class RemoteRpcClient {
       session.pending.delete(id);
       pending.reject(error);
     }
-    if (this.session === session) this.session = null;
     for (const listener of [...this.exitListeners]) {
       try {
-        listener({ ...exit, expected: session.expected, error });
+        listener({ ...exit, expected: session.expected, error, exited: session.exited });
       } catch (listenerError) {
         console.error("[remote-rpc] exit listener failed:", listenerError);
       }
     }
   }
 
+  failSession(session, error) {
+    if (session.ended) return;
+    this.endSession(session, error);
+    const { child } = session;
+    if (child.exitCode === null && child.signalCode == null) child.kill("SIGKILL");
+  }
+
   handleStdout(session, chunk) {
     if (session.ended) return;
-    session.buffer += chunk;
-    if (session.buffer.length > MAX_LINE_BYTES && !session.buffer.includes("\n")) {
-      this.endSession(session, new Error("Remote sidecar sent an oversized message"));
-      session.child.kill();
-      return;
-    }
-    let newline = session.buffer.indexOf("\n");
-    while (newline >= 0) {
-      const line = session.buffer.slice(0, newline).trim();
-      session.buffer = session.buffer.slice(newline + 1);
-      if (line.length > MAX_LINE_BYTES) {
-        this.endSession(session, new Error("Remote sidecar sent an oversized message"));
-        session.child.kill();
+    let offset = 0;
+    while (offset < chunk.length && !session.ended) {
+      const newline = chunk.indexOf("\n", offset);
+      const part = chunk.slice(offset, newline < 0 ? chunk.length : newline);
+      session.bufferedBytes += Buffer.byteLength(part, "utf8");
+      if (session.bufferedBytes > MAX_LINE_BYTES) {
+        this.failSession(session, new Error("Remote sidecar sent an oversized message"));
         return;
       }
+      session.buffer += part;
+      if (newline < 0) return;
+      const line = session.buffer.trim();
+      session.buffer = "";
+      session.bufferedBytes = 0;
       if (line) this.handleLine(session, line);
-      newline = session.buffer.indexOf("\n");
+      offset = newline + 1;
     }
   }
 
@@ -193,6 +200,7 @@ export class RemoteRpcClient {
     }
     if (!message || message.jsonrpc !== "2.0") return;
     if (typeof message.method === "string") {
+      if (session.expected) return;
       const isRequest = message.id !== undefined && message.id !== null;
       if (isRequest) void this.serveRequest(session, message);
       else this.serveNotification(message);
@@ -253,13 +261,12 @@ export class RemoteRpcClient {
     const { child } = session;
     if (session.ended || !child.stdin.writable) return false;
     if (child.stdin.writableLength > MAX_PENDING_WRITE_BYTES) {
-      this.endSession(session, new Error("Remote sidecar is not reading its input"));
-      child.kill();
+      this.failSession(session, new Error("Remote sidecar is not reading its input"));
       return false;
     }
     try {
       child.stdin.write(`${JSON.stringify(payload)}\n`, "utf8", (error) => {
-        if (error) this.endSession(session, error);
+        if (error) this.failSession(session, error);
       });
       return true;
     } catch {
@@ -297,30 +304,24 @@ export class RemoteRpcClient {
    * Gracefully stop the current sidecar process: closing stdin tells it to
    * release its pairing session, then it is killed if it overstays.
    */
-  async stop({ graceMs = STOP_GRACE_MS } = {}) {
+  stop({ graceMs = STOP_GRACE_MS } = {}) {
     const session = this.session;
-    if (!session || session.ended) return;
+    if (!session) return Promise.resolve();
+    if (session.stopping) return session.stopping;
     session.expected = true;
     const { child } = session;
-    const exited = new Promise((resolve) => {
-      if (session.ended) resolve();
-      else child.once("close", () => resolve());
-    });
-    try {
-      child.stdin.end();
-    } catch {
-      // Already closed.
-    }
-    let timer;
-    const timeout = new Promise((resolve) => {
-      timer = setTimeout(resolve, graceMs);
-    });
-    await Promise.race([exited, timeout]);
-    clearTimeout(timer);
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode == null) child.kill("SIGKILL");
+    }, graceMs);
+    session.stopping = session.exited.finally(() => clearTimeout(timer));
     if (!session.ended) {
-      child.kill("SIGKILL");
-      this.endSession(session, new Error("Remote sidecar was stopped"), { code: null, signal: "SIGKILL" });
+      try {
+        child.stdin.end();
+      } catch (error) {
+        this.failSession(session, error);
+      }
     }
+    return session.stopping;
   }
 
   /** Permanently shut down; further calls fail. Safe during app quit. */
@@ -328,22 +329,8 @@ export class RemoteRpcClient {
     if (this.closed) return this.closing;
     this.closed = true;
     const session = this.session;
-    if (!session) return;
-    session.expected = true;
-    const { child } = session;
-    this.closing = new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-        resolve();
-      }, STOP_GRACE_MS);
-      child.once("close", () => { clearTimeout(timer); resolve(); });
-    });
-    try {
-      child.stdin.end();
-    } catch {
-      // Already closed.
-    }
-    this.endSession(session, new Error("Remote sidecar stopped"));
+    this.closing = this.stop();
+    if (session) this.endSession(session, new Error("Remote sidecar stopped"));
     return this.closing;
   }
 }

@@ -182,7 +182,11 @@ export class RemoteService {
   }
 
   serialize(task) {
-    const run = this.operation.then(task, task);
+    const run = this.operation.then(async () => {
+      // A broken pipe can end RPC before the old process releases its session.
+      if (this.sidecarExit) await this.sidecarExit;
+      return task();
+    });
     this.operation = run.catch(() => {});
     return run;
   }
@@ -191,6 +195,7 @@ export class RemoteService {
     if (typeof slot !== "string" || (slot && !/^[a-f0-9-]{36}$/i.test(slot))) throw new Error("Invalid Mobile Remote setting.");
     return this.serialize(() => {
       if (this.state !== "on") this.resumeSlot = slot;
+      if (this.state === "error") this.restartAttempts = 0;
       return this.enableNow();
     });
   }
@@ -712,18 +717,21 @@ export class RemoteService {
       this.state = "error";
       this.emitStatus();
     } else if (state === "stopped" && this.state === "error") {
-      void this.client.stop().catch(() => {});
+      void this.serialize(async () => {
+        if (this.state === "error" && !this.closed) await this.client.stop().catch(() => {});
+      });
     }
   }
 
   // ---- Supervision -----------------------------------------------------------
 
-  handleSidecarExit({ expected }) {
+  handleSidecarExit({ expected, exited }) {
+    this.sidecarExit = exited;
     if (expected || this.closed || (this.state !== "on" && this.state !== "starting")) return;
     this.startupEvents = null;
     this.failRendererRequests();
     this.devices.clear();
-    if (this.startedAt && this.now() - this.startedAt > HEALTHY_UPTIME_MS) this.restartAttempts = 0;
+    if (this.state === "on" && this.now() - this.startedAt > HEALTHY_UPTIME_MS) this.restartAttempts = 0;
     if (this.restartAttempts >= this.maxRestarts) {
       this.state = "error";
       this.message = "Remote access stopped unexpectedly. Turn it on again to retry.";

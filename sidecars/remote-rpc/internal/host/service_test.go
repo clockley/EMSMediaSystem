@@ -764,6 +764,17 @@ func TestNewOfferReplacesPeerWithoutDoubleNotification(t *testing.T) {
 	}
 }
 
+func TestFailedReplacementClearsConnectedDevice(t *testing.T) {
+	r := newRig(t)
+	old, peerID := r.pairAndConnect()
+	r.sig.offer(peerID)
+	eventually(t, "old connection closed", old.isClosed)
+	r.peer(1).Close() // negotiation failed before OnOpen
+	if r.main.count("remote.deviceDisconnected") != 1 {
+		t.Fatal("main still shows the previous connection")
+	}
+}
+
 func TestOfferFloodIsRateLimited(t *testing.T) {
 	r := newRig(t)
 	_, _ = r.pairAndConnect()
