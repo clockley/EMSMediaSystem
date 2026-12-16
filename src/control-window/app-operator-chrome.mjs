@@ -48,6 +48,7 @@ import {
   setLiveBackgroundOnly,
   clearPrivateStageMessage,
   closeBibleLowerThirdOutput,
+  closeSongSlidesOverview,
   closeStageControls,
   commandForShortcut,
   consumedMediaWindowEndEpoch,
@@ -122,6 +123,7 @@ import {
   isQueueItemVideo,
   isQueuePlaying,
   isQueuePresentationActive,
+  isSongsWorkspaceVisible,
   lastStageCountdownSecond,
   liveAudio,
   liveAudioQueueIndex,
@@ -252,6 +254,7 @@ import {
   toggleBlackScreen,
   toggleLogoHold,
   toggleMediaLoopEnabled,
+  toggleSongSlidesOverview,
   tracePlayback,
   trySlipstreamNextQueueItem,
   unPauseMedia,
@@ -2181,6 +2184,35 @@ function shortcutHandler(event) {
     !playingMediaAudioOnly
   ) {
     playMedia();
+  }
+  const modalOpen =
+    document.getElementById("settingsControlsBackdrop")?.hidden === false ||
+    document.getElementById("stageControlsBackdrop")?.hidden === false ||
+    document.getElementById("liveLayersBackdrop")?.hidden === false ||
+    document.getElementById("songFolderPrompt")?.hidden === false ||
+    Boolean(document.querySelector("dialog[open]"));
+  if (
+    !modalOpen &&
+    (event.key === "Escape" || event.code === "Escape") &&
+    closeSongSlidesOverview({ restoreFocus: true })
+  ) {
+    event.preventDefault();
+    return;
+  }
+  if (
+    !editing &&
+    !event.repeat &&
+    !modalOpen &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    (event.key === "g" || event.key === "G") &&
+    isSongsWorkspaceVisible() &&
+    document.getElementById("songEditorDrawer")?.hidden !== false
+  ) {
+    event.preventDefault();
+    void toggleSongSlidesOverview().catch(console.error);
+    return;
   }
   if (
     (event.key === "Escape" || event.code == "Escape") &&

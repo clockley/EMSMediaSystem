@@ -8,6 +8,7 @@ require (
 	github.com/pion/sdp/v3 v3.0.20
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/zalando/go-keyring v0.2.9
+	golang.org/x/image v0.41.0
 )
 
 require (

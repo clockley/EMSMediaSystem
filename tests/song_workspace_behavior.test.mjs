@@ -475,3 +475,298 @@ for (const outcome of ["success", "failure"]) {
     }
   });
 }
+
+function createFakeSidebarElement(tagName = "div") {
+  const classes = new Set();
+  const children = [];
+  let rawInnerHtml = "";
+  const element = {
+    tagName: String(tagName).toUpperCase(),
+    dataset: {},
+    style: {},
+    children,
+    _listeners: new Map(),
+    get className() {
+      return [...classes].join(" ");
+    },
+    set className(value) {
+      classes.clear();
+      for (const token of String(value || "").split(/\s+/).filter(Boolean)) {
+        classes.add(token);
+      }
+    },
+    classList: {
+      add: (...tokens) => tokens.forEach((token) => classes.add(token)),
+      remove: (...tokens) => tokens.forEach((token) => classes.delete(token)),
+      contains: (token) => classes.has(token),
+      toggle(token, force) {
+        if (force === undefined) {
+          if (classes.has(token)) { classes.delete(token); return false; }
+          classes.add(token);
+          return true;
+        }
+        if (force) classes.add(token);
+        else classes.delete(token);
+        return Boolean(force);
+      },
+    },
+    get innerHTML() {
+      return rawInnerHtml;
+    },
+    set innerHTML(value) {
+      rawInnerHtml = String(value || "");
+      children.length = 0;
+    },
+    get lastChild() {
+      return children[children.length - 1] || null;
+    },
+    appendChild(child) {
+      children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = children.indexOf(child);
+      if (idx >= 0) children.splice(idx, 1);
+      return child;
+    },
+    addEventListener(type, fn) {
+      this._listeners.set(type, fn);
+    },
+    setAttribute(name, value) {
+      this[name] = value;
+    },
+    querySelectorAll(selector) {
+      const targetClass = selector.startsWith(".") ? selector.slice(1) : null;
+      const matches = [];
+      const visit = (node) => {
+        for (const child of node.children || []) {
+          if (targetClass && child.classList?.contains(targetClass)) matches.push(child);
+          visit(child);
+        }
+      };
+      visit(element);
+      return matches;
+    },
+    querySelector(selector) {
+      return element.querySelectorAll(selector)[0] || null;
+    },
+  };
+  return element;
+}
+
+function sidebarHarness() {
+  const songsList = createFakeSidebarElement("div");
+  songsList.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
+  const songsFolderList = createFakeSidebarElement("div");
+  const searchInput = { value: "" };
+  const elements = new Map([
+    ["songsList", songsList],
+    ["songsFolderList", songsFolderList],
+    ["songsSearchInput", searchInput],
+  ]);
+  const document = {
+    createElement: (tag) => createFakeSidebarElement(tag),
+    getElementById: (id) => elements.get(id) || null,
+    querySelectorAll: (selector) => {
+      if (selector === "#songsList .songs-list-item") {
+        return songsList.querySelectorAll(".songs-list-item");
+      }
+      return [];
+    },
+  };
+  const context = vm.createContext({
+    ...songUtils,
+    document,
+    console: { error: mock.fn(), warn: mock.fn() },
+    SONG_FOLDER_ALL: "__all__",
+    SONG_FOLDER_UNFILED: "__unfiled__",
+    currentSongFolderFilter: "__all__",
+    songFoldersCache: [],
+    loadedSongBrowserLists: new WeakSet(),
+    loadedSongFolderLists: new WeakSet(),
+    songsBrowserLoadPromise: null,
+    songLibraryRefineTimer: null,
+    currentWorkspaceSong: null,
+    selectedSongIds: new Set(),
+    songLibraryInteraction: 0,
+    songLibraryQueryGate: createLatestRequestGate(),
+    songBrowserLoadGate: createLatestRequestGate(),
+    songFolderQueryGate: createLatestRequestGate(),
+    songFolderMutationGate: createLatestRequestGate(),
+    songsAPI: {
+      waitForReady: mock.fn(async () => true),
+      listFolders: mock.fn(async () => [{ id: "hymns", name: "Hymns", songCount: 2 }]),
+      search: mock.fn(async () => [
+        { id: "song-1", title: "Amazing Grace", author: "John Newton", songNumber: 1 },
+        { id: "song-2", title: "How Great Thou Art", author: "Carl Boberg", songNumber: 2 },
+      ]),
+    },
+    syncSongEditorFolderOptions: mock.fn(),
+    syncSongsMoveFolderSelect: mock.fn(),
+    syncSongsBulkMoveFolderOptions: mock.fn(),
+    syncSongsBulkActions: mock.fn(),
+    clearSongSelection: mock.fn(),
+    songListExcerpt: () => "",
+    setTimeout,
+    clearTimeout,
+  });
+  vm.runInContext([
+    "asSongArray",
+    "formatSongListLabel",
+    "formatSongListNumber",
+    "songSearchOptionsForCurrentFolder",
+    "refreshSongFolders",
+    "songsBrowserIsLoaded",
+    "syncSelectedSongListItem",
+    "ensureSongsBrowserLoaded",
+    "refreshSongsBrowser",
+  ].map(functionSource).join("\n"), context);
+  return { context, elements, songsList, songsFolderList, searchInput };
+}
+
+test("ensureSongsBrowserLoaded populates sidebar on first open and coalesces concurrent calls", async () => {
+  const { context: c, songsList, songsFolderList } = sidebarHarness();
+  const readyGate = deferred();
+  c.songsAPI.waitForReady.mock.mockImplementation(() => readyGate.promise);
+  c.currentWorkspaceSong = { id: "song-2", title: "How Great Thou Art" };
+
+  const first = c.ensureSongsBrowserLoaded();
+  const second = c.ensureSongsBrowserLoaded();
+  assert.match(songsList.innerHTML, /Loading songs…/);
+  assert.equal(c.songsAPI.waitForReady.mock.callCount(), 1);
+
+  readyGate.resolve(true);
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  assert.equal(c.songsAPI.listFolders.mock.callCount(), 1);
+  assert.equal(c.songsAPI.search.mock.callCount(), 1);
+  assert.equal(songsFolderList.children.length, 2);
+  assert.equal(songsList.children.length, 2);
+  assert.equal(songsList.children[0].dataset.songId, "song-1");
+  assert.equal(songsList.children[1].dataset.songId, "song-2");
+  assert.equal(songsList.children[1].classList.contains("is-selected"), true);
+
+  // Subsequent switches avoid redundant RPCs and re-sync active song selection.
+  c.currentWorkspaceSong = { id: "song-1", title: "Amazing Grace" };
+  assert.equal(await c.ensureSongsBrowserLoaded(), true);
+  assert.equal(c.songsAPI.waitForReady.mock.callCount(), 1);
+  assert.equal(c.songsAPI.search.mock.callCount(), 1);
+  assert.equal(songsList.children[0].classList.contains("is-selected"), true);
+  assert.equal(songsList.children[1].classList.contains("is-selected"), false);
+});
+
+test("ensureSongsBrowserLoaded recovers after a failed load and retries on the next switch", async () => {
+  const { context: c, songsList } = sidebarHarness();
+  c.songsAPI.waitForReady.mock.mockImplementationOnce(async () => {
+    throw new Error("Sidecar starting");
+  });
+
+  assert.equal(await c.ensureSongsBrowserLoaded(), false);
+  assert.match(songsList.innerHTML, /No songs found/);
+  assert.equal(c.songsBrowserIsLoaded(), false);
+
+  assert.equal(await c.ensureSongsBrowserLoaded(), true);
+  assert.equal(c.songsAPI.waitForReady.mock.callCount(), 2);
+  assert.equal(songsList.children.length, 2);
+  assert.equal(c.songsBrowserIsLoaded(), true);
+});
+
+test("ensureSongsBrowserLoaded guards against newer searches and forced reloads", async () => {
+  const { context: c, songsList } = sidebarHarness();
+  const foldersGate = deferred();
+  c.songsAPI.listFolders.mock.mockImplementationOnce(() => foldersGate.promise);
+
+  const initialLoad = c.ensureSongsBrowserLoaded();
+  await Promise.resolve();
+  // Simulate a direct search starting while folders were still loading.
+  const newerSearch = c.refreshSongsBrowser("grace");
+  assert.equal(await newerSearch, true);
+  foldersGate.resolve([{ id: "hymns", name: "Hymns", songCount: 2 }]);
+  await initialLoad;
+  assert.equal(c.songsAPI.search.mock.callCount(), 1, "stale initial load must not overwrite newer search");
+
+  // Force reload superseding an in-flight failed load must not clobber the list placeholder.
+  const { context: c2, songsList: list2 } = sidebarHarness();
+  const failedReady = deferred();
+  const forcedReady = deferred();
+  c2.songsAPI.waitForReady.mock.mockImplementationOnce(() => failedReady.promise);
+  const staleRun = c2.ensureSongsBrowserLoaded();
+  c2.songsAPI.waitForReady.mock.mockImplementationOnce(() => forcedReady.promise);
+  const forcedRun = c2.ensureSongsBrowserLoaded({ force: true });
+  failedReady.reject(new Error("transient failure"));
+  assert.equal(await staleRun, false);
+  assert.match(list2.innerHTML, /Loading songs…/, "superseded run must not reset placeholder");
+
+  forcedReady.resolve(true);
+  assert.equal(await forcedRun, true);
+  assert.equal(list2.children.length, 2);
+});
+
+test("superseded ensureSongsBrowserLoaded stops before refreshSongFolders when force reload starts", async () => {
+  const { context: c, songsList } = sidebarHarness();
+  const staleReady = deferred();
+  const forcedReady = deferred();
+  c.songsAPI.waitForReady.mock.mockImplementationOnce(() => staleReady.promise);
+  const staleRun = c.ensureSongsBrowserLoaded();
+  c.songsAPI.waitForReady.mock.mockImplementationOnce(() => forcedReady.promise);
+  const forcedRun = c.ensureSongsBrowserLoaded({ force: true });
+
+  staleReady.resolve(true);
+  assert.equal(await staleRun, false);
+  assert.equal(c.songsAPI.listFolders.mock.callCount(), 0, "superseded run must not invoke refreshSongFolders");
+
+  forcedReady.resolve(true);
+  assert.equal(await forcedRun, true);
+  assert.equal(c.songsAPI.listFolders.mock.callCount(), 1);
+  assert.equal(songsList.children.length, 2);
+});
+
+test("synchronous throw in waitForReady restores placeholder, clears promise, and allows retry", async () => {
+  const { context: c, songsList } = sidebarHarness();
+  c.songsAPI.waitForReady.mock.mockImplementationOnce(() => {
+    throw new Error("Immediate bridge failure");
+  });
+
+  assert.equal(await c.ensureSongsBrowserLoaded(), false);
+  assert.match(songsList.innerHTML, /No songs found/);
+  assert.equal(c.songsBrowserIsLoaded(), false);
+
+  assert.equal(await c.ensureSongsBrowserLoaded(), true);
+  assert.equal(c.songsAPI.waitForReady.mock.callCount(), 2);
+  assert.equal(songsList.children.length, 2);
+  assert.equal(c.songsBrowserIsLoaded(), true);
+});
+
+test("forced ensureSongsBrowserLoaded does not overwrite a newer search started mid-load", async () => {
+  const { context: c } = sidebarHarness();
+  const foldersGate = deferred();
+  c.songsAPI.listFolders.mock.mockImplementationOnce(() => foldersGate.promise);
+
+  const forcedLoad = c.ensureSongsBrowserLoaded({ force: true });
+  await Promise.resolve();
+  const newerSearch = c.refreshSongsBrowser("grace");
+  assert.equal(await newerSearch, true);
+
+  foldersGate.resolve([{ id: "hymns", name: "Hymns", songCount: 2 }]);
+  await forcedLoad;
+  assert.equal(c.songsAPI.search.mock.callCount(), 1, "forced load must not overwrite newer search");
+});
+
+test("failed refreshSongsBrowser restores No songs found when list still shows Loading songs", async () => {
+  const { context: c, songsList } = sidebarHarness();
+  const foldersGate = deferred();
+  c.songsAPI.listFolders.mock.mockImplementationOnce(() => foldersGate.promise);
+  c.songsAPI.search.mock.mockImplementationOnce(async () => {
+    throw new Error("Search failed");
+  });
+
+  const initialLoad = c.ensureSongsBrowserLoaded();
+  await Promise.resolve();
+  assert.match(songsList.innerHTML, /Loading songs…/);
+
+  const failingSearch = c.refreshSongsBrowser("grace");
+  assert.equal(await failingSearch, false);
+  assert.match(songsList.innerHTML, /No songs found/);
+
+  foldersGate.resolve([{ id: "hymns", name: "Hymns", songCount: 2 }]);
+  await initialLoad;
+});

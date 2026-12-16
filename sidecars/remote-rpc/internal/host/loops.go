@@ -548,48 +548,6 @@ func (s *Service) sendCurrent(lp *livePeer, cachedToken string) {
 	s.send(lp, protocol.State(st.StateRevision, st.ScheduleRevision, st.SelectedItemID, st.LiveItemID, st.Scripture, st.Slides))
 }
 
-// runThumbnail answers one thumbnail request. Thumbnails are idempotent; the
-// separate limiter that bounds them is applied where messages arrive.
-func (s *Service) runThumbnail(lp *livePeer, msg protocol.Client) {
-	s.mu.Lock()
-	var item *protocol.Item
-	for i := range s.state.Items {
-		if s.state.Items[i].ID == msg.ItemID {
-			item = &s.state.Items[i]
-			break
-		}
-	}
-	thumb := ""
-	if item != nil && (msg.Index == 0 || item.Kind == protocol.KindSlides) {
-		thumb = item.Thumb
-	}
-	s.mu.Unlock()
-	if thumb == "" {
-		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeNotFound, "No thumbnail for that item."))
-		return
-	}
-	if !s.acquireQuery(lp) {
-		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
-		return
-	}
-	defer s.releaseQuery(lp)
-	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
-	defer cancel()
-	res, err := s.cfg.Main.Thumbnail(ctx, ThumbnailRequest{DeviceID: lp.deviceID, ItemID: msg.ItemID, Index: msg.Index})
-	if err != nil {
-		code, text := mapActionError(err)
-		s.send(lp, protocol.Error(msg.RequestID, code, text))
-		return
-	}
-	// The token the phone asked about may have moved on; only send a match.
-	reply := protocol.Thumbnail(msg.RequestID, msg.ItemID, res.Thumb, res.MIME, res.Data)
-	if reply == nil || res.Thumb != thumb {
-		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeNotFound, "No thumbnail for that item."))
-		return
-	}
-	s.send(lp, reply)
-}
-
 // runBibleQuery answers a read-only Bible lookup. Lookups are idempotent, so a
 // phone may repeat one freely; a few run at once.
 func (s *Service) runBibleQuery(lp *livePeer, msg protocol.Client) {

@@ -208,24 +208,28 @@ type fakeMain struct {
 	err      error
 	block    chan struct{}
 
-	thumbReqs   []ThumbnailRequest
-	thumbResult ThumbnailResult
-	thumbErr    error
-	queries     []BibleRequest
-	queryResult BibleQueryResult
-	queryErr    error
-	acts        []BibleRequest
-	slideReqs   []SlidesRequest
-	slideResult SlidesQueryResult
-	slideErr    error
-	slideActs   []SlidesRequest
+	thumbnailFunc func(context.Context, ThumbnailRequest) (ThumbnailResult, error)
+	thumbReqs     []ThumbnailRequest
+	thumbResult   ThumbnailResult
+	thumbErr      error
+	queries       []BibleRequest
+	queryResult   BibleQueryResult
+	queryErr      error
+	acts          []BibleRequest
+	slideReqs     []SlidesRequest
+	slideResult   SlidesQueryResult
+	slideErr      error
+	slideActs     []SlidesRequest
 }
 
 func (m *fakeMain) Thumbnail(ctx context.Context, r ThumbnailRequest) (ThumbnailResult, error) {
 	m.mu.Lock()
 	m.thumbReqs = append(m.thumbReqs, r)
-	res, err := m.thumbResult, m.thumbErr
+	res, err, fn := m.thumbResult, m.thumbErr, m.thumbnailFunc
 	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, r)
+	}
 	return res, err
 }
 func (m *fakeMain) BibleQuery(ctx context.Context, r BibleRequest) (BibleQueryResult, error) {

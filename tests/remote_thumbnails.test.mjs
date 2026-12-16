@@ -6,76 +6,49 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import yazl from "yazl";
-import { parseHost } from "../cloud/remote-pwa/public/protocol.mjs";
 import { createRemoteThumbnailService } from "../src/main-process/remote_thumbnails.mjs";
 
-function fakeNativeImage(sizes = {}) {
-  const loaded = [];
-  return {
-    loaded,
-    createFromPath(path) {
-      loaded.push(path);
-      const size = sizes[path] ?? { width: 1920, height: 1080 };
-      return {
-        isEmpty: () => size.empty === true,
-        getSize: () => size,
-        resize: (opts) => ({ toJPEG: (q) => Buffer.from(`jpeg ${opts.width}x${opts.height} q${q}`) }),
-      };
-    },
-  };
-}
+const file = { isFile: () => true, mtimeNs: 1n, size: 10n };
 
-const file = { isFile: () => true, mtimeMs: 1, size: 10 };
-
-test("images are scaled into the box and encoded as small JPEGs", async () => {
-  const nativeImage = fakeNativeImage({ "/a.png": { width: 1920, height: 1080 }, "/tall.png": { width: 100, height: 400 }, "/tiny.png": { width: 50, height: 20 } });
-  const svc = createRemoteThumbnailService({
-    resolveLocalPath: (p) => p,
-    nativeImage,
-    generateVideoPoster: async () => null,
-    stat: async () => file,
+test("image preparation supplies an approved, versioned path without rendering", async () => {
+  const svc = createRemoteThumbnailService({ resolveLocalPath: () => "/a.png", stat: async () => file });
+  assert.deepEqual(await svc.get({ kind: "image", path: "schedule entry" }, 0, true), {
+    sourcePath: "/a.png", imagePath: "/a.png", version: "1:10",
   });
-  assert.equal((await svc.get({ kind: "image", path: "/a.png" })).data.toString(), "jpeg 384x216 q60");
-  assert.equal((await svc.get({ kind: "image", path: "/tall.png" })).data.toString(), "jpeg 54x216 q60");
-  assert.equal((await svc.get({ kind: "image", path: "/tiny.png" })).data.toString(), "jpeg 50x20 q60", "small images are not enlarged");
 });
 
 test("videos use their poster frame", async () => {
-  const nativeImage = fakeNativeImage();
   const posterPath = join(tmpdir(), "video poster.png");
   const calls = [];
   const svc = createRemoteThumbnailService({
     resolveLocalPath: (p) => p,
-    nativeImage,
     generateVideoPoster: async (path, options) => { calls.push([path, options]); return { ok: true, output: posterPath }; },
     posterOptions: { marker: 1 },
     stat: async () => file,
   });
-  const out = await svc.get({ kind: "video", path: "/v.mp4" });
-  assert.ok(out.data.length > 0);
-  assert.deepEqual(nativeImage.loaded, [posterPath]);
+  const out = await svc.get({ kind: "video", path: "/v.mp4" }, 0, true);
+  assert.deepEqual(out, { imagePath: posterPath, sourcePath: "/v.mp4", version: "1:10" });
   assert.deepEqual(calls, [["/v.mp4", { marker: 1 }]]);
 });
 
 test("results are cached per file version and concurrent requests share one render", async () => {
-  const nativeImage = fakeNativeImage();
+  const loaded = [];
   let mtime = 1;
   const svc = createRemoteThumbnailService({
     resolveLocalPath: (p) => p,
-    nativeImage,
-    generateVideoPoster: async () => null,
-    stat: async () => ({ isFile: () => true, mtimeMs: mtime, size: 10 }),
+    renderImage: async path => { loaded.push(path); return Buffer.from("jpeg"); },
+    stat: async () => ({ isFile: () => true, mtimeNs: mtime, size: 10 }),
   });
   await Promise.all([svc.get({ kind: "image", path: "/a.png" }), svc.get({ kind: "image", path: "/a.png" })]);
   await svc.get({ kind: "image", path: "/a.png" });
-  assert.equal(nativeImage.loaded.length, 1);
+  assert.equal(loaded.length, 1);
   mtime = 2;
   await svc.get({ kind: "image", path: "/a.png" });
-  assert.equal(nativeImage.loaded.length, 2, "a changed file is re-rendered");
+  assert.equal(loaded.length, 2, "a changed file is re-rendered");
 });
 
 test("anything that cannot be rendered yields null instead of throwing", async () => {
-  const base = { resolveLocalPath: (p) => (p.startsWith("/") ? p : ""), nativeImage: fakeNativeImage({ "/empty.png": { empty: true } }), generateVideoPoster: async () => { throw new Error("ffmpeg"); }, stat: async () => file };
+  const base = { resolveLocalPath: (p) => (p.startsWith("/") ? p : ""), renderImage: async () => null, generateVideoPoster: async () => { throw new Error("ffmpeg"); }, stat: async () => file };
   const svc = createRemoteThumbnailService(base);
   assert.equal(await svc.get(null), null);
   assert.equal(await svc.get({ kind: "audio", path: "/a.mp3" }), null);
@@ -90,11 +63,14 @@ test("anything that cannot be rendered yields null instead of throwing", async (
 });
 
 test("the cache is bounded", async () => {
-  const nativeImage = fakeNativeImage();
-  const svc = createRemoteThumbnailService({ resolveLocalPath: (p) => p, nativeImage, generateVideoPoster: async () => null, stat: async () => file, cacheLimit: 2 });
+  const loaded = [];
+  const svc = createRemoteThumbnailService({
+    resolveLocalPath: p => p, renderImage: async path => { loaded.push(path); return Buffer.from("jpeg"); },
+    stat: async () => file, cacheLimit: 2,
+  });
   for (const name of ["/1.png", "/2.png", "/3.png"]) await svc.get({ kind: "image", path: name });
   await svc.get({ kind: "image", path: "/1.png" });
-  assert.equal(nativeImage.loaded.length, 4, "the oldest entry was evicted");
+  assert.equal(loaded.length, 4, "the oldest entry was evicted");
 });
 
 test("PowerPoint previews use the embedded cover when present", async (t) => {
@@ -119,25 +95,48 @@ test("PowerPoint previews use the embedded cover when present", async (t) => {
   }
 });
 
-test("a detailed thumbnail shrinks until it fits the desktop and PWA payload limits", async () => {
-  const widths = [];
-  const nativeImage = {
-    createFromPath: () => ({
-      isEmpty: () => false,
-      getSize: () => ({ width: 1920, height: 1080 }),
-      resize: ({ width }) => ({
-        toJPEG() {
-          widths.push(width);
-          return Buffer.alloc(width > 96 ? 24577 : 24576, 255);
-        },
-      }),
-    }),
-  };
-  const svc = createRemoteThumbnailService({ resolveLocalPath: (p) => p, nativeImage, stat: async () => file });
-  const { data } = await svc.get({ kind: "image", path: "/detailed.png" });
-  assert.deepEqual(widths, [384, 192, 96]);
-  const frame = { v: 1, type: "thumbnail", mime: "image/jpeg", requestId: "r1", itemId: "image1",
-    thumb: "1234567890abcdef", data: data.toString("base64") };
-  assert.equal(frame.data.length, 32768);
-  assert.equal(parseHost(JSON.stringify(frame))?.data, frame.data);
+test("concurrent poster cache hits share the file check and keep the cached render", async () => {
+  const source = { kind: "video", path: "/source.mp4" };
+  const checking = Promise.withResolvers();
+  const checked = Promise.withResolvers();
+  let posterCalls = 0;
+  const svc = createRemoteThumbnailService({
+    resolveLocalPath: p => p,
+    generateVideoPoster: async () => { posterCalls++; return { ok: true, output: "/poster.png" }; },
+    stat: async path => {
+      if (path === "/poster.png") { checking.resolve(); await checked.promise; }
+      return file;
+    },
+  });
+  await svc.get(source, 0, true);
+  const first = svc.get(source, 0, true);
+  await checking.promise;
+  const second = svc.get(source, 0, true);
+  checked.resolve();
+  assert.deepEqual(await first, await second);
+  assert.equal(posterCalls, 1);
+});
+
+test("clearing a session during rendering isolates a new request for the same file", async () => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  const started = gates.map(() => Promise.withResolvers());
+  let calls = 0;
+  const svc = createRemoteThumbnailService({
+    stat: async () => file, resolveLocalPath: p => p,
+    renderImage: async () => { const i = calls++; started[i].resolve(); return gates[i].promise; },
+  });
+  const get = () => svc.get({ kind: "image", path: "/slide.png" });
+  const old = get();
+  await started[0].promise;
+  svc.clear();
+  const fresh = get();
+  await started[1].promise;
+  gates[0].resolve(Buffer.from("old"));
+  assert.equal(await old, null);
+  const duplicate = get();
+  gates[1].resolve(Buffer.from("fresh"));
+  assert.equal((await fresh).data.toString(), "fresh");
+  assert.deepEqual(await duplicate, await fresh);
+  assert.deepEqual(await get(), await fresh);
+  assert.equal(calls, 2);
 });

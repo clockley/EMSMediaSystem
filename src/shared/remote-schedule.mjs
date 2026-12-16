@@ -17,7 +17,7 @@ the Free Software Foundation, either version 3 of the License, or
  * schedule) and selectable, never live.
  *
  * Local file paths never reach the phone. The renderer may name the file behind
- * a media or PowerPoint item so main can make a thumbnail; the snapshot the phone sees
+ * a media or PowerPoint item so main can resolve its thumbnail source. The snapshot the phone sees
  * carries only an opaque token for it.
  */
 
@@ -271,20 +271,22 @@ export function sanitizeRemoteSnapshot(raw) {
     }
     return item;
   });
+  return { items, sources, ...sanitizeRemotePresentation(raw, (id) => seen.has(id)) };
+}
+
+export function sanitizeRemotePresentation(raw, hasId) {
   const pick = (value) => {
     if (value === "" || value == null) return "";
-    if (!isValidRemoteId(value) || !seen.has(value)) {
+    if (!isValidRemoteId(value) || !hasId(value)) {
       throw new TypeError("Remote selection refers to an unknown item");
     }
     return value;
   };
   const scripture = sanitizeRemoteScripture(raw.scripture);
-  if (scripture && scripture.itemId && !seen.has(scripture.itemId)) scripture.itemId = "";
+  if (scripture && scripture.itemId && !hasId(scripture.itemId)) scripture.itemId = "";
   const slides = sanitizeRemoteLiveSlides(raw.slides);
-  if (slides && slides.itemId && !seen.has(slides.itemId)) slides.itemId = "";
+  if (slides && slides.itemId && !hasId(slides.itemId)) slides.itemId = "";
   return {
-    items,
-    sources,
     selectedItemId: pick(raw.selectedItemId),
     liveItemId: pick(raw.liveItemId),
     scripture,
@@ -318,8 +320,8 @@ export class RemoteStateTracker {
   }
 
   /** Returns true if anything observable changed. */
-  update(snapshot) {
-    const key = JSON.stringify(snapshot.items);
+  update(snapshot, { stateOnly = false } = {}) {
+    const key = stateOnly ? this.scheduleKey : JSON.stringify(snapshot.items);
     const scheduleChanged = key !== this.scheduleKey;
     const scriptureKey = JSON.stringify(snapshot.scripture ?? null);
     const slidesKey = JSON.stringify(snapshot.slides ?? null);

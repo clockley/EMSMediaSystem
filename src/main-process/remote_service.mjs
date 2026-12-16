@@ -25,6 +25,7 @@ import {
   isValidRemoteId,
   sanitizeRemoteName,
   sanitizeRemoteSnapshot,
+  sanitizeRemotePresentation,
 } from "../shared/remote-schedule.mjs";
 import {
   BIBLE_ACTION_OPS,
@@ -273,6 +274,9 @@ export class RemoteService {
     }
     await this.client.stop().catch(() => {});
     this.state = "off";
+    this.tracker = new RemoteStateTracker();
+    this.thumbnails?.clear?.();
+    this.locallyRevoked.clear();
     this.message = "";
     this.pairing = { url: "", expiresAt: 0 };
     this.devices.clear();
@@ -339,21 +343,28 @@ export class RemoteService {
   /** Receive the control renderer's schedule snapshot. Invalid input is dropped. */
   publishState(raw) {
     if (this.state !== "on") return false;
+    const stateOnly = raw?.stateOnly === true;
     let snapshot;
     try {
-      snapshot = sanitizeRemoteSnapshot(raw);
+      if (stateOnly) {
+        if (!this.tracker.hasState) return false;
+        const state = sanitizeRemotePresentation(raw, (id) => Boolean(this.tracker.item(id)));
+        snapshot = { items: this.tracker.items, sources: this.tracker.sources, ...state };
+      } else {
+        snapshot = sanitizeRemoteSnapshot(raw);
+      }
     } catch (error) {
       console.warn("[remote] Ignored an invalid schedule snapshot:", error.message);
       return false;
     }
-    if (!this.tracker.update(snapshot)) return false;
-    this.pushState();
+    if (!this.tracker.update(snapshot, { stateOnly })) return false;
+    this.pushState(stateOnly);
     return true;
   }
 
-  pushState() {
+  pushState(stateOnly = false) {
     if (this.state !== "on" || !this.tracker.hasState) return;
-    this.client.notify("remote.updateState", this.tracker.toRpc());
+    this.client.notify("remote.updateState", this.tracker.toRpc({ stateOnly }));
   }
 
   // ---- Phone actions (requested by the sidecar) --------------------------
@@ -399,12 +410,11 @@ export class RemoteService {
       const step = action === "slides.step" || action === "bible.step";
       const response = await this.askRenderer(action, step ? {
         ...fields, liveItemId: this.tracker.liveItemId, selectedItemId: this.tracker.selectedItemId,
-      } : fields);
+      } : fields, { mutating: true });
       if (response.timedOut) {
         const waiting = action === "display" || action === "bible.present";
         throw remoteError(waiting ? "confirmation_pending" : "unavailable", "The operator has not responded.");
       }
-      if (response.snapshot) this.publishState(response.snapshot);
       if (!response.ok) {
         const code = ["not_found", "not_displayable", "stale_schedule", "busy", "not_live", "no_more"].includes(response.code)
           ? response.code
@@ -560,7 +570,7 @@ export class RemoteService {
 
   // ---- Thumbnails --------------------------------------------------------------
 
-  /** A small JPEG for an image or video item, made from its file in main. */
+  /** Resolve an approved thumbnail source, or return a renderer-produced JPEG. */
   async getThumbnail(params) {
     this.authorize(params);
     const itemId = params?.itemId;
@@ -578,7 +588,7 @@ export class RemoteService {
     let timer = null;
     try {
       image = await Promise.race([
-        Promise.resolve().then(() => this.thumbnails.get(source, index)).finally(() => {
+        Promise.resolve().then(() => this.thumbnails.get(source, index, params.mode === "source")).finally(() => {
           this.thumbnailsRunning -= 1;
         }),
         new Promise((resolve) => {
@@ -593,21 +603,26 @@ export class RemoteService {
     this.authorize(params);
     if (this.tracker.item(itemId)?.thumb !== item.thumb) throw remoteError("not_found", "The item changed.");
     if (image === THUMBNAIL_PENDING) throw remoteError("busy", "Thumbnail is still being generated.");
+    const metadata = image?.sourcePath && (params.mode === "source" || params.mode === "render")
+      ? { sourcePath: image.sourcePath, version: image.version } : {};
+    if (params.mode === "source" && image?.imagePath) {
+      return { thumb: item.thumb, ...metadata, imagePath: image.imagePath };
+    }
     const bytes = image?.data;
     if (!bytes || !bytes.length || bytes.length > REMOTE_THUMBNAIL_MAX_BYTES) {
       throw remoteError("not_found", "No thumbnail.");
     }
-    return { thumb: item.thumb, mime: "image/jpeg", data: Buffer.from(bytes).toString("base64") };
+    return { thumb: item.thumb, ...metadata, mime: "image/jpeg", data: Buffer.isBuffer(bytes) ? bytes.toString("base64") : Buffer.from(bytes).toString("base64") };
   }
 
-  askRenderer(action, fields = {}) {
+  askRenderer(action, fields = {}, { mutating = false } = {}) {
     return new Promise((resolve) => {
       this.requestId += 1;
       const requestId = this.requestId;
       const timer = this.setTimer(() => {
         if (this.rendererRequests.delete(requestId)) resolve({ ok: false, timedOut: true });
       }, this.actionTimeoutMs);
-      this.rendererRequests.set(requestId, { resolve, timer });
+      this.rendererRequests.set(requestId, { resolve, timer, action, mutating });
       try {
         this.sendToRenderer(REMOTE_REQUEST_CHANNEL, { ...fields, requestId, action });
       } catch {
@@ -621,25 +636,25 @@ export class RemoteService {
   /** Called with the control renderer's reply to a remote:request. */
   handleRendererResponse(payload) {
     if (!payload || typeof payload !== "object" || !Number.isSafeInteger(payload.requestId)) return false;
-    // The renderer also publishes through a step reply. Keep the live view
-    // current even when the originating phone command has already timed out.
-    if (payload.ok === true && payload.slideState && this.state === "on" && this.tracker.hasState) {
+    const pending = this.rendererRequests.get(payload.requestId);
+    if (!pending) return false;
+    // Apply the confirmed state in IPC arrival order, before resolving the RPC.
+    if (pending.mutating && payload.snapshot) {
+      this.publishState(payload.snapshot);
+    } else if (payload.ok === true && payload.slideState &&
+        (pending.action === "slides.step" || pending.action === "bible.step") &&
+        this.state === "on" && this.tracker.hasState) {
       try {
-        if (this.tracker.updateSlideState(payload.slideState)) {
-          this.client.notify("remote.updateState", this.tracker.toRpc({ stateOnly: true }));
-        }
+        if (this.tracker.updateSlideState(payload.slideState)) this.pushState(true);
       } catch {
         payload = { requestId: payload.requestId, ok: false, code: "unavailable" };
       }
     }
-    const pending = this.rendererRequests.get(payload.requestId);
-    if (!pending) return false;
     this.rendererRequests.delete(payload.requestId);
     this.clearTimer(pending.timer);
     pending.resolve({
       ok: payload.ok === true,
       code: typeof payload.code === "string" ? payload.code.slice(0, 32) : "",
-      snapshot: payload.snapshot && typeof payload.snapshot === "object" ? payload.snapshot : null,
       data: payload.data && typeof payload.data === "object" ? payload.data : null,
     });
     return true;
@@ -692,6 +707,7 @@ export class RemoteService {
       this.message = message;
       this.emitStatus();
     } else if (state === "error" && this.state === "on") {
+      this.failRendererRequests();
       this.message = message || "Remote access stopped.";
       this.state = "error";
       this.emitStatus();
@@ -752,6 +768,8 @@ export class RemoteService {
     this.devices.clear();
     this.locallyRevoked.clear();
     this.state = "off";
+    this.tracker = new RemoteStateTracker();
+    this.thumbnails?.clear?.();
     this.cancelRestart();
     this.failRendererRequests();
     return this.client.close();

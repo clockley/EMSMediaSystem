@@ -218,6 +218,9 @@ export function createPptxThumbnailWindowService({
     renderRemoteSlide(url, index) {
       return runRemoteEncoder(`window.renderRemotePptxSlide(${JSON.stringify(url)}, ${JSON.stringify(index)})`);
     },
+    renderRemoteImage(url) {
+      return runRemoteEncoder(`window.renderRemoteImage(${JSON.stringify(url)})`);
+    },
     encodeRemoteCover(bytes) {
       return runRemoteEncoder(`window.encodeRemotePptxCover(${JSON.stringify(bytes.toString("base64"))})`);
     },

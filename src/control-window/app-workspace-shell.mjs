@@ -49,6 +49,7 @@ import {
   closeSettingsControls,
   closeSongEditor,
   closeSongFolderPrompt,
+  closeSongSlidesOverview,
   closeStageControls,
   commandForShortcut,
   commitBibleDesignerRenderState,
@@ -68,6 +69,7 @@ import {
   duplicateDeckPage,
   enabledSongSections,
   ensureSongFolder,
+  ensureSongsBrowserLoaded,
   ensureStageOutput,
   executeLiveCommand,
   getBibleDesignerStyle,
@@ -204,6 +206,7 @@ import {
   syncSongLowerThirdForSection,
   syncSongResizeHandleAria,
   syncSongsMoveFolderSelect,
+  toggleSongSlidesOverview,
   undoSlideEdit,
   updateAlertComposerActions,
   updateBibleReferenceSuggestionActiveState,
@@ -652,7 +655,7 @@ function hideBibleWorkspace() {
   syncPreviewStackSurface();
 }
 
-function showSongsWorkspace() {
+function showSongsWorkspace(options = {}) {
   const workspace = document.getElementById("songsWorkspace");
   if (!workspace) return;
   hideMediaLibraryWorkspace();
@@ -684,11 +687,15 @@ function showSongsWorkspace() {
   }
   syncSongLowerThirdForSection();
   scheduleSongPreviewRerender();
+  if (options?.skipBrowserEnsure !== true) {
+    void ensureSongsBrowserLoaded().catch(console.error);
+  }
 }
 
 function hideSongsWorkspace() {
   // Cancel pending opens even when the drawer has not become visible yet.
   closeSongEditor();
+  closeSongSlidesOverview({ restoreFocus: false });
   const workspace = document.getElementById("songsWorkspace");
   if (workspace) workspace.hidden = true;
   if (navigationState.state === NAVIGATION_STATES.SONGS) {
@@ -1377,6 +1384,10 @@ function installBibleMediaControls() {
 
   document.getElementById("songNextSecBtn")?.addEventListener("click", () => {
     navigateSongSection(1);
+  });
+
+  document.getElementById("songAllSlidesBtn")?.addEventListener("click", () => {
+    void toggleSongSlidesOverview().catch(console.error);
   });
 
   document.getElementById("songLowerThirdPrevBtn")?.addEventListener("click", () => {

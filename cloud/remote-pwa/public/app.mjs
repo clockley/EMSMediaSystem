@@ -417,6 +417,23 @@ function ensureSlidesLoaded(item) {
 }
 
 let paintedSlides = null;
+const slideButtons = new Map();
+let paintedLiveIndex = -1;
+let paintedPickedIndex = -1;
+
+function updateSlideSelection(liveIndex) {
+  if (!slideButtons.has(pickedSlide)) pickedSlide = -1;
+  if (liveIndex === paintedLiveIndex && pickedSlide === paintedPickedIndex) return;
+  for (const index of new Set([liveIndex, paintedLiveIndex, pickedSlide, paintedPickedIndex])) {
+    const btn = slideButtons.get(index);
+    if (!btn) continue;
+    if (index === liveIndex) btn.setAttribute("aria-current", "true");
+    else btn.removeAttribute("aria-current");
+    btn.setAttribute("aria-pressed", String(index === pickedSlide && index !== liveIndex));
+  }
+  paintedLiveIndex = liveIndex;
+  paintedPickedIndex = pickedSlide;
+}
 
 function renderItemPage() {
   const item = pickedItem();
@@ -477,26 +494,21 @@ function renderItemPage() {
     buildSlideCards(slides, deck);
   }
   openDeck = deck;
-  if (!slides.some((s) => s.index === pickedSlide)) pickedSlide = -1;
-  for (const li of el.slideList.children) {
-    const btn = li.firstElementChild;
-    const index = Number(btn.dataset.index);
-    if (index === liveIndex) btn.setAttribute("aria-current", "true");
-    else btn.removeAttribute("aria-current");
-    btn.setAttribute("aria-pressed", String(index === pickedSlide && index !== liveIndex));
-  }
+  updateSlideSelection(liveIndex);
 
   // Keep the slide on screen in view while the speaker steps through the item.
   const key = `${item.id}:${liveIndex}`;
   if (liveIndex >= 0 && key !== lastScrolledKey && !el.panelSchedule.hidden) {
     lastScrolledKey = key;
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    el.slideList.querySelector('.slide-card[aria-current="true"]')
+    slideButtons.get(liveIndex)
       ?.scrollIntoView?.({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
   }
 }
 
 function clearSlideCards() {
+  slideButtons.clear();
+  paintedLiveIndex = paintedPickedIndex = -1;
   slideObserver?.disconnect();
   visibleSlideCards.clear();
   el.slideList.replaceChildren();
@@ -505,6 +517,8 @@ function clearSlideCards() {
 }
 
 function buildSlideCards(slides, deck) {
+  slideButtons.clear();
+  paintedLiveIndex = paintedPickedIndex = -1;
   slideObserver?.disconnect();
   visibleSlideCards.clear();
   el.slideList.classList.toggle("compact-grid", Boolean(deck) || slides.every((s) => !s.text));
@@ -516,6 +530,8 @@ function buildSlideCards(slides, deck) {
     btn.type = "button";
     btn.className = "slide-card";
     btn.dataset.index = String(s.index);
+    btn.setAttribute("aria-pressed", "false");
+    slideButtons.set(s.index, btn);
     if (deck) {
       const box = document.createElement("span");
       box.className = "slide-thumbnail";
@@ -738,6 +754,19 @@ function showUpNext() {
 
 // ---- Actions ------------------------------------------------------------------
 
+function updateBusyControls() {
+  const busy = isBusy();
+  const slides = activeLiveSlides();
+  el.itemStop.disabled = busy;
+  el.nowReturn.disabled = busy;
+  el.nowClear.disabled = busy;
+  el.armShow.disabled = busy;
+  el.upNext.disabled = busy;
+  el.stepPrev.disabled = busy || !slides?.canPrev;
+  el.stepNext.disabled = busy || !slides?.canNext;
+  updateScheduleRows();
+}
+
 function clearInflight(ok = false) {
   const done = inflight?.done;
   if (inflight) clearTimeout(inflight.timer);
@@ -745,7 +774,11 @@ function clearInflight(ok = false) {
   done?.(ok);
   const next = queued;
   queued = null;
-  render();
+  updateBusyControls();
+  if (ok && done) {
+    updateSlideSelection(paintedLiveIndex);
+    renderDock();
+  }
   // After a failure the speaker decides again; only the list's selection follows on its own.
   if (next && (ok || next.soft)) next.run();
 }
@@ -761,7 +794,7 @@ function perform(build, itemId = "", { soft = false, done = null } = {}) {
     if (!soft && !inflight.soft) return;
     if (soft && queued && !queued.soft) return;
     queued = { soft, run: () => perform(build, itemId, { soft, done }) };
-    render();
+    updateBusyControls();
     return;
   }
   const id = nextId();
@@ -785,7 +818,7 @@ function perform(build, itemId = "", { soft = false, done = null } = {}) {
       say("No answer from EMS.", true);
     }, ACTION_TIMEOUT_MS),
   };
-  render();
+  updateBusyControls();
 }
 
 function request(type, itemId, options) {
@@ -1352,6 +1385,7 @@ async function connect(gen) {
       connection = null;
       sessionReset();
       clearInflight();
+      render();
       lastDiag = diag || lastDiag;
       renderDiag();
       setConn("bad", "Disconnected");
@@ -1414,6 +1448,7 @@ function endSession() {
   connection = null;
   sessionReset();
   clearInflight();
+  render();
   attempt = 0;
   relayOnly = false;
   releaseWake();

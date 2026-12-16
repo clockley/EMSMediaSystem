@@ -461,3 +461,51 @@ test("native decks keep the PowerPoint-like slides workspace", async () => {
     "deck layout must not capture uninitialized constants through the renderer cycle",
   );
 });
+
+test("showSongsWorkspace ensures the songs sidebar is populated when switching from non-song items", async () => {
+  const [shellSource, workspaceSource] = await Promise.all([
+    readFile(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-song-slides-workspace.mjs", import.meta.url), "utf8"),
+  ]);
+
+  const showStart = shellSource.indexOf("function showSongsWorkspace(");
+  assert.ok(showStart >= 0, "showSongsWorkspace should exist");
+  const showEnd = shellSource.indexOf("\nfunction hideSongsWorkspace(", showStart);
+  const showFn = shellSource.slice(showStart, showEnd);
+  assert.match(showFn, /options\?\.skipBrowserEnsure !== true/);
+  assert.match(showFn, /ensureSongsBrowserLoaded\(\)/);
+
+  const openStart = workspaceSource.indexOf("async function openSongsWorkspaceFromButton(");
+  assert.ok(openStart >= 0, "openSongsWorkspaceFromButton should exist");
+  const openEnd = workspaceSource.indexOf("\nfunction ", openStart + 1);
+  const openFn = workspaceSource.slice(openStart, openEnd);
+  assert.match(openFn, /showSongsWorkspace\(\{\s*skipBrowserEnsure:\s*true\s*\}\)/);
+  assert.match(openFn, /ensureSongsBrowserLoaded\(\{\s*force:\s*true\s*\}\)/);
+});
+
+test("song slide overview overlay is wired into templates, workspace lifecycle, and shortcuts", async () => {
+  const [templatesSource, shellSource, chromeSource] = await Promise.all([
+    readFile(new URL("../src/shared/app-ui-templates.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-operator-chrome.mjs", import.meta.url), "utf8"),
+  ]);
+
+  assert.match(templatesSource, /id="songAllSlidesBtn"/);
+  assert.match(templatesSource, /id="songSlidesOverviewOverlay"/);
+  assert.match(templatesSource, /id="songSlidesOverviewGrid"/);
+
+  const hideStart = shellSource.indexOf("function hideSongsWorkspace(");
+  const hideEnd = shellSource.indexOf("\nfunction showSlidesWorkspace(", hideStart);
+  const hideFn = shellSource.slice(hideStart, hideEnd);
+  assert.match(hideFn, /closeSongSlidesOverview\(\{\s*restoreFocus:\s*false\s*\}\)/);
+
+  const shortcutStart = chromeSource.indexOf("function shortcutHandler(");
+  const shortcutEnd = chromeSource.indexOf("\nasync function executeLiveCommand(", shortcutStart);
+  const shortcutFn = chromeSource.slice(shortcutStart, shortcutEnd);
+  const closeIdx = shortcutFn.indexOf("closeSongSlidesOverview({ restoreFocus: true })");
+  const stopLiveIdx = shortcutFn.lastIndexOf("isActiveMediaWindow()");
+  assert.ok(closeIdx >= 0 && stopLiveIdx > closeIdx, "Escape should close the song slide overview before stopping live media");
+  assert.match(shortcutFn, /!modalOpen/);
+  assert.match(shortcutFn, /!event\.repeat/);
+  assert.match(shortcutFn, /toggleSongSlidesOverview\(\)\.catch\(console\.error\)/);
+});

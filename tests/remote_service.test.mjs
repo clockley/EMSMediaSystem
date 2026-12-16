@@ -716,3 +716,72 @@ test("a session ending before its start reply leaves no pairing refresh running"
   assert.equal(r.timers.length, 0);
   assert.equal(r.client.stopped, 1);
 });
+
+test("presentation-only publications preserve schedule items, sources and revision across selection and Stop", async () => {
+  const r = await connectedRig();
+  const { tracker } = r.service;
+  const { items, sources, scheduleRevision, stateRevision } = tracker;
+  const state = { stateOnly: true, selectedItemId: "verse", liveItemId: "verse", slides: null, scripture: null };
+  assert.equal(r.service.publishState(state), true);
+  assert.equal(r.service.publishState(state), false);
+  assert.equal(r.service.publishState({ ...state, liveItemId: "" }), true);
+  assert.equal(tracker.items, items);
+  assert.equal(tracker.sources, sources);
+  assert.equal(tracker.scheduleRevision, scheduleRevision);
+  assert.equal(tracker.stateRevision, stateRevision + 2);
+  assert.equal(tracker.selectedItemId, "verse");
+  assert.equal(tracker.liveItemId, "");
+  assert.equal(Object.hasOwn(r.client.notifications.at(-1).params, "items"), false);
+});
+
+test("an expired slide reply cannot overwrite a newer presentation", async () => {
+  const r = await connectedRig({ fakeTimers: true });
+  const slides = {
+    source: "schedule", kind: "song", itemId: "song1", title: "Grace",
+    index: 0, count: 4, canPrev: false, canNext: true,
+  };
+  r.service.publishState(snapshot({ liveItemId: "song1", slides }));
+  const action = r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "song1" });
+  const { requestId } = r.sent.at(-1).payload;
+  r.timers.at(-1).fn();
+  await rejects(action, "unavailable");
+  r.service.publishState(snapshot({ liveItemId: "song1", slides: { ...slides, index: 2 } }));
+  const revision = r.service.tracker.stateRevision;
+  assert.equal(r.service.handleRendererResponse({
+    requestId, ok: true, slideState: { slides: { ...slides, index: 1 }, scripture: null },
+  }), false);
+  assert.equal(r.service.tracker.slides.index, 2);
+  assert.equal(r.service.tracker.stateRevision, revision);
+});
+
+test("disable releases the cached schedule and its private thumbnail sources", async () => {
+  const r = await connectedRig();
+  r.service.publishState(richSnapshot());
+  await r.service.disable();
+  assert.equal(r.service.tracker.hasState, false);
+  assert.equal(r.service.tracker.sources.size, 0);
+});
+
+test("a sidecar thumbnail miss resolves only the scheduled source and returns its version", async () => {
+  const calls = [];
+  const r = await connectedRig({ options: { thumbnails: {
+    async get(source, index, goEncode) {
+      calls.push([source.path, index, goEncode]);
+      return {
+        sourcePath: source.path, version: "123:456",
+        ...(goEncode ? { imagePath: "/posters/generated.png" } : { data: Buffer.from("jpeg") }),
+      };
+    },
+  } } });
+  r.service.publishState(richSnapshot());
+  const params = { deviceId: "dev1", itemId: "vid", sourcePath: "/unrelated-file.png" };
+  const token = r.service.tracker.item("vid").thumb;
+  assert.deepEqual(await r.client.fromSidecar("schedule.thumbnail", { ...params, mode: "source" }), {
+    thumb: token, imagePath: "/posters/generated.png", sourcePath: "/media/welcome.mp4", version: "123:456",
+  });
+  assert.deepEqual(await r.client.fromSidecar("schedule.thumbnail", { ...params, mode: "render" }), {
+    thumb: token, data: Buffer.from("jpeg").toString("base64"), mime: "image/jpeg",
+    sourcePath: "/media/welcome.mp4", version: "123:456",
+  });
+  assert.deepEqual(calls, [["/media/welcome.mp4", 0, true], ["/media/welcome.mp4", 0, false]]);
+});

@@ -387,6 +387,15 @@ export function generateMediaFormHTML() {
                 <button type="button" id="songNextSecBtn" class="pill-button songs-nav-btn" disabled title="Next slide">
                   <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M6 3l5 5-5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
+                <button type="button" id="songAllSlidesBtn" class="pill-button songs-all-slides-btn" disabled title="See all slides (G)" aria-label="See all slides" aria-haspopup="dialog" aria-expanded="false" aria-controls="songSlidesOverviewOverlay">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <rect x="1.5" y="2" width="5.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                    <rect x="9" y="2" width="5.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                    <rect x="1.5" y="9.5" width="5.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                    <rect x="9" y="9.5" width="5.5" height="4.5" rx="1" stroke="currentColor" stroke-width="1.4"/>
+                  </svg>
+                  <span>All Slides</span>
+                </button>
               </div>
              <div class="songs-preview-container">
                <div id="songsLauncher" class="songs-launcher">
@@ -404,6 +413,18 @@ export function generateMediaFormHTML() {
                  </button>
                </div>
                <div id="songsPreviewSlide" class="songs-preview-slide" hidden></div>
+               <div id="songSlidesOverviewOverlay" class="song-slides-overview" role="dialog" aria-modal="false" aria-labelledby="songSlidesOverviewTitle" hidden>
+                 <div class="song-slides-overview__header">
+                   <div class="song-slides-overview__heading">
+                     <span id="songSlidesOverviewTitle" class="song-slides-overview__title">All Slides</span>
+                     <span id="songSlidesOverviewMeta" class="song-slides-overview__meta"></span>
+                   </div>
+                   <button type="button" id="songSlidesOverviewCloseBtn" class="songs-icon-btn song-slides-overview__close" title="Close slide overview (Esc)" aria-label="Close slide overview">
+                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                   </button>
+                 </div>
+                 <div id="songSlidesOverviewGrid" class="song-slides-overview__grid" role="listbox" aria-label="Song slides"></div>
+               </div>
               <div id="songEditorDrawer" class="song-editor-drawer song-editor-drawer--lyrics" role="region" aria-labelledby="songEditorHeaderTitle" hidden>
                 <div class="song-editor-drawer__headerbar">
                   <button type="button" id="songEditorCancelBtn" class="songs-icon-btn" title="Cancel editing" aria-label="Cancel editing">

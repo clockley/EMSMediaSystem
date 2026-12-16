@@ -24,7 +24,7 @@ the Free Software Foundation, either version 3 of the License, or
  * remains the single owner of presentation state.
  */
 
-import { waitForStop } from "./remote-stop.mjs";
+import { waitForPresentation } from "./remote-stop.mjs";
 import { blocksToText } from "../shared/app-slide-utils.mjs";
 import { drawQr, encodeQr } from "../shared/qr.mjs";
 import {
@@ -77,21 +77,9 @@ import {
   updateQueueSelectionVisual,
 } from "./app-schedule-controller.mjs";
 
-const PUBLISH_INTERVAL_MS = 500;
-const STOP_WAIT_MS = 4000;
+const SCHEDULE_RECHECK_MS = 5000;
+const PRESENTATION_WAIT_MS = 4000;
 const READ_ONLY_REQUESTS = new Set(["bible.versions", "bible.books", "bible.chapter", "slides.list"]);
-
-function waitFor(predicate, timeoutMs) {
-  return new Promise((resolve) => {
-    const started = Date.now();
-    const check = () => {
-      if (predicate()) return resolve(true);
-      if (Date.now() - started >= timeoutMs) return resolve(false);
-      setTimeout(check, 50);
-    };
-    check();
-  });
-}
 
 export const remoteItemIds = createRemoteItemIds();
 
@@ -144,8 +132,7 @@ export function currentRemoteScripture() {
   };
 }
 
-export function currentRemoteSlides() {
-  const sc = currentRemoteScripture();
+export function currentRemoteSlides(sc = currentRemoteScripture()) {
   if (sc) {
     return {
       source: sc.source,
@@ -173,11 +160,21 @@ export function currentRemoteSlides() {
   return null;
 }
 
-export function currentRemoteSnapshot() {
-  const liveIndex =
-    queueIndexInRange(currentQueueIndex) && queueIndexIsLiveForDisplay(currentQueueIndex)
-      ? currentQueueIndex
-      : -1;
+function remoteItemIdAt(index) {
+  return queueIndexInRange(index) && index < REMOTE_MAX_ITEMS ? remoteItemIds.idFor(mediaQueue[index]) : "";
+}
+
+function currentPresentation() {
+  const scripture = currentRemoteScripture();
+  return {
+    selectedItemId: remoteItemIdAt(selectedQueueIndexForDisplay()),
+    liveItemId: queueIndexIsLiveForDisplay(currentQueueIndex) ? remoteItemIdAt(currentQueueIndex) : "",
+    slides: currentRemoteSlides(scripture),
+    scripture,
+  };
+}
+
+function currentScheduleItems() {
   return buildRemoteSnapshot({
     queue: mediaQueue,
     ids: remoteItemIds,
@@ -192,11 +189,11 @@ export function currentRemoteSnapshot() {
     },
     // Only main sees this path, to make a thumbnail. It is removed before the phone sees anything.
     mediaSource: (item) => (item && !item.missing && !isQueueItemDeck(item) && typeof item.path === "string" ? item.path : null),
-    scripture: currentRemoteScripture(),
-    slides: currentRemoteSlides(),
-    selectedIndex: selectedQueueIndexForDisplay(),
-    liveIndex,
-  });
+  }).items;
+}
+
+export function currentRemoteSnapshot() {
+  return { items: currentScheduleItems(), ...currentPresentation() };
 }
 
 /**
@@ -226,43 +223,66 @@ export function installMobileRemote({ invoke, on, send }) {
   let status = { state: "off", enabled: false, message: "", pairUrl: "", pairingExpiresAt: 0, devices: [] };
   let publishTimer = null;
   let queuedPublish = null;
-  let lastPublished = "";
+  let cachedItems = null;
+  let itemsKey = "";
+  let scheduleDirty = true;
   let lastSlideState = "";
+  let lastSelection = "";
   let announcedPending = new Set();
 
   function publish(force = false) {
-    let snapshot;
     try {
-      snapshot = currentRemoteSnapshot();
+      let scheduleChanged = false;
+      if (scheduleDirty || force) {
+        const items = currentScheduleItems();
+        const key = JSON.stringify(items);
+        scheduleChanged = !cachedItems || key !== itemsKey;
+        if (scheduleChanged) cachedItems = items;
+        itemsKey = key;
+        scheduleDirty = false;
+      }
+      const state = currentPresentation();
+      const selection = JSON.stringify([state.selectedItemId, state.liveItemId]);
+      const slideKey = JSON.stringify({ slides: state.slides, scripture: state.scripture });
+      if (!force && !scheduleChanged && selection === lastSelection && slideKey === lastSlideState) return;
+      if (force || scheduleChanged) send("remote:publish-state", { items: cachedItems, ...state });
+      else send("remote:publish-state", { stateOnly: true, ...state });
+      lastSelection = selection;
+      lastSlideState = slideKey;
     } catch (error) {
-      console.error("Could not build the remote schedule snapshot:", error);
-      return;
+      cachedItems = null;
+      scheduleDirty = true;
+      console.error("Could not publish the remote state:", error);
     }
-    const { slides, scripture, ...schedule } = snapshot;
-    const key = JSON.stringify(schedule);
-    const slideKey = JSON.stringify({ slides, scripture });
-    if (!force && key === lastPublished && slideKey === lastSlideState) return;
-    lastSlideState = slideKey;
-    lastPublished = key;
-    send("remote:publish-state", snapshot);
+  }
+
+  function refreshSchedule() {
+    scheduleDirty = true;
+    queuePublish();
   }
 
   function startPublishing() {
     if (publishTimer) return;
-    window.addEventListener("ems-schedule-rendered", queuePublish);
+    window.addEventListener("ems-schedule-selection-changed", queuePublish);
+    window.addEventListener("ems-schedule-rendered", refreshSchedule);
     window.addEventListener("ems-presentation-changed", queuePublish);
-    publishTimer = setInterval(() => publish(), PUBLISH_INTERVAL_MS);
+    publishTimer = setInterval(refreshSchedule, SCHEDULE_RECHECK_MS);
     publish(true);
   }
 
   function stopPublishing() {
-    window.removeEventListener("ems-schedule-rendered", queuePublish);
+    window.removeEventListener("ems-schedule-selection-changed", queuePublish);
+    window.removeEventListener("ems-schedule-rendered", refreshSchedule);
     window.removeEventListener("ems-presentation-changed", queuePublish);
     clearTimeout(queuedPublish);
     queuedPublish = null;
     if (publishTimer) clearInterval(publishTimer);
     publishTimer = null;
-    lastPublished = "";
+    cachedItems = null;
+    itemsKey = "";
+    lastSlideState = "";
+    lastSelection = "";
+    scheduleDirty = true;
   }
 
   function queuePublish() {
@@ -279,24 +299,36 @@ export function installMobileRemote({ invoke, on, send }) {
     const requestId = payload?.requestId;
     if (!Number.isSafeInteger(requestId)) return;
     const readOnly = READ_ONLY_REQUESTS.has(payload.action);
-    const scheduleBefore = lastPublished;
+    const scheduleBefore = cachedItems;
     const reply = (result) => {
       let snapshot = null;
       try {
-        if (result.ok && lastPublished === scheduleBefore && (payload.action === "slides.step" || payload.action === "bible.step")) {
-          const idAt = (index) => queueIndexInRange(index) && index < REMOTE_MAX_ITEMS
-            ? remoteItemIds.idFor(mediaQueue[index]) : "";
-          const liveId = queueIndexIsLiveForDisplay(currentQueueIndex) ? idAt(currentQueueIndex) : "";
-          if (liveId === payload.liveItemId && idAt(selectedQueueIndexForDisplay()) === payload.selectedItemId) {
-            const slideState = { slides: currentRemoteSlides(), scripture: currentRemoteScripture() };
+        if (result.ok && cachedItems === scheduleBefore && (payload.action === "slides.step" || payload.action === "bible.step")) {
+          const { liveItemId, selectedItemId, ...slideState } = currentPresentation();
+          if (liveItemId === payload.liveItemId && selectedItemId === payload.selectedItemId) {
             if (slideState.slides && slideState.slides.itemId === payload.itemId) {
-              lastSlideState = JSON.stringify(slideState);
+              // Publish the current view independently if main has expired this request.
+              if (publishTimer) {
+                lastSlideState = "";
+                queuePublish();
+              }
               send("remote:response", { requestId, slideState, ...result });
               return;
             }
           }
         }
-        if (!readOnly) snapshot = currentRemoteSnapshot();
+        if (!readOnly) {
+          snapshot = currentRemoteSnapshot();
+          // Reconcile the publisher with a full reply, including replies to expired requests.
+          if (publishTimer) {
+            lastSelection = "";
+            if (JSON.stringify(snapshot.items) !== itemsKey) {
+              cachedItems = null;
+              scheduleDirty = true;
+            }
+            queuePublish();
+          }
+        }
       } catch {
         // The reply still carries its result.
       }
@@ -326,10 +358,10 @@ export function installMobileRemote({ invoke, on, send }) {
         // when it reads "Present" would start something instead.
         if (!isPlaying) return reply({ ok: false, code: "unavailable" });
         await playMedia(); // the operator's own Stop path
-        const ended = await waitForStop(() => {
+        const ended = await waitForPresentation(() => {
           const now = mediaQueue.indexOf(item);
           return now < 0 || !queueIndexIsLiveForDisplay(now);
-        }, STOP_WAIT_MS);
+        }, PRESENTATION_WAIT_MS);
         return reply(ended ? { ok: true } : { ok: false, code: "unavailable" });
       }
       if (payload.action === "display") {
@@ -360,9 +392,13 @@ export function installMobileRemote({ invoke, on, send }) {
         return { ok: true, data: await remoteBibleChapter(payload.version, payload.book, payload.chapter) };
       case "bible.present": {
         // The phone already confirmed, so the desktop does not ask again.
+        const previousMessage = lastAudienceBibleTextMessage;
         const shown = await remoteBiblePresent(payload);
         if (!shown) return { ok: false, code: "unavailable" };
-        const live = await waitFor(() => currentRemoteScripture() !== null, STOP_WAIT_MS);
+        const live = await waitForPresentation(
+          () => lastAudienceBibleTextMessage !== previousMessage && currentRemoteScripture()?.source === "bible",
+          PRESENTATION_WAIT_MS,
+        );
         return live ? { ok: true } : { ok: false, code: "unavailable" };
       }
       case "bible.step": {
@@ -371,10 +407,11 @@ export function installMobileRemote({ invoke, on, send }) {
         if ((before.itemId || "") !== (payload.itemId || "")) return { ok: false, code: "not_live" };
         const moved = await remoteScriptureStep(payload.direction);
         if (!moved) return { ok: false, code: "no_more" };
-        const changed = await waitFor(() => {
+        const changed = await waitForPresentation(() => {
           const now = currentRemoteScripture();
-          return Boolean(now) && (now.text !== before.text || now.reference !== before.reference || now.index !== before.index);
-        }, STOP_WAIT_MS);
+          return now?.source === before.source && now.itemId === before.itemId &&
+            (now.text !== before.text || now.reference !== before.reference || now.index !== before.index);
+        }, PRESENTATION_WAIT_MS);
         return changed ? { ok: true } : { ok: false, code: "unavailable" };
       }
       case "bible.stop": {
@@ -382,7 +419,7 @@ export function installMobileRemote({ invoke, on, send }) {
         if (!live || live.source !== "bible") return { ok: false, code: "not_live" };
         if (!isPlaying) return { ok: false, code: "unavailable" };
         await playMedia();
-        const ended = await waitForStop(() => currentRemoteScripture() === null, STOP_WAIT_MS);
+        const ended = await waitForPresentation(() => currentRemoteScripture() === null, PRESENTATION_WAIT_MS);
         return ended ? { ok: true } : { ok: false, code: "unavailable" };
       }
       default:
@@ -437,10 +474,11 @@ export function installMobileRemote({ invoke, on, send }) {
         if (before.kind === "scripture") {
           const moved = await remoteScriptureStep(payload.direction);
           if (!moved) return { ok: false, code: "no_more" };
-          const changed = await waitFor(() => {
+          const changed = await waitForPresentation(() => {
             const now = currentRemoteSlides();
-            return Boolean(now) && (now.text !== before.text || now.label !== before.label || now.index !== before.index);
-          }, STOP_WAIT_MS);
+            return now?.source === before.source && now.itemId === before.itemId &&
+              (now.text !== before.text || now.label !== before.label || now.index !== before.index);
+          }, PRESENTATION_WAIT_MS);
           return changed ? { ok: true } : { ok: false, code: "unavailable" };
         }
         if (queueIndexInRange(currentQueueIndex) && queueIndexIsLiveForDisplay(currentQueueIndex)) {

@@ -5325,6 +5325,39 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     background: var(--accent-bg-color-hover);
 }
 
+.songs-all-slides-btn {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 12px;
+    min-height: 26px;
+    border: 1px solid var(--border-color);
+    background: color-mix(in srgb, var(--card-bg-color) 92%, var(--window-fg-color));
+    color: var(--window-fg-color);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.songs-all-slides-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--card-bg-color) 85%, var(--window-fg-color));
+}
+
+.songs-all-slides-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.songs-all-slides-btn.is-active {
+    background: var(--accent-bg-color);
+    border-color: var(--accent-bg-color-hover);
+    color: #ffffff;
+}
+
 /* ── Preview container ────────────────────────────────────── */
 
 .songs-preview-container {
@@ -5477,6 +5510,198 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     font-size: clamp(12px, 1.4vw, 18px);
     text-align: center;
     color: rgba(255, 255, 255, 0.72);
+}
+
+/* ── PowerPoint-style All Slides overview overlay ─────────── */
+
+@keyframes song-slides-overview-in {
+    from {
+        opacity: 0;
+        transform: scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.song-slides-overview {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    background: color-mix(in srgb, #0b0d12 90%, transparent);
+    backdrop-filter: blur(12px);
+    color: #f4f6fa;
+    overflow: hidden;
+    min-height: 0;
+    animation: song-slides-overview-in 0.14s ease-out;
+}
+
+.song-slides-overview[hidden] {
+    display: none;
+}
+
+.song-slides-overview__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(12, 14, 20, 0.72);
+    flex-shrink: 0;
+}
+
+.song-slides-overview__heading {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.song-slides-overview__title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #ffffff;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.song-slides-overview__meta {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.68);
+}
+
+.song-slides-overview__close {
+    color: #f4f6fa;
+    flex-shrink: 0;
+}
+
+.song-slides-overview__grid {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 16px;
+    align-content: start;
+    padding: 16px 20px 24px;
+}
+
+.song-slides-overview__tile {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.05);
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.song-slides-overview__tile:hover {
+    transform: translateY(-2px);
+    background: rgba(255, 255, 255, 0.1);
+    border-color: rgba(255, 255, 255, 0.34);
+}
+
+.song-slides-overview__tile:focus-visible {
+    outline: 2px solid var(--accent-bg-color);
+    outline-offset: 2px;
+}
+
+.song-slides-overview__tile.is-active {
+    border-color: var(--accent-bg-color);
+    box-shadow: 0 0 0 2px var(--accent-bg-color);
+    background: color-mix(in srgb, var(--accent-bg-color) 16%, rgba(255, 255, 255, 0.06));
+}
+
+.song-slides-overview__tile.is-live {
+    border-color: #ef4444;
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.85);
+}
+
+.song-slides-overview__tile.is-active.is-live {
+    border-color: #ef4444;
+    box-shadow: 0 0 0 2px #ef4444, 0 0 0 4px var(--accent-bg-color);
+}
+
+.song-slides-overview__thumb-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 6px;
+    overflow: hidden;
+    background: #000000;
+}
+
+.song-slides-overview__thumb {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.song-slides-overview__number {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 2;
+    padding: 2px 7px;
+    border-radius: 9999px;
+    background: rgba(0, 0, 0, 0.72);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.3;
+    pointer-events: none;
+}
+
+.song-slides-overview__live-badge {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 2;
+    padding: 2px 7px;
+    border-radius: 9999px;
+    background: #dc2626;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    line-height: 1.3;
+    pointer-events: none;
+}
+
+.song-slides-overview__caption {
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.9);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .song-slides-overview {
+        animation: none;
+    }
+
+    .song-slides-overview__tile {
+        transition: none;
+    }
+
+    .song-slides-overview__tile:hover {
+        transform: none;
+    }
 }
 
 /* ── Editor drawer (GNOME HIG headerbar pattern) ─────────── */

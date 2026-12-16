@@ -856,6 +856,15 @@ window.renderRemotePptxSlide = function (url, index) {
     .then(({bytes}) => encodeRemoteJpeg(new Blob([bytes], {type: MIME_TYPE}), signal)));
 };
 
+// Chromium handles image formats outside the Go decoder set in this renderer.
+window.renderRemoteImage = function (url) {
+  const signal = combined(AbortSignal.timeout(20000));
+  return track(fetch(url, { signal }).then(response => {
+    if (!response.ok) throw new Error("Could not read thumbnail source");
+    return response.blob();
+  }).then(blob => encodeRemoteJpeg(blob, signal)));
+};
+
 window.encodeRemotePptxCover = function (base64) {
   check(shutdown.signal);
   return track(encodeRemoteJpeg(new Blob([Uint8Array.fromBase64(base64)]), shutdown.signal));

@@ -1237,6 +1237,7 @@ function revealNewQueueEntries(entries) {
 }
 
 function updateQueueSelectionVisual() {
+  window.dispatchEvent(new Event("ems-schedule-selection-changed"));
   const selectedIndex = selectedQueueIndexForDisplay();
   document.querySelectorAll(".queue-item[data-queue-index]").forEach((row) => {
     const index = Number.parseInt(row.getAttribute("data-queue-index"), 10);

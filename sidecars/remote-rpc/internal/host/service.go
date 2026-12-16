@@ -81,16 +81,20 @@ type ItemRequest struct {
 
 // ThumbnailRequest asks main for the thumbnail of one item.
 type ThumbnailRequest struct {
+	Mode     string `json:"mode,omitempty"`
 	Index    int    `json:"index,omitempty"`
 	DeviceID string `json:"deviceId"`
 	ItemID   string `json:"itemId"`
 }
 
-// ThumbnailResult is a base64 JPEG together with the token it belongs to.
+// ThumbnailResult describes an approved local source or a finished JPEG. Paths stay on the host.
 type ThumbnailResult struct {
-	Thumb string `json:"thumb"`
-	MIME  string `json:"mime"`
-	Data  string `json:"data"`
+	SourcePath string `json:"sourcePath,omitempty"`
+	ImagePath  string `json:"imagePath,omitempty"`
+	Version    string `json:"version,omitempty"`
+	Thumb      string `json:"thumb"`
+	MIME       string `json:"mime"`
+	Data       string `json:"data"`
 }
 
 // BibleRequest is a validated Bible tab request forwarded to main.
@@ -246,8 +250,10 @@ func (lp *livePeer) c() PeerConn {
 
 // Service is the host orchestrator. All exported methods are goroutine-safe.
 type Service struct {
-	resumeStore *pairing.ResumeStore
-	cfg         Config
+	thumbnails     *thumbnailCache
+	thumbnailSlots chan struct{}
+	resumeStore    *pairing.ResumeStore
+	cfg            Config
 
 	lifecycle     sync.RWMutex // serializes session creation and teardown, including worker joins
 	mu            sync.Mutex
@@ -275,7 +281,7 @@ type Service struct {
 // New constructs a stopped Service.
 func New(cfg Config) *Service {
 	cfg.defaults()
-	return &Service{cfg: cfg}
+	return &Service{cfg: cfg, thumbnailSlots: make(chan struct{}, thumbnailMaxConcurrent)}
 }
 
 var errNotRunning = rpc.NewError(rpc.CodeRejected, "remote access is not running")
@@ -336,6 +342,7 @@ func (s *Service) start(ctx context.Context, baseURL, slot string) (StartResult,
 	runCtx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
 	s.running = true
+	s.thumbnails = newThumbnailCache()
 	s.api = api
 	s.sess = sess
 	s.cancel = cancel
@@ -415,6 +422,7 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 		return nil
 	}
 	s.running = false
+	s.thumbnails = nil
 	sess := s.sess
 	api := s.api
 	cancel := s.cancel

@@ -281,11 +281,13 @@ const remoteService = new RemoteService({
   },
   // Development override for testing against a local Worker.
   getApiUrl: () => String(process.env.EMS_REMOTE_API_URL || ""),
-  // Phone thumbnails for image and video items are made here, never in the control window.
+  // Main resolves scheduled sources and supplies posters and renderer-only thumbnails.
   // The helpers below are declared further down; they are only read when a phone asks.
   thumbnails: createRemoteThumbnailService({
     resolveLocalPath: (rawPath) => resolveStageMediaLocalPath(rawPath),
-    nativeImage,
+    renderImage(localPath) {
+      return pptxThumbnailService?.renderRemoteImage(pathToFileURL(localPath).href);
+    },
     async renderPowerPointSlide(localPath, index) {
       const url = emsMediaPathRegistry.registerPath(localPath);
       if (!url || !pptxThumbnailService) return null;

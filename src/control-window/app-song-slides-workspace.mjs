@@ -1,4 +1,5 @@
 import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
+import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
 import { readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput } from "./song-editor-style-controls.mjs";
 
 let songLyricsEditor = null;
@@ -15,6 +16,10 @@ let currentSongQueueItem = null;
 let currentSongThemeEditingContext = null;
 let currentSongFolderFilter = "__all__";
 let songFoldersCache = [];
+const loadedSongBrowserLists = new WeakSet();
+const loadedSongFolderLists = new WeakSet();
+let songsBrowserLoadPromise = null;
+let songLibraryRefineTimer = null;
 let selectedSongIds = new Set();
 let songsBulkDeleteArmed = false;
 let songSelectionRevision = 0;
@@ -28,6 +33,7 @@ let deckPageClickTimer = null;
 const songWorkspaceLoadGate = createLatestRequestGate();
 const songLibraryIntentGate = createLatestRequestGate();
 const songLibraryQueryGate = createLatestRequestGate();
+const songBrowserLoadGate = createLatestRequestGate();
 const songFolderQueryGate = createLatestRequestGate();
 const songFolderMutationGate = createLatestRequestGate();
 const songEditorOpenGate = createLatestRequestGate();
@@ -1357,6 +1363,7 @@ function syncSongOperatorPreviewState(previewMessage = null) {
   );
   renderOperatorPreviewState(preview, { live, cued: hasCue });
   syncSongShowNowButton(live);
+  if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
   return live;
 }
 
@@ -2278,10 +2285,12 @@ function closeSongEditor() {
       null;
     if (activeSection) renderSongSectionPreview(activeSection);
   }
+  if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
 }
 
 async function refreshSongFolders(prefetchedFolders = null) {
   const request = songFolderQueryGate.begin();
+  let loadFailed = false;
   try {
     const folders = asSongArray(
       prefetchedFolders ?? (await songsAPI.listFolders()),
@@ -2296,10 +2305,11 @@ async function refreshSongFolders(prefetchedFolders = null) {
     if (!songFolderQueryGate.isCurrent(request)) return false;
     console.error("Failed to load song folders:", err);
     songFoldersCache = [];
+    loadFailed = true;
   }
 
   const list = document.getElementById("songsFolderList");
-  if (!list) return;
+  if (!list) return false;
 
   list.innerHTML = "";
   const entries = [
@@ -2400,7 +2410,10 @@ async function refreshSongFolders(prefetchedFolders = null) {
   syncSongEditorFolderOptions();
   syncSongsMoveFolderSelect();
   syncSongsBulkMoveFolderOptions();
-  return true;
+  if (!loadFailed) {
+    loadedSongFolderLists.add(list);
+  }
+  return !loadFailed;
 }
 
 function readSongEditorRenderState(controlId) {
@@ -2995,8 +3008,18 @@ async function loadSongIntoWorkspace(song, opts = {}) {
   songLyricsEditor = null;
   songLyricsEditorOriginal = null;
   songLyricsEditorQueueItem = null;
+  const previousSongId = currentWorkspaceSong?.id || null;
   currentWorkspaceSongDeck = stagedWorkspaceSongDeck;
   currentWorkspaceSong = stagedWorkspaceSong;
+  if ((!song || previousSongId !== currentWorkspaceSong?.id) && typeof closeSongSlidesOverview === "function") {
+    closeSongSlidesOverview({ restoreFocus: false });
+  }
+  document.querySelectorAll("#songsList .songs-list-item").forEach((el) => {
+    el.classList.toggle(
+      "is-selected",
+      Boolean(currentWorkspaceSong?.id && el.dataset.songId === currentWorkspaceSong.id),
+    );
+  });
   if (renderOverrides) {
     currentSongRenderState = mergeSongRenderState(currentSongRenderState, renderOverrides);
   }
@@ -3073,6 +3096,7 @@ async function loadSongIntoWorkspace(song, opts = {}) {
     currentWorkspaceSongDeck = null;
     syncSongsMoveFolderSelect(null);
     syncSongLowerThirdForSection(null);
+    if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
     return true;
   }
 
@@ -3134,7 +3158,85 @@ async function loadSongIntoWorkspace(song, opts = {}) {
     syncCurrentSongQueueItemSection(activeSection.id);
   }
   updateSongNavButtonsState();
+  if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
   return true;
+}
+
+const songSlidesOverview = createSongSlidesOverviewController({
+  getElements: () => ({
+    overlay: document.getElementById("songSlidesOverviewOverlay"),
+    grid: document.getElementById("songSlidesOverviewGrid"),
+    title: document.getElementById("songSlidesOverviewTitle"),
+    meta: document.getElementById("songSlidesOverviewMeta"),
+    closeBtn: document.getElementById("songSlidesOverviewCloseBtn"),
+    toggleBtn: document.getElementById("songAllSlidesBtn"),
+    editorDrawer: document.getElementById("songEditorDrawer"),
+  }),
+  getPresentationData: () => {
+    if (!currentWorkspaceSong) return null;
+    const baseItem = songItemForAudienceResolution(currentSongPresentationItem());
+    const resolved = resolvedSongPresentation(baseItem);
+    const slides = resolved?.resolvedPresentation?.slides || [];
+    const songLive = hasLiveAudienceTextPresentation("song");
+    const liveSlideId = songLive
+      ? lastAudienceSongTextMessage?.resolvedUnit?.slideId || lastAudienceSongTextMessage?.slideId || null
+      : null;
+    const fontFamilies = [
+      baseItem?.resolvedTheme?.typography?.fontFamily,
+      currentSongRenderState?.fontFamily,
+    ].filter(Boolean);
+    return {
+      songTitle: currentWorkspaceSong.title || "All Slides",
+      slides,
+      activeSlideId: currentSongSlideId || resolved?.activeUnit?.slideId || null,
+      fontFamilies,
+      messageForSlide: (slide) => {
+        if (!slide || !baseItem) return null;
+        return resolvedSongPresentation({
+          ...baseItem,
+          currentSlideId: slide.slideId,
+          currentSequenceEntryId: slide.sequenceEntryId,
+          render: {
+            ...(baseItem.render || {}),
+            currentSectionId: slide.sectionId,
+            currentSlideId: slide.slideId,
+            currentSequenceEntryId: slide.sequenceEntryId,
+          },
+        })?.message || null;
+      },
+      isLiveSlide: (slide, message) => {
+        if (!songLive || !message) return false;
+        if (liveSlideId && slide?.slideId !== liveSlideId) return false;
+        return resolvedPreviewMessagesMatch(lastAudienceSongTextMessage, message);
+      },
+    };
+  },
+  onSelectSlide: (slide) => {
+    void selectSongSection(slide.sectionId, {
+      sequenceEntryId: slide.sequenceEntryId,
+      slideId: slide.slideId,
+    }).catch(console.error);
+  },
+});
+
+function openSongSlidesOverview() {
+  return songSlidesOverview.open();
+}
+
+function closeSongSlidesOverview(opts) {
+  return songSlidesOverview.close(opts);
+}
+
+function toggleSongSlidesOverview() {
+  return songSlidesOverview.toggle();
+}
+
+function isSongSlidesOverviewOpen() {
+  return songSlidesOverview.isOpen();
+}
+
+function syncSongSlidesOverview() {
+  return songSlidesOverview.refresh();
 }
 
 function updateSongNavButtonsState() {
@@ -3143,17 +3245,20 @@ function updateSongNavButtonsState() {
   if (!prevBtn || !nextBtn || !currentWorkspaceSong) {
     if (prevBtn) prevBtn.disabled = true;
     if (nextBtn) nextBtn.disabled = true;
+    if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
     return;
   }
   const slides = currentResolvedSongPresentation()?.resolvedPresentation?.slides || [];
   if (slides.length <= 1) {
     prevBtn.disabled = true;
     nextBtn.disabled = true;
+    if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
     return;
   }
   const currentIndex = slides.findIndex((item) => item.slideId === currentSongSlideId);
   prevBtn.disabled = currentIndex <= 0;
   nextBtn.disabled = currentIndex >= slides.length - 1 || currentIndex === -1;
+  if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
 }
 
 function navigateSongSection(direction) {
@@ -4114,6 +4219,9 @@ async function openSongsWorkspaceFromButton() {
   // only reset to the launcher when no song was selected.
   const restoreSongId = currentWorkspaceSong?.id || null;
   if (!restoreSongId) {
+    if (typeof closeSongSlidesOverview === "function") {
+      closeSongSlidesOverview({ restoreFocus: false });
+    }
     currentWorkspaceSong = null;
     currentWorkspaceSongDeck = null;
     currentSongSectionId = null;
@@ -4127,11 +4235,8 @@ async function openSongsWorkspaceFromButton() {
   }
   document.getElementById("songEditorDrawer")?.setAttribute("hidden", "");
 
-  showSongsWorkspace();
-  await songsAPI.waitForReady();
-  await refreshSongFolders();
-  const searchInput = document.getElementById("songsSearchInput");
-  await refreshSongsBrowser(searchInput?.value || "");
+  showSongsWorkspace({ skipBrowserEnsure: true });
+  await ensureSongsBrowserLoaded({ force: true });
   // Re-check after the awaits: the selection may have changed (user clicked
   // another song, deleted this one, or the database was cleared) while the
   // folder/browser refreshes were in flight.
@@ -8068,11 +8173,13 @@ async function openSongEditor(song, opts = {}) {
   // editors stay separate: songs use the lyric WYSIWYG drawer, decks use
   // the object canvas in the Slides workspace.
   showSongsWorkspace();
+  if (typeof closeSongSlidesOverview === "function") closeSongSlidesOverview({ restoreFocus: false });
   const launcher = document.getElementById("songsLauncher");
   const slide = document.getElementById("songsPreviewSlide");
   if (launcher) launcher.hidden = true;
   if (slide) slide.hidden = true;
   drawer.removeAttribute("hidden");
+  if (typeof syncSongSlidesOverview === "function") syncSongSlidesOverview();
 
   const titleInput = document.getElementById("songEditorTitle");
   const authorInput = document.getElementById("songEditorAuthor");
@@ -8740,11 +8847,96 @@ function showSongContextMenu(event, song) {
   menu.style.top = `${Math.round(top)}px`;
 }
 
+function songsBrowserIsLoaded() {
+  const list = document.getElementById("songsList");
+  const folderList = document.getElementById("songsFolderList");
+  return Boolean(
+    list &&
+    loadedSongBrowserLists.has(list) &&
+    (!folderList || loadedSongFolderLists.has(folderList)),
+  );
+}
+
+function syncSelectedSongListItem() {
+  const selectedId = currentWorkspaceSong?.id || null;
+  document.querySelectorAll("#songsList .songs-list-item").forEach((el) => {
+    el.classList.toggle("is-selected", Boolean(selectedId && el.dataset.songId === selectedId));
+  });
+}
+
+async function ensureSongsBrowserLoaded({ force = false } = {}) {
+  if (!songsAPI) return false;
+  if (!force && songsBrowserIsLoaded()) {
+    syncSelectedSongListItem();
+    return true;
+  }
+  if (!force && songsBrowserLoadPromise) {
+    return songsBrowserLoadPromise;
+  }
+  const loadRequest = songBrowserLoadGate.begin();
+  let settled = false;
+  const run = (async () => {
+    const queryRevisionAtStart = songLibraryQueryGate.currentRevision();
+    const list = document.getElementById("songsList");
+    const wasLoaded = songsBrowserIsLoaded();
+    try {
+      if (!wasLoaded && list && !list.querySelector?.(".songs-list-item")) {
+        list.innerHTML = '<span class="list-placeholder-title">Loading songs…</span>';
+      }
+      if (typeof songsAPI.waitForReady === "function") {
+        await songsAPI.waitForReady();
+      }
+      if (!songBrowserLoadGate.isCurrent(loadRequest)) return false;
+      const foldersLoaded = await refreshSongFolders();
+      if (!songBrowserLoadGate.isCurrent(loadRequest)) return false;
+      if (songLibraryQueryGate.currentRevision() !== queryRevisionAtStart) {
+        syncSelectedSongListItem();
+        return songsBrowserIsLoaded();
+      }
+      const searchInput = document.getElementById("songsSearchInput");
+      const browserLoaded = await refreshSongsBrowser(searchInput?.value || "");
+      if (
+        songBrowserLoadGate.isCurrent(loadRequest) &&
+        !browserLoaded &&
+        !songsBrowserIsLoaded() &&
+        list &&
+        !list.querySelector?.(".songs-list-item")
+      ) {
+        list.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
+      }
+      return Boolean(foldersLoaded && browserLoaded);
+    } catch (err) {
+      console.error("Failed to load songs browser:", err);
+      const currentList = document.getElementById("songsList");
+      if (
+        songBrowserLoadGate.isCurrent(loadRequest) &&
+        !songsBrowserIsLoaded() &&
+        currentList &&
+        !currentList.querySelector?.(".songs-list-item")
+      ) {
+        currentList.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
+      }
+      return false;
+    } finally {
+      settled = true;
+      if (songBrowserLoadGate.isCurrent(loadRequest)) {
+        songsBrowserLoadPromise = null;
+      }
+    }
+  })();
+  songsBrowserLoadPromise = settled ? null : run;
+  return run;
+}
+
 async function refreshSongsBrowser(query = "", prefetchedResults = null, phase = "") {
   const trimmedQuery = String(query || "").trim();
   const searchOptions = songSearchOptionsForCurrentFolder();
   const interaction = songLibraryInteraction;
   const request = songLibraryQueryGate.begin({ query: trimmedQuery, options: searchOptions });
+  if (songLibraryRefineTimer !== null && typeof clearTimeout === "function") {
+    clearTimeout(songLibraryRefineTimer);
+    songLibraryRefineTimer = null;
+  }
   try {
     const results = asSongArray(prefetchedResults ?? await songsAPI.search(trimmedQuery, {
       ...searchOptions,
@@ -8758,7 +8950,8 @@ async function refreshSongsBrowser(query = "", prefetchedResults = null, phase =
     // Show keyword matches as the operator types. Refine only the latest query.
     const refineAfterTyping = phase === "typing" && trimmedQuery.length >= 3 && !/^#?\s*\d+$/.test(trimmedQuery);
     if (refineAfterTyping) {
-      setTimeout(() => {
+      songLibraryRefineTimer = setTimeout(() => {
+        songLibraryRefineTimer = null;
         if (songLibraryQueryGate.isCurrent(request) && interaction === songLibraryInteraction) {
           void refreshSongsBrowser(trimmedQuery, null, "refine");
         }
@@ -8899,6 +9092,9 @@ async function refreshSongsBrowser(query = "", prefetchedResults = null, phase =
       list.innerHTML = refineAfterTyping
         ? '<span class="list-placeholder-title">Searching…</span>'
         : '<span class="list-placeholder-title">No songs found</span>';
+      if (!refineAfterTyping) {
+        loadedSongBrowserLists.add(list);
+      }
       syncSongsBulkActions();
       return true;
     }
@@ -8997,10 +9193,15 @@ async function refreshSongsBrowser(query = "", prefetchedResults = null, phase =
       list.removeChild(list.lastChild);
     }
 
+    loadedSongBrowserLists.add(list);
     syncSongsBulkActions();
     return true;
   } catch (err) {
     if (!songLibraryQueryGate.isCurrent(request)) return false;
+    const list = document.getElementById("songsList");
+    if (list && !loadedSongBrowserLists.has(list) && !list.querySelector?.(".songs-list-item")) {
+      list.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
+    }
     console.error("Failed to refresh songs browser:", err);
     return false;
   }
@@ -9159,6 +9360,7 @@ export {
   clearSongShowNowPresentation,
   closeSongEditor,
   closeSongFolderPrompt,
+  closeSongSlidesOverview,
   createNewDeck,
   currentDeck,
   currentDeckIsSongDocument,
@@ -9178,6 +9380,7 @@ export {
   duplicateCurrentDeck,
   duplicateDeckPage,
   ensureSongFolder,
+  ensureSongsBrowserLoaded,
   handleSongEditorAddSection,
   handleSongEditorCanvasTextInput,
   handleSongEditorDeleteSection,
@@ -9190,6 +9393,7 @@ export {
   initSongEditorTextBoxDragAndDrop,
   insertSongInSchedule,
   installSongLowerThirdPreviewScaleObserver,
+  isSongSlidesOverviewOpen,
   loadDeckQueueItemIntoWorkspace,
   loadSongIntoWorkspace,
   markSongEditorChanged,
@@ -9199,6 +9403,7 @@ export {
   openSlidesWorkspaceFromButton,
   openSongEditor,
   openSongFolderPrompt,
+  openSongSlidesOverview,
   openSongsWorkspaceFromButton,
   queueItemMatchesDeck,
   readSongEditorRenderState,
@@ -9251,6 +9456,7 @@ export {
   syncSongLowerThirdForSection,
   syncSongOperatorPreviewState,
   syncSongsMoveFolderSelect,
+  toggleSongSlidesOverview,
   undoSlideEdit,
   updateCurrentSlideTransitionFromControls,
   updateScheduleSongsWithUpdatedSong,

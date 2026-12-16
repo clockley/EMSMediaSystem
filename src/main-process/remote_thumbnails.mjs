@@ -13,20 +13,11 @@ import { isAbsolute } from "node:path";
 import { REMOTE_THUMBNAIL_MAX_BYTES, THUMBNAIL_BOX, THUMBNAIL_QUALITY } from "../shared/remote-schedule.mjs";
 import { stat as statFile } from "node:fs/promises";
 
-// Cache remote JPEGs by file version and slide. The thumbnail renderer
-// supplies finished PowerPoint JPEGs, including embedded cover previews.
+// Prepare approved files for the Go sidecar. Keep completed renderer jobs and
+// posters available to retries when the original RPC times out.
 
 export { THUMBNAIL_BOX, THUMBNAIL_QUALITY };
 const CACHE_LIMIT = 120;
-
-function fitInside(size, box) {
-  if (!size || !(size.width > 0) || !(size.height > 0)) return null;
-  const scale = Math.min(box.width / size.width, box.height / size.height, 1);
-  return {
-    width: Math.max(1, Math.round(size.width * scale)),
-    height: Math.max(1, Math.round(size.height * scale)),
-  };
-}
 
 // Finish the ZIP iterator (and release its file descriptor) before handing
 // the image to a renderer that may be starting up or recovering from a crash.
@@ -42,7 +33,7 @@ async function readEmbeddedCover(localPath) {
 
 export function createRemoteThumbnailService({
   resolveLocalPath,
-  nativeImage,
+  renderImage,
   generateVideoPoster,
   renderPowerPointSlide,
   encodePowerPointCover,
@@ -50,26 +41,11 @@ export function createRemoteThumbnailService({
   stat = statFile,
   cacheLimit = CACHE_LIMIT,
 }) {
-  const cache = new Map(); // key -> Buffer, insertion order = recency
-  const inflight = new Map(); // key -> Promise<Buffer|null>
+  const cache = new Map(); // Completed preparations in recency order
+  const inflight = new Map();
+  let generation = 0;
 
-  function encode(image) {
-    if (!image || image.isEmpty()) return null;
-    let target = fitInside(image.getSize(), THUMBNAIL_BOX);
-    while (target) {
-      const bytes = image.resize({ ...target, quality: "good" }).toJPEG(THUMBNAIL_QUALITY);
-      if (!bytes?.length) return null;
-      if (bytes.length <= REMOTE_THUMBNAIL_MAX_BYTES) return Buffer.from(bytes);
-      if (target.width === 1 && target.height === 1) return null;
-      target = {
-        width: Math.max(1, Math.floor(target.width / 2)),
-        height: Math.max(1, Math.floor(target.height / 2)),
-      };
-    }
-    return null;
-  }
-
-  async function render(kind, localPath, index) {
+  async function render(kind, localPath, index, goEncode) {
     if (kind === "slides") {
       if (!/\.pptx$/i.test(localPath)) return null;
       if (renderPowerPointSlide) {
@@ -90,46 +66,64 @@ export function createRemoteThumbnailService({
       if (!poster?.ok || typeof poster.output !== "string" || !isAbsolute(poster.output)) return null;
       imagePath = poster.output;
     }
-    return encode(nativeImage.createFromPath(imagePath));
+    return goEncode ? { imagePath } : renderImage(imagePath);
   }
 
-  function remember(key, bytes) {
-    cache.set(key, bytes);
+  async function prepare(key, metadata, kind, index, goEncode, epoch) {
+    const hit = cache.get(key);
+    if (hit && (!hit.imagePath || await stat(hit.imagePath).then(info => info.isFile(), () => false))) {
+      if (epoch !== generation) return null;
+      remember(key, hit);
+      return hit;
+    }
+    if (epoch !== generation) return null;
+    const result = await render(kind, metadata.sourcePath, index, goEncode);
+    if (!result || epoch !== generation) return null;
+    const prepared = result.imagePath ? { ...metadata, imagePath: result.imagePath } : { ...metadata, data: result };
+    remember(key, prepared);
+    return prepared;
+  }
+
+  function remember(key, result) {
+    cache.delete(key);
+    cache.set(key, result);
     while (cache.size > cacheLimit) cache.delete(cache.keys().next().value);
   }
 
   return {
-    /** Resolves to { data: Buffer } or null when no thumbnail can be made. */
-    async get(source, index = 0) {
+    clear() {
+      generation++;
+      cache.clear();
+      inflight.clear();
+    },
+    /** Prepare a Go-decodable file or request a finished JPEG from the hidden renderer. */
+    async get(source, index = 0, goEncode = false) {
+      const epoch = generation;
       const kind = source?.kind;
       if ((kind !== "image" && kind !== "video" && kind !== "slides") || typeof source?.path !== "string") return null;
       const localPath = resolveLocalPath(source.path);
       if (!localPath) return null;
       let info;
       try {
-        info = await stat(localPath);
+        info = await stat(localPath, { bigint: true });
       } catch {
         return null;
       }
-      if (!info?.isFile?.()) return null;
-      const key = `${kind}\u0000${localPath}\u0000${info.mtimeMs}\u0000${info.size}\u0000${index}`;
-      if (cache.has(key)) {
-        const hit = cache.get(key);
-        cache.delete(key);
-        cache.set(key, hit);
-        return { data: hit };
-      }
+      if (epoch !== generation || !info?.isFile?.()) return null;
+      const version = `${info.mtimeNs}:${info.size}`;
+      const metadata = { sourcePath: localPath, version };
+      if (goEncode && kind === "image") return { ...metadata, imagePath: localPath };
+      const key = JSON.stringify([kind, localPath, version, index, goEncode]);
       let pending = inflight.get(key);
       if (!pending) {
-        pending = render(kind, localPath, index)
+        pending = prepare(key, metadata, kind, index, goEncode, epoch)
           .catch(() => null)
-          .finally(() => inflight.delete(key));
+          .finally(() => {
+            if (inflight.get(key) === pending) inflight.delete(key);
+          });
         inflight.set(key, pending);
       }
-      const bytes = await pending;
-      if (!bytes) return null;
-      remember(key, bytes);
-      return { data: bytes };
+      return pending;
     },
   };
 }
