@@ -40,6 +40,7 @@ const ACTION_TIMEOUT_MS = 25_000;
 const RETRY_MS = [1500, 3000, 6000, 12000, 20000];
 const QUERY_TIMEOUT_MS = 15_000;
 const THUMB_CONCURRENCY = 2;
+const PREVIEW_RETRY_MS = [500, 1500, 3500];
 const SLIDE_KINDS = new Set(["song", "slides", "scripture"]);
 
 const $ = (id) => document.getElementById(id);
@@ -105,9 +106,9 @@ let requestingWake = false;
 let lastDiag = null;
 
 const queries = new Map(); // requestId -> { resolve, reject, timer }
-const thumbs = new Map(); // thumb token (":n" for a later PowerPoint page) -> data: URL, or "" once failed
-const thumbQueued = new Set();
-const thumbLine = [];
+const thumbs = new Map(); // thumb token (":n" for a later PowerPoint page) -> data: URL
+const thumbPending = new Set();
+const thumbFailures = new Map(); // wanted key -> { attempts, retryAt }
 const visibleThumbs = new Set();
 const thumbObserver = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
   for (const entry of entries) {
@@ -130,7 +131,6 @@ const slideObserver = typeof IntersectionObserver === "function" ? new Intersect
   }
   queueThumbs();
 }, { rootMargin: "120px" }) : null;
-let thumbActive = 0;
 let thumbPausedUntil = 0;
 let thumbTimer = 0;
 
@@ -142,6 +142,7 @@ let openLiveOnLaunch = false;
 let lastScheduled = null; // { itemId, index }: where the service order was left for an unscheduled passage
 let anchorId = ""; // the scheduled item that was on screen last: "Up next" is the one after it
 const slideCache = new Map(); // itemId -> { data, pending, error, scheduleRev, liveSig }
+let slideRetryTimer = 0;
 let lastScrolledKey = "";
 let lastLiveRow = "";
 let scheduleScrollTop = 0;
@@ -411,13 +412,31 @@ function renderSchedule() {
 
 // ---- Slides of the open item ------------------------------------------------
 
+function hasSlideThumbnails(item) {
+  return item?.kind === "slides" && Boolean(item.thumb) && capabilities.has("slideThumbnails");
+}
+
+function canRetryPreview(item, error) {
+  // The desktop can also return not_found when a slide render produced no JPEG.
+  return (item.kind === "slides" && error?.code === "not_found") ||
+    error?.code === "unavailable" || error?.message === "timeout";
+}
+
 function ensureSlidesLoaded(item) {
   if (!capabilities.has("slides") || !connection || !helloed) return null;
   const liveSlides = activeLiveSlides();
-  // A deck's slides are only known once it is on screen, so going live asks again.
   const liveSig = liveSlides && liveSlides.itemId === item.id ? String(liveSlides.count) : "";
+  // Before loading, the desktop can report a provisional count ending at the
+  // current page with Next enabled. Even the final count can be the same.
+  const hasLiveCount = hasSlideThumbnails(item) && item.id === view.liveId && liveSlides?.source === "schedule" &&
+    liveSlides.itemId === item.id && liveSlides.kind === "slides" &&
+    (liveSlides.index + 1 < liveSlides.count || !liveSlides.canNext);
   const existing = slideCache.get(item.id);
-  if (existing?.liveSig === liveSig && existing.scheduleRev === view.scheduleRevision) return existing;
+  if (existing?.liveSig === liveSig && existing.scheduleRev === view.scheduleRevision) {
+    const complete = !existing.pending && !existing.error && !existing.data?.unloaded;
+    if (!hasLiveCount || (complete && existing.data?.slides.length === liveSlides.count)) return existing;
+  }
+  clearTimeout(slideRetryTimer);
   const record = {
     data: existing?.data || null, // keep showing the last answer while the new one loads
     pending: true,
@@ -426,12 +445,7 @@ function ensureSlidesLoaded(item) {
     liveSig,
   };
   slideCache.set(item.id, record);
-  // PowerPoint lists contain only numbered pages. A loaded deck already
-  // supplies their count with the live position. An unloaded preview can
-  // report a provisional count ending at the current page with Next enabled.
-  if (item.id === view.liveId && item.kind === "slides" && item.thumb && capabilities.has("slideThumbnails") &&
-      liveSlides?.source === "schedule" && liveSlides.itemId === item.id && liveSlides.kind === "slides" &&
-      (liveSlides.index + 1 < liveSlides.count || !liveSlides.canNext)) {
+  if (hasLiveCount) {
     record.pending = false;
     record.data = {
       slides: Array.from({ length: liveSlides.count }, (_, index) =>
@@ -439,20 +453,31 @@ function ensureSlidesLoaded(item) {
     };
     return record;
   }
-  ask((id) => slidesRequest(id, "list", { itemId: item.id }))
-    .then((data) => {
-      if (slideCache.get(item.id) !== record) return;
-      record.data = data;
-      record.pending = false;
-      render();
-    })
-    .catch((err) => {
-      if (slideCache.get(item.id) !== record) return;
-      record.pending = false;
-      record.error = err?.code ? friendlyCode(err.code) : "Could not load its slides.";
-      render();
-    });
+  void loadSlideList(item, record);
   return record;
+}
+
+async function loadSlideList(item, record, attempt = 0) {
+  if (pickedId !== item.id || slideCache.get(item.id) !== record) return;
+  let delay = PREVIEW_RETRY_MS[attempt];
+  try {
+    const data = await ask((id) => slidesRequest(id, "list", { itemId: item.id }));
+    if (slideCache.get(item.id) !== record) return;
+    record.data = data;
+    record.error = "";
+    // An unopened deck is expected to stay unloaded until Show.
+    if (!data.unloaded || item.id !== view.liveId) delay = undefined;
+  } catch (err) {
+    if (slideCache.get(item.id) !== record) return;
+    record.error = err?.code ? friendlyCode(err.code) : "Could not load its slides.";
+    if (err?.code === "rate_limited" && delay !== undefined) delay = Math.max(2000, delay);
+    else if (err?.code !== "busy" && !canRetryPreview(item, err)) delay = undefined;
+  }
+  record.pending = delay !== undefined && hasSlideThumbnails(item) && pickedId === item.id;
+  if (record.pending) {
+    slideRetryTimer = setTimeout(() => void loadSlideList(item, record, attempt + 1), delay);
+  }
+  render();
 }
 
 let paintedSlides = null;
@@ -477,6 +502,7 @@ function updateSlideSelection(liveIndex) {
 function renderItemPage() {
   const item = pickedItem();
   if (!item) {
+    clearTimeout(slideRetryTimer);
     if (!el.itemPage.hidden) {
       el.itemPage.hidden = true;
       el.browsePage.hidden = false;
@@ -497,6 +523,8 @@ function renderItemPage() {
   el.itemStop.hidden = !isLive || !capabilities.has("presentation.stop");
   el.itemStop.disabled = isBusy();
   if (el.itemPage.hidden) {
+    const cached = slideCache.get(item.id);
+    if (cached?.error || cached?.data?.unloaded) slideCache.delete(item.id);
     scheduleScrollTop = el.list.parentElement.scrollTop;
     el.browsePage.hidden = true;
     el.itemPage.hidden = false;
@@ -526,8 +554,8 @@ function renderItemPage() {
     clearSlideCards();
     return;
   }
-  const deck = item.kind === "slides" && item.thumb && capabilities.has("slideThumbnails") ? item : null;
-  if (paintedSlides !== slides || !el.slideList.firstChild) {
+  const deck = hasSlideThumbnails(item) ? item : null;
+  if (paintedSlides !== slides || openDeck?.thumb !== deck?.thumb || !el.slideList.firstChild) {
     paintedSlides = slides;
     buildSlideCards(slides, deck);
   }
@@ -574,6 +602,8 @@ function buildSlideCards(slides, deck) {
       const box = document.createElement("span");
       box.className = "slide-thumbnail";
       box.dataset.slideThumb = thumbKey(deck.thumb, s.index);
+      // The cover and live frame can stay wanted even after leaving the grid.
+      if (thumbFailures.get(box.dataset.slideThumb)?.retryAt === Infinity) thumbFailures.delete(box.dataset.slideThumb);
       box.dataset.index = String(s.index);
       box.dataset.itemId = deck.id;
       paintSlideThumb(box);
@@ -661,7 +691,7 @@ function renderNow() {
 
   // A PowerPoint page, a picture or video poster, or the words themselves.
   let image = "";
-  if (liveSlides && item?.kind === "slides" && item.thumb && capabilities.has("slideThumbnails")) {
+  if (liveSlides && hasSlideThumbnails(item)) {
     nowFrame = { item, index: liveSlides.index };
     image = thumbs.get(thumbKey(item.thumb, liveSlides.index)) || "";
   } else if (!liveSlides && item?.thumb) {
@@ -1112,41 +1142,39 @@ function wantedThumbJobs() {
 }
 
 function queueThumbs() {
-  if (!capabilities.has("thumbnails") || view.scheduleRevision < 0 || view.stateRevision < 0) return;
+  clearTimeout(thumbTimer);
+  if (!connection || !helloed || !capabilities.has("thumbnails") || view.scheduleRevision < 0 || view.stateRevision < 0) return;
   // Pages of decks that are neither on screen nor open are let go.
   for (const key of thumbs.keys()) {
     const at = key.indexOf(":");
     if (at > 0 && !wantsPagesOf(key.slice(0, at))) thumbs.delete(key);
   }
-  // Rebuild only pending work so moving the live cursor always promotes its frame.
-  thumbLine.length = 0;
-  for (const job of wantedThumbJobs().values()) {
-    if (!thumbs.has(job.key) && !thumbQueued.has(job.key)) thumbLine.push(job);
-  }
-  pumpThumbs();
-}
+  const wanted = wantedThumbJobs();
+  for (const key of thumbFailures.keys()) if (!wanted.has(key)) thumbFailures.delete(key);
 
-function pumpThumbs() {
-  clearTimeout(thumbTimer);
-  if (!connection || !helloed) return;
-  const wait = thumbPausedUntil - Date.now();
-  if (wait > 0) {
-    thumbTimer = setTimeout(pumpThumbs, wait);
-    return;
-  }
-  while (thumbActive < THUMB_CONCURRENCY && thumbLine.length > 0) {
-    const job = thumbLine.shift();
-    const item = view.items.find((entry) => entry.id === job.itemId && entry.thumb === job.token);
-    if (!item || thumbs.has(job.key) || thumbQueued.has(job.key)) continue;
-    thumbQueued.add(job.key);
+  // Always consider the live frame first. A missing page waits independently
+  // so the remaining visible pages can load while the desktop prepares it.
+  const now = performance.now();
+  let wakeAt = Infinity;
+  for (const job of wanted.values()) {
+    if (thumbPending.size >= THUMB_CONCURRENCY) break; // completion runs the queue again
+    if (thumbs.has(job.key) || thumbPending.has(job.key)) continue;
+    const retryAt = Math.max(thumbPausedUntil, thumbFailures.get(job.key)?.retryAt ?? 0);
+    if (retryAt > now) {
+      wakeAt = Math.min(wakeAt, retryAt);
+      continue;
+    }
+    const item = findItem(job.itemId);
+    if (item?.thumb !== job.token) continue;
+    thumbPending.add(job.key);
     const owner = connection;
-    const stillCurrent = () => connection === owner && view.items.some((i) => i.id === item.id && i.thumb === job.token);
-    thumbActive += 1;
+    const stillCurrent = () => connection === owner && findItem(job.itemId)?.thumb === job.token &&
+      (!job.index || wantsPagesOf(job.token));
     ask((id) => thumbnailGet(id, item.id, job.index))
       .then((msg) => {
         if (!stillCurrent()) return;
         if (msg.itemId !== item.id || msg.thumb !== job.token) throw new Error("mismatch");
-        if (job.index && !wantsPagesOf(job.token)) return;
+        thumbFailures.delete(job.key);
         thumbs.set(job.key, `data:image/jpeg;base64,${msg.data}`);
         if (!job.index) {
           for (const box of el.list.querySelectorAll(`.thumb[data-thumb="${job.token}"]`)) fillThumb(box, item);
@@ -1155,29 +1183,30 @@ function pumpThumbs() {
         if (item.id === view.liveId) renderNow();
       })
       .catch((error) => {
-        if (!stillCurrent() || (job.index && !wantsPagesOf(job.token))) return;
-        if (error?.code === "rate_limited" || error?.code === "busy") {
-          thumbPausedUntil = Date.now() + 2000;
-        } else if (!["offline", "closed", "timeout"].includes(error?.message)) {
-          thumbs.set(job.key, "");
-        } else {
-          thumbPausedUntil = Date.now() + 2000;
+        if (!stillCurrent()) return;
+        if (error?.code === "rate_limited" || error?.code === "busy" || error?.message === "offline") {
+          thumbPausedUntil = performance.now() + 2000;
+          return;
         }
+        const attempts = thumbFailures.get(job.key)?.attempts ?? 0;
+        const delay = canRetryPreview(item, error) ? PREVIEW_RETRY_MS[attempts] : undefined;
+        const retryAt = delay === undefined ? Infinity : performance.now() + delay;
+        thumbFailures.set(job.key, { attempts: attempts + 1, retryAt });
       })
       .finally(() => {
-        thumbActive -= 1;
-        if (connection === owner) thumbQueued.delete(job.key);
+        if (connection !== owner) return;
+        thumbPending.delete(job.key);
         queueThumbs();
       });
   }
+  if (wakeAt !== Infinity) thumbTimer = setTimeout(queueThumbs, wakeAt - now);
 }
 
 function resetThumbRequests() {
   thumbPausedUntil = 0;
-  thumbLine.length = 0;
-  thumbQueued.clear();
+  thumbPending.clear();
+  thumbFailures.clear();
   clearTimeout(thumbTimer);
-  for (const [token, url] of thumbs) if (!url) thumbs.delete(token);
 }
 
 // ---- Queries (thumbnails, Bible lookups, slide lists) -----------------------

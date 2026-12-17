@@ -12,6 +12,8 @@ One page, top to bottom:
 
 Wide screens put On screen and the controls beside the list. The remote receives still JPEGs for images, video posters and PowerPoint pages, plus short text previews for songs, scripture and native slide decks.
 
+If EMS temporarily cannot supply a PowerPoint thumbnail, the phone retries that page after 0.5, 1.5 and 3.5 seconds while it remains visible or on screen. Other pages continue loading. A busy or rate-limited desktop pauses all thumbnail requests for two seconds.
+
 - `public/protocol.mjs`: pure validation and message building (tested).
 - `public/connection.mjs`: signaling and WebRTC negotiation, always the offerer (tested with fakes).
 - `public/api.mjs`: pairing Worker client (tested).
@@ -33,6 +35,12 @@ During a network change the remote checks whether the computer still answers ove
 ```sh
 cd cloud/remote-pwa
 node --test test/*.test.mjs
+```
+
+To check slide loading and recovery in a browser, run the Electron test from the repository root. It uses the demo desktop and simulates failed and delayed replies.
+
+```sh
+node node_modules/electron/cli.js --headless --no-sandbox tests/browser/remote-thumbnails.electron.cjs
 ```
 
 To click through the UI without a desktop or a pairing:
