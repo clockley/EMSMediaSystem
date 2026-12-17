@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Worker } from "node:worker_threads";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +10,8 @@ import {
   analyzeMp4SyncSamples,
   analyzeMp4SyncSamplesUncached,
   clearMp4SyncAnalysisCache,
+  closeMp4SyncWorker,
+  peekResolvedMp4SyncSamples,
   createStssPatch,
   fileIdentityKey,
   inspectH264Sample,
@@ -363,4 +366,23 @@ test("prewarmMp4SyncSamples populates the cache for valid clips without suppress
     null,
   );
   assert.equal(warnings.length, 1);
+});
+
+test("a late MP4 analysis cannot evict the result cached after a clear", async t => {
+  closeMp4SyncWorker();
+  t.after(closeMp4SyncWorker);
+  const tasks = [];
+  t.mock.method(Worker.prototype, "postMessage", function ({ id }) {
+    tasks.push(result => this.emit("message", { id, result }));
+  });
+  const file = "replaced.mp4";
+  const info = { size: 100, dev: 1, ino: 1, mtimeMs: 1, ctimeMs: 1 };
+  const first = analyzeMp4SyncSamples(file, info);
+  clearMp4SyncAnalysisCache();
+  const next = analyzeMp4SyncSamples(file, info);
+  tasks[1](info);
+  assert.equal(await next, info);
+  tasks[0]({ ...info, ino: 2 });
+  assert.equal(await first, null);
+  assert.equal(peekResolvedMp4SyncSamples(file, info)?.value, info);
 });

@@ -25,6 +25,7 @@ export function createMainWorkerClient({
 } = {}) {
   let activeSession = null;
   let closePromise = null;
+  let closed = false;
 
   function normalizeIncomingMessage(raw) {
     if (raw && typeof raw === "object" && "id" in raw) return raw;
@@ -43,9 +44,19 @@ export function createMainWorkerClient({
     }
   }
 
+  function terminateSession(session) {
+    if (session.terminated) return;
+    session.terminated = true;
+    try {
+      const child = session.child;
+      if (typeof child.kill === "function") child.kill();
+      else child.terminate?.()?.catch?.(() => {});
+    } catch {}
+  }
+
   function ensureSession() {
     if (activeSession) return activeSession;
-    if (closePromise) {
+    if (closed || closePromise) {
       throw new Error("Main worker client is shutting down");
     }
     const instance =
@@ -108,18 +119,22 @@ export function createMainWorkerClient({
       if (activeSession === session) {
         activeSession = null;
       }
-      if (session.pending.size > 0) {
-        rejectSessionPending(session, err instanceof Error ? err : new Error(String(err)));
-      }
+      instance.removeListener?.("message", handleMessage);
+      rejectSessionPending(session, err instanceof Error ? err : new Error(String(err)));
+      terminateSession(session);
     };
 
     instance.on("message", handleMessage);
     instance.once("exit", handleExit);
     instance.on?.("error", handleError);
-    if (typeof instance.start === "function") {
-      instance.start();
-    }
     activeSession = session;
+    try {
+      instance.start?.();
+    } catch (error) {
+      handleError(error);
+      throw error;
+    }
+    if (activeSession !== session) throw new Error("Main worker stopped during startup");
     return session;
   }
 
@@ -141,6 +156,9 @@ export function createMainWorkerClient({
       let cleanupAbort = null;
       if (signal && typeof signal.addEventListener === "function") {
         const onAbort = () => {
+          if (!session.pending.delete(id)) return;
+          cleanupAbort();
+          reject(signal.reason instanceof Error ? signal.reason : new Error("Task cancelled"));
           try {
             session.child?.postMessage({ action: "cancel", payload: { id } });
           } catch {}
@@ -164,7 +182,8 @@ export function createMainWorkerClient({
     });
   }
 
-  function close() {
+  function close({ permanent = false } = {}) {
+    if (permanent) closed = true;
     if (closePromise) return closePromise;
     const session = activeSession;
     if (!session) return Promise.resolve();
@@ -183,10 +202,7 @@ export function createMainWorkerClient({
         resolve();
       };
       const timer = setTimeout(() => {
-        try {
-          if (typeof active.kill === "function") active.kill();
-          else if (typeof active.terminate === "function") void active.terminate();
-        } catch {}
+        terminateSession(session);
         done();
       }, 500);
       timer.unref?.();
@@ -194,10 +210,7 @@ export function createMainWorkerClient({
       try {
         active.postMessage({ id: "__shutdown__", action: "shutdown", payload: {} });
       } catch {
-        try {
-          if (typeof active.kill === "function") active.kill();
-          else if (typeof active.terminate === "function") void active.terminate();
-        } catch {}
+        terminateSession(session);
         done();
       }
     }).finally(() => {

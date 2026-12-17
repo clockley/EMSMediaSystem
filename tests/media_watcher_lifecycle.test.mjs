@@ -47,6 +47,27 @@ function reply(child, id, result) {
 
 const items = [{ queueItemId: "queue-1", originalPath: "/tmp/media.mp4", pinnedSizeBytes: 1.9 }];
 
+test("notifications in flight during relink cannot change a cue's new source", async t => {
+  const { watcher, children, events } = harness(t);
+  await watcher.sync(items);
+  const child = children[0];
+  child.autoSet = false;
+  const replacement = { ...items[0], originalPath: "/tmp/replacement.mp4" };
+  const syncing = watcher.sync([replacement]);
+  await new Promise(setImmediate);
+  const notify = item => child.stdout.write(`${JSON.stringify({
+    method: "watch.changed", params: { ...item, status: "stabilizing" },
+  })}\n`);
+  notify(items[0]);
+  assert.equal(events.length, 0);
+  assert.equal(watcher.itemsByQueueId.get("queue-1").pending, false);
+  reply(child, child.frames.at(-1).id, { watchedDirectories: 1 });
+  await syncing;
+  notify(replacement);
+  assert.equal(events.length, 1);
+  assert.equal(watcher.itemsByQueueId.get("queue-1").pending, true);
+});
+
 for (const transport of ["stdin", "stdout", "stderr", "child"]) {
   test(`watcher retires all pending calls on ${transport} error and isolates stale events`, async t => {
     const { client, children } = harness(t);

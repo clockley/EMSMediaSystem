@@ -536,16 +536,22 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 			s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBadRequest, "Say hello first."))
 			return
 		}
+		run := s.runAction
 		switch {
 		case msg.Type == protocol.TypeThumbnailGet:
-			go s.runThumbnail(lp, msg)
+			run = s.runThumbnail
 		case msg.Type == protocol.TypeBible && protocol.IsBibleQuery(msg.Op):
-			go s.runBibleQuery(lp, msg)
+			run = s.runBibleQuery
 		case msg.Type == protocol.TypeSlides && protocol.IsSlidesQuery(msg.Op):
-			go s.runSlidesQuery(lp, msg)
-		default:
-			go s.runAction(lp, msg)
+			run = s.runSlidesQuery
 		}
+		// Stop removes peers under this lock before waiting, so no new work
+		// can join the group once teardown has begun.
+		s.mu.Lock()
+		if s.running && s.peers[lp.peerID] == lp && lp.ctx.Err() == nil {
+			s.wg.Go(func() { run(lp, msg) })
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -831,7 +837,7 @@ func (s *Service) adoptResult(res ActionResult) {
 	s.publication.Lock()
 	defer s.publication.Unlock()
 	s.mu.Lock()
-	if res.StateRevision <= s.state.StateRevision {
+	if !s.running || res.StateRevision <= s.state.StateRevision {
 		s.mu.Unlock()
 		return
 	}

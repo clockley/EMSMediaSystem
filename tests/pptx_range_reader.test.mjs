@@ -338,3 +338,28 @@ test("openPowerPointSource reuses previousSource via HEAD when ETag and length m
     { name: "AbortError" },
   );
 });
+
+test("closing an archive cancels outstanding reads and prevents reuse of a closed deck", async t => {
+  const server = serve(t, sample());
+  const archive = await openPowerPointSource(url);
+  const gate = Promise.withResolvers();
+  const signals = [];
+  server.hold = (_span, response, signal) => {
+    signals.push(signal);
+    return gate.promise.then(() => response);
+  };
+  const small = archive.read("selected.xml");
+  const large = archive.readForTransfer("unused.bin", new AbortController().signal);
+  archive.close();
+  archive.close();
+  gate.resolve();
+  await Promise.all([small, large].map(read => assert.rejects(read, { name: "AbortError" })));
+  assert.equal(signals.length, 2);
+  assert.ok(signals.every(signal => signal.aborted));
+  assert.throws(() => archive.read("selected.xml"), { name: "AbortError" });
+  server.hold = null;
+  const next = await openPowerPointSource(url, undefined, { previousSource: archive });
+  assert.notEqual(archive, next);
+  assert.equal(server.headRequests, 0);
+  next.close();
+});

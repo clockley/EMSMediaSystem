@@ -264,3 +264,40 @@ test("shutdown during post-render validation releases waiters and prevents cache
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(service.cacheStats().entries, 0);
 });
+
+test("bad thumbnail inputs and corrupt replies release RPC slots and listeners", { timeout: 2000 }, async t => {
+  const children = [];
+  const service = createPptxThumbnailService({
+    devRoot: ".", fontDirs: [],
+    spawnProcess() {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new EventEmitter(), stdout: new EventEmitter(), stderr: new EventEmitter(),
+        frames: [], kill() { this.killed = true; },
+      });
+      child.stdin.write = frame => { child.frames.push(frame); return true; };
+      children.push(child);
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    },
+  });
+  t.after(() => service.destroy());
+  const { signal } = new AbortController();
+  for (let i = 0; i < 16; i++) {
+    await assert.rejects(service.renderSlidePng(1n, 0, 240, { signal }), TypeError);
+    assert.equal(getEventListeners(signal, "abort").length, 0);
+  }
+  for (const text of ["null", "{"]) {
+    const pending = assert.rejects(service.renderSlidePng("/deck.pptx", 0, 240, { signal }), /Invalid thumbnail/);
+    await new Promise(setImmediate);
+    const child = children.at(-1);
+    assert.equal(child.frames.length, 1);
+    const frame = Buffer.alloc(8 + text.length);
+    frame.writeUInt32BE(text.length);
+    frame.write(text, 4);
+    child.stdout.emit("data", frame);
+    await pending;
+    assert.equal(child.killed, true);
+    assert.equal(getEventListeners(signal, "abort").length, 0);
+  }
+  assert.equal(children.length, 2);
+});

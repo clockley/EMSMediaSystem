@@ -43,11 +43,13 @@ export class MediaLibraryRpcClient {
   thumbnailCachePath() { return path.join(this.storageRoot(), "thumbnails"); }
 
   async ready() {
-    await this.ensureStarted();
+    const ready = this.ensureStarted();
+    const child = this.child;
+    await ready;
     if (this.closed) throw new MediaLibraryClosedError();
+    if (this.child !== child) throw new Error("Media Library sidecar restarted");
     if (this.initializing) return this.initializing;
     if (!this.initialized) {
-      const child = this.child;
       mkdirSync(this.thumbnailCachePath(), { recursive: true });
       const opening = this.request("library.ready", [{
         databasePath: this.databasePath(),
@@ -161,9 +163,9 @@ export class MediaLibraryRpcClient {
       const child = this.child;
       if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) { reject(new Error("Media Library sidecar is not running")); return; }
       const id = this.nextId++;
+      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
       const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error(`Media Library RPC timeout for ${method}`)); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
-      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
       try {
         child.stdin.write(frame, (error) => {
           if (error) this.retireSession(child, error);

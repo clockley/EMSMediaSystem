@@ -473,9 +473,12 @@ export class MediaWatcher {
     const watchedItems = this.itemsByPath.get(originalPath) || [];
     const queueItemIds = this.payloadQueueItemIds(payload);
     if (!queueItemIds) return watchedItems;
+    // Relinking keeps the cue ID. A change from the old watch may still be
+    // in stdout while the replacement watch is being installed.
     return [...queueItemIds]
       .map((queueItemId) => this.itemsByQueueId.get(queueItemId))
-      .filter(Boolean);
+      .filter(item => item && (!payload.originalPath || item.originalPath === originalPath ||
+        item.originalPath.toLowerCase() === originalPath.toLowerCase()));
   }
 
   sidecarFacts(payload) {

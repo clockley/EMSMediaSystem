@@ -78,6 +78,7 @@ import { fitTextElementToBox, renderSongSectionHTML } from "../shared/native-sli
 let hlsInstance = null;
 let dashPlayer = null;
 let previewRtcPeer = null;
+let previewRtcCapture = null;
 let previewRtcSessionId = "";
 let previewRtcStream = null;
 let previewRtcPendingCandidates = [];
@@ -1907,6 +1908,8 @@ function sendPreviewRtcSignal(message) {
 }
 
 function closePreviewRtcPeer(options = {}) {
+  previewRtcCapture?.abort();
+  previewRtcCapture = null;
   const sessionId = previewRtcSessionId;
   if (options.notifyControl !== false && sessionId) {
     sendPreviewRtcSignal({ type: "closed", sessionId });
@@ -1942,8 +1945,17 @@ function captureMediaWindowVideoStream() {
   return captureStream ? captureStream() : null;
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+function waitForCaptureRetry(ms, signal) {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
+  });
 }
 
 function stopPreviewCaptureRetryStream(stream) {
@@ -1966,8 +1978,8 @@ function mediaElementHasVideoFrame(mediaEl) {
   );
 }
 
-function waitForMediaElementVideoFrame(mediaEl, timeoutMs = PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS) {
-  if (!mediaEl || timeoutMs <= 0) {
+function waitForMediaElementVideoFrame(mediaEl, timeoutMs = PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS, signal) {
+  if (!mediaEl || timeoutMs <= 0 || signal?.aborted) {
     return Promise.resolve();
   }
   const canRequestFrame = typeof mediaEl.requestVideoFrameCallback === "function";
@@ -1982,6 +1994,7 @@ function waitForMediaElementVideoFrame(mediaEl, timeoutMs = PREVIEW_RTC_CAPTURE_
     const finish = () => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", finish);
       mediaEl.removeEventListener?.("loadeddata", onMediaProgress);
       mediaEl.removeEventListener?.("canplay", onMediaProgress);
       mediaEl.removeEventListener?.("playing", onMediaProgress);
@@ -2005,6 +2018,7 @@ function waitForMediaElementVideoFrame(mediaEl, timeoutMs = PREVIEW_RTC_CAPTURE_
       }
     };
 
+    signal?.addEventListener("abort", finish, { once: true });
     mediaEl.addEventListener?.("loadeddata", onMediaProgress);
     mediaEl.addEventListener?.("canplay", onMediaProgress);
     mediaEl.addEventListener?.("playing", onMediaProgress);
@@ -2026,8 +2040,9 @@ function waitForPreviewCaptureTracks(
   stream,
   mediaEl = video || window.api?.video,
   timeoutMs = PREVIEW_RTC_CAPTURE_TRACK_WAIT_MS,
+  signal,
 ) {
-  if (!stream) return Promise.resolve(null);
+  if (!stream || signal?.aborted) return Promise.resolve(null);
   if (stream.getVideoTracks().length > 0) return Promise.resolve(stream);
   return new Promise((resolve) => {
     let settled = false;
@@ -2036,6 +2051,7 @@ function waitForPreviewCaptureTracks(
     const finish = () => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", finish);
       stream.removeEventListener?.("addtrack", onTrack);
       mediaEl?.removeEventListener?.("loadedmetadata", onMediaReady);
       mediaEl?.removeEventListener?.("loadeddata", onMediaReady);
@@ -2054,6 +2070,7 @@ function waitForPreviewCaptureTracks(
         finish();
       }
     };
+    signal?.addEventListener("abort", finish, { once: true });
     stream.addEventListener?.("addtrack", onTrack);
     mediaEl?.addEventListener?.("loadedmetadata", onMediaReady);
     mediaEl?.addEventListener?.("loadeddata", onMediaReady);
@@ -2066,22 +2083,26 @@ function waitForPreviewCaptureTracks(
   });
 }
 
-async function captureMediaWindowVideoStreamWithRetries() {
+async function captureMediaWindowVideoStreamWithRetries(signal) {
   const mediaEl = video || window.api?.video;
   for (let attempt = 0; attempt < PREVIEW_RTC_CAPTURE_ATTEMPTS; attempt += 1) {
     if (attempt > 0) {
-      await sleep(PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS * attempt);
+      await waitForCaptureRetry(PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS * attempt, signal);
     }
-    await waitForMediaElementVideoFrame(mediaEl);
+    await waitForMediaElementVideoFrame(mediaEl, PREVIEW_RTC_CAPTURE_RETRY_DELAY_MS, signal);
+    if (signal.aborted) return null;
     const stream = captureMediaWindowVideoStream();
-    const readyStream = await waitForPreviewCaptureTracks(stream, mediaEl);
-    if (readyStream?.getVideoTracks?.().length > 0) {
-      if (attempt > 0) {
-        console.info(`Preview capture started after ${attempt + 1} attempts`);
+    let accepted = false;
+    try {
+      await waitForPreviewCaptureTracks(stream, mediaEl, PREVIEW_RTC_CAPTURE_TRACK_WAIT_MS, signal);
+      if (signal.aborted) return null;
+      if (stream?.getVideoTracks().length > 0) {
+        accepted = true;
+        return stream;
       }
-      return readyStream;
+    } finally {
+      if (!accepted) stopPreviewCaptureRetryStream(stream);
     }
-    stopPreviewCaptureRetryStream(readyStream || stream);
   }
   return null;
 }
@@ -2091,14 +2112,16 @@ async function startPreviewRtcPeer(message = {}) {
   closePreviewRtcPeer({ notifyControl: false });
 
   const peer = new RTCPeerConnection();
+  const capture = new AbortController();
+  previewRtcCapture = capture;
   previewRtcPeer = peer;
   previewRtcSessionId = message.sessionId;
   previewRtcPendingCandidates = [];
   peer.onicecandidate = (event) => {
-    if (!event.candidate) return;
+    if (!event.candidate || previewRtcPeer !== peer) return;
     sendPreviewRtcSignal({
       type: "candidate",
-      sessionId: previewRtcSessionId,
+      sessionId: message.sessionId,
       candidate: event.candidate.toJSON
         ? event.candidate.toJSON()
         : event.candidate,
@@ -2128,7 +2151,7 @@ async function startPreviewRtcPeer(message = {}) {
       await peer.addIceCandidate(candidate);
     }
     if (!ownsPreviewRtcSession()) return;
-    const capturedStream = await captureMediaWindowVideoStreamWithRetries();
+    const capturedStream = await captureMediaWindowVideoStreamWithRetries(capture.signal);
     if (!ownsPreviewRtcSession()) {
       stopPreviewCaptureRetryStream(capturedStream);
       return;

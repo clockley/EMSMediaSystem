@@ -1149,14 +1149,14 @@ function stopNetworkPreviewRtcCapture(options = {}) {
   networkPreviewRtcSessionId = "";
   networkPreviewRtcPendingCandidates = [];
   const stream = networkPreviewMirrorStream;
-  if (video?.srcObject === stream) {
+  if (stream && video?.srcObject === stream) {
     try {
       video.pause();
       video.srcObject = null;
     } catch {}
   }
   const confidenceEl = getConfidenceMonitorElement();
-  if (confidenceEl?.srcObject === stream) {
+  if (stream && confidenceEl?.srcObject === stream) {
     try {
       confidenceEl.pause();
       confidenceEl.srcObject = null;
@@ -1275,6 +1275,7 @@ async function startNetworkPreviewRtcCapture() {
   const inboundStream = new MediaStream();
   networkPreviewMirrorStream = inboundStream;
   peer.ontrack = (event) => {
+    if (networkPreviewRtcPeer !== peer) return;
     const [remoteStream] = event.streams || [];
     if (remoteStream) {
       networkPreviewMirrorStream = remoteStream;

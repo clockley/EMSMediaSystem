@@ -106,11 +106,11 @@ func main() {
 		}
 	}
 	defer func() {
-		close(jobs)
-		<-done
 		if cancelSearch != nil {
 			cancelSearch()
 		}
+		close(jobs)
+		<-done
 	}()
 	reader := bufio.NewReader(os.Stdin)
 	for {
@@ -120,7 +120,7 @@ func main() {
 				break
 			}
 			log.Printf("Read error: %v", err)
-			continue
+			break
 		}
 
 		line = strings.TrimSpace(line)

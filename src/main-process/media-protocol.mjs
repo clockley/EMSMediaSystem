@@ -403,6 +403,7 @@ export function createEmsMediaFileHandlePool({
     if (!pending) {
       pending = statPath(filePath).then(
         (info) => {
+          if (inFlightStats.get(filePath) !== pending) return info;
           const existing = entries.get(filePath);
           if (existing && !existing.evicted && !existing.closed) {
             if (!existing.stale && fileIdentityMatches(info, existing.stat)) {
@@ -463,9 +464,9 @@ export function createEmsMediaFileHandlePool({
           };
           if (!entry.evicted) {
             try {
-              entry.watcher = watchPath(filePath, { persistent: false }, (eventType) => {
+              entry.watcher = watchPath(filePath, { persistent: false }, () => {
                 entry.stale = true;
-                if (eventType === "rename") evictEntry(entry);
+                evictEntry(entry);
               });
               entry.watcher.on?.("error", () => {
                 entry.stale = true;
@@ -555,6 +556,9 @@ export function createEmsMediaFileHandlePool({
 
   const closeAll = () => {
     poolGeneration += 1;
+    // Old waiters can still finish, but must not supply the next generation.
+    opening.clear();
+    inFlightStats.clear();
     for (const entry of [...entries.values()]) {
       evictEntry(entry);
     }
@@ -655,9 +659,11 @@ export function createFileRangeStream({
   patch = null,
   chunkBytes = EMS_MEDIA_STREAM_CHUNK_BYTES,
   handlePool = null,
+  signal,
 }) {
   let fh = null;
   let lease = null;
+  let onAbort;
   let position = start;
   let closed = false;
   const expectedIdentity = {
@@ -679,6 +685,7 @@ export function createFileRangeStream({
   const closeHandle = async () => {
     if (closed) return;
     closed = true;
+    if (onAbort) signal.removeEventListener("abort", onAbort);
     const activeLease = lease;
     const handle = fh;
     lease = null;
@@ -690,21 +697,26 @@ export function createFileRangeStream({
     }
   };
   return new ReadableStream({
-    async start() {
-      if (handlePool) {
-        const acquired = await handlePool.acquire(filePath, expectedIdentity, identityMatches);
-        if (closed) {
-          await acquired.release();
+    async start(controller) {
+      if (signal) {
+        onAbort = () => {
+          controller.error(signal.reason);
+          void closeHandle();
+        };
+        if (signal.aborted) return onAbort();
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      try {
+        if (handlePool) {
+          const acquired = await handlePool.acquire(filePath, expectedIdentity, identityMatches);
+          if (closed) return acquired.release();
+          lease = acquired;
+          fh = acquired.fh;
           return;
         }
-        lease = acquired;
-        fh = acquired.fh;
-        return;
-      }
-      const handle = await open(filePath, "r");
-      if (closed) return handle.close();
-      fh = handle;
-      try {
+        const handle = await open(filePath, "r");
+        if (closed) return handle.close();
+        fh = handle;
         if (!identityMatches(await handle.stat())) {
           throw new Error(`ems-media: ${filePath} changed while it was being served`);
         }
@@ -716,15 +728,15 @@ export function createFileRangeStream({
     async pull(controller) {
       try {
         if (position > end) {
-          await closeHandle();
           controller.close();
-          return;
+          return closeHandle();
         }
         const length = Math.min(chunkBytes, end - position + 1);
         const chunk = Buffer.allocUnsafe(length);
         let filled = 0;
         while (filled < length) {
           const { bytesRead } = await fh.read(chunk, filled, length - filled, position + filled);
+          if (closed) return;
           if (bytesRead === 0) break;
           filled += bytesRead;
         }
@@ -743,9 +755,14 @@ export function createFileRangeStream({
         if (mustVerify && !identityMatches(await fh.stat())) {
           throw new Error(`ems-media: ${filePath} changed while it was being served`);
         }
+        if (closed) return;
         overlayPatch(chunk, position, filled, patchOffset, patch);
         position += filled;
         controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, filled));
+        if (isFinalChunk) {
+          controller.close();
+          await closeHandle();
+        }
       } catch (error) {
         await closeHandle();
         controller.error(error);
@@ -822,6 +839,7 @@ export function createEmsMediaProtocolHandler({
     const registeredPath = typeof pathForMediaId === "function" ? pathForMediaId(parsed.mediaId) : "";
     const filePath = nativePathFromEmsMediaPath(registeredPath, platform);
     if (!filePath || !isEmsMediaEligiblePath(filePath)) return textResponse(404, "Not found");
+    if (request.signal?.aborted) return new Response(null, { status: 499 });
 
     let info = handlePool?.peekFreshStat?.(filePath) ?? null;
     if (!info) {
@@ -843,6 +861,7 @@ export function createEmsMediaProtocolHandler({
             onError: (error) => logger?.warn?.(`ems-media: could not analyse ${filePath}; serving it unmodified:`, error?.message || error),
           });
     }
+    if (request.signal?.aborted) return new Response(null, { status: 499 });
     const patch = analysis && fileIdentityMatches(info, analysis) ? analysis : null;
     if (patch && !reportedRepairs.has(filePath)) {
       if (reportedRepairs.size >= 1024) {
@@ -940,7 +959,8 @@ export function createEmsMediaProtocolHandler({
         }
         await upstream?.body?.cancel?.().catch(() => {});
       } catch {
-        // Fall through to the JS range stream on any upstream loader error.
+        if (request.signal?.aborted) return new Response(null, { status: 499 });
+        // Fall through to the JS range stream on other upstream loader errors.
       }
     }
 
@@ -963,6 +983,7 @@ export function createEmsMediaProtocolHandler({
       patch: patchBytes,
       chunkBytes,
       handlePool,
+      signal: request.signal,
     });
     return new Response(body, { status, headers });
   };

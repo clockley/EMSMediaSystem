@@ -135,7 +135,9 @@ async function checkedRange(response, expected) {
   }
 }
 
-function buildRangeArchive({ url, version, size, parts, signal, tail = null, start = size }) {
+function buildRangeArchive({ url, version, size, parts, signal: parentSignal, tail = null, start = size }) {
+  const lifetime = new AbortController();
+  const signal = parentSignal ? AbortSignal.any([parentSignal, lifetime.signal]) : lifetime.signal;
   const request = (byteRange, readSignal = signal) =>
     fetch(url, { signal: readSignal, cache: "no-store", headers: { Range: byteRange } });
 
@@ -243,13 +245,14 @@ function buildRangeArchive({ url, version, size, parts, signal, tail = null, sta
   const archive = {
     parts, byteLength: size, url, version,
     close() {
+      lifetime.abort();
       cache.clear();
       pending.clear();
       cachedBytes = 0;
       tail = null;
     },
     check() {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       if (failure) throw failure;
     },
     async readForTransfer(name, workerSignal) {
@@ -259,7 +262,7 @@ function buildRangeArchive({ url, version, size, parts, signal, tail = null, sta
       // A member this large cannot be backed by the shared ZIP tail.
       if (part?.compressed >= DIRECT_TRANSFER_BYTES) {
         try {
-          const readSignal = signal && workerSignal ? AbortSignal.any([signal, workerSignal]) : signal ?? workerSignal;
+          const readSignal = workerSignal ? AbortSignal.any([signal, workerSignal]) : signal;
           const owned = await readPart(part, true, readSignal);
           workerSignal?.throwIfAborted();
           this.check();

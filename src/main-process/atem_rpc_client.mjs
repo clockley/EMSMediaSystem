@@ -16,6 +16,7 @@ export class AtemRpcClient {
     this.nextId = 1;
     this.pending = new Map();
     this.startPromise = null;
+    this.startup = null;
   }
 
   scriptPath() {
@@ -24,7 +25,10 @@ export class AtemRpcClient {
   }
 
   async call(method, params = {}, options = {}) {
-    await this.ensureStarted();
+    const ready = this.ensureStarted();
+    const child = this.child;
+    await ready;
+    if (this.child !== child) throw new Error("ATEM sidecar restarted");
     return this.request(method, params, options.timeoutMs);
   }
 
@@ -51,6 +55,7 @@ export class AtemRpcClient {
         windowsHide: true,
       });
       this.child = child;
+      this.startup = { child, reject };
       this.buffer = "";
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk) => this.handleData(child, chunk));
@@ -60,6 +65,7 @@ export class AtemRpcClient {
         if (message) console.error(`[atem-rpc] ${message}`);
       });
       child.once("spawn", () => {
+        if (this.startup?.child === child) this.startup = null;
         if (this.child === child) resolve();
         else reject(new Error("ATEM sidecar stopped during startup"));
       });
@@ -76,6 +82,9 @@ export class AtemRpcClient {
       child.on("close", (code, signal) => {
         if (this.child !== child) return;
         this.child = null;
+        this.buffer = "";
+        this.startup = null;
+        this.startPromise = null;
         const detail = signal ? `signal ${signal}` : `code ${code}`;
         this.rejectAll(new Error(`ATEM sidecar exited with ${detail}`));
         reject(new Error("ATEM sidecar stopped during startup"));
@@ -127,12 +136,12 @@ export class AtemRpcClient {
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`ATEM RPC timed out: ${method}`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
       try {
         child.stdin.write(frame, (error) => {
           if (error) this.retireSession(child, error);
@@ -145,6 +154,8 @@ export class AtemRpcClient {
 
   retireSession(child, error) {
     if (this.child !== child) return;
+    this.startup?.reject(error);
+    this.startup = null;
     this.child = null;
     this.startPromise = null;
     this.buffer = "";
@@ -163,9 +174,6 @@ export class AtemRpcClient {
   }
 
   stop() {
-    this.startPromise = null;
-    this.rejectAll(new Error("ATEM sidecar stopped"));
-    if (this.child && !this.child.killed) this.child.kill();
-    this.child = null;
+    if (this.child) this.retireSession(this.child, new Error("ATEM sidecar stopped"));
   }
 }

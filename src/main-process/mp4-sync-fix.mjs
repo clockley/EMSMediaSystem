@@ -945,8 +945,8 @@ function startCachedMp4SyncAnalysis(filePath, stat, { onError, cacheErrors = tru
       if (result && !fileIdentityMatches(stat, result)) {
         if (analysisCache.get(key) === entry) {
           analysisCache.delete(key);
+          resolvedAnalysisCache.delete(key);
         }
-        resolvedAnalysisCache.delete(key);
         return null;
       }
       if (analysisCache.get(key) === entry) {
@@ -961,8 +961,8 @@ function startCachedMp4SyncAnalysis(filePath, stat, { onError, cacheErrors = tru
       if (error?.emsWorkerLifecycleError || !inFlight.cacheErrors) {
         if (analysisCache.get(key) === entry) {
           analysisCache.delete(key);
+          resolvedAnalysisCache.delete(key);
         }
-        resolvedAnalysisCache.delete(key);
       } else if (analysisCache.get(key) === entry) {
         rememberResolvedAnalysis(key, null);
       }

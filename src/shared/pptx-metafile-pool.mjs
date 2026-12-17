@@ -16,6 +16,12 @@ function materializeMetafileUrl(entry, owner) {
   return URL.createObjectURL(new Blob([bytes], {type: mimeType}));
 }
 
+function resolveMetafile(job, entry) {
+  // URL creation can fail even when the worker produced valid PNG bytes.
+  try { job.resolve(materializeMetafileUrl(entry, job.owner)); }
+  catch (error) { job.reject(error); }
+}
+
 // A slot owns exactly one synchronous replay. Terminating a busy slot cancels
 // that replay without disturbing the other deck sessions using this pool.
 export class MetafilePool {
@@ -131,7 +137,7 @@ export class MetafilePool {
     }
     if ("error" in result) job.reject(result.error);
     else if ("cached" in result) {
-      job.resolve(materializeMetafileUrl(result.cached, job.owner));
+      resolveMetafile(job, result.cached);
     } else if ("entry" in result) {
       const {entry} = result;
       const size = cachedEntryBytes(entry);
@@ -144,7 +150,7 @@ export class MetafilePool {
           this.completed.delete(oldest);
         }
       }
-      job.resolve(materializeMetafileUrl(entry, job.owner));
+      resolveMetafile(job, entry);
     } else {
       const {url} = result;
       // A concurrent miss may already have published this exact rendering.

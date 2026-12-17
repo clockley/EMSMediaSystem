@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -578,4 +579,79 @@ test("FileHandle pool survives concurrent cold acquires raced against closeAll",
   assert.deepEqual(b2, payload);
   await Promise.all([l1.release(), l2.release()]);
   assert.equal(pool.size(), 0);
+});
+
+test("clearing the file pool isolates new opens and stats from unfinished work", async () => {
+  const pool = createEmsMediaFileHandlePool();
+  const oldStat = pool.resolveStat(clipPath);
+  const oldOpen = pool.acquire(clipPath);
+  pool.closeAll();
+  const newStat = pool.resolveStat(clipPath);
+  const newOpen = pool.acquire(clipPath);
+  const [oldLease, newLease] = await Promise.all([oldOpen, newOpen, oldStat, newStat]);
+  try {
+    assert.notEqual(oldStat, newStat);
+    assert.equal(pool.size(), 1);
+    assert.notEqual(oldLease.fh, newLease.fh);
+  } finally {
+    await Promise.all([oldLease.release(), newLease.release()]);
+    pool.closeAll();
+  }
+});
+
+test("aborting a stalled media response releases its lease even without a reader", async () => {
+  const controller = new AbortController();
+  const firstRead = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let releases = 0;
+  const handle = protocolHandler({
+    analyze: async () => null,
+    handlePool: {
+      resolveStat: async () => ({ ...await stat(clipPath), isFile: () => true, size: 4 * EMS_MEDIA_STREAM_CHUNK_BYTES }),
+      acquire: async () => ({
+        fh: { read() { firstRead.resolve(); return resume.promise; } },
+        async release() { releases++; },
+      }),
+    },
+  });
+  const response = await handle({ ...request(registeredUrl(clipPath)), signal: controller.signal });
+  await firstRead.promise;
+  controller.abort();
+  resume.resolve({ bytesRead: 1 });
+  await new Promise(setImmediate);
+  assert.equal(releases, 1);
+  await assert.rejects(response.arrayBuffer(), { name: "AbortError" });
+  assert.equal(releases, 1);
+});
+
+test("range streams release a lease acquired after abort and detach the abort handler", async () => {
+  const controller = new AbortController();
+  const acquired = Promise.withResolvers();
+  let releases = 0;
+  const stream = createFileRangeStream({
+    filePath: clipPath, start: 0, end: 1, expectedSize: 2, signal: controller.signal,
+    handlePool: { acquire: () => acquired.promise },
+  });
+  controller.abort();
+  acquired.resolve({ fh: {}, async release() { releases++; } });
+  await assert.rejects(stream.getReader().read(), { name: "AbortError" });
+  await new Promise(setImmediate);
+  assert.equal(releases, 1);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+});
+
+test("range streams release the file as soon as the final chunk is buffered", async () => {
+  const controller = new AbortController();
+  let releases = 0;
+  const stream = createFileRangeStream({
+    filePath: clipPath, start: 0, end: 1, expectedSize: 2, chunkBytes: 1, signal: controller.signal,
+    handlePool: { acquire: async () => ({
+      fh: { async read(buffer, offset, length, position) { buffer[offset] = position; return { bytesRead: 1 }; } },
+      async release() { releases++; },
+    }) },
+  });
+  await new Promise(setImmediate);
+  assert.equal(releases, 1);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  assert.deepEqual(await bodyBytes(new Response(stream)), Buffer.from([0, 1]));
 });

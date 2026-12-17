@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"emsmediasystem/remote-rpc/internal/pairing"
@@ -1096,5 +1097,36 @@ func TestPollRetriesStatusNotificationsWhenQueueFull(t *testing.T) {
 	r.main.mu.Unlock()
 	eventually(t, "retried recovered notification", func() bool {
 		return strings.Join(r.main.statusStates(), ",") == "running,degraded,running"
+	})
+}
+
+func TestStopWaitsForPeerWorkAndDiscardsLateActionState(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.pushState(1, 1)
+		p, _ := r.pairAndConnect()
+		hello(r, p)
+		r.main.block = make(chan struct{})
+		r.main.result = ActionResult{StateRevision: 2, SelectedItemID: "vid1"}
+		r.say(p, `{"v":1,"type":"schedule.select","requestId":"a","itemId":"vid1","scheduleRevision":1}`)
+		synctest.Wait()
+		if len(r.main.selects) != 1 {
+			t.Fatal("selection never started")
+		}
+
+		stopped := make(chan error, 1)
+		go func() { stopped <- r.svc.Stop(context.Background()) }()
+		synctest.Wait()
+		if !p.isClosed() || len(stopped) != 0 {
+			t.Error("stop should close the peer and wait for its outstanding action")
+		}
+		close(r.main.block)
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if r.svc.state.StateRevision != 1 || r.svc.state.SelectedItemID != "song1" {
+			t.Error("an old action changed the next session's initial state")
+		}
 	})
 }

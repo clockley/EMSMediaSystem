@@ -75,15 +75,15 @@ test("replacing the grid cancels obsolete reads and retains only displayed prese
   const functions = ["renderItems", "forgetPosterUrl", "releasePosters"].map(name =>
     source.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0]);
   const controller = new AbortController();
-  const cache = new Map([["keep", "data:image/webp;base64,AA=="], ["gone", "data:image/webp;base64,AQ=="]]);
+  const cache = new Map([["keep", "ems-thumbnail://token/keep/0.png"], ["gone", "ems-thumbnail://token/gone/0.png"]]);
   const queue = [{}];
   const grid = {
-    querySelectorAll(selector) { return selector.startsWith("img") ? [{src: "data:image/webp;base64,AA=="}] : []; },
+    querySelectorAll(selector) { return selector.includes("ems-thumbnail:") ? [{src: cache.get("keep")}] : []; },
     replaceChildren() {},
   };
   const context = vm.createContext({
     state: {items: [], query: "slides", total: 1}, element: id => id === "mediaLibraryItems" ? grid : {dataset: {}},
-    visibleFolders: () => [{}], folderItemElement() {}, mediaItemElement() {},
+    visibleFolders: () => [{}], folderItemElement() {}, mediaItemElement() {}, cancelMetadataJobs() {},
     posterCache: cache, presentationPosterKeys: new Set(cache.keys()), activePresentationPosters: new Set([controller]),
     posterQueue: queue, posterObserver: {disconnect() {}}, requestAnimationFrame() {}, maybeLoadMore() {},
   });
@@ -91,7 +91,7 @@ test("replacing the grid cancels obsolete reads and retains only displayed prese
   context.renderItems();
   assert.equal(controller.signal.aborted, true);
   assert.deepEqual(queue, []);
-  assert.deepEqual([...cache], [["keep", "data:image/webp;base64,AA=="]]);
+  assert.deepEqual([...cache], [["keep", "ems-thumbnail://token/keep/0.png"]]);
   context.releasePosters();
   assert.equal(cache.size, 0);
 });

@@ -245,3 +245,23 @@ test("binary metafile worker transfers cache compact PNG bytes and mint per-owne
   assert.equal(u2, "blob:deckB:image/png:5:64");
   assert.equal(pool.cacheBytes, 5, "cache must store raw binary PNG bytes rather than UTF-16 base64");
 });
+
+test("URL creation failures reject both worker and cache results without stranding queued replays", { timeout: 2000 }, async () => {
+  let replays = 0;
+  const pool = new MetafilePool(1, () => ({
+    postMessage() {
+      replays++;
+      this.onmessage({ data: { bytes: Uint8Array.of(12) } });
+    },
+    terminate() {},
+  }));
+  const owner = { signal: new AbortController().signal, createUrl() { throw new Error("URL unavailable"); } };
+  const draw = target => pool.render(Uint8Array.of(1), 10, 10, target);
+  const miss = assert.rejects(draw(owner), /URL unavailable/);
+  const hit = assert.rejects(draw(owner), /URL unavailable/);
+  const live = draw({ ...owner, createUrl: () => "blob:live" });
+  await Promise.all([miss, hit]);
+  assert.equal(await live, "blob:live");
+  assert.equal(replays, 1);
+  assert.equal(pool.queue.length, 0);
+});

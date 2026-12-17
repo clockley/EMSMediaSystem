@@ -41,6 +41,9 @@ export class SongsRpcClient {
     this.nextId = 1;
     this.pending = new Map();
     this.startPromise = null;
+    this.startup = null;
+    this.closed = false;
+    this.closing = null;
   }
 
   resourcesRoot() {
@@ -73,11 +76,15 @@ export class SongsRpcClient {
   }
 
   async call(method, params = [], { timeoutMs } = {}) {
-    await this.ensureStarted();
+    const ready = this.ensureStarted();
+    const child = this.child;
+    await ready;
+    if (this.child !== child) throw new Error("Songs sidecar restarted");
     return this.request(method, params, timeoutMs);
   }
 
   async ensureStarted() {
+    if (this.closed) throw new Error("Songs sidecar closed");
     if (this.startPromise) return this.startPromise;
     if (this.child && !this.child.killed) return;
     const opening = this.start();
@@ -90,6 +97,7 @@ export class SongsRpcClient {
   }
 
   async start() {
+    if (this.closed) throw new Error("Songs sidecar closed");
     const binaryPath = this.binaryPath();
     const databasePath = this.ensureDatabasePath();
     // For local dev, we might not have it built, so fallback to running from go
@@ -121,11 +129,12 @@ export class SongsRpcClient {
       }
 
       const child = this.child;
+      this.startup = { child, reject };
       this.buffer = "";
       let recentStderr = "";
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (data) => {
-        if (this.child === child) this.handleData(data);
+        if (!this.closed && this.child === child) this.handleData(data);
       });
       child.stderr.on("data", (data) => {
         const text = data.toString();
@@ -149,6 +158,9 @@ export class SongsRpcClient {
         console.log(`Songs RPC exited with code ${code}`);
         if (this.child === child) {
           this.child = null;
+          this.startup = null;
+          this.startPromise = null;
+          this.buffer = "";
           const detail = recentStderr.trim();
           this.rejectAll(
             new Error(
@@ -162,6 +174,7 @@ export class SongsRpcClient {
       });
 
       child.once("spawn", () => {
+        if (this.startup?.child === child) this.startup = null;
         if (this.child === child) resolve();
         else reject(new Error("Songs sidecar stopped during startup"));
       });
@@ -199,26 +212,21 @@ export class SongsRpcClient {
 
   request(method, params, timeoutMs = RPC_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
+      if (this.closed) return reject(new Error("Songs sidecar closed"));
       const child = this.child;
       if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) {
         reject(new Error("Songs sidecar is not running"));
         return;
       }
       const id = this.nextId++;
-      
+      const request = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+
       const timeout = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Songs RPC timeout for ${method}`));
       }, timeoutMs);
 
       this.pending.set(id, { resolve, reject, timeout });
-
-      const request = JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        method,
-        params,
-      });
 
       try {
         child.stdin.write(request + "\n", (err) => {
@@ -232,6 +240,8 @@ export class SongsRpcClient {
 
   retireSession(child, error) {
     if (this.child !== child) return;
+    this.startup?.reject(error);
+    this.startup = null;
     this.child = null;
     this.startPromise = null;
     this.buffer = "";
@@ -247,5 +257,41 @@ export class SongsRpcClient {
       pendingCall.reject(err);
     }
     this.pending.clear();
+  }
+
+  close() {
+    if (this.closing) return this.closing;
+    this.closed = true;
+    const child = this.child;
+    if (!child) {
+      this.closing = Promise.resolve();
+      return this.closing;
+    }
+    const error = new Error("Songs sidecar closed");
+    this.startup?.reject(error);
+    this.startup = null;
+    this.startPromise = null;
+    this.buffer = "";
+    this.rejectAll(error);
+    // EOF lets the Go process stop its import/index workers and close SQLite.
+    this.closing = new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        child.removeListener("close", done);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.retireSession(child, error);
+        done();
+      }, 2000);
+      child.once("close", done);
+      try {
+        child.stdin.end();
+      } catch (err) {
+        this.retireSession(child, err);
+        done();
+      }
+    });
+    return this.closing;
   }
 }

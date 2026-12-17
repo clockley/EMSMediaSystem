@@ -250,9 +250,13 @@ export function createPptxThumbnailService({
       let message;
       try {
         message = JSON.parse(metaJson);
-      } catch (error) {
-        console.error("[PPTX Thumbnail RPC] Invalid JSON frame:", error);
-        continue;
+      } catch {
+        retireSession(spawned, new Error("Invalid thumbnail JSON frame"));
+        return;
+      }
+      if (!Number.isSafeInteger(message?.id)) {
+        retireSession(spawned, new Error("Invalid thumbnail response ID"));
+        return;
       }
 
       const entry = pending.get(message.id);
@@ -391,8 +395,17 @@ export function createPptxThumbnailService({
         item.reject(closed ? new PptxThumbnailClosedError() : new Error("PowerPoint thumbnail sidecar is not running"));
         continue;
       }
-      item.dispatched = true;
       const id = nextId++;
+      let frame;
+      try {
+        frame = `${JSON.stringify({ jsonrpc: "2.0", id, method: item.method, params: [item.param] })}\n`;
+      } catch (error) {
+        item.settled = true;
+        item.detach();
+        item.reject(error);
+        continue;
+      }
+      item.dispatched = true;
       item.id = id;
       activeRpcCount += 1;
       const timeout = setTimeout(() => {
@@ -411,7 +424,6 @@ export function createPptxThumbnailService({
         timeout,
         detach: item.detach,
       });
-      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method: item.method, params: [item.param] })}\n`;
       try {
         activeChild.stdin.write(frame, (error) => {
           if (error) retireSession(activeChild, error);
@@ -424,8 +436,11 @@ export function createPptxThumbnailService({
 
   async function call(method, param, { signal, timeoutMs = RPC_TIMEOUT_MS, priority = "normal" } = {}) {
     if (signal?.aborted) throw abortError(signal);
-    await ensureStarted();
+    const ready = ensureStarted();
+    const target = child;
+    await ready;
     if (signal?.aborted) throw abortError(signal);
+    if (child !== target) throw new Error("PowerPoint thumbnail sidecar stopped");
     return new Promise((resolve, reject) => {
       if (closed) {
         reject(new PptxThumbnailClosedError());

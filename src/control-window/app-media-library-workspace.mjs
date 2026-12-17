@@ -31,6 +31,7 @@ const posterQueue = [];
 const activePresentationPosters = new Set();
 const posterCache = new Map();
 const presentationPosterKeys = new Set();
+const MAX_RUNTIME_METADATA = 512;
 const runtimeMetadata = new Map();
 const runtimeMetadataJobs = new Map();
 let presentationPreviewToken = 0;
@@ -125,7 +126,7 @@ function pumpPosterQueue() {
         image.loading = "lazy";
         image.src = url;
         image.addEventListener("error", () => {
-          posterCache.delete(`${job.item.id}:${job.item.contentIdentity}`);
+          if (posterCache.get(cacheKey) === url) forgetPosterUrl(cacheKey);
           image.remove();
           job.thumbnail.insertAdjacentHTML("afterbegin", kindIcon(job.item.kind));
         }, { once: true });
@@ -305,8 +306,12 @@ function itemScheduleState(item) {
     : {};
 }
 
+function metadataKey(item) {
+  return JSON.stringify([item.id, item.localPath, item.contentIdentity]);
+}
+
 function itemMeta(item) {
-  const measured = runtimeMetadata.get(item.id) || {};
+  const measured = runtimeMetadata.get(metadataKey(item)) || {};
   const schedule = itemScheduleState(item);
   const parts = [mediaKindLabel(item.kind)];
   const duration = compactDuration(measured.duration);
@@ -340,6 +345,11 @@ function syncItemMetadata(item) {
 }
 
 function rememberRuntimeMetadata(item, media) {
+  // A refresh can replace the file while retaining the library item ID.
+  const current = state.items.find(entry => entry.id === item.id) ||
+    (state.previewItem?.id === item.id ? state.previewItem : null);
+  const key = metadataKey(item);
+  if (!current || metadataKey(current) !== key || current.availability !== MEDIA_AVAILABILITY.available) return;
   const measured = {};
   if (Number.isFinite(media.duration) && media.duration > 0) measured.duration = media.duration;
   const width = media.videoWidth || media.naturalWidth || 0;
@@ -348,13 +358,23 @@ function rememberRuntimeMetadata(item, media) {
     measured.width = width;
     measured.height = height;
   }
-  runtimeMetadata.set(item.id, measured);
-  syncItemMetadata(item);
+  if (!measured.duration && !measured.width) return;
+  runtimeMetadata.delete(key);
+  runtimeMetadata.set(key, measured);
+  if (runtimeMetadata.size > MAX_RUNTIME_METADATA) runtimeMetadata.delete(runtimeMetadata.keys().next().value);
+  syncItemMetadata(current);
+}
+
+function cancelMetadataJobs() {
+  for (const job of runtimeMetadataJobs.values()) job.cleanup();
 }
 
 function ensureRuntimeMetadata(item) {
+  const key = metadataKey(item);
+  const previous = runtimeMetadataJobs.get(item.id);
+  if (previous && previous.key !== key) previous.cleanup();
   if (
-    runtimeMetadata.has(item.id) ||
+    runtimeMetadata.has(key) ||
     runtimeMetadataJobs.has(item.id) ||
     item.availability !== MEDIA_AVAILABILITY.available ||
     !item.localPath ||
@@ -362,23 +382,33 @@ function ensureRuntimeMetadata(item) {
   ) return;
   const media = item.kind === "image" ? new Image() : document.createElement(item.kind);
   if (!(media instanceof HTMLImageElement)) media.preload = "metadata";
+  const eventName = media instanceof HTMLImageElement ? "load" : "loadedmetadata";
   let timeout = 0;
   const cleanup = () => {
-    window.clearTimeout(timeout);
+    if (runtimeMetadataJobs.get(item.id) !== job) return;
     runtimeMetadataJobs.delete(item.id);
+    window.clearTimeout(timeout);
+    media.removeEventListener(eventName, finish);
+    media.removeEventListener("error", cleanup);
     media.removeAttribute("src");
     media.load?.();
   };
   const finish = () => {
-    rememberRuntimeMetadata(item, media);
-    cleanup();
+    if (runtimeMetadataJobs.get(item.id) !== job) return;
+    try { rememberRuntimeMetadata(item, media); }
+    finally { cleanup(); }
   };
-  const eventName = media instanceof HTMLImageElement ? "load" : "loadedmetadata";
+  const job = { key, cleanup };
+  runtimeMetadataJobs.set(item.id, job);
   media.addEventListener(eventName, finish, { once: true });
   media.addEventListener("error", cleanup, { once: true });
   timeout = window.setTimeout(cleanup, 10000);
-  runtimeMetadataJobs.set(item.id, media);
-  media.src = bridge.pathToMediaUrl(item.localPath, item.contentIdentity);
+  try {
+    media.src = bridge.pathToMediaUrl(item.localPath, item.contentIdentity);
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
 function mediaItemElement(item) {
@@ -461,12 +491,13 @@ function renderItems({ appendFrom = -1 } = {}) {
   if (appendFrom >= 0) {
     container.append(...state.items.slice(appendFrom).map(mediaItemElement));
   } else {
+    cancelMetadataJobs();
     posterQueue.length = 0;
     for (const controller of activePresentationPosters) controller.abort();
     container.querySelectorAll(".media-library__thumbnail").forEach((thumbnail) => posterObserver?.unobserve(thumbnail));
     container.querySelectorAll(".media-library__thumbnail").forEach((thumbnail) => thumbnail._mediaLibraryPreviewCleanup?.());
     container.replaceChildren(...folderCards, ...state.items.map(mediaItemElement));
-    const visiblePosters = new Set(Array.from(container.querySelectorAll('img[src^="data:image/webp;"]'), image => image.src));
+    const visiblePosters = new Set(Array.from(container.querySelectorAll('img[src^="ems-thumbnail:"]'), image => image.src));
     for (const key of presentationPosterKeys) {
       if (!visiblePosters.has(posterCache.get(key))) forgetPosterUrl(key);
     }
@@ -818,7 +849,8 @@ function detailsAreOpen() {
 function refreshOpenDetailsForAvailabilityChange() {
   if (!detailsAreOpen()) return;
   const item = selectedItem();
-  if (!item || item.availability === detailsAvailability) return;
+  if (!item || (item.availability === detailsAvailability && state.previewItem &&
+    metadataKey(item) === metadataKey(state.previewItem))) return;
   showDetails(item);
 }
 
@@ -1238,11 +1270,24 @@ function leaveInspect() {
   closeDetails();
 }
 
+function disposeLibraryPreview() {
+  disposePresentationPreview();
+  const preview = element("mediaLibraryPreview");
+  if (!preview) return;
+  for (const media of preview.querySelectorAll("video, audio, img")) {
+    media.pause?.();
+    media.removeAttribute("src");
+    media.load?.();
+  }
+  preview.replaceChildren();
+}
+
 function showDetails(item, { focus = false, inspect = false } = {}) {
   if (!item) return;
   if (mediaLibraryDragItemId) return;
   previewDropRequest++;
   if (item.localPath && bridge.revealSchedulePreviewForLibraryPath?.(item.localPath)) {
+    disposeLibraryPreview();
     state.selectedId = item.id;
     state.previewItem = item;
     syncItemHighlights();
@@ -1258,7 +1303,7 @@ function showDetails(item, { focus = false, inspect = false } = {}) {
   // previously opened the details pane. Otherwise a quick second selection
   // can be followed by the old selection moving the grid underneath it.
   restoreMediaScrollAnchorAfterLayout(null);
-  disposePresentationPreview();
+  disposeLibraryPreview();
   state.selectedId = item.id;
   state.previewItem = item;
   details.hidden = false;
@@ -1290,7 +1335,8 @@ function showDetails(item, { focus = false, inspect = false } = {}) {
   recordPreviewActivity(item.id);
   if (inspect || shouldUseFullPreview()) enterInspect();
   if (focus) details.focus?.();
-  ensureRuntimeMetadata(item);
+  // The preview itself reports metadata. Retire any duplicate hover probe.
+  runtimeMetadataJobs.get(item.id)?.cleanup();
 }
 
 function closeDetails({ preserveScroll = true } = {}) {
@@ -1298,13 +1344,12 @@ function closeDetails({ preserveScroll = true } = {}) {
   element("mediaLibraryWorkspace")?.classList.remove("is-inspecting");
   const scrollAnchor = preserveScroll ? captureMediaScrollAnchor(state.selectedId) : null;
   restoreMediaScrollAnchorAfterLayout(null);
-  disposePresentationPreview();
+  disposeLibraryPreview();
   state.selectedId = "";
   state.previewItem = null;
   detailsAvailability = "";
   const details = element("mediaLibraryDetails");
   const preview = element("mediaLibraryPreview");
-  preview?.querySelectorAll("video, audio").forEach((media) => media.pause());
   if (preview) {
     preview.draggable = false;
     delete preview.dataset.mediaItemId;
@@ -1806,7 +1851,11 @@ export function installMediaLibraryWorkspace() {
   const workspace = element("mediaLibraryWorkspace");
   if (!workspace || installed || !bridge) return;
   installed = true;
-  window.addEventListener("pagehide", releasePosters);
+  window.addEventListener("pagehide", () => {
+    cancelMetadataJobs();
+    disposeLibraryPreview();
+    releasePosters();
+  });
   bindEvents(workspace);
   layoutObserver = new ResizeObserver(([entry]) => {
     syncMediaLibraryLayout(entry.contentRect.width);
@@ -1889,6 +1938,7 @@ export function hideMediaLibraryWorkspace() {
   workspace.classList.remove("is-inspecting");
   workspace.hidden = true;
   hideMediaLibraryContextMenu();
+  cancelMetadataJobs();
   disposePresentationPreview();
   workspace.querySelectorAll("video, audio").forEach((media) => media.pause());
   syncScheduleSelectionForLibraryMode();

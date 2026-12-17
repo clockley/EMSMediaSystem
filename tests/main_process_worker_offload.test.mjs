@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, getEventListeners } from "node:events";
 import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -365,3 +366,62 @@ test("mp4-sync-fix evicts transient worker lifecycle errors from analysisCache s
   assert.equal(Buffer.isBuffer(recovered.patchBytes), true);
 });
 
+
+test("worker cancellation settles locally and ignores late progress and results", { timeout: 1000 }, async () => {
+  const messages = [];
+  const child = Object.assign(new EventEmitter(), { postMessage: message => messages.push(message) });
+  const client = createMainWorkerClient({ spawnWorker: () => child });
+  const controller = new AbortController();
+  const updates = [];
+  const operation = client.call("findRelinkMatches", {}, {
+    signal: controller.signal, onProgress: value => updates.push(value),
+  });
+  const { id } = messages[0];
+  controller.abort();
+  child.emit("message", { id, type: "progress", progress: 123 });
+  child.emit("message", { id, result: "late" });
+  await assert.rejects(operation, { name: "AbortError" });
+  assert.deepEqual(messages[1], { action: "cancel", payload: { id } });
+  assert.deepEqual(updates, []);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  child.emit("exit", 0);
+});
+
+test("a failed main worker is stopped and cannot interfere with its replacement", async () => {
+  const children = [];
+  const client = createMainWorkerClient({ spawnWorker() {
+    const child = Object.assign(new EventEmitter(), {
+      killed: 0, kill() { this.killed++; }, postMessage(message) { this.sent = message; },
+    });
+    children.push(child);
+    return child;
+  } });
+  const first = client.call("first");
+  children[0].emit("error", new Error("worker failed"));
+  await assert.rejects(first, /worker failed/);
+  const second = client.call("second");
+  children[0].emit("error", new Error("late"));
+  children[0].emit("exit", 1);
+  assert.equal(children[0].killed, 1);
+  assert.ok(client.isRunning());
+  children[1].emit("message", { id: children[1].sent.id, result: "fresh" });
+  assert.equal(await second, "fresh");
+  children[1].emit("exit", 0);
+});
+
+test("permanent worker shutdown blocks late calls even after the worker exits", async () => {
+  let starts = 0;
+  const client = createMainWorkerClient({ spawnWorker() {
+    starts++;
+    return Object.assign(new EventEmitter(), {
+      postMessage({ id, action }) {
+        if (action === "shutdown") this.emit("exit", 0);
+        else this.emit("message", { id, result: true });
+      },
+    });
+  } });
+  await client.call("first");
+  await client.close({ permanent: true });
+  await assert.rejects(client.call("late"), /shutting down/);
+  assert.equal(starts, 1);
+});

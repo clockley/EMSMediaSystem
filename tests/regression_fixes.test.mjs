@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import vm from "node:vm";
 import { themeBackdropCornerRadius, themeSafeMargin } from "../src/shared/theme-editor-values.mjs";
 import { isWindowOnConnectedDisplay, isWindowTiled } from "../src/shared/window-layout.mjs";
 
@@ -74,7 +75,39 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   const beforeQuit = source.slice(source.indexOf('app.on("before-quit"'), source.indexOf("app.whenReady().then"));
   assert.match(beforeQuit, /const cleanupTasks = \[remoteShutdown, cleanupMediaStagingDir\(\), settings\.flush\(\)\]/);
   assert.ok(beforeQuit.indexOf("win.close()") < beforeQuit.indexOf("cleanupMediaStagingDir()"));
-  assert.match(beforeQuit, /Promise\.allSettled\(cleanupTasks\)\.finally\(\(\) => \{\s*quitCleanupComplete = true;\s*app\.quit\(\)/);
+  const writes = Promise.withResolvers();
+  const settings = Promise.withResolvers();
+  const worker = Promise.withResolvers();
+  const songs = Promise.withResolvers();
+  const events = [];
+  let quit;
+  const context = {
+    app: { on: (_, listener) => { quit = listener; }, quit: () => events.push("quit") },
+    win: null, quitCleanupComplete: false, quitCleanupStarted: false,
+    pptxThumbnailService: null, bibleRpcClient: { close() {} }, remoteService: { close() {} },
+    atemService: { stop() {} }, mediaWatcher: { closeAll() {} }, mediaLibrary: { close() {} },
+    settings: { flush: () => settings.promise }, cleanupMediaStagingDir() {},
+    unsavedProjections: new Map([["id", {}]]), flushProjectionWrites: () => writes.promise,
+    activeProjectSnapshot: null, pendingProjectLoadsBySender: new Map(),
+    mainWorker: { close() { events.push("worker"); return worker.promise; } },
+    songsRpcClient: { close() { events.push("songs"); return songs.promise; } },
+    closeMp4SyncWorker() {}, clearEmsMediaFileHandlePools() {},
+  };
+  vm.runInNewContext(beforeQuit, context);
+  quit({ preventDefault() {} });
+  writes.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, []);
+  settings.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ["worker", "songs"]);
+  worker.resolve();
+  await new Promise(setImmediate);
+  assert.equal(context.quitCleanupComplete, false);
+  songs.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ["worker", "songs", "quit"]);
+  assert.equal(context.quitCleanupComplete, true);
 });
 
 test("project files are committed only after renderer application succeeds", async () => {

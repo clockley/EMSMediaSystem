@@ -260,3 +260,61 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
     assert.equal(client.child, children[1]);
   });
 }
+
+for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
+  test(`${Client.name} does not retain a failed serialization or disturb other RPCs`, async t => {
+    const { client, children } = await setup(t, Client);
+    await client.ensureStarted();
+    const good = client.request("good", [], 1000);
+    const id = client.nextId - 1;
+    await assert.rejects(client.request("bad", { n: 1n }, 1000), TypeError);
+    children[0].stdout.write(`${JSON.stringify({ id, result: "ok" })}\n`);
+    assert.equal(await good, "ok");
+    assert.equal(client.pending.size, 0);
+    assert.equal(children[0].killCalls, 0);
+  });
+}
+
+for (const Client of [SongsRpcClient, AtemRpcClient]) {
+  test(`${Client.name} never writes an old call to a replacement process`, async t => {
+    const { client, children } = await setup(t, Client);
+    await client.ensureStarted();
+    const oldCall = client.call("old", {}, { timeoutMs: 100 });
+    children[0].emit("close", 1);
+    const newSession = client.ensureStarted();
+    const write = t.mock.method(children[1].stdin, "write");
+    await assert.rejects(oldCall, /restarted|stopped/);
+    await newSession;
+    assert.equal(client.pending.size, 0);
+    assert.equal(write.mock.callCount(), 0);
+  });
+}
+
+test("ATEM stop settles a stalled spawn before another start", { timeout: 1000 }, async t => {
+  const { client, children } = await setup(t, AtemRpcClient, { autoSpawn: false });
+  const opening = client.call("first");
+  children[0].kill = () => true; // Process close can arrive well after stop.
+  client.stop();
+  const fresh = client.ensureStarted();
+  await assert.rejects(opening, /stopped/);
+  children[0].emit("spawn");
+  children[1].emit("spawn");
+  await fresh;
+  assert.equal(client.child, children[1]);
+});
+
+test("Songs shutdown closes stdin, rejects pending calls and prevents restarts", { timeout: 1000 }, async t => {
+  const { client, children } = await setup(t, SongsRpcClient);
+  await client.ensureStarted();
+  const pending = client.request("search", []);
+  const closing = client.close();
+  assert.equal(client.close(), closing);
+  assert.equal(children[0].stdin.writableEnded, true);
+  await assert.rejects(pending, /closed/);
+  await assert.rejects(client.call("new"), /closed/);
+  children[0].emit("close", 0);
+  await closing;
+  assert.equal(children[0].killCalls, 0);
+  assert.equal(children.length, 1);
+  assert.equal(client.pending.size, 0);
+});

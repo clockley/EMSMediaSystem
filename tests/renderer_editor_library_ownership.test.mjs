@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
@@ -106,6 +107,7 @@ function mediaHarness() {
   const errors = [];
   const context = vm.createContext({
     state: { items: [], selectedId: "", previewItem: null },
+    runtimeMetadataJobs: new Map(),
     pickerRequest: null, previewDropRequest: 0, mediaLibraryDragItemId: "",
     detailsAvailability: "", MEDIA_AVAILABILITY: { available: "available" },
     element, console: { error: (...args) => errors.push(args) },
@@ -127,7 +129,7 @@ function mediaHarness() {
     "enterInspect", "ensureRuntimeMetadata", "syncItemMetadata", "syncScheduleSelectionForLibraryMode",
   ]) context[name] = () => {};
   vm.runInContext([
-    "selectedItem", "showDetails", "closeDetails", "finishPicker", "hideMediaLibraryWorkspace",
+    "selectedItem", "disposeLibraryPreview", "cancelMetadataJobs", "showDetails", "closeDetails", "finishPicker", "hideMediaLibraryWorkspace",
     "addItemToSchedule", "handlePreviewDrop",
   ].map((name) => functionSource(media, name)).join("\n"), context);
   function openPicker() {
@@ -141,6 +143,66 @@ function mediaHarness() {
 }
 
 const image = { id: "image", localPath: "/image.png", displayName: "Image", kind: "image", availability: "available" };
+
+test("replacing or closing a preview unloads its media, including a switch to the schedule", () => {
+  const h = mediaHarness();
+  const preview = h.element("mediaLibraryPreview");
+  const actions = [];
+  const video = {
+    pause() { actions.push("pause"); },
+    removeAttribute(name) { actions.push(name); },
+    load() { actions.push("load"); },
+  };
+  preview.querySelectorAll = () => [video];
+  h.context.showDetails(image);
+  h.context.closeDetails();
+  h.context.bridge.revealSchedulePreviewForLibraryPath = () => true;
+  h.context.showDetails(image);
+  assert.deepEqual(actions, Array(3).fill(["pause", "src", "load"]).flat());
+});
+
+test("metadata probes detach listeners, ignore obsolete events and bound the file-version cache", () => {
+  const h = mediaHarness();
+  const probes = [];
+  const timers = new Set();
+  const painted = [];
+  class Probe extends EventTarget {
+    constructor() { super(); this.naturalWidth = 100; this.naturalHeight = 50; probes.push(this); }
+    removeAttribute() { this.src = ""; }
+  }
+  Object.assign(h.context, {
+    runtimeMetadata: new Map(), MAX_RUNTIME_METADATA: 2,
+    Image: Probe, HTMLImageElement: Probe, syncItemMetadata: item => painted.push(item.contentIdentity),
+    window: { setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } },
+  });
+  h.context.bridge.pathToMediaUrl = path => path;
+  vm.runInContext(["metadataKey", "rememberRuntimeMetadata", "ensureRuntimeMetadata"]
+    .map(name => functionSource(media, name)).join("\n"), h.context);
+  const probe = version => {
+    const item = { ...image, contentIdentity: version };
+    h.context.state.items = [item];
+    h.context.ensureRuntimeMetadata(item);
+    return probes.at(-1);
+  };
+  const first = probe("old");
+  const [stale] = getEventListeners(first, "load");
+  const second = probe("new");
+  assert.notEqual(first, second);
+  assert.equal(first.src, "");
+  assert.equal(getEventListeners(first, "load").length + getEventListeners(first, "error").length, 0);
+  stale();
+  assert.equal(h.context.runtimeMetadataJobs.size, 1);
+  second.dispatchEvent(new Event("load"));
+  assert.equal(getEventListeners(second, "error").length, 0);
+  for (const version of ["v3", "v4"]) probe(version).dispatchEvent(new Event("load"));
+  assert.deepEqual(painted, ["new", "v3", "v4"]);
+  assert.equal(h.context.runtimeMetadata.size, 2);
+  const last = probe("v5");
+  h.context.cancelMetadataJobs();
+  assert.equal(last.src, "");
+  assert.equal(timers.size, 0);
+  assert.equal(h.context.runtimeMetadataJobs.size, 0);
+});
 
 test("repeated Choose stays in the picker and records only one activity", async () => {
   const h = mediaHarness();

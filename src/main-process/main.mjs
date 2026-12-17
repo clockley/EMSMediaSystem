@@ -7391,12 +7391,14 @@ app.on("before-quit", (event) => {
     cleanupTasks.push(cleanupPendingProjectLoad(pending));
   }
   pendingProjectLoadsBySender.clear();
-  void Promise.allSettled(cleanupTasks).finally(() => {
-    quitCleanupComplete = true;
-    app.quit();
-    void mainWorker.close();
+  // Cleanup still needs the project worker and the song usage database.
+  void Promise.allSettled(cleanupTasks).then(() => {
     closeMp4SyncWorker();
     clearEmsMediaFileHandlePools();
+    return Promise.allSettled([mainWorker.close({ permanent: true }), songsRpcClient.close()]);
+  }).finally(() => {
+    quitCleanupComplete = true;
+    app.quit();
   });
 });
 

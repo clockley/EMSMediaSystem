@@ -47,20 +47,21 @@ export function generateVideoPoster(
       clearTimeout(timer);
       resolve(value);
     };
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish({ ok: false, code: "timeout", message: "Poster generation timed out" });
-    }, timeoutMs);
+    const fail = (error, code = "sidecar_unavailable") => {
+      if (settled) return;
+      finish({ ok: false, code, message: error.message });
+      if (!child.killed && child.exitCode == null && child.signalCode == null) {
+        try { child.kill("SIGKILL"); } catch {}
+      }
+    };
+    const timer = setTimeout(() => fail(new Error("Poster generation timed out"), "timeout"), timeoutMs);
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stdout.on("data", (chunk) => { if (!settled) stdout += chunk; });
     child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", (error) => {
-      finish({ ok: false, code: "sidecar_unavailable", message: error.message });
-    });
-    child.stdin.on("error", (error) => {
-      finish({ ok: false, code: "sidecar_unavailable", message: error.message });
-    });
+    child.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4096); });
+    for (const transport of [child, child.stdin, child.stdout, child.stderr]) {
+      transport.on("error", fail);
+    }
     child.on("close", () => {
       if (settled) return;
       const line = stdout.trim().split(/\r?\n/).filter(Boolean).at(-1);
@@ -79,9 +80,13 @@ export function generateVideoPoster(
         finish({ ok: false, code: "invalid_response", message: stderr.trim() || "Poster sidecar returned invalid JSON" });
       }
     });
-    child.stdin.end(`${JSON.stringify({
-      jsonrpc: "2.0", id: 1, method: "poster.generate",
-      params: [{ path: filePath, size: 512 }],
-    })}\n`);
+    try {
+      child.stdin.end(`${JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "poster.generate",
+        params: [{ path: filePath, size: 512 }],
+      })}\n`);
+    } catch (error) {
+      fail(error);
+    }
   });
 }
