@@ -483,6 +483,8 @@ dependencies = [
  "serde",
  "serde_json",
  "undoc",
+ "webp-lossy",
+ "zip",
 ]
 
 [[package]]
@@ -1047,6 +1049,12 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "webp-lossy"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfc9c13e93ed7f8a3ee9295fd2b5e95c7ad6f5ae820d192054faa2802ba59a0e"
 
 [[package]]
 name = "weezl"

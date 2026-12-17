@@ -7,12 +7,15 @@ package protocol
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/image/webp"
 )
 
 // Version is the only protocol version this build speaks.
@@ -27,7 +30,9 @@ const (
 	MaxTextRunes     = 160
 	MaxIDLength      = 64
 	MaxRequestIDLen  = 64
-	MaxThumbBytes    = 32 * 1024 // base64 text of one thumbnail
+	MaxThumbBytes    = 24 * 1024 // one WebP thumbnail
+	MaxThumbWidth    = 384
+	MaxThumbHeight   = 216
 	MaxBibleBytes    = 96 * 1024 // one Bible answer
 	MaxSlidesBytes   = 96 * 1024 // one slides list answer
 	MaxScriptureText = 1500
@@ -59,12 +64,14 @@ const (
 	TypeSlidesResult = "slides.result"
 	TypeAck          = "ack"
 	TypeError        = "error"
-	CapabilitySelect = "schedule.select"
-	CapabilityShow   = "presentation.display"
-	CapabilityStop   = "presentation.stop"
-	CapabilityThumbs = "thumbnails"
-	CapabilityBible  = "bible"
-	CapabilitySlides = "slides"
+
+	CapabilitySelect      = "schedule.select"
+	CapabilityShow        = "presentation.display"
+	CapabilityStop        = "presentation.stop"
+	CapabilityThumbs      = "thumbnails"
+	CapabilitySlideThumbs = "slideThumbnails"
+	CapabilityBible       = "bible"
+	CapabilitySlides      = "slides"
 )
 
 // Operations of the Bible tab. The first three only read; the rest change what
@@ -114,7 +121,7 @@ const (
 )
 
 // Item is one schedule entry as shown on the phone. Thumb is an opaque token
-// for a JPEG the phone may fetch. Text holds a one-line content preview.
+// for a WebP image the phone may fetch. Text holds a one-line content preview.
 type Item struct {
 	ID          string `json:"id"`
 	Kind        string `json:"kind"`
@@ -635,8 +642,10 @@ type helloMsg struct {
 
 // Hello answers a client hello.
 func Hello(requestID string) []byte {
-	return mustMarshal(helloMsg{envelope{Version, TypeHello}, requestID,
-		[]string{CapabilitySelect, CapabilityShow, CapabilityStop, CapabilityThumbs, CapabilityBible, CapabilitySlides, "slideThumbnails"}})
+	return mustMarshal(helloMsg{envelope{Version, TypeHello}, requestID, []string{
+		CapabilitySelect, CapabilityShow, CapabilityStop, CapabilityThumbs,
+		CapabilityBible, CapabilitySlides, CapabilitySlideThumbs,
+	}})
 }
 
 type snapshotMsg struct {
@@ -696,15 +705,26 @@ type thumbnailMsg struct {
 	ItemID    string `json:"itemId"`
 	Thumb     string `json:"thumb"`
 	MIME      string `json:"mime"`
-	Data      string `json:"data"`
 }
 
-// Thumbnail carries one base64 JPEG. It returns nil if the image is too large.
-func Thumbnail(requestID, itemID, thumb, mime, data string) []byte {
-	if len(data) == 0 || len(data) > MaxThumbBytes || !validThumb(thumb) || mime != "image/jpeg" {
+// Thumbnail builds a single binary frame with a JSON header, LF and the WebP.
+func Thumbnail(req Client, thumb string, data []byte) []byte {
+	if !ValidID(req.RequestID) || !ValidID(req.ItemID) || !validThumb(thumb) || !ValidThumbnail(data) {
 		return nil
 	}
-	return mustMarshal(thumbnailMsg{envelope{Version, TypeThumbnail}, requestID, itemID, thumb, mime, data})
+	header := mustMarshal(thumbnailMsg{envelope{Version, TypeThumbnail}, req.RequestID, req.ItemID, thumb, "image/webp"})
+	return append(append(header, '\n'), data...)
+}
+
+// ValidThumbnail bounds the renderer's output without decompressing its pixels.
+func ValidThumbnail(data []byte) bool {
+	if len(data) < 20 || len(data) > MaxThumbBytes ||
+		int(binary.LittleEndian.Uint32(data[4:8])) != len(data)-8 ||
+		(string(data[12:16]) != "VP8 " && string(data[12:16]) != "VP8L") {
+		return false
+	}
+	cfg, err := webp.DecodeConfig(bytes.NewReader(data))
+	return err == nil && cfg.Width > 0 && cfg.Width <= MaxThumbWidth && cfg.Height > 0 && cfg.Height <= MaxThumbHeight
 }
 
 type bibleResultMsg struct {

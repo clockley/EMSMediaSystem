@@ -23,11 +23,6 @@ import {
   EMS_THUMBNAIL_SCHEME,
   parseEmsThumbnailUrl,
 } from "../shared/ems-media-url.mjs";
-import {
-  REMOTE_THUMBNAIL_MAX_BYTES,
-  THUMBNAIL_BOX,
-  THUMBNAIL_QUALITY,
-} from "../shared/remote-schedule.mjs";
 
 const RPC_TIMEOUT_MS = 60000;
 const MAX_ACTIVE_RPC = 16;
@@ -76,21 +71,6 @@ function abortError(signal) {
 
 function thumbnailFileVersion(info) {
   return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
-}
-
-function bytesToBase64(bytes) {
-  if (Buffer.isBuffer(bytes)) return bytes.toString("base64");
-  if (ArrayBuffer.isView(bytes)) {
-    return Buffer.from(
-      bytes.buffer,
-      bytes.byteOffset,
-      bytes.byteLength,
-    ).toString("base64");
-  }
-  if (bytes instanceof ArrayBuffer) {
-    return Buffer.from(bytes).toString("base64");
-  }
-  throw new TypeError("Image bytes are required");
 }
 
 function collectFontDirs({ app, devRoot, fontDirs }) {
@@ -708,24 +688,6 @@ export function createPptxThumbnailService({
     warm() {
       if (!closed) void ensureStarted().catch(() => {});
     },
-    async renderRemoteSlide(localPath, index) {
-      const result = await call(
-        "slide.render",
-        {
-          path: localPath,
-          slideIndex: Number.isInteger(index) && index >= 0 ? index : 0,
-          maxWidth: THUMBNAIL_BOX.width,
-          maxHeight: THUMBNAIL_BOX.height,
-          format: "jpeg",
-          quality: THUMBNAIL_QUALITY,
-          maxBytes: REMOTE_THUMBNAIL_MAX_BYTES,
-          background: "white",
-          priority: "high",
-        },
-        { priority: "high" },
-      );
-      return result.data;
-    },
     async renderStageImage(localPath) {
       const result = await call(
         "image.encode",
@@ -735,38 +697,6 @@ export function createPptxThumbnailService({
           maxHeight: 4096,
           quality: 86,
           background: "black",
-          priority: "high",
-        },
-        { priority: "high" },
-      );
-      return result.data;
-    },
-    async renderRemoteImage(localPath) {
-      const result = await call(
-        "image.encode",
-        {
-          path: localPath,
-          maxWidth: THUMBNAIL_BOX.width,
-          maxHeight: THUMBNAIL_BOX.height,
-          quality: THUMBNAIL_QUALITY,
-          maxBytes: REMOTE_THUMBNAIL_MAX_BYTES,
-          background: "white",
-          priority: "high",
-        },
-        { priority: "high" },
-      );
-      return result.data;
-    },
-    async encodeRemoteCover(bytes) {
-      const result = await call(
-        "image.encode",
-        {
-          bytesBase64: bytesToBase64(bytes),
-          maxWidth: THUMBNAIL_BOX.width,
-          maxHeight: THUMBNAIL_BOX.height,
-          quality: THUMBNAIL_QUALITY,
-          maxBytes: REMOTE_THUMBNAIL_MAX_BYTES,
-          background: "white",
           priority: "high",
         },
         { priority: "high" },

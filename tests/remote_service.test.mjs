@@ -415,26 +415,26 @@ test("audio, video, image and slides can be shown and stopped; sections and unkn
   assert.equal(stopped.liveItemId, "");
 });
 
-test("a thumbnail is made from the file main was told about and sent as a small JPEG", async () => {
+test("main supplies a private poster source only for approved scheduled items", async () => {
   const requested = [];
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
+  const poster = { sourcePath: "/media/welcome.mp4", imagePath: "/poster.png", version: "10:20" };
   const r = await connectedRig({
-    options: { thumbnails: { get: async (source) => { requested.push(source); return { data: jpeg }; } } },
+    options: { thumbnails: { get: async (source) => { requested.push(source); return poster; } } },
   });
   r.service.publishState(richSnapshot());
   const item = r.service.tracker.item("vid");
   assert.match(item.thumb, /^[0-9a-f]{16}$/);
-  assert.equal(JSON.stringify(r.service.tracker.toRpc()).includes("/media"), false, "paths never go to the sidecar");
+  assert.equal(JSON.stringify(r.service.tracker.toRpc()).includes("/media"), false, "paths stay out of the public schedule");
   const out = await r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" });
   assert.deepEqual(requested, [{ kind: "video", path: "/media/welcome.mp4" }]);
-  assert.deepEqual(out, { thumb: item.thumb, mime: "image/jpeg", data: jpeg.toString("base64") });
+  assert.deepEqual(out, { thumb: item.thumb, ...poster });
   await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "aud" }), "not_found");
   await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "gone" }), "not_found");
   await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "nobody", itemId: "vid" }), "unauthorized");
   await assert.rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "../x" }), (e) => e.code === -32602);
 });
 
-test("a thumbnail that fails, is huge or is not ready is reported as not found", async () => {
+test("a failed or missing source or inline image data is rejected", async () => {
   for (const get of [async () => null, async () => { throw new Error("ffmpeg"); }, async () => ({ data: Buffer.alloc(30 * 1024, 1) })]) {
     const r = await connectedRig({ options: { thumbnails: { get } } });
     r.service.publishState(richSnapshot());
@@ -445,7 +445,7 @@ test("a thumbnail that fails, is huge or is not ready is reported as not found",
 test("thumbnail generation is limited to a couple at a time", async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const r = await connectedRig({ options: { thumbnails: { get: async () => { await gate; return { data: Buffer.from([0xff, 0xd8, 1]) }; } } } });
+  const r = await connectedRig({ options: { thumbnails: { get: async () => { await gate; return { sourcePath: "/a", imagePath: "/b", version: "1:2" }; } } } });
   r.service.publishState(richSnapshot());
   const first = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" });
   const second = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" });
@@ -648,9 +648,9 @@ test("thumbnail timeouts retain capacity limits until the renders finish", async
   for (const timer of r.timers) timer.fn();
   await Promise.all(reads);
   await rejects(get(), "busy");
-  render.resolve({ data: Buffer.from([1]) });
+  render.resolve({ sourcePath: "/a", imagePath: "/b", version: "1:2" });
   await new Promise(setImmediate);
-  assert.equal((await get()).mime, "image/jpeg");
+  assert.equal((await get()).imagePath, "/b");
 });
 
 test("an in-flight thumbnail cannot return an item that was replaced", async () => {
@@ -661,7 +661,7 @@ test("an in-flight thumbnail cannot return an item that was replaced", async () 
   const replacement = richSnapshot();
   replacement.items.find((item) => item.id === "img").source = "/media/new.png";
   r.service.publishState(replacement);
-  render.resolve({ data: Buffer.from([1]) });
+  render.resolve({ sourcePath: "/a", imagePath: "/b", version: "1:2" });
   await rejects(reply, "not_found");
 });
 
@@ -804,25 +804,21 @@ test("disable releases the cached schedule and its private thumbnail sources", a
 test("a sidecar thumbnail miss resolves only the scheduled source and returns its version", async () => {
   const calls = [];
   const r = await connectedRig({ options: { thumbnails: {
-    async get(source, index, goEncode) {
-      calls.push([source.path, index, goEncode]);
+    async get(source) {
+      calls.push(source.path);
       return {
         sourcePath: source.path, version: "123:456",
-        ...(goEncode ? { imagePath: "/posters/generated.png" } : { data: Buffer.from("jpeg") }),
+        imagePath: "/posters/generated.png",
       };
     },
   } } });
   r.service.publishState(richSnapshot());
   const params = { deviceId: "dev1", itemId: "vid", sourcePath: "/unrelated-file.png" };
   const token = r.service.tracker.item("vid").thumb;
-  assert.deepEqual(await r.client.fromSidecar("schedule.thumbnail", { ...params, mode: "source" }), {
+  assert.deepEqual(await r.client.fromSidecar("schedule.thumbnail", params), {
     thumb: token, imagePath: "/posters/generated.png", sourcePath: "/media/welcome.mp4", version: "123:456",
   });
-  assert.deepEqual(await r.client.fromSidecar("schedule.thumbnail", { ...params, mode: "render" }), {
-    thumb: token, data: Buffer.from("jpeg").toString("base64"), mime: "image/jpeg",
-    sourcePath: "/media/welcome.mp4", version: "123:456",
-  });
-  assert.deepEqual(calls, [["/media/welcome.mp4", 0, true], ["/media/welcome.mp4", 0, false]]);
+  assert.deepEqual(calls, ["/media/welcome.mp4"]);
 });
 
 test("supervised restart waits for the failed process even after backoff expires", async () => {
@@ -880,27 +876,20 @@ test("running status preserves secure storage warning across startup and outage 
   r.service.close();
 });
 
-test("direct PowerPoint requests release only approved scheduled metadata and retain JPEG fallback", async () => {
+test("PowerPoint requests return approved metadata without inline bytes", async () => {
   const { createRemoteThumbnailService } = await import("../src/main-process/remote_thumbnails.mjs");
-  const renders = [];
   const thumbnails = createRemoteThumbnailService({
     resolveLocalPath: path => path,
     stat: async () => ({ isFile: () => true, size: 20n, mtimeNs: 10n }),
-    renderPowerPointSlide: async (path, page) => {
-      renders.push([path, page]);
-      return Buffer.from("jpeg");
-    },
   });
   const r = await connectedRig({ options: { thumbnails } });
   const deck = { id: "deck", kind: "slides", source: "/media/show.pptx", name: "Show", displayable: true };
   r.service.publishState(snapshot({ items: [deck], selectedItemId: "deck" }));
-  const req = { deviceId: "dev1", itemId: "deck", mode: "source", directSlides: true, index: 1, sourcePath: "/other.pptx" };
+  const req = { deviceId: "dev1", itemId: "deck", index: 1, sourcePath: "/other.pptx" };
   const result = await r.client.fromSidecar("schedule.thumbnail", req);
   assert.deepEqual(result, {
     thumb: r.service.tracker.item("deck").thumb, slideSource: true, sourcePath: deck.source, version: "10:20",
   });
-  assert.deepEqual(renders, []);
-  const fallback = await r.client.fromSidecar("schedule.thumbnail", { ...req, mode: "render" });
-  assert.equal(fallback.data, Buffer.from("jpeg").toString("base64"));
-  assert.deepEqual(renders, [[deck.source, 1]]);
+  await assert.rejects(r.client.fromSidecar("schedule.thumbnail", { ...req, index: 200 }),
+    (err) => err.code === -32602);
 });

@@ -20,7 +20,6 @@ import {
   RemoteRpcError,
 } from "./remote_rpc_client.mjs";
 import {
-  REMOTE_THUMBNAIL_MAX_BYTES,
   RemoteStateTracker,
   isValidRemoteId,
   sanitizeRemoteName,
@@ -583,7 +582,7 @@ export class RemoteService {
 
   // ---- Thumbnails --------------------------------------------------------------
 
-  /** Resolve an approved thumbnail source, or return a renderer-produced JPEG. */
+  /** Resolve only an approved thumbnail source. Image bytes stay out of JSON-RPC. */
   async getThumbnail(params) {
     this.authorize(params);
     const itemId = params?.itemId;
@@ -601,9 +600,7 @@ export class RemoteService {
     let timer = null;
     try {
       image = await Promise.race([
-        Promise.resolve().then(() => this.thumbnails.get(
-          source, index, params.mode === "source", params.directSlides === true,
-        )).finally(() => {
+        Promise.resolve().then(() => this.thumbnails.get(source)).finally(() => {
           this.thumbnailsRunning -= 1;
         }),
         new Promise((resolve) => {
@@ -618,19 +615,11 @@ export class RemoteService {
     this.authorize(params);
     if (this.tracker.item(itemId)?.thumb !== item.thumb) throw remoteError("not_found", "The item changed.");
     if (image === THUMBNAIL_PENDING) throw remoteError("busy", "Thumbnail is still being generated.");
-    const metadata = image?.sourcePath && (params.mode === "source" || params.mode === "render")
-      ? { sourcePath: image.sourcePath, version: image.version } : {};
-    if (params.mode === "source" && params.directSlides === true && image?.slideSource) {
-      return { thumb: item.thumb, ...metadata, slideSource: true };
-    }
-    if (params.mode === "source" && image?.imagePath) {
-      return { thumb: item.thumb, ...metadata, imagePath: image.imagePath };
-    }
-    const bytes = image?.data;
-    if (!bytes || !bytes.length || bytes.length > REMOTE_THUMBNAIL_MAX_BYTES) {
-      throw remoteError("not_found", "No thumbnail.");
-    }
-    return { thumb: item.thumb, ...metadata, mime: "image/jpeg", data: Buffer.isBuffer(bytes) ? bytes.toString("base64") : Buffer.from(bytes).toString("base64") };
+    if (!image?.sourcePath || !image.version) throw remoteError("not_found", "No thumbnail.");
+    const meta = { thumb: item.thumb, sourcePath: image.sourcePath, version: image.version };
+    if (item.kind === "slides" && image.slideSource) return { ...meta, slideSource: true };
+    if (item.kind !== "slides" && image.imagePath) return { ...meta, imagePath: image.imagePath };
+    throw remoteError("not_found", "No thumbnail.");
   }
 
   askRenderer(action, fields = {}, { mutating = false } = {}) {

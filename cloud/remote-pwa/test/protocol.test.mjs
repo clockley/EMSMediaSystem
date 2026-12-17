@@ -145,17 +145,49 @@ test("the live scripture is validated and clamped", () => {
   assert.equal(v.scripture, null);
 });
 
-test("thumbnail messages must be a small base64 JPEG for the requested item", () => {
-  const ok = { v: 1, type: "thumbnail", requestId: "r1", itemId: "a", thumb: "0123456789abcdef", mime: "image/jpeg", data: "/9j/4AAQ" };
-  assert.equal(parseHost(JSON.stringify(ok)).data, "/9j/4AAQ");
-  for (const patch of [{ mime: "text/html" }, { data: "" }, { data: "<script>" }, { data: "A".repeat(33000) }, { thumb: "zz" }, { itemId: "a b" }, { requestId: "" }]) {
-    assert.equal(parseHost(JSON.stringify({ ...ok, ...patch })), null, JSON.stringify(patch));
-  }
+test("thumbnail requests carry only item and page, and text replies are rejected", () => {
+  const text = { v: 1, type: "thumbnail", requestId: "r1", itemId: "a", thumb: "0123456789abcdef", mime: "image/jpeg", data: "/9j/4AAQ" };
+  assert.equal(parseHost(JSON.stringify(text)), null);
+  assert.equal(parseHost(JSON.stringify({ ...text, mime: "image/webp" })), null);
   assert.deepEqual(JSON.parse(thumbnailGet("r1", "item_1")), { v: 1, type: "thumbnail.get", requestId: "r1", itemId: "item_1" });
   assert.equal(JSON.parse(thumbnailGet("r1", "deck", 12)).index, 12);
   for (const index of [-1, 0.5, 200]) assert.throws(() => thumbnailGet("r1", "deck", index));
   assert.throws(() => thumbnailGet("r 1", "a"));
   assert.throws(() => thumbnailGet("r1", "../a"));
+});
+
+test("binary thumbnails carry one bounded WebP after the JSON header", () => {
+  assert.deepEqual(JSON.parse(thumbnailGet("r1", "deck", 12)), {
+    v: 1, type: "thumbnail.get", requestId: "r1", itemId: "deck", index: 12,
+  });
+  const meta = { v: 1, type: "thumbnail", requestId: "r".repeat(64), itemId: "i".repeat(64),
+    thumb: "0123456789abcdef", mime: "image/webp" };
+  const webp = Buffer.from("52494646220000005745425056503820160000001001009d012a0100010001c0280000142000fefc9d00", "hex");
+  function frame(patch = {}, data = webp, separator = "\n") {
+    const header = new TextEncoder().encode(JSON.stringify({ ...meta, ...patch }) + separator);
+    const bytes = new Uint8Array(header.length + data.length);
+    bytes.set(header);
+    bytes.set(data, header.length);
+    return bytes.buffer;
+  }
+  const valid = frame();
+  const parsed = parseHost(valid);
+  assert.deepEqual(parsed, { type: "thumbnail", requestId: meta.requestId, itemId: meta.itemId, thumb: meta.thumb, data: new Uint8Array(webp) });
+  assert.equal(parsed.data.buffer, valid);
+  for (const patch of [{ v: 2 }, { type: "ack" }, { mime: "image/jpeg" }, { thumb: "invalid" }, { data: "/9j/" },
+    { requestId: "r".repeat(65) }, { itemId: "../a" }, { itemId: "i".repeat(65) }, { extra: "a".repeat(256) }]) {
+    assert.equal(parseHost(frame(patch)), null);
+  }
+  const oversized = Buffer.alloc(24 * 1024 + 2);
+  webp.copy(oversized);
+  oversized.writeUInt32LE(oversized.length - 8, 4);
+  oversized.writeUInt32LE(oversized.length - 20, 16);
+  const tooWide = Buffer.from(webp);
+  tooWide.writeUInt16LE(385, 26);
+  for (const bad of [new ArrayBuffer(0), frame({}, []), frame({}, [255, 216, 255]), frame({}, tooWide),
+    frame({}, oversized), frame({}, webp, ""), frame({}, webp.subarray(0, 40))]) {
+    assert.equal(parseHost(bad), null);
+  }
 });
 
 test("Bible requests carry only the fields their operation uses", () => {

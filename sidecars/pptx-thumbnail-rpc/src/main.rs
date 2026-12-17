@@ -345,6 +345,7 @@ struct RenderSlideParams {
 struct EncodeImageParams {
     path: Option<String>,
     bytes_base64: Option<String>,
+    format: Option<String>,
     max_width: Option<u32>,
     max_height: Option<u32>,
     quality: Option<u8>,
@@ -656,6 +657,62 @@ fn encode_fast_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
+// Encode once, next to the rasterizer. Keep sharp slide edges lossless when
+// possible and try lossy WebP at full size before shrinking a busy picture.
+fn remote_webp(
+    mut rgb: RgbImage,
+    slide: bool,
+    max_bytes: Option<usize>,
+) -> Result<(Value, Vec<u8>), String> {
+    const LIMIT: usize = 24 * 1024;
+    let limit = max_bytes.unwrap_or(LIMIT).min(LIMIT);
+    let mut config = webp_lossy::Config::new(75.0);
+    config.method = 0;
+    let encoder = webp_lossy::Encoder::new(config);
+    let mut lossless = slide;
+    loop {
+        let (w, h) = rgb.dimensions();
+        if w == 0 || h == 0 || w > 384 || h > 216 {
+            return Err("Invalid remote thumbnail dimensions".into());
+        }
+        let mut bytes = Vec::new();
+        if lossless {
+            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+                .encode(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
+                .map_err(|e| format!("Lossless WebP encoding failed: {e}"))?;
+        }
+        if !lossless || bytes.len() > limit {
+            lossless = false;
+            bytes = encoder.encode_rgb(w, h, rgb.as_raw())
+                .map_err(|e| format!("WebP encoding failed: {e}"))?;
+        }
+        if bytes.len() <= limit {
+            return Ok((json!({ "mime": "image/webp", "width": w, "height": h }), bytes));
+        }
+        if w == 1 && h == 1 {
+            return Err("Thumbnail exceeds size limit".into());
+        }
+        rgb = image::imageops::resize(&rgb, (w / 2).max(1), (h / 2).max(1), FilterType::Triangle);
+    }
+}
+
+// A deck that cannot be rasterized may still include an Office cover. Read
+// just that image, with a bound on decompressed bytes, and never extract it.
+fn embedded_cover(path: &str) -> Option<Vec<u8>> {
+    const LIMIT: u64 = 2 << 20;
+    let mut zip = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
+    let name = zip.file_names().flatten().find(|name| matches!(name.to_ascii_lowercase().as_str(),
+        "docprops/thumbnail.jpeg" | "docprops/thumbnail.jpg" | "docprops/thumbnail.png"
+    ))?.into_owned();
+    let entry = zip.by_name(&name).ok()?;
+    if entry.size() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    entry.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= LIMIT as usize).then_some(bytes)
+}
+
 fn encode_jpeg_bounded(
     mut rgb: RgbImage,
     quality: u8,
@@ -692,6 +749,24 @@ fn handle_slide_render(
     let req: RenderSlideParams =
         serde_json::from_value(param).map_err(|e| format!("Invalid slide.render params: {e}"))?;
 
+    let result = render_slide(state, &req, cancel_flag);
+    if result.is_err() && req.slide_index == 0 && req.format.as_deref() == Some("webp")
+        && !cancel_flag.load(Ordering::Relaxed)
+    {
+        if let Some(cover) = req.path.as_deref().and_then(embedded_cover) {
+            let (w, h) = (req.max_width.unwrap_or(384), req.max_height.unwrap_or(216));
+            let rgb = encode_raster_to_rgb(&cover, w, h, [255; 3])?;
+            return remote_webp(rgb, true, req.max_bytes);
+        }
+    }
+    result
+}
+
+fn render_slide(
+    state: &SharedState,
+    req: &RenderSlideParams,
+    cancel_flag: &AtomicBool,
+) -> Result<(Value, Vec<u8>), String> {
     let (parser, entry_cx, entry_cy, slide_count) = if let Some(path) = &req.path {
         let entry = load_cached_deck(state, path)?;
         (entry.parser, entry.cx, entry.cy, entry.slide_count)
@@ -721,7 +796,7 @@ fn handle_slide_render(
             }
             w
         }
-        "jpeg" => {
+        "jpeg" | "webp" => {
             let max_w = req.max_width.unwrap_or(384).max(1) as f64;
             let max_h = req.max_height.unwrap_or(216).max(1) as f64;
             let w_pt = (cx as f64) / EMU_PER_PT;
@@ -808,7 +883,7 @@ fn handle_slide_render(
                 png,
             ))
         }
-        "jpeg" => {
+        "jpeg" | "webp" => {
             let bg = parse_background(req.background.as_deref());
             let mut rgb = composite_premultiplied_rgba(&slide.rgba, slide.width, slide.height, bg);
             let max_w = req.max_width.unwrap_or(384).max(1);
@@ -820,6 +895,9 @@ fn handle_slide_render(
                 let nw = ((rgb.width() as f64) * scale).round().max(1.0) as u32;
                 let nh = ((rgb.height() as f64) * scale).round().max(1.0) as u32;
                 rgb = image::imageops::resize(&rgb, nw, nh, FilterType::Triangle);
+            }
+            if format == "webp" {
+                return remote_webp(rgb, true, req.max_bytes);
             }
             let quality = req.quality.unwrap_or(60);
             let (jpeg, w, h) = encode_jpeg_bounded(rgb, quality, req.max_bytes)?;
@@ -944,6 +1022,9 @@ fn handle_image_encode(
     };
     if cancel_flag.load(Ordering::Relaxed) {
         return Err("Cancelled".to_string());
+    }
+    if req.format.as_deref() == Some("webp") {
+        return remote_webp(rgb, false, req.max_bytes);
     }
     let quality = req.quality.unwrap_or(60);
     let (jpeg, w, h) = encode_jpeg_bounded(rgb, quality, req.max_bytes)?;

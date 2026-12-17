@@ -3,22 +3,48 @@ package host
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
-	"image/jpeg"
 	"image/png"
 	"math/rand"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"testing/synctest"
 
 	"emsmediasystem/remote-rpc/internal/protocol"
+	"golang.org/x/image/webp"
 )
+
+// A 1x1 WebP from the Rust renderer.
+var testWebP, _ = hex.DecodeString("52494646220000005745425056503820160000001001009d012a0100010001c0280000142000fefc9d00")
+
+type fakeRenderer struct {
+	calls int
+}
+
+func (r *fakeRenderer) render(_ context.Context, method, path string, index int) ([]byte, error) {
+	if method != "image.encode" || !filepath.IsAbs(path) || index != 0 {
+		return nil, errThumbnailUnavailable
+	}
+	r.calls++
+	return testWebP, nil
+}
+
+func (*fakeRenderer) close() {}
+
+func thumbReply(p *fakePeer) (map[string]any, []byte) {
+	header, data, found := bytes.Cut(p.lastBinary(), []byte{'\n'})
+	var meta map[string]any
+	if !found || json.Unmarshal(header, &meta) != nil {
+		return nil, nil
+	}
+	return meta, data
+}
 
 func writeThumbFixture(t *testing.T, path string, w, h int, noisy bool) ThumbnailResult {
 	t.Helper()
@@ -48,22 +74,22 @@ func writeThumbFixture(t *testing.T, path string, w, h int, noisy bool) Thumbnai
 	return ThumbnailResult{Thumb: thumbToken, ImagePath: path, SourcePath: path, Version: fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())}
 }
 
-func TestRemoteJPEGBoxAndBudget(t *testing.T) {
+func TestRemoteWebPBoxAndBudget(t *testing.T) {
+	p := testRenderPipe(t)
 	for _, tc := range []struct {
 		w, h, wantW, wantH int
 		noisy              bool
 	}{{1280, 720, 384, 216, false}, {100, 400, 54, 216, false}, {50, 20, 50, 20, false}, {384, 216, 192, 108, true}} {
 		path := filepath.Join(t.TempDir(), "image.png")
 		writeThumbFixture(t, path, tc.w, tc.h, tc.noisy)
-		data, err := encodeThumbnail(path)
+		raw, err := p.render(t.Context(), "image.encode", path, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := base64.StdEncoding.DecodeString(data)
-		if err != nil || len(raw) > 24*1024 {
-			t.Fatalf("JPEG payload %d: %v", len(raw), err)
+		if len(raw) > 24*1024 {
+			t.Fatalf("WebP payload %d", len(raw))
 		}
-		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
+		cfg, err := webp.DecodeConfig(bytes.NewReader(raw))
 		if err != nil || cfg.Width != tc.wantW || cfg.Height != tc.wantH {
 			t.Fatalf("input %dx%d: got %dx%d: %v", tc.w, tc.h, cfg.Width, cfg.Height, err)
 		}
@@ -72,14 +98,20 @@ func TestRemoteJPEGBoxAndBudget(t *testing.T) {
 
 func TestGoThumbnailCacheChecksFileVersionAndBypassesMain(t *testing.T) {
 	r := newRig(t)
+	renderer := &fakeRenderer{}
+	r.svc.renderer = renderer
 	r.pushRich(1, 1, "", "", nil)
 	p, _ := r.pairAndConnect()
 	hello(r, p)
 	path := filepath.Join(t.TempDir(), "private-source.png")
-	request := func(id string) map[string]any {
+	request := func(id string) {
 		r.say(p, fmt.Sprintf(`{"v":1,"type":"thumbnail.get","requestId":"%s","itemId":"vid1"}`, id))
-		eventually(t, "thumbnail "+id, func() bool { return p.lastOf("thumbnail")["requestId"] == id })
-		return p.lastOf("thumbnail")
+		eventually(t, "thumbnail "+id, func() bool { meta, _ := thumbReply(p); return meta["requestId"] == id })
+		meta, data := thumbReply(p)
+		if len(meta) != 6 || meta["thumb"] != thumbToken || meta["itemId"] != "vid1" ||
+			meta["mime"] != "image/webp" || !bytes.Equal(data, testWebP) {
+			t.Fatalf("invalid binary thumbnail: %+v", meta)
+		}
 	}
 	set := func(w int) {
 		fixture := writeThumbFixture(t, path, w, 10, false)
@@ -88,25 +120,27 @@ func TestGoThumbnailCacheChecksFileVersionAndBypassesMain(t *testing.T) {
 		r.main.mu.Unlock()
 	}
 	set(10)
-	a := request("a")
-	b := request("b")
-	if a["data"] != b["data"] || strings.Contains(fmt.Sprint(b), path) {
-		t.Fatal("cache response changed or exposed the path")
+	request("a")
+	request("b")
+	if renderer.calls != 1 {
+		t.Fatal("cache hit re-encoded the thumbnail")
 	}
 	set(30)
-	c := request("c")
-	if c["data"] == a["data"] {
-		t.Fatal("served stale thumbnail")
+	request("c")
+	if renderer.calls != 2 {
+		t.Fatal("did not re-render changed file")
 	}
 	r.main.mu.Lock()
 	defer r.main.mu.Unlock()
-	if len(r.main.thumbReqs) != 2 || r.main.thumbReqs[0].Mode != "source" {
+	if len(r.main.thumbReqs) != 2 {
 		t.Fatalf("main requests: %+v", r.main.thumbReqs)
 	}
 }
 
 func TestThumbnailRechecksScheduleAfterRender(t *testing.T) {
 	r := newRig(t)
+	r.svc.renderer = &fakeRenderer{}
+	fixture := writeThumbFixture(t, filepath.Join(t.TempDir(), "source.png"), 5, 5, false)
 	r.pushRich(1, 1, "", "", nil)
 	p, _ := r.pairAndConnect()
 	hello(r, p)
@@ -119,7 +153,7 @@ func TestThumbnailRechecksScheduleAfterRender(t *testing.T) {
 		case <-ctx.Done():
 			return ThumbnailResult{}, ctx.Err()
 		}
-		return ThumbnailResult{Thumb: thumbToken, Data: "/9j/4AAQ", MIME: "image/jpeg"}, nil
+		return fixture, nil
 	}
 	r.main.mu.Unlock()
 	r.say(p, `{"v":1,"type":"thumbnail.get","requestId":"old","itemId":"vid1"}`)
@@ -131,31 +165,18 @@ func TestThumbnailRechecksScheduleAfterRender(t *testing.T) {
 	}
 	close(release)
 	eventually(t, "stale render rejected", sawError(p, protocol.CodeNotFound))
-	if p.lastOf("thumbnail") != nil {
+	if p.lastOf("thumbnail") != nil || p.lastBinary() != nil {
 		t.Fatal("sent replaced item")
 	}
 }
 
-func TestThumbnailDecoderFallbackAndGlobalLimit(t *testing.T) {
+func TestThumbnailRequiresRendererAndRespectsGlobalLimit(t *testing.T) {
 	r := newRig(t)
-	path := filepath.Join(t.TempDir(), "source")
-	if err := os.WriteFile(path, []byte("renderer-only"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	info, _ := os.Stat(path)
-	r.main.thumbnailFunc = func(ctx context.Context, req ThumbnailRequest) (ThumbnailResult, error) {
-		res := ThumbnailResult{Thumb: thumbToken, SourcePath: path, Version: fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())}
-		if req.Mode == "source" {
-			res.ImagePath = path
-		} else if req.Mode == "render" {
-			res.MIME, res.Data = "image/jpeg", "/9j/4AAQ"
-		}
-		return res, nil
-	}
-	req := ThumbnailRequest{Mode: "source"}
-	res, err := r.svc.loadThumbnail(context.Background(), req, thumbToken)
-	if err != nil || res.Data != "/9j/4AAQ" {
-		t.Fatalf("fallback: %+v %v", res, err)
+	r.svc.renderer = nil
+	r.main.thumbResult = writeThumbFixture(t, filepath.Join(t.TempDir(), "source.png"), 10, 10, false)
+	req := ThumbnailRequest{}
+	if _, err := r.svc.loadThumbnail(t.Context(), req, thumbToken); err != errThumbnailUnavailable {
+		t.Fatalf("no renderer: %v", err)
 	}
 	r.svc.thumbnailSlots <- struct{}{}
 	r.svc.thumbnailSlots <- struct{}{}
@@ -174,13 +195,13 @@ func TestThumbnailCacheKeepsPagesSeparateAndEvictsOldest(t *testing.T) {
 		res, err := c.get(context.Background(), thumbnailKey{thumbToken, page}, func() (ThumbnailResult, error) {
 			calls++
 			res := fixture
-			res.Data = fmt.Sprint(page)
+			res.Data = []byte(fmt.Sprint(page))
 			return res, nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return res.Data
+		return string(res.Data)
 	}
 	for i := 0; i < thumbnailCacheLimit; i++ {
 		if get(i) != fmt.Sprint(i) {

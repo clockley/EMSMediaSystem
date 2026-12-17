@@ -176,7 +176,7 @@ function slideList(itemId) {
   };
 }
 
-/** A small JPEG that says what it stands for, in place of the desktop's real thumbnails. */
+/** A small WebP that says what it stands for, in place of the desktop's real thumbnails. */
 function thumbnail(item, index) {
   const canvas = document.createElement("canvas");
   canvas.width = 192;
@@ -192,11 +192,11 @@ function thumbnail(item, index) {
   g.textAlign = "center";
   g.font = "600 20px system-ui, sans-serif";
   g.fillText(item.kind === "slides" ? `Slide ${index + 1}` : item.kind === "video" ? "Video" : "Picture", 96, 60);
-  return canvas.toDataURL("image/jpeg", 0.6).split(",")[1];
+  return new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.75));
 }
 
 /** Answers one message from the page, the way the desktop would. */
-function answer(m) {
+async function answer(m) {
   const ok = { v: 1, type: "ack", requestId: m.requestId, ok: true };
   const error = (code) => [{ v: 1, type: "error", requestId: m.requestId, code, message: "" }];
   const changed = () => {
@@ -227,9 +227,13 @@ function answer(m) {
       state.liveItemId = "";
       live = null;
       return changed();
-    case "thumbnail.get":
+    case "thumbnail.get": {
       if (!item?.thumb) return error("not_found");
-      return [{ v: 1, type: "thumbnail", requestId: m.requestId, itemId: item.id, thumb: item.thumb, mime: "image/jpeg", data: thumbnail(item, m.index || 0) }];
+      const meta = { v: 1, type: "thumbnail", requestId: m.requestId, itemId: item.id, thumb: item.thumb, mime: "image/webp" };
+      const data = await thumbnail(item, m.index || 0);
+      if (data?.type !== meta.mime) return error("unavailable");
+      return [await new Blob([JSON.stringify(meta), "\n", data]).arrayBuffer()];
+    }
     case "slides":
       if (m.op === "list") {
         const data = slideList(m.itemId);
@@ -294,9 +298,12 @@ export class RemoteConnection {
 
   send(text) {
     if (this.closed || !this.opened) return false;
-    setTimeout(() => {
+    setTimeout(async () => {
       if (this.closed) return;
-      for (const reply of answer(JSON.parse(text))) this.onMessage(JSON.stringify(reply));
+      for (const reply of await answer(JSON.parse(text))) {
+        if (this.closed) return;
+        this.onMessage(reply instanceof ArrayBuffer ? reply : JSON.stringify(reply));
+      }
     }, LATENCY_MS);
     return true;
   }

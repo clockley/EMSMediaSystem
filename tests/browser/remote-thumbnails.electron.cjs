@@ -49,6 +49,9 @@ async function main() {
       }
       if (type === "thumbnail.get" && itemId === "slides-1") {
         reads[index] = (reads[index] || 0) + 1;
+        // A different reply type with the same ID must leave the WebP pending.
+        if (index === 4) this.onMessage(JSON.stringify({ v: 1, type: "slides.result", requestId,
+          op: "list", data: { itemId, kind: "slides", slides: [] } }));
         if ((reads[index] === 1 && [1, 2].includes(index)) || (index === 3 && missing)) {
           setTimeout(() => fail(index === 2 ? "unavailable" : "not_found"), 10);
           return true;
@@ -110,6 +113,21 @@ async function main() {
   await run("reportPosition(false)");
   await waitFor('document.querySelectorAll(".slide-card").length === 2');
   await waitFor(loaded(1));
+
+  // A new snapshot invalidates every object URL from the previous session.
+  const page = `document.querySelector('.slide-thumbnail[data-index="1"] img')`;
+  assert.equal(await run(`${page}.src.startsWith("blob:")`), true);
+  await run(`(() => {
+    window.oldPage = ${page}.src;
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = url => {
+      if (url === oldPage) window.released = true;
+      revoke(url);
+    };
+    host.fail("connection_lost");
+  })()`);
+  await waitFor(`${loaded(1)} && ${page}.src !== oldPage`);
+  assert.equal(await run("window.released"), true);
 }
 
 main().then(() => app.quit()).catch((error) => {

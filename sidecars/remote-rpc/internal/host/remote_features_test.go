@@ -1,8 +1,10 @@
 package host
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -116,16 +118,18 @@ func TestSnapshotCarriesThumbTokensAndScripturePreviewButNeverForgedOnes(t *test
 
 func TestThumbnailIsFetchedFromMainAndSentOnlyForTheCurrentToken(t *testing.T) {
 	r := newRig(t)
+	r.svc.renderer = &fakeRenderer{}
+	fixture := writeThumbFixture(t, filepath.Join(t.TempDir(), "a.png"), 5, 5, false)
 	r.pushRich(1, 1, "", "", nil)
 	p, _ := r.pairAndConnect()
 	hello(r, p)
 	r.main.mu.Lock()
-	r.main.thumbResult = ThumbnailResult{Thumb: thumbToken, MIME: "image/jpeg", Data: "/9j/4AAQ"}
+	r.main.thumbResult = fixture
 	r.main.mu.Unlock()
 	r.say(p, `{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"vid1"}`)
-	eventually(t, "thumbnail", func() bool { return p.lastOf("thumbnail") != nil })
-	th := p.lastOf("thumbnail")
-	if th["itemId"] != "vid1" || th["thumb"] != thumbToken || th["mime"] != "image/jpeg" || th["data"] != "/9j/4AAQ" || th["requestId"] != "t1" {
+	eventually(t, "thumbnail", func() bool { return p.lastBinary() != nil })
+	th, data := thumbReply(p)
+	if th["itemId"] != "vid1" || th["thumb"] != thumbToken || th["mime"] != "image/webp" || !bytes.Equal(data, testWebP) || th["data"] != nil || th["requestId"] != "t1" {
 		t.Fatalf("thumbnail message: %+v", th)
 	}
 
@@ -141,7 +145,8 @@ func TestThumbnailIsFetchedFromMainAndSentOnlyForTheCurrentToken(t *testing.T) {
 
 	// The picture changed while the request was in flight: do not send the old one.
 	r.main.mu.Lock()
-	r.main.thumbResult = ThumbnailResult{Thumb: "aaaaaaaaaaaaaaaa", MIME: "image/jpeg", Data: "/9j/4AAQ"}
+	r.main.thumbResult.Thumb = "aaaaaaaaaaaaaaaa"
+	writeThumbFixture(t, fixture.SourcePath, 20, 20, false)
 	r.main.mu.Unlock()
 	r.say(p, `{"v":1,"type":"thumbnail.get","requestId":"t3","itemId":"vid1"}`)
 	eventually(t, "mismatch refused", func() bool {
@@ -157,11 +162,13 @@ func TestThumbnailIsFetchedFromMainAndSentOnlyForTheCurrentToken(t *testing.T) {
 
 func TestThumbnailBurstsAreLimitedWithoutDroppingThePhone(t *testing.T) {
 	r := newRig(t)
+	r.svc.renderer = &fakeRenderer{}
+	fixture := writeThumbFixture(t, filepath.Join(t.TempDir(), "a.png"), 5, 5, false)
 	r.pushRich(1, 1, "", "", nil)
 	p, _ := r.pairAndConnect()
 	hello(r, p)
 	r.main.mu.Lock()
-	r.main.thumbResult = ThumbnailResult{Thumb: thumbToken, MIME: "image/jpeg", Data: "/9j/4AAQ"}
+	r.main.thumbResult = fixture
 	r.main.mu.Unlock()
 	flood := func(n int) {
 		for i := 0; i < n; i++ {

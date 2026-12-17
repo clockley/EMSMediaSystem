@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -143,7 +145,10 @@ func TestParseClientAcceptsStop(t *testing.T) {
 func TestParseClientThumbnailAndBibleRequests(t *testing.T) {
 	good := map[string]func(Client) bool{
 		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"i1"}`: func(c Client) bool { return c.Type == TypeThumbnailGet && c.ItemID == "i1" },
-		`{"v":1,"type":"bible","requestId":"b1","op":"versions"}`:       func(c Client) bool { return c.Op == BibleVersions },
+		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"i1","index":17}`: func(c Client) bool {
+			return c.Index == 17
+		},
+		`{"v":1,"type":"bible","requestId":"b1","op":"versions"}`: func(c Client) bool { return c.Op == BibleVersions },
 		`{"v":1,"type":"bible","requestId":"b1","op":"books","version":"KJV"}`: func(c Client) bool {
 			return c.Version == "KJV"
 		},
@@ -165,6 +170,9 @@ func TestParseClientThumbnailAndBibleRequests(t *testing.T) {
 	}
 	bad := []string{
 		`{"v":1,"type":"thumbnail.get","itemId":"i1"}`,
+		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"i1","binary":true}`,
+		`{"v":1,"type":"hello","binary":true}`,
+		`{"v":1,"type":"slides","requestId":"s1","op":"list","binary":false}`,
 		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"../x"}`,
 		`{"v":1,"type":"thumbnail.get","requestId":"t1","itemId":"i1","scheduleRevision":1}`,
 		`{"v":1,"type":"bible","op":"versions"}`,
@@ -201,16 +209,30 @@ func TestParseClientThumbnailAndBibleRequests(t *testing.T) {
 	}
 }
 
-func TestOutboundThumbnailAndBibleMessagesAreBounded(t *testing.T) {
-	if Thumbnail("r", "i", "0123456789abcdef", "image/jpeg", "") != nil ||
-		Thumbnail("r", "i", "nope", "image/jpeg", "AAAA") != nil ||
-		Thumbnail("r", "i", "0123456789abcdef", "text/html", "AAAA") != nil ||
-		Thumbnail("r", "i", "0123456789abcdef", "image/jpeg", strings.Repeat("A", MaxThumbBytes+1)) != nil {
-		t.Fatal("an unusable thumbnail must not be built")
+func TestThumbnailWebP(t *testing.T) {
+	const token = "0123456789abcdef"
+	req := Client{RequestID: strings.Repeat("r", MaxRequestIDLen), ItemID: strings.Repeat("i", MaxIDLength)}
+	data, _ := hex.DecodeString("52494646220000005745425056503820160000001001009d012a0100010001c0280000142000fefc9d00")
+	badWidth := bytes.Clone(data)
+	badWidth[27] = 2
+	for _, bad := range [][]byte{nil, []byte("junk"), {0xff, 0xd8, 0xff}, badWidth, data[:32], make([]byte, MaxThumbBytes+1)} {
+		if Thumbnail(req, token, bad) != nil {
+			t.Fatal("accepted invalid WebP")
+		}
 	}
-	if b := Thumbnail("r", "i", "0123456789abcdef", "image/jpeg", "AAAA"); b == nil || !strings.Contains(string(b), `"type":"thumbnail"`) {
-		t.Fatalf("thumbnail: %s", b)
+	if Thumbnail(req, "bad", data) != nil {
+		t.Fatal("invalid token")
 	}
+	header, body, split := bytes.Cut(Thumbnail(req, token, data), []byte{'\n'})
+	var got thumbnailMsg
+	if json.Unmarshal(header, &got) != nil || got.V != 1 || got.Type != "thumbnail" || got.RequestID != req.RequestID ||
+		got.ItemID != req.ItemID || got.Thumb != token || got.MIME != "image/webp" || !split || len(header) > 256 ||
+		bytes.Contains(header, []byte("data")) || !bytes.Equal(data, body) {
+		t.Fatalf("invalid WebP frame header %s", header)
+	}
+}
+
+func TestOutboundBibleMessagesAreBounded(t *testing.T) {
 	if BibleResult("r", "versions", json.RawMessage(`{bad`)) != nil || BibleResult("r", "versions", nil) != nil ||
 		BibleResult("r", "versions", json.RawMessage(`"`+strings.Repeat("x", MaxBibleBytes)+`"`)) != nil {
 		t.Fatal("an unusable Bible answer must not be built")
@@ -222,7 +244,7 @@ func TestOutboundThumbnailAndBibleMessagesAreBounded(t *testing.T) {
 
 func TestHelloAdvertisesThumbnailsAndBible(t *testing.T) {
 	h := string(Hello("r"))
-	for _, want := range []string{CapabilityStop, CapabilityThumbs, CapabilityBible, CapabilitySlides} {
+	for _, want := range []string{CapabilityStop, CapabilityThumbs, CapabilitySlideThumbs, CapabilityBible, CapabilitySlides} {
 		if !strings.Contains(h, want) {
 			t.Errorf("hello lacks %s: %s", want, h)
 		}

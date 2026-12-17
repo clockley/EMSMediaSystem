@@ -25,9 +25,10 @@ const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const KINDS = new Set(["song", "scripture", "audio", "video", "image", "slides", "section", "other"]);
 const THUMBNAIL_KINDS = new Set(["image", "video", "slides"]);
 const THUMB = /^[0-9a-f]{16}$/;
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9 _.+:-]{0,31}$/;
-export const THUMB_MAX_BASE64 = 32 * 1024;
+const THUMB_MAX_BYTES = 24 * 1024;
+const THUMB_MAX_HEADER = 256;
+const headerDecoder = new TextDecoder("utf-8", { fatal: true });
 export const KIND_LABELS = Object.freeze({
   song: "Song", scripture: "Scripture", audio: "Audio", video: "Video", image: "Image",
   slides: "Slides", section: "Section", other: "Item",
@@ -83,7 +84,9 @@ export function thumbnailGet(requestId, itemId, index = 0) {
   if (!TOKEN.test(requestId) || requestId.length > LIMITS.requestId) throw new TypeError("bad requestId");
   if (!TOKEN.test(itemId) || itemId.length > 64) throw new TypeError("bad itemId");
   if (!Number.isSafeInteger(index) || index < 0 || index >= LIMITS.slides) throw new TypeError("bad slide index");
-  return JSON.stringify({ v: PROTOCOL_VERSION, type: "thumbnail.get", requestId, itemId, ...(index ? { index } : {}) });
+  const message = { v: PROTOCOL_VERSION, type: "thumbnail.get", requestId, itemId };
+  if (index) message.index = index;
+  return JSON.stringify(message);
 }
 
 const BIBLE_OPS = new Set(["versions", "books", "chapter", "present", "step", "stop"]);
@@ -277,12 +280,54 @@ function parseBibleData(op, d) {
 const isRev = (n) => Number.isSafeInteger(n) && n >= 0;
 const isIdOrEmpty = (s) => s === "" || (typeof s === "string" && s.length <= 64 && TOKEN.test(s));
 
+// Check the declared dimensions and lengths before handing the bytes to
+// the browser decoder. A canvas encoder can also include a color profile.
+function validWebP(data) {
+  if (data.length < 25 || data.length > THUMB_MAX_BYTES) return false;
+  const view = new DataView(data.buffer, data.byteOffset, data.length);
+  if (view.getUint32(0) !== 0x52494646 || view.getUint32(8) !== 0x57454250 || // RIFF, WEBP
+      view.getUint32(4, true) !== data.length - 8) return false;
+  const size = view.getUint32(16, true);
+  const kind = view.getUint32(12);
+  if (kind === 0x56503858) { // VP8X with an optional ICC profile, never animation
+    return size === 10 && data.length > 30 && (data[20] & ~0x20) === 0 &&
+      (view.getUint32(24, true) & 0xffffff) < 384 && (view.getUint32(26, true) >>> 8) < 216;
+  }
+  if (20 + size + (size % 2) !== data.length) return false;
+  if (kind === 0x5650384c && size >= 5 && data[20] === 0x2f) { // VP8L
+    const bits = view.getUint32(21, true);
+    return (bits >>> 29) === 0 && (bits & 0x3fff) < 384 && ((bits >>> 14) & 0x3fff) < 216;
+  }
+  if (kind !== 0x56503820 || size < 10 || (data[20] & 1) || // VP8 key frame
+      data[23] !== 0x9d || data[24] !== 1 || data[25] !== 0x2a) return false;
+  const w = view.getUint16(26, true) & 0x3fff;
+  const h = view.getUint16(28, true) & 0x3fff;
+  return w > 0 && w <= 384 && h > 0 && h <= 216;
+}
+
+// Only the first line of a binary thumbnail is UTF-8 JSON.
+function parseBinaryThumbnail(frame) {
+  if (frame.byteLength > THUMB_MAX_HEADER + 1 + THUMB_MAX_BYTES) return null;
+  const bytes = new Uint8Array(frame);
+  const end = bytes.subarray(0, THUMB_MAX_HEADER + 1).indexOf(10);
+  if (end < 1) return null;
+  const data = bytes.subarray(end + 1);
+  if (!validWebP(data)) return null;
+  const m = JSON.parse(headerDecoder.decode(bytes.subarray(0, end)));
+  if (m?.v !== PROTOCOL_VERSION || m.type !== "thumbnail" || m.data !== undefined ||
+      typeof m.requestId !== "string" || m.requestId.length > LIMITS.requestId || !TOKEN.test(m.requestId) ||
+      typeof m.itemId !== "string" || m.itemId.length > 64 || !TOKEN.test(m.itemId) ||
+      typeof m.thumb !== "string" || !THUMB.test(m.thumb) || m.mime !== "image/webp") return null;
+  return { type: "thumbnail", requestId: m.requestId, itemId: m.itemId, thumb: m.thumb, data };
+}
+
 /** Returns a validated, normalized message or null. Never throws. */
-export function parseHost(text, cachedSnapshot = null) {
-  if (typeof text !== "string" || text.length === 0 || text.length > LIMITS.message) return null;
+export function parseHost(frame, cachedSnapshot = null) {
   let m;
   try {
-    m = JSON.parse(text);
+    if (frame instanceof ArrayBuffer) return parseBinaryThumbnail(frame);
+    if (typeof frame !== "string" || frame.length === 0 || frame.length > LIMITS.message) return null;
+    m = JSON.parse(frame);
   } catch {
     return null;
   }
@@ -328,11 +373,6 @@ export function parseHost(text, cachedSnapshot = null) {
         scripture: parseScripture(m.scripture),
         slides: parseLiveSlides(m.slides),
       };
-    case "thumbnail":
-      if (typeof m.requestId !== "string" || !TOKEN.test(m.requestId) || typeof m.itemId !== "string" || !TOKEN.test(m.itemId) ||
-          typeof m.thumb !== "string" || !THUMB.test(m.thumb) || m.mime !== "image/jpeg" || typeof m.data !== "string" ||
-          m.data.length === 0 || m.data.length > THUMB_MAX_BASE64 || !BASE64.test(m.data)) return null;
-      return { type: "thumbnail", requestId: m.requestId, itemId: m.itemId, thumb: m.thumb, data: m.data };
     case "bible.result": {
       if (typeof m.requestId !== "string" || !TOKEN.test(m.requestId) || !BIBLE_OPS.has(m.op)) return null;
       const data = parseBibleData(m.op, m.data);

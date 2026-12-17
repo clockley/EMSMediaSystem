@@ -12,6 +12,8 @@ One page, top to bottom:
 
 Wide screens put On screen and the controls beside the list. The remote receives still JPEGs for images, video posters and PowerPoint pages, plus short text previews for songs, scripture and native slide decks.
 
+When EMS advertises `binaryThumbnails`, the phone requests the JPEG bytes directly. A 24 KiB JPEG saves 8 KiB of base64 overhead. The phone releases each image's object URL when it evicts the thumbnail from memory. Older versions of either app continue to use base64 JSON. See the [public v1 contract](../../sidecars/remote-rpc/CONTRACT.md#public-pwa-protocol-v1-data-channel-ems-remote).
+
 If EMS temporarily cannot supply a PowerPoint thumbnail, the phone retries that page after 0.5, 1.5 and 3.5 seconds while it remains visible or on screen. Other pages continue loading. A busy or rate-limited desktop pauses all thumbnail requests for two seconds.
 
 - `public/protocol.mjs`: pure validation and message building (tested).

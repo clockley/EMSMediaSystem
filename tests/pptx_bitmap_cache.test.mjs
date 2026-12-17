@@ -55,7 +55,7 @@ test("installEmsThumbnailProtocol registers each session once", async () => {
   assert.equal(handled.has("ems-thumbnail"), true);
 });
 
-test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// with LRU cache + invalidation, and handles remote/stage encoding", { timeout: 30000 }, async (t) => {
+test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// with LRU cache + invalidation, and handles stage encoding", { timeout: 30000 }, async (t) => {
   const root = path.resolve(import.meta.dirname, "..");
   const fixturePath = path.join(root, "tests", "fixtures", "impress", "builds.pptx");
   const mixedPath = path.join(root, "tests", "fixtures", "impress", "mixed-builds.pptx");
@@ -145,21 +145,9 @@ test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// w
   });
   assert.equal(abortedRes.status, 499);
 
-  // Remote & stage JPEG encoding helpers over binary stdout framing
-  const remoteSlide = await service.renderRemoteSlide(fixturePath, 0);
-  assert.deepEqual([...remoteSlide.subarray(0, 3)], [0xff, 0xd8, 0xff]);
-  assert.ok(remoteSlide.length <= 24 * 1024);
-
-  const encodedCover = await service.encodeRemoteCover(bytesA);
-  assert.deepEqual([...encodedCover.subarray(0, 3)], [0xff, 0xd8, 0xff]);
-  assert.ok(encodedCover.length <= 24 * 1024);
-
+  // Audience stage encoding remains separate from the mobile WebP path.
   const svgPath = path.join(dir, "sample.svg");
   await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#ff0000"/></svg>');
-  const remoteSvg = await service.renderRemoteImage(svgPath);
-  assert.deepEqual([...remoteSvg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
-  assert.ok(remoteSvg.length <= 24 * 1024);
-
   const stageSvg = await service.renderStageImage(svgPath);
   assert.deepEqual([...stageSvg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
 

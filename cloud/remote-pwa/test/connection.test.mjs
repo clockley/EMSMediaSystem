@@ -65,6 +65,7 @@ test("negotiates as the offerer once the host is present and opens the channel",
   await tick(); await tick();
   assert.equal(r.pc.channel.label, "ems-remote");
   assert.equal(r.pc.channel.opts.ordered, true);
+  assert.equal(r.pc.channel.binaryType, "arraybuffer");
   const offer = r.ws.sent.find((f) => f.data?.kind === "offer");
   assert.equal(offer.type, "send");
   assert.equal(offer.to, "host-1");
@@ -95,8 +96,10 @@ test("negotiates as the offerer once the host is present and opens the channel",
   assert.equal(r.conn.send("hi"), true);
   assert.deepEqual(r.pc.channel.out, ["hi"]);
   r.pc.channel.onmessage({ data: "payload" });
-  r.pc.channel.onmessage({ data: new ArrayBuffer(4) }); // binary is ignored
-  assert.deepEqual(r.events.filter((e) => e[0] === "message"), [["message", "payload"]]);
+  const binary = new ArrayBuffer(4);
+  r.pc.channel.onmessage({ data: binary });
+  r.pc.channel.onmessage({ data: {} });
+  assert.deepEqual(r.events.filter((e) => e[0] === "message"), [["message", "payload"], ["message", binary]]);
 });
 
 test("the offer overlaps presence, but candidates wait for confirmed delivery", async () => {

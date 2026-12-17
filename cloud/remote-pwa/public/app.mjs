@@ -105,8 +105,8 @@ let fetchingCredentialsFor = null;
 let requestingWake = false;
 let lastDiag = null;
 
-const queries = new Map(); // requestId -> { resolve, reject, timer }
-const thumbs = new Map(); // thumb token (":n" for a later PowerPoint page) -> data: URL
+const queries = new Map(); // requestId -> { replyType, resolve, reject, timer }
+const thumbs = new Map(); // thumb token (":n" for a later PowerPoint page) -> object URL
 const thumbPending = new Set();
 const thumbFailures = new Map(); // wanted key -> { attempts, retryAt }
 const visibleThumbs = new Set();
@@ -160,7 +160,7 @@ function loadDevice() {
 function saveDevice(d) {
   if (device?.sessionId !== d.sessionId || device?.deviceId !== d.deviceId) {
     cachedSnapshot = null;
-    thumbs.clear();
+    clearThumbs();
     lastScheduled = null;
     anchorId = "";
   }
@@ -169,7 +169,7 @@ function saveDevice(d) {
 }
 function forgetDevice() {
   cachedSnapshot = null;
-  thumbs.clear();
+  clearThumbs();
   lastScheduled = null;
   anchorId = "";
   openLiveOnLaunch = false;
@@ -417,7 +417,7 @@ function hasSlideThumbnails(item) {
 }
 
 function canRetryPreview(item, error) {
-  // The desktop can also return not_found when a slide render produced no JPEG.
+  // The desktop can also return not_found when a slide render produced no image.
   return (item.kind === "slides" && error?.code === "not_found") ||
     error?.code === "unavailable" || error?.message === "timeout";
 }
@@ -461,7 +461,7 @@ async function loadSlideList(item, record, attempt = 0) {
   if (pickedId !== item.id || slideCache.get(item.id) !== record) return;
   let delay = PREVIEW_RETRY_MS[attempt];
   try {
-    const data = await ask((id) => slidesRequest(id, "list", { itemId: item.id }));
+    const data = await ask("slides.result", (id) => slidesRequest(id, "list", { itemId: item.id }));
     if (slideCache.get(item.id) !== record) return;
     record.data = data;
     record.error = "";
@@ -1090,6 +1090,16 @@ function syncCapabilities() {
 
 // ---- Thumbnails -------------------------------------------------------------
 
+function dropThumb(key) {
+  const url = thumbs.get(key);
+  if (url) URL.revokeObjectURL(url);
+  thumbs.delete(key);
+}
+
+function clearThumbs() {
+  for (const key of thumbs.keys()) dropThumb(key);
+}
+
 function fillThumb(box, item) {
   const url = item.thumb && thumbs.get(item.thumb);
   if (url) {
@@ -1147,7 +1157,7 @@ function queueThumbs() {
   // Pages of decks that are neither on screen nor open are let go.
   for (const key of thumbs.keys()) {
     const at = key.indexOf(":");
-    if (at > 0 && !wantsPagesOf(key.slice(0, at))) thumbs.delete(key);
+    if (at > 0 && !wantsPagesOf(key.slice(0, at))) dropThumb(key);
   }
   const wanted = wantedThumbJobs();
   for (const key of thumbFailures.keys()) if (!wanted.has(key)) thumbFailures.delete(key);
@@ -1170,12 +1180,13 @@ function queueThumbs() {
     const owner = connection;
     const stillCurrent = () => connection === owner && findItem(job.itemId)?.thumb === job.token &&
       (!job.index || wantsPagesOf(job.token));
-    ask((id) => thumbnailGet(id, item.id, job.index))
+    ask("thumbnail", (id) => thumbnailGet(id, item.id, job.index))
       .then((msg) => {
         if (!stillCurrent()) return;
         if (msg.itemId !== item.id || msg.thumb !== job.token) throw new Error("mismatch");
         thumbFailures.delete(job.key);
-        thumbs.set(job.key, `data:image/jpeg;base64,${msg.data}`);
+        const url = URL.createObjectURL(new Blob([msg.data], { type: "image/webp" }));
+        thumbs.set(job.key, url);
         if (!job.index) {
           for (const box of el.list.querySelectorAll(`.thumb[data-thumb="${job.token}"]`)) fillThumb(box, item);
         }
@@ -1211,7 +1222,7 @@ function resetThumbRequests() {
 
 // ---- Queries (thumbnails, Bible lookups, slide lists) -----------------------
 
-function ask(build) {
+function ask(replyType, build) {
   return new Promise((resolve, reject) => {
     if (!connection || !helloed) return reject(new Error("offline"));
     const id = nextId();
@@ -1225,7 +1236,7 @@ function ask(build) {
       queries.delete(id);
       reject(new Error("timeout"));
     }, QUERY_TIMEOUT_MS);
-    queries.set(id, { resolve, reject, timer });
+    queries.set(id, { replyType, resolve, reject, timer });
     if (!sendRequest(text)) {
       clearTimeout(timer);
       queries.delete(id);
@@ -1234,12 +1245,13 @@ function ask(build) {
   });
 }
 
-function settleQuery(id, fn) {
-  const q = queries.get(id);
-  if (!q) return false;
+function settleQuery(msg) {
+  const q = queries.get(msg.requestId);
+  if (!q || (msg.type !== "error" && msg.type !== q.replyType)) return false;
   clearTimeout(q.timer);
-  queries.delete(id);
-  fn(q);
+  queries.delete(msg.requestId);
+  if (msg.type === "error") q.reject(Object.assign(new Error(msg.code), { code: msg.code }));
+  else q.resolve(msg.type === "thumbnail" ? msg : msg.data);
   return true;
 }
 
@@ -1435,9 +1447,9 @@ async function connect(gen, pendingCredentials = null) {
       if (!sendRequest(hello(nextId(), offeredSnapshot?.snapshotToken))) return conn.fail("connection_lost");
       void keepAwake();
     },
-    onMessage: (text) => {
+    onMessage: (frame) => {
       if (conn !== connection) return;
-      const msg = parseHost(text, offeredSnapshot);
+      const msg = parseHost(frame, offeredSnapshot);
       // A desktop downgraded between connections may reject the extended hello.
       if (!helloed && offeredSnapshot && msg?.type === "error" && msg.code === "bad_request") {
         offeredSnapshot = null;
@@ -1535,7 +1547,7 @@ function sessionReset() {
   queued = null;
   // Keep successful images in memory only until this same desktop confirms
   // the cached snapshot. A full replacement snapshot discards them below.
-  if (!cachedSnapshot) thumbs.clear();
+  if (!cachedSnapshot) clearThumbs();
   dropQueries();
   resetThumbRequests();
   slideCache.clear();
@@ -1590,11 +1602,11 @@ function onHost(msg) {
       if (msg.revision < view.scheduleRevision) return;
       if (msg.revision === view.scheduleRevision && msg.snapshotToken === cachedSnapshot?.snapshotToken) return;
       // Only schedule.current reuses the exact snapshot object in parseHost.
-      if (view.scheduleRevision < 0 && msg !== cachedSnapshot) thumbs.clear();
+      if (view.scheduleRevision < 0 && msg !== cachedSnapshot) clearThumbs();
       cachedSnapshot = msg.snapshotToken ? msg : null;
       view = reduce(view, msg);
       const currentThumbs = new Set(view.items.map((item) => item.thumb));
-      for (const token of thumbs.keys()) if (!currentThumbs.has(token.split(":")[0])) thumbs.delete(token);
+      for (const token of thumbs.keys()) if (!currentThumbs.has(token.split(":")[0])) dropThumb(token);
       // Slide lists are asked for again, and stay visible until the new answer arrives.
       for (const [itemId, record] of slideCache) {
         if (view.items.some((item) => item.id === itemId)) record.scheduleRev = -1;
@@ -1612,11 +1624,9 @@ function onHost(msg) {
       render();
       return;
     case "thumbnail":
-      settleQuery(msg.requestId, (q) => q.resolve(msg));
-      return;
     case "bible.result":
     case "slides.result":
-      settleQuery(msg.requestId, (q) => q.resolve(msg.data));
+      settleQuery(msg);
       return;
     case "ack":
       if (inflight && inflight.id === msg.requestId) {
@@ -1625,7 +1635,7 @@ function onHost(msg) {
       }
       return;
     case "error":
-      if (settleQuery(msg.requestId, (q) => q.reject(Object.assign(new Error(msg.code), { code: msg.code })))) {
+      if (settleQuery(msg)) {
         if (msg.code === "unauthorized") void resume(true);
         return;
       }
@@ -1878,7 +1888,7 @@ if ("serviceWorker" in navigator) {
 bibleTab = createBibleTab({
   els: bibleEls,
   storage: (() => { try { return localStorage; } catch { return null; } })(),
-  query: (op, params) => ask((id) => bibleRequest(id, op, params)),
+  query: (op, params) => ask("bible.result", (id) => bibleRequest(id, op, params)),
   onChange: () => renderDock(),
 });
 boot();

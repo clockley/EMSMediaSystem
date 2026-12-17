@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -17,7 +18,7 @@ type offerer struct {
 	pc   *webrtc.PeerConnection
 	dc   *webrtc.DataChannel
 	open chan struct{}
-	msgs chan string
+	msgs chan webrtc.DataChannelMessage
 }
 
 func tuned(s *webrtc.SettingEngine) {
@@ -34,7 +35,7 @@ func newOfferer(t *testing.T, label string, ordered bool, toHost func(any)) *off
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pc.Close() })
-	o := &offerer{pc: pc, open: make(chan struct{}), msgs: make(chan string, 16)}
+	o := &offerer{pc: pc, open: make(chan struct{}), msgs: make(chan webrtc.DataChannelMessage, 16)}
 	opts := &webrtc.DataChannelInit{Ordered: &ordered}
 	dc, err := pc.CreateDataChannel(label, opts)
 	if err != nil {
@@ -42,7 +43,7 @@ func newOfferer(t *testing.T, label string, ordered bool, toHost func(any)) *off
 	}
 	o.dc = dc
 	dc.OnOpen(func() { close(o.open) })
-	dc.OnMessage(func(m webrtc.DataChannelMessage) { o.msgs <- string(m.Data) })
+	dc.OnMessage(func(m webrtc.DataChannelMessage) { o.msgs <- m })
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		s := map[string]any{"kind": "ice", "candidate": nil}
 		if c != nil {
@@ -153,8 +154,8 @@ func TestHostAnswersPhoneAndExchangesText(t *testing.T) {
 	}
 	select {
 	case m := <-h.o.msgs:
-		if m != `{"v":1,"type":"hello"}` {
-			t.Fatalf("phone got %q", m)
+		if !m.IsString || string(m.Data) != `{"v":1,"type":"hello"}` {
+			t.Fatalf("phone got %q", m.Data)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("phone did not receive message")
@@ -197,14 +198,15 @@ func TestMaximumThumbnailFitsDataChannel(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("data channel did not open")
 	}
-	frame := protocol.Thumbnail("r1", "i1", "0123456789abcdef", "image/jpeg", strings.Repeat("A", protocol.MaxThumbBytes))
-	if err := h.peer.SendText(frame); err != nil {
+	// Exercise the full payload plus the maximum JSON header and delimiter.
+	frame := bytes.Repeat([]byte{0xff}, protocol.MaxThumbBytes+257)
+	if err := h.peer.SendBinary(frame); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case received := <-h.o.msgs:
-		if received != string(frame) || len(frame) <= protocol.MaxThumbBytes {
-			t.Fatal("thumbnail envelope was missing or incomplete")
+		if received.IsString || !bytes.Equal(received.Data, frame) {
+			t.Fatal("binary thumbnail was missing or incomplete")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("thumbnail was not delivered")

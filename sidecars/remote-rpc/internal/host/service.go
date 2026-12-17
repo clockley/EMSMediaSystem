@@ -48,6 +48,7 @@ type SignalConn interface {
 type PeerConn interface {
 	HandleSignal(json.RawMessage) error
 	SendText([]byte) error
+	SendBinary([]byte) error
 	Close()
 }
 
@@ -59,7 +60,7 @@ type Main interface {
 	Display(ctx context.Context, req ItemRequest) (ActionResult, error)
 	// Stop asks main to stop presenting an item that is currently live.
 	Stop(ctx context.Context, req ItemRequest) (ActionResult, error)
-	// Thumbnail returns a small JPEG for an image or video item.
+	// Thumbnail returns an approved image, poster or slide source.
 	Thumbnail(ctx context.Context, req ThumbnailRequest) (ThumbnailResult, error)
 	// BibleQuery answers a read-only Bible lookup (versions, books, chapter).
 	BibleQuery(ctx context.Context, req BibleRequest) (BibleQueryResult, error)
@@ -82,22 +83,19 @@ type ItemRequest struct {
 
 // ThumbnailRequest asks main for the thumbnail of one item.
 type ThumbnailRequest struct {
-	DirectSlides bool   `json:"directSlides,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	Index        int    `json:"index,omitempty"`
-	DeviceID     string `json:"deviceId"`
-	ItemID       string `json:"itemId"`
+	Index    int    `json:"index,omitempty"`
+	DeviceID string `json:"deviceId"`
+	ItemID   string `json:"itemId"`
 }
 
-// ThumbnailResult describes an approved local source or a finished JPEG. Paths stay on the host.
+// ThumbnailResult contains the source approved by main. Only Go fills Data.
 type ThumbnailResult struct {
 	SlideSource bool   `json:"slideSource,omitempty"`
 	SourcePath  string `json:"sourcePath,omitempty"`
 	ImagePath   string `json:"imagePath,omitempty"`
 	Version     string `json:"version,omitempty"`
 	Thumb       string `json:"thumb"`
-	MIME        string `json:"mime"`
-	Data        string `json:"data"`
+	Data        []byte `json:"-"`
 }
 
 // BibleRequest is a validated Bible tab request forwarded to main.
@@ -256,7 +254,7 @@ func (lp *livePeer) c() PeerConn {
 type Service struct {
 	thumbnails     *thumbnailCache
 	thumbnailSlots chan struct{}
-	slides         *slidePipe
+	renderer       thumbnailRenderer
 	resumeStore    *pairing.ResumeStore
 	cfg            Config
 
@@ -289,7 +287,7 @@ type Service struct {
 // New constructs a stopped Service.
 func New(cfg Config) *Service {
 	cfg.defaults()
-	return &Service{cfg: cfg, slides: newSlidePipe(), thumbnailSlots: make(chan struct{}, thumbnailMaxConcurrent)}
+	return &Service{cfg: cfg, renderer: newSlidePipe(), thumbnailSlots: make(chan struct{}, thumbnailMaxConcurrent)}
 }
 
 var errNotRunning = rpc.NewError(rpc.CodeRejected, "remote access is not running")
@@ -462,8 +460,8 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 	s.api = nil
 	s.cancel = nil
 	s.mu.Unlock()
-	if s.slides != nil {
-		s.slides.close()
+	if s.renderer != nil {
+		s.renderer.close()
 	}
 	store := s.resumeStore
 	s.resumeStore = nil

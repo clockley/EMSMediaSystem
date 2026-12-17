@@ -1,16 +1,9 @@
 package host
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	"image/jpeg"
-	_ "image/png"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -18,19 +11,11 @@ import (
 	"sync"
 
 	"emsmediasystem/remote-rpc/internal/protocol"
-	_ "golang.org/x/image/bmp"
-	"golang.org/x/image/draw"
-	_ "golang.org/x/image/tiff"
-	_ "golang.org/x/image/webp"
 )
 
 const (
 	thumbnailCacheLimit    = 120
 	thumbnailMaxConcurrent = 2
-	// Match THUMBNAIL_BOX and THUMBNAIL_QUALITY in src/shared/remote-schedule.mjs.
-	thumbnailWidth       = 384
-	thumbnailHeight      = 216
-	thumbnailJPEGQuality = 60
 )
 
 var errThumbnailUnavailable = errors.New("thumbnail unavailable")
@@ -116,47 +101,6 @@ func (c *thumbnailCache) get(ctx context.Context, key thumbnailKey, load func() 
 	return p.result, p.err
 }
 
-func encodeThumbnail(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	config, _, err := image.DecodeConfig(f)
-	if err != nil {
-		return "", err
-	}
-	// Large or unsupported sources use the isolated Chromium decoder.
-	if config.Width <= 0 || config.Height <= 0 || config.Width > 64_000_000/config.Height {
-		return "", image.ErrFormat
-	}
-	if _, err = f.Seek(0, io.SeekStart); err != nil {
-		return "", err
-	}
-	src, _, err := image.Decode(f)
-	if err != nil {
-		return "", err
-	}
-	b := src.Bounds()
-	scale := min(1., thumbnailWidth/float64(b.Dx()), thumbnailHeight/float64(b.Dy()))
-	w, h := max(1, int(math.Round(float64(b.Dx())*scale))), max(1, int(math.Round(float64(b.Dy())*scale)))
-	for {
-		dst := image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
-		var buf bytes.Buffer
-		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: thumbnailJPEGQuality}); err != nil {
-			return "", err
-		}
-		if base64.StdEncoding.EncodedLen(buf.Len()) <= protocol.MaxThumbBytes {
-			return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
-		}
-		if w == 1 && h == 1 {
-			return "", errThumbnailUnavailable
-		}
-		w, h = max(1, w/2), max(1, h/2)
-	}
-}
-
 // Only main supplies local paths. A phone supplies an item ID and page index.
 func (s *Service) loadThumbnail(ctx context.Context, req ThumbnailRequest, token string) (ThumbnailResult, error) {
 	select {
@@ -165,55 +109,40 @@ func (s *Service) loadThumbnail(ctx context.Context, req ThumbnailRequest, token
 	default:
 		return ThumbnailResult{}, errThumbnailBusy
 	}
-	req.DirectSlides = s.slides != nil
 	res, err := s.cfg.Main.Thumbnail(ctx, req)
 	if err != nil {
 		return ThumbnailResult{}, err
 	}
-	if res.Thumb != token {
+	if res.Thumb != token || !currentVersion(res.SourcePath, res.Version) {
 		return ThumbnailResult{}, errThumbnailUnavailable
 	}
 	if err := ctx.Err(); err != nil {
 		return ThumbnailResult{}, err
 	}
-	if res.SlideSource || res.ImagePath != "" {
-		if !currentVersion(res.SourcePath, res.Version) {
-			return ThumbnailResult{}, errThumbnailUnavailable
-		}
-		if res.SlideSource {
-			ext := strings.ToLower(filepath.Ext(res.SourcePath))
-			if s.slides == nil || (ext != ".pptx" && ext != ".ppt") {
-				return ThumbnailResult{}, errThumbnailUnavailable
-			}
-			res.Data, err = s.slides.render(ctx, res.SourcePath, req.Index)
-		} else if filepath.IsAbs(res.ImagePath) {
-			res.Data, err = encodeThumbnail(res.ImagePath)
-		} else {
-			return ThumbnailResult{}, errThumbnailUnavailable
-		}
-		res.MIME = "image/jpeg"
-		if err != nil && ctx.Err() == nil {
-			req.Mode = "render"
-			req.DirectSlides = false
-			res, err = s.cfg.Main.Thumbnail(ctx, req)
-			if err != nil {
-				return ThumbnailResult{}, err
-			}
-		}
+	if s.renderer == nil {
+		return ThumbnailResult{}, errThumbnailUnavailable
 	}
+	method, path := "image.encode", res.ImagePath
+	if res.SlideSource {
+		ext := strings.ToLower(filepath.Ext(res.SourcePath))
+		if ext != ".pptx" && ext != ".ppt" {
+			return ThumbnailResult{}, errThumbnailUnavailable
+		}
+		method, path = "slide.render", res.SourcePath
+	} else if !filepath.IsAbs(path) || req.Index != 0 {
+		return ThumbnailResult{}, errThumbnailUnavailable
+	}
+	res.Data, err = s.renderer.render(ctx, method, path, req.Index)
 	if ctx.Err() != nil {
 		return ThumbnailResult{}, ctx.Err()
 	}
-	if res.Thumb != token || res.MIME != "image/jpeg" || len(res.Data) == 0 || len(res.Data) > protocol.MaxThumbBytes {
-		return ThumbnailResult{}, errThumbnailUnavailable
-	}
-	if res.SourcePath != "" && !currentVersion(res.SourcePath, res.Version) {
+	if err != nil || !currentVersion(res.SourcePath, res.Version) {
 		return ThumbnailResult{}, errThumbnailUnavailable
 	}
 	return res, nil
 }
 
-// Caller holds s.mu. The same checks apply to hits and newly rendered JPEGs.
+// Caller holds s.mu. The same checks apply to hits and newly rendered images.
 func (s *Service) thumbnailToken(lp *livePeer, msg protocol.Client) string {
 	if s.peers[lp.peerID] != lp || s.revoked[lp.peerID] || s.devices[lp.deviceID].Status != "approved" {
 		return ""
@@ -241,7 +170,7 @@ func (s *Service) runThumbnail(lp *livePeer, msg protocol.Client) {
 	}
 	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
 	defer cancel()
-	req := ThumbnailRequest{DeviceID: lp.deviceID, ItemID: msg.ItemID, Index: msg.Index, Mode: "source"}
+	req := ThumbnailRequest{DeviceID: lp.deviceID, ItemID: msg.ItemID, Index: msg.Index}
 	res, err := cache.get(ctx, thumbnailKey{token, msg.Index}, func() (ThumbnailResult, error) { return s.loadThumbnail(ctx, req, token) })
 	if lp.ctx.Err() != nil {
 		return
@@ -257,7 +186,7 @@ func (s *Service) runThumbnail(lp *livePeer, msg protocol.Client) {
 		s.send(lp, protocol.Error(msg.RequestID, code, text))
 		return
 	}
-	reply := protocol.Thumbnail(msg.RequestID, msg.ItemID, token, res.MIME, res.Data)
+	reply := protocol.Thumbnail(msg, token, res.Data)
 	// Linearize the final authorization/token check with the nonblocking channel
 	// write. Close outside the lock because peer teardown calls back into host.
 	s.mu.Lock()
@@ -265,10 +194,12 @@ func (s *Service) runThumbnail(lp *livePeer, msg protocol.Client) {
 		s.mu.Unlock()
 		return
 	}
+	var sendErr error
 	if s.thumbnailToken(lp, msg) != token || reply == nil {
-		reply = protocol.Error(msg.RequestID, protocol.CodeNotFound, "No thumbnail for that item.")
+		sendErr = lp.conn.SendText(protocol.Error(msg.RequestID, protocol.CodeNotFound, "No thumbnail for that item."))
+	} else {
+		sendErr = lp.conn.SendBinary(reply)
 	}
-	sendErr := lp.conn.SendText(reply)
 	s.mu.Unlock()
 	if sendErr != nil {
 		lp.conn.Close()

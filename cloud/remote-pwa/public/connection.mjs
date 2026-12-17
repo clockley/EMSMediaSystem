@@ -23,7 +23,7 @@ const EARLY_OFFER_ID = "offer-1";
 export class RemoteConnection {
   /**
    * creds: { token, room, selfId, hostPeerId } from the Worker.
-   * Events: onStatus(code), onOpen(), onMessage(text), onClose(reason).
+   * Events: onStatus(code), onOpen(), onMessage(string | ArrayBuffer), onClose(reason).
    */
   constructor({
     creds,
@@ -205,9 +205,10 @@ export class RemoteConnection {
     try {
       const channel = this.pc.createDataChannel(CHANNEL_LABEL, { ordered: true });
       this.channel = channel;
+      channel.binaryType = "arraybuffer";
       channel.onopen = () => this.channelOpen();
       channel.onmessage = (event) => {
-        if (typeof event.data !== "string" || this.closed) return;
+        if (this.closed || (typeof event.data !== "string" && !(event.data instanceof ArrayBuffer))) return;
         // ICE state can lag behind a recovered data channel after a handoff.
         if (this.disconnectTimer !== null) {
           this.clearTimer(this.disconnectTimer);

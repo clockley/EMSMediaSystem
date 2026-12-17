@@ -147,6 +147,7 @@ type fakePeer struct {
 	mu      sync.Mutex
 	signals []string
 	texts   []string
+	binary  []byte
 	closed  bool
 }
 
@@ -164,6 +165,20 @@ func (p *fakePeer) SendText(b []byte) error {
 	}
 	p.texts = append(p.texts, string(b))
 	return nil
+}
+func (p *fakePeer) SendBinary(b []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("closed")
+	}
+	p.binary = b
+	return nil
+}
+func (p *fakePeer) lastBinary() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.binary
 }
 func (p *fakePeer) Close() {
 	p.mu.Lock()

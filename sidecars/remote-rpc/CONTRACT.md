@@ -111,19 +111,20 @@ something else.
 
 ## Public PWA protocol v1 (data channel `ems-remote`)
 
-JSON messages with `v:1` and `type`. Inbound messages are capped at 2 KiB and
-unknown fields are rejected.
+Messages use JSON text with `v:1` and `type`, except for opt-in binary thumbnail
+replies. Phones send only text. Inbound requests are capped at 2 KiB and unknown
+fields are rejected.
 
 Phone -> desktop: `hello`, `ping`, `schedule.select`, `presentation.display`,
 `presentation.stop` (each action carries `requestId`, `itemId`,
-`scheduleRevision`), `thumbnail.get {requestId,itemId,index?}`, `bible {requestId,
+`scheduleRevision`), `thumbnail.get {requestId,itemId,index?,binary?}`, `bible {requestId,
 op, ...}` with `op` one of `versions`, `books {version}`, `chapter {version,
 book, chapter}`, `present {version, book, chapter, verses[<=24]}`, `step
 {direction:-1|1, itemId?}`, `stop`, and `slides {requestId, op, ...}` with `op`
 one of `list {itemId?}`, `step {direction:-1|1, itemId?}`, `select {index,
 itemId?, scheduleRevision?}`. The `hello` reply lists capabilities
 (`schedule.select`, `presentation.display`, `presentation.stop`, `thumbnails`,
-`slideThumbnails`, `bible`, `slides`); the phone only offers what the desktop advertises.
+`slideThumbnails`, `binaryThumbnails`, `bible`, `slides`). The phone only offers what the desktop advertises.
 
 Desktop -> phone: `hello` (capabilities), `pong`, `schedule.snapshot`
 (`revision`, `items`, `truncated?`), `presentation.state` (`revision`,
@@ -141,6 +142,15 @@ token gets the full schedule. When an older host rejects the extended hello,
 the phone retries once with a plain hello.
 
 The optional thumbnail index selects a zero-based PowerPoint page (0–199) and defaults to the first page. Clients request additional pages when the desktop advertises `slideThumbnails`.
+
+When the desktop advertises `binaryThumbnails`, the phone can set `binary: true`
+on each `thumbnail.get`. A successful reply is one WebRTC binary message containing
+a UTF-8 JSON header (up to 256 bytes), one LF byte and the original JPEG (up to
+24 KiB). The header is a v1 `thumbnail` with `requestId`, `itemId`, `thumb` and
+`mime: "image/jpeg"`. It omits `data`. Only the first LF separates the header
+from the image. The request ID identifies the requested page. Errors always
+use JSON text. Phones omit `binary` on older desktops, and requests without
+`binary: true` receive the existing base64 JSON reply.
 
 The sidecar caches up to 120 thumbnails per session by opaque token and page.
 It checks the source file version on reuse and verifies current peer access and

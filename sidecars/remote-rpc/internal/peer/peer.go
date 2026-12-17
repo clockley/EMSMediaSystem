@@ -321,6 +321,15 @@ func dataOnlyOffer(text string) error {
 
 // SendText writes one message on the authorized channel without blocking.
 func (p *Peer) SendText(b []byte) error {
+	return p.send(b, true)
+}
+
+// SendBinary applies the same channel and backpressure checks to a JPEG frame.
+func (p *Peer) SendBinary(b []byte) error {
+	return p.send(b, false)
+}
+
+func (p *Peer) send(b []byte, text bool) error {
 	p.dcMu.Lock()
 	dc := p.dc
 	closed := p.closed
@@ -331,7 +340,10 @@ func (p *Peer) SendText(b []byte) error {
 	if dc.BufferedAmount()+uint64(len(b)) > maxBufferedSend {
 		return ErrBackpressure
 	}
-	return dc.SendText(string(b))
+	if text {
+		return dc.SendText(string(b))
+	}
+	return dc.Send(b)
 }
 
 // Close ends the connection and releases every resource. It is idempotent.

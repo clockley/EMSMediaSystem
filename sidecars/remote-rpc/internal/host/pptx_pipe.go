@@ -2,7 +2,6 @@ package host
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,11 @@ import (
 
 	"emsmediasystem/remote-rpc/internal/protocol"
 )
+
+type thumbnailRenderer interface {
+	render(ctx context.Context, method, path string, index int) ([]byte, error)
+	close()
+}
 
 // One request owns both directions of the pipe until its entire frame is read.
 // The renderer serializes slides from the same deck and retains its parsed deck.
@@ -27,7 +31,7 @@ type slidePipe struct {
 	nextID uint64
 }
 
-func newSlidePipe() *slidePipe {
+func newSlidePipe() thumbnailRenderer {
 	exe, err := os.Executable()
 	if err != nil || !strings.HasPrefix(filepath.Base(exe), "remote-rpc-") {
 		return nil
@@ -83,52 +87,54 @@ func (p *slidePipe) close() {
 	<-p.slot
 }
 
-func (p *slidePipe) render(ctx context.Context, path string, index int) (string, error) {
+func (p *slidePipe) render(ctx context.Context, method, path string, index int) ([]byte, error) {
 	select {
 	case p.slot <- struct{}{}:
 		defer func() { <-p.slot }()
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return nil, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
 	if p.cmd == nil {
 		if err := p.start(); err != nil {
-			return "", err
+			return nil, err
 		}
 	}
 	// Interrupt blocked pipe I/O on disconnect. A partial frame cannot be
 	// reused, and the callback must only ever kill this particular process.
 	process := p.cmd.Process
 	stop := context.AfterFunc(ctx, func() { _ = process.Kill() })
-	data, err := p.exchange(path, index)
+	data, err := p.exchange(method, path, index)
 	if !stop() || (err != nil && !errors.Is(err, errThumbnailUnavailable)) {
 		p.reset()
 	}
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return nil, ctx.Err()
 	}
 	return data, err
 }
 
-func (p *slidePipe) exchange(path string, index int) (string, error) {
+func (p *slidePipe) exchange(method, path string, index int) ([]byte, error) {
 	p.nextID++
+	params := map[string]any{
+		"path": path, "format": "webp", "maxWidth": protocol.MaxThumbWidth,
+		"maxHeight": protocol.MaxThumbHeight, "maxBytes": protocol.MaxThumbBytes,
+		"background": "white", "priority": "high",
+	}
+	if method == "slide.render" {
+		params["slideIndex"] = index
+	}
 	err := p.input.Encode(map[string]any{
-		"jsonrpc": "2.0", "method": "slide.render", "id": p.nextID,
-		"params": []any{map[string]any{
-			"path": path, "slideIndex": index, "format": "jpeg",
-			"maxWidth": thumbnailWidth, "maxHeight": thumbnailHeight,
-			"quality": thumbnailJPEGQuality, "background": "white",
-			"maxBytes": base64.StdEncoding.DecodedLen(protocol.MaxThumbBytes), "priority": "high",
-		}},
+		"jsonrpc": "2.0", "method": method, "id": p.nextID, "params": []any{params},
 	})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	meta, err := readSlideField(p.output, 1<<20)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var reply struct {
 		ID     uint64
@@ -136,17 +142,16 @@ func (p *slidePipe) exchange(path string, index int) (string, error) {
 		Error  json.RawMessage
 	}
 	if json.Unmarshal(meta, &reply) != nil || reply.ID != p.nextID {
-		return "", errors.New("invalid slide response")
+		return nil, errors.New("invalid slide response")
 	}
-	data, err := readSlideField(p.output, base64.StdEncoding.DecodedLen(protocol.MaxThumbBytes))
+	data, err := readSlideField(p.output, protocol.MaxThumbBytes)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if len(reply.Error) != 0 || reply.Result.MIME != "image/jpeg" || len(data) < 3 ||
-		data[0] != 0xff || data[1] != 0xd8 || data[2] != 0xff {
-		return "", errThumbnailUnavailable
+	if len(reply.Error) != 0 || reply.Result.MIME != "image/webp" || !protocol.ValidThumbnail(data) {
+		return nil, errThumbnailUnavailable
 	}
-	return base64.StdEncoding.EncodeToString(data), nil
+	return data, nil
 }
 
 func readSlideField(r io.Reader, limit int) ([]byte, error) {

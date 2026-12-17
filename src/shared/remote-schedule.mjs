@@ -33,9 +33,6 @@ export const REMOTE_KIND_SECTION = "section";
 export const REMOTE_KIND_OTHER = "other";
 
 export const REMOTE_MAX_ITEMS = 300;
-export const THUMBNAIL_BOX = Object.freeze({ width: 384, height: 216 });
-export const THUMBNAIL_QUALITY = 60;
-export const REMOTE_THUMBNAIL_MAX_BYTES = 24 * 1024;
 export const REMOTE_NAME_MAX = 80;
 export const REMOTE_TEXT_MAX = 160;
 export const REMOTE_PATH_MAX = 4096;
