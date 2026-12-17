@@ -425,7 +425,8 @@ func (s *Service) acceptOffer(conn SignalConn, ev signaling.Event, dev pairing.D
 	peerCtx, cancel := context.WithCancel(context.Background())
 	lp := &livePeer{ctx: peerCtx, cancel: cancel, signaling: conn, peerID: ev.PeerID, deviceID: dev.DeviceID, name: protocol.SanitizeName(dev.Name),
 		limiter: newBucket(20, 8, now), thumbs: newBucket(60, 30, now), queries: make(chan struct{}, 3),
-		seen: map[string]cached{}, ready: make(chan struct{})}
+		thumbQueries: make(chan struct{}, thumbnailMaxConcurrent),
+		seen:         map[string]cached{}, ready: make(chan struct{})}
 	s.logf("host: offer from device %s (%d ICE servers)", shortID(dev.DeviceID), len(conn.ICEServers()))
 	pc, err := s.cfg.NewPeer(peer.Config{ICEServers: conn.ICEServers(), RelayOnly: s.cfg.RelayOnly, Logf: s.cfg.Logf, Cleanup: &s.wg}, peer.Handlers{
 		SendSignal: func(data any) error {

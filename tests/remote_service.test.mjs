@@ -442,16 +442,16 @@ test("a failed or missing source or inline image data is rejected", async () => 
   }
 });
 
-test("thumbnail generation is limited to a couple at a time", async () => {
+test("four thumbnail sources can be resolved at once and a fifth is busy", async () => {
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   const r = await connectedRig({ options: { thumbnails: { get: async () => { await gate; return { sourcePath: "/a", imagePath: "/b", version: "1:2" }; } } } });
   r.service.publishState(richSnapshot());
-  const first = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" });
-  const second = r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" });
+  const reads = ["vid", "img", "vid", "img"].map(itemId =>
+    r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId }));
   await rejects(r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "vid" }), "busy");
   release();
-  await Promise.all([first, second]);
+  await Promise.all(reads);
 });
 
 test("Bible lookups are validated, forwarded to the renderer and the answers sanitized", async () => {
@@ -644,7 +644,7 @@ test("thumbnail timeouts retain capacity limits until the renders finish", async
   const r = await connectedRig({ fakeTimers: true, options: { thumbnails: { get: () => render.promise } } });
   r.service.publishState(richSnapshot());
   const get = () => r.client.fromSidecar("schedule.thumbnail", { deviceId: "dev1", itemId: "img" });
-  const reads = [rejects(get(), "busy"), rejects(get(), "busy")];
+  const reads = Array.from({ length: 4 }, () => rejects(get(), "busy"));
   for (const timer of r.timers) timer.fn();
   await Promise.all(reads);
   await rejects(get(), "busy");

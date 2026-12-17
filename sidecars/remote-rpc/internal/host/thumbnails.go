@@ -15,7 +15,7 @@ import (
 
 const (
 	thumbnailCacheLimit    = 120
-	thumbnailMaxConcurrent = 2
+	thumbnailMaxConcurrent = 4
 )
 
 var errThumbnailUnavailable = errors.New("thumbnail unavailable")
@@ -136,6 +136,9 @@ func (s *Service) loadThumbnail(ctx context.Context, req ThumbnailRequest, token
 	if ctx.Err() != nil {
 		return ThumbnailResult{}, ctx.Err()
 	}
+	if errors.Is(err, errThumbnailBusy) {
+		return ThumbnailResult{}, errThumbnailBusy
+	}
 	if err != nil || !currentVersion(res.SourcePath, res.Version) {
 		return ThumbnailResult{}, errThumbnailUnavailable
 	}
@@ -156,11 +159,13 @@ func (s *Service) thumbnailToken(lp *livePeer, msg protocol.Client) string {
 }
 
 func (s *Service) runThumbnail(lp *livePeer, msg protocol.Client) {
-	if !s.acquireQuery(lp) {
+	select {
+	case lp.thumbQueries <- struct{}{}:
+		defer func() { <-lp.thumbQueries }()
+	default:
 		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
 		return
 	}
-	defer s.releaseQuery(lp)
 	s.mu.Lock()
 	token, cache := s.thumbnailToken(lp, msg), s.thumbnails
 	s.mu.Unlock()

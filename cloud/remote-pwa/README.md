@@ -10,9 +10,9 @@ One page, top to bottom:
 - **Show** confirms the choice. For a scheduled passage, **Previous verse** and **Next verse** move within the passage. The screen changes on Show, Back, Next, Stop, Up next, and "Return to ...", which appears while an unscheduled passage is up and goes back to the scheduled item at the slide it was left on.
 - **Up next**: one tap shows the item after the one that was on screen last, skipping headings and items the phone cannot show (`nextShowable` in `protocol.mjs`, tested). Before anything has been shown it offers the first item. It gives way to Show while something is chosen in the list, and is absent after the last item.
 
-Wide screens put On screen and the controls beside the list. The remote receives still JPEGs for images, video posters and PowerPoint pages, plus short text previews for songs, scripture and native slide decks.
+Wide screens put On screen and the controls beside the list. The remote receives WebP thumbnails for images, video posters and PowerPoint pages, plus short text previews for songs, scripture and native slide decks.
 
-When EMS advertises `binaryThumbnails`, the phone requests the JPEG bytes directly. A 24 KiB JPEG saves 8 KiB of base64 overhead. The phone releases each image's object URL when it evicts the thumbnail from memory. Older versions of either app continue to use base64 JSON. See the [public v1 contract](../../sidecars/remote-rpc/CONTRACT.md#public-pwa-protocol-v1-data-channel-ems-remote).
+The phone requests up to four thumbnails at once, giving the live slide priority. The desktop sends each thumbnail as one binary WebRTC message with a short JSON header and up to 24 KiB of WebP data. The phone releases each image's object URL when it evicts the thumbnail from memory. See the [public v1 contract](../../sidecars/remote-rpc/CONTRACT.md#public-pwa-protocol-v1-data-channel-ems-remote).
 
 If EMS temporarily cannot supply a PowerPoint thumbnail, the phone retries that page after 0.5, 1.5 and 3.5 seconds while it remains visible or on screen. Other pages continue loading. A busy or rate-limited desktop pauses all thumbnail requests for two seconds.
 
@@ -58,7 +58,7 @@ Open `http://127.0.0.1:8788/?live=slides-1&slide=2` in a new tab to simulate reo
 The Worker only accepts the `https://remote.ems.church` origin, so the real page cannot be exercised from `localhost`. To test against the real Worker, Metered and the real `remote-rpc` sidecar without running Electron:
 
 ```sh
-make derived/bin/remote-rpc-linux-x64      # from the repo root
+make derived/bin/remote-rpc-linux-x64 derived/bin/pptx-thumbnail-rpc-linux-x64  # from the repo root
 node cloud/remote-pwa/scripts/host-sim.mjs # prints a single-use pairing link
 ```
 

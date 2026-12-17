@@ -87,7 +87,6 @@ const PPTX_THUMBNAIL_PREFETCH_PX = 560;
 let pptxThumbnailRequests = new Map();
 let pptxThumbnailPendingQueue = new Map();
 let pptxThumbnailActiveCount = 0;
-let pptxThumbnailPumpRaf = 0;
 let pptxThumbnailPaintRaf = 0;
 const pptxPendingThumbnailPaints = [];
 
@@ -279,10 +278,14 @@ function bindPptxSidebarResize(container) {
       schedulePptxLiveRelayout();
     };
 
+    let finished = false;
     const onPointerUp = () => {
+      if (finished) return;
+      finished = true;
       handle.removeEventListener("pointermove", onPointerMove);
       handle.removeEventListener("pointerup", onPointerUp);
       handle.removeEventListener("pointercancel", onPointerUp);
+      handle.removeEventListener("lostpointercapture", onPointerUp);
       try {
         handle.releasePointerCapture(pointerId);
       } catch {}
@@ -293,6 +296,7 @@ function bindPptxSidebarResize(container) {
     handle.addEventListener("pointermove", onPointerMove);
     handle.addEventListener("pointerup", onPointerUp);
     handle.addEventListener("pointercancel", onPointerUp);
+    handle.addEventListener("lostpointercapture", onPointerUp);
   });
 }
 
@@ -488,10 +492,6 @@ function disposePptxThumbnails() {
   pptxSelectionObserver = null;
   pptxSelectedThumbnail = null;
   pptxThumbnailRenderToken += 1;
-  if (pptxThumbnailPumpRaf) {
-    cancelAnimationFrame(pptxThumbnailPumpRaf);
-    pptxThumbnailPumpRaf = 0;
-  }
   if (pptxThumbnailPaintRaf) {
     cancelAnimationFrame(pptxThumbnailPaintRaf);
     pptxThumbnailPaintRaf = 0;
@@ -502,7 +502,11 @@ function disposePptxThumbnails() {
   pptxThumbnailPendingQueue.clear();
   pptxThumbnailActiveCount = 0;
   for (const req of pptxThumbnailRequests.values()) {
-    if (req?.image) req.image.src = "";
+    if (req?.image) {
+      req.image.onload = null;
+      req.image.src = "";
+      req.image.removeAttribute?.("src");
+    }
   }
   pptxThumbnailRequests.clear();
   if (pptxThumbnailObserver) {
@@ -676,13 +680,11 @@ function paintPptxThumbnail(viewport, button, index, bitmap, image) {
   image.style.cssText = "width:100%;height:100%;object-fit:contain;display:block";
   wrap.appendChild(image);
   viewport.replaceChildren(wrap);
-  // Only a PNG remains in the rail. The frame has already released the parsed
-  // slide, media URLs and embedded font sheet; no cross-document DOM adoption.
   pptxThumbnailHandles.set(index, { dispose: () => wrap.remove() });
   pptxThumbnailHandleOwners.set(index, button);
 }
 
-async function renderPptxThumbnail(index, button, measuredWidth = 0) {
+async function renderPptxThumbnail(index, button, measuredWidth = 0, onLoaded = null) {
   if (!pptxPlayback || !pptxThumbnailMediaUrl || !button?.isConnected) return;
   const viewport = button.querySelector(".pptx-thumbnail-viewport");
   if (!viewport) return;
@@ -699,7 +701,7 @@ async function renderPptxThumbnail(index, button, measuredWidth = 0) {
   });
   if (!url) return;
   const image = document.createElement("img");
-  const request = { image };
+  const request = { image, release: onLoaded, cancelPaint: null };
   pptxThumbnailRequests.set(button, request);
   const paintLive = () =>
     renderToken === pptxThumbnailRenderToken &&
@@ -712,13 +714,16 @@ async function renderPptxThumbnail(index, button, measuredWidth = 0) {
     image.alt = "";
     image.decoding = "async";
     image.fetchPriority = "high";
+    image.onload = onLoaded;
     image.src = url;
     await image.decode();
+    onLoaded?.();
     if (!paintLive()) return;
     if (typeof requestAnimationFrame === "function" && typeof pptxPendingThumbnailPaints !== "undefined") {
       await new Promise((resolve) => {
-        pptxPendingThumbnailPaints.push({
+        const paintEntry = {
           commit: () => {
+            request.cancelPaint = null;
             try {
               if (paintLive()) {
                 paintPptxThumbnail(
@@ -733,8 +738,18 @@ async function renderPptxThumbnail(index, button, measuredWidth = 0) {
               resolve();
             }
           },
-          cancel: resolve,
-        });
+          cancel: () => {
+            request.cancelPaint = null;
+            resolve();
+          },
+        };
+        request.cancelPaint = () => {
+          request.cancelPaint = null;
+          const idx = pptxPendingThumbnailPaints.indexOf(paintEntry);
+          if (idx >= 0) pptxPendingThumbnailPaints.splice(idx, 1);
+          resolve();
+        };
+        pptxPendingThumbnailPaints.push(paintEntry);
         if (!pptxThumbnailPaintRaf) {
           pptxThumbnailPaintRaf = requestAnimationFrame(() => {
             pptxThumbnailPaintRaf = 0;
@@ -758,6 +773,8 @@ async function renderPptxThumbnail(index, button, measuredWidth = 0) {
       viewport.textContent = "Preview unavailable";
     }
   } finally {
+    image.onload = null;
+    request.cancelPaint = null;
     if (pptxThumbnailRequests.get(button) === request) pptxThumbnailRequests.delete(button);
   }
 }
@@ -768,8 +785,14 @@ function unmountPptxThumbnail(index, button) {
     pptxThumbnailPendingQueue.delete(button);
   }
   const pending = pptxThumbnailRequests.get(button);
-  if (pending?.image) pending.image.src = "";
+  if (pending?.image) {
+    pending.image.onload = null;
+    pending.image.src = "";
+    pending.image.removeAttribute?.("src");
+  }
   pptxThumbnailRequests.delete(button);
+  pending?.cancelPaint?.();
+  pending?.release?.();
   if (pptxThumbnailHandleOwners.get(index) !== button) return;
   const handle = pptxThumbnailHandles.get(index);
   try { handle?.dispose?.(); } catch {}
@@ -835,7 +858,6 @@ function handlePptxPreviewKeydown(event) {
 }
 
 function pumpPptxThumbnailQueue() {
-  pptxThumbnailPumpRaf = 0;
   if (!pptxPlayback || !pptxThumbnailMediaUrl) {
     pptxThumbnailPendingQueue.clear();
     return;
@@ -851,11 +873,16 @@ function pumpPptxThumbnailQueue() {
     pptxThumbnailPendingQueue.delete(button);
     if (!button?.isConnected || pptxThumbnailRequests.has(button)) continue;
     pptxThumbnailActiveCount += 1;
-    void renderPptxThumbnail(job.index, button, job.width).finally(() => {
-      if (renderToken !== pptxThumbnailRenderToken) return;
-      pptxThumbnailActiveCount = Math.max(0, pptxThumbnailActiveCount - 1);
+    // Refill on load. Decode and the batched paint can finish independently.
+    // Failed or cancelled requests also release their slot exactly once.
+    let released = false;
+    const release = () => {
+      if (released || renderToken !== pptxThumbnailRenderToken) return;
+      released = true;
+      pptxThumbnailActiveCount -= 1;
       if (pptxThumbnailPendingQueue.size > 0) pumpPptxThumbnailQueue();
-    });
+    };
+    void renderPptxThumbnail(job.index, button, job.width, release).finally(release);
   }
 }
 
@@ -867,13 +894,7 @@ function enqueuePptxThumbnail(index, button, measuredWidth = 0) {
     return;
   }
   pptxThumbnailPendingQueue.set(button, { index, width: measuredWidth });
-  if (typeof requestAnimationFrame === "function") {
-    if (!pptxThumbnailPumpRaf) {
-      pptxThumbnailPumpRaf = requestAnimationFrame(pumpPptxThumbnailQueue);
-    }
-  } else {
-    pumpPptxThumbnailQueue();
-  }
+  pumpPptxThumbnailQueue();
 }
 
 function buildPptxNavigator() {

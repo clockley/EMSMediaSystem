@@ -58,23 +58,25 @@ Requests (main must answer, or the phone gets `unavailable`):
 | `schedule.selectItem` | `{deviceId,itemId,scheduleRevision}` | `{stateRevision,selectedItemId,liveItemId}` |
 | `presentation.displayItem` | same | same |
 | `presentation.stopItem` | same | same |
-| `schedule.thumbnail` | `{deviceId,itemId,index?,mode?,directSlides?}` | `{thumb,sourcePath?,version?,imagePath?,slideSource?}` or `{thumb,sourcePath?,version?,mime:"image/jpeg",data:<base64>}` |
+| `schedule.thumbnail` | `{deviceId,itemId,index?}` | `{thumb,sourcePath,version,imagePath?,slideSource?}` |
 | `bible.query` | `{deviceId,op:versions\|books\|chapter,version?,book?,chapter?}` | `{op,data}` |
 | `bible.act` | `{deviceId,op:present\|step\|stop,version?,book?,chapter?,verses?,direction?,itemId?}` | same as `presentation.displayItem` |
 | `slides.query` | `{deviceId,op:list,itemId?}` | `{op,data}` |
 | `slides.act` | `{deviceId,op:step\|select,itemId?,direction?,index?,scheduleRevision?}` | same as `presentation.displayItem` |
 
-On a thumbnail cache miss the sidecar asks main with `mode: "source"`.
-Main resolves the scheduled file and returns its absolute path and version
-(`mtimeNs:size` in decimal). Images and generated video posters also carry
-the image path to decode. With `directSlides: true`, main can return
-`slideSource: true` for a PowerPoint file. Go then requests a bounded JPEG
-over a private stdio pipe to the bundled PowerPoint renderer. If rendering or
-image decoding fails, `mode: "render"` requests a finished JPEG from main.
-Older clients receive finished PowerPoint JPEGs directly from main.
-Omitting the mode retains the original JPEG response. Source paths and file
-versions stay in the private host RPC. The phone receives only the token,
-item ID, MIME type, JPEG and request ID.
+On a thumbnail cache miss, main authorizes the request and resolves the
+scheduled file to its absolute path and version (`mtimeNs:size` in decimal).
+It returns `imagePath` for an image or generated video poster, or
+`slideSource: true` for a PowerPoint file. Paths and versions stay on the
+desktop. The main process never passes thumbnail bytes over JSON-RPC.
+
+Go calls `image.encode` or `slide.render` over a private stdio pipe to the
+bundled Rust renderer. The renderer produces WebP within 384 × 216 pixels
+and 24 KiB. For slides it tries lossless WebP first to preserve text edges.
+If the slide exceeds the limit, it tries lossy WebP at the same resolution
+before reducing the dimensions. Images and posters start with lossy WebP.
+If page zero cannot be rendered, the renderer can use an embedded Office
+cover. Go validates and caches the encoded bytes.
 
 Thumbnails and Bible lookups are idempotent and may run concurrently (bounded);
 `bible.act` goes through the same one-at-a-time action path as the others.
@@ -111,26 +113,26 @@ something else.
 
 ## Public PWA protocol v1 (data channel `ems-remote`)
 
-Messages use JSON text with `v:1` and `type`, except for opt-in binary thumbnail
+Messages use JSON text with `v:1` and `type`, except for successful thumbnail
 replies. Phones send only text. Inbound requests are capped at 2 KiB and unknown
 fields are rejected.
 
 Phone -> desktop: `hello`, `ping`, `schedule.select`, `presentation.display`,
 `presentation.stop` (each action carries `requestId`, `itemId`,
-`scheduleRevision`), `thumbnail.get {requestId,itemId,index?,binary?}`, `bible {requestId,
+`scheduleRevision`), `thumbnail.get {requestId,itemId,index?}`, `bible {requestId,
 op, ...}` with `op` one of `versions`, `books {version}`, `chapter {version,
 book, chapter}`, `present {version, book, chapter, verses[<=24]}`, `step
 {direction:-1|1, itemId?}`, `stop`, and `slides {requestId, op, ...}` with `op`
 one of `list {itemId?}`, `step {direction:-1|1, itemId?}`, `select {index,
 itemId?, scheduleRevision?}`. The `hello` reply lists capabilities
 (`schedule.select`, `presentation.display`, `presentation.stop`, `thumbnails`,
-`slideThumbnails`, `binaryThumbnails`, `bible`, `slides`). The phone only offers what the desktop advertises.
+`slideThumbnails`, `bible`, `slides`). The phone only offers what the desktop advertises.
 
 Desktop -> phone: `hello` (capabilities), `pong`, `schedule.snapshot`
 (`revision`, `items`, `truncated?`), `presentation.state` (`revision`,
 `scheduleRevision`, `selectedItemId`, `liveItemId`, `scripture?`, `slides?`), `ack
-{requestId, ok}`, `thumbnail {requestId,itemId,thumb,mime,data}` (base64 JPEG,
-at most 24 KiB), `bible.result {requestId,op,data}` (at most 96 KiB),
+{requestId, ok}`, binary `thumbnail` (described below),
+`bible.result {requestId,op,data}` (at most 96 KiB),
 `slides.result {requestId,op,data}` (at most 96 KiB), `error
 {requestId, code, message}`.
 
@@ -143,20 +145,22 @@ the phone retries once with a plain hello.
 
 The optional thumbnail index selects a zero-based PowerPoint page (0–199) and defaults to the first page. Clients request additional pages when the desktop advertises `slideThumbnails`.
 
-When the desktop advertises `binaryThumbnails`, the phone can set `binary: true`
-on each `thumbnail.get`. A successful reply is one WebRTC binary message containing
-a UTF-8 JSON header (up to 256 bytes), one LF byte and the original JPEG (up to
-24 KiB). The header is a v1 `thumbnail` with `requestId`, `itemId`, `thumb` and
-`mime: "image/jpeg"`. It omits `data`. Only the first LF separates the header
-from the image. The request ID identifies the requested page. Errors always
-use JSON text. Phones omit `binary` on older desktops, and requests without
-`binary: true` receive the existing base64 JSON reply.
+Each successful `thumbnail.get` reply is one WebRTC binary message containing
+a UTF-8 JSON header (up to 256 bytes), one LF byte and the WebP image (up to
+24 KiB). The header contains `v: 1`, `type: "thumbnail"`, `requestId`, `itemId`,
+`thumb` and `mime: "image/webp"`. Only the first LF separates the header from
+the image. The request ID identifies the requested page. Errors use JSON text.
+
+The phone can request four thumbnails at once. The host can render four
+cache misses concurrently across all phones. One Rust process shares the
+deck cache, and replies can arrive out of order. Bible and slide list
+queries have a separate limit of three per phone.
 
 The sidecar caches up to 120 thumbnails per session by opaque token and page.
 It checks the source file version on reuse and verifies current peer access and
 the scheduled item’s token before delivery. Local paths stay on the desktop. Thumbnail requests have their own rate limit (an excess answers
 `rate_limited` without counting as a violation; a phone that keeps ignoring it
-is disconnected). At most three Bible lookups run at once per phone.
+is disconnected).
 
 Actions are rejected if `scheduleRevision` is stale, are rate limited per
 device, and only one action per device is in flight.

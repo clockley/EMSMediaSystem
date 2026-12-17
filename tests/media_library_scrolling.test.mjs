@@ -53,20 +53,20 @@ test("presentation card thumbnail URLs are cached only while the card stays conn
       return `ems-media://e0123456789abcdef/id/${encodeURIComponent(localPath.slice(1))}`;
     } },
     emsThumbnailUrlFromMediaUrl: (mediaUrl, index, opts) =>
-      `ems-thumbnail://e0123456789abcdef/id/${index}.png?w=${opts.width}&v=${opts.revision}`,
+      `ems-thumbnail://e0123456789abcdef/id/${index}.webp?w=${opts.width}&v=${opts.revision}`,
     document: { createElement: () => ({ src: "", addEventListener() {}, getAttribute: () => null }) },
   });
   vm.runInContext(`${code}\nthis.render = renderPresentationCardThumbnail;`, context);
   await context.render({ thumbnail: live, item: { id: "deck", kind: "presentation", contentIdentity: "v1", localPath: "/deck.pptx" } });
   assert.equal(
     context.posterCache.get("deck:v1:240"),
-    "ems-thumbnail://e0123456789abcdef/id/0.png?w=240&v=v1",
+    "ems-thumbnail://e0123456789abcdef/id/0.webp?w=240&v=v1",
   );
   await context.render({ thumbnail: gone, item: { id: "other", kind: "presentation", contentIdentity: "v2", localPath: "/other.pptx" } });
   assert.equal(context.posterCache.has("other:v2:240"), false);
   assert.equal(
     context.posterCache.get("deck:v1:240"),
-    "ems-thumbnail://e0123456789abcdef/id/0.png?w=240&v=v1",
+    "ems-thumbnail://e0123456789abcdef/id/0.webp?w=240&v=v1",
   );
 });
 
@@ -75,7 +75,7 @@ test("replacing the grid cancels obsolete reads and retains only displayed prese
   const functions = ["renderItems", "forgetPosterUrl", "releasePosters"].map(name =>
     source.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0]);
   const controller = new AbortController();
-  const cache = new Map([["keep", "ems-thumbnail://token/keep/0.png"], ["gone", "ems-thumbnail://token/gone/0.png"]]);
+  const cache = new Map([["keep", "ems-thumbnail://token/keep/0.webp"], ["gone", "ems-thumbnail://token/gone/0.webp"]]);
   const queue = [{}];
   const grid = {
     querySelectorAll(selector) { return selector.includes("ems-thumbnail:") ? [{src: cache.get("keep")}] : []; },
@@ -91,7 +91,7 @@ test("replacing the grid cancels obsolete reads and retains only displayed prese
   context.renderItems();
   assert.equal(controller.signal.aborted, true);
   assert.deepEqual(queue, []);
-  assert.deepEqual([...cache], [["keep", "ems-thumbnail://token/keep/0.png"]]);
+  assert.deepEqual([...cache], [["keep", "ems-thumbnail://token/keep/0.webp"]]);
   context.releasePosters();
   assert.equal(cache.size, 0);
 });

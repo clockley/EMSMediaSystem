@@ -144,9 +144,10 @@ func TestThumbnailIsFetchedFromMainAndSentOnlyForTheCurrentToken(t *testing.T) {
 	}
 
 	// The picture changed while the request was in flight: do not send the old one.
+	updated := writeThumbFixture(t, fixture.SourcePath, 20, 20, false)
+	updated.Thumb = "aaaaaaaaaaaaaaaa"
 	r.main.mu.Lock()
-	r.main.thumbResult.Thumb = "aaaaaaaaaaaaaaaa"
-	writeThumbFixture(t, fixture.SourcePath, 20, 20, false)
+	r.main.thumbResult = updated
 	r.main.mu.Unlock()
 	r.say(p, `{"v":1,"type":"thumbnail.get","requestId":"t3","itemId":"vid1"}`)
 	eventually(t, "mismatch refused", func() bool {

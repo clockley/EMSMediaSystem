@@ -96,6 +96,23 @@ fn stdio_binary_framed_render_and_encode() {
     assert_eq!(encoded["result"]["mime"], "image/jpeg");
     assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]));
 
+    send(
+        &mut stdin,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "slide.render",
+            "params": [{ "path": fixture, "slideIndex": 1, "format": "webp" }]
+        }),
+    );
+    let (rendered, webp) = read_binary_frame(&mut stdout);
+    assert_eq!(rendered["id"], 4);
+    assert_eq!(rendered["result"]["mime"], "image/webp");
+    assert!(rendered["result"].get("dataBase64").is_none());
+    assert!(webp.len() <= 24 * 1024);
+    let image = image::load_from_memory_with_format(&webp, image::ImageFormat::WebP).unwrap();
+    assert_eq!((image.width(), image.height()), (384, 216));
+
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success());

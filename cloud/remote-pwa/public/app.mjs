@@ -39,7 +39,7 @@ const PREPARE_INTERVAL_MS = 15_000;
 const ACTION_TIMEOUT_MS = 25_000;
 const RETRY_MS = [1500, 3000, 6000, 12000, 20000];
 const QUERY_TIMEOUT_MS = 15_000;
-const THUMB_CONCURRENCY = 2;
+const THUMB_CONCURRENCY = 4;
 const PREVIEW_RETRY_MS = [500, 1500, 3500];
 const SLIDE_KINDS = new Set(["song", "slides", "scripture"]);
 
@@ -1186,6 +1186,7 @@ function queueThumbs() {
         if (msg.itemId !== item.id || msg.thumb !== job.token) throw new Error("mismatch");
         thumbFailures.delete(job.key);
         const url = URL.createObjectURL(new Blob([msg.data], { type: "image/webp" }));
+        dropThumb(job.key);
         thumbs.set(job.key, url);
         if (!job.index) {
           for (const box of el.list.querySelectorAll(`.thumb[data-thumb="${job.token}"]`)) fillThumb(box, item);
@@ -1550,6 +1551,8 @@ function sessionReset() {
   if (!cachedSnapshot) clearThumbs();
   dropQueries();
   resetThumbRequests();
+  clearTimeout(slideRetryTimer);
+  slideRetryTimer = 0;
   slideCache.clear();
   clearSlideCards();
   nowFrame = null;
@@ -1818,6 +1821,7 @@ async function keepAwake() {
   }
 }
 function releaseWake() {
+  document.removeEventListener("pointerdown", keepAwake);
   wakeLock?.release().catch(() => {});
   wakeLock = null;
 }

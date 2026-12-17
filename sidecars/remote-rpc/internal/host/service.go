@@ -227,18 +227,19 @@ type livePeer struct {
 	signaling              SignalConn    // protected by Service.mu, only during negotiation
 	ready                  chan struct{} // closed once conn is assigned
 
-	mu          sync.Mutex
-	open        bool
-	helloed     bool
-	inflight    bool
-	violations  int
-	thumbDenied int
-	limiter     *bucket
-	thumbs      *bucket       // thumbnail requests come in bursts and are limited separately
-	queries     chan struct{} // bounds lookups running for this phone at once
-	seen        map[string]cached
-	seenOrder   []string
-	helloTimer  *time.Timer
+	mu           sync.Mutex
+	open         bool
+	helloed      bool
+	inflight     bool
+	violations   int
+	thumbDenied  int
+	limiter      *bucket
+	thumbs       *bucket       // thumbnail requests come in bursts and are limited separately
+	queries      chan struct{} // Bible and slide list lookups
+	thumbQueries chan struct{} // a full grid must not block other lookups
+	seen         map[string]cached
+	seenOrder    []string
+	helloTimer   *time.Timer
 }
 
 type cached struct{ reply []byte }

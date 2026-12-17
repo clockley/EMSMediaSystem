@@ -719,8 +719,13 @@ func Thumbnail(req Client, thumb string, data []byte) []byte {
 // ValidThumbnail bounds the renderer's output without decompressing its pixels.
 func ValidThumbnail(data []byte) bool {
 	if len(data) < 20 || len(data) > MaxThumbBytes ||
-		int(binary.LittleEndian.Uint32(data[4:8])) != len(data)-8 ||
+		uint64(binary.LittleEndian.Uint32(data[4:8])) != uint64(len(data)-8) ||
 		(string(data[12:16]) != "VP8 " && string(data[12:16]) != "VP8L") {
+		return false
+	}
+	// Both Rust encoders emit a single image chunk with even-byte padding.
+	size := uint64(binary.LittleEndian.Uint32(data[16:20]))
+	if 20+size+size%2 != uint64(len(data)) {
 		return false
 	}
 	cfg, err := webp.DecodeConfig(bytes.NewReader(data))

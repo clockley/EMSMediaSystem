@@ -340,6 +340,17 @@ struct RenderSlideParams {
     background: Option<String>,
 }
 
+impl RenderSlideParams {
+    // ems-thumbnail requests a fixed pixel width. The phone supplies a
+    // bounding box and byte budget, which always take precedence.
+    fn fixed_width(&self) -> bool {
+        self.width.is_some()
+            && self.max_width.is_none()
+            && self.max_height.is_none()
+            && self.max_bytes.is_none()
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EncodeImageParams {
@@ -657,8 +668,21 @@ fn encode_fast_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Stri
     Ok(out)
 }
 
-// Encode once, next to the rasterizer. Keep sharp slide edges lossless when
-// possible and try lossy WebP at full size before shrinking a busy picture.
+fn encode_lossless_webp(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    color: ExtendedColorType,
+) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+        .encode(pixels, width, height, color)
+        .map_err(|e| format!("Lossless WebP encoding failed: {e}"))?;
+    Ok(bytes)
+}
+
+// Keep sharp slide edges lossless when possible. Try lossy WebP at full
+// size before shrinking a busy picture.
 fn remote_webp(
     mut rgb: RgbImage,
     slide: bool,
@@ -677,13 +701,12 @@ fn remote_webp(
         }
         let mut bytes = Vec::new();
         if lossless {
-            image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
-                .encode(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)
-                .map_err(|e| format!("Lossless WebP encoding failed: {e}"))?;
+            bytes = encode_lossless_webp(rgb.as_raw(), w, h, ExtendedColorType::Rgb8)?;
         }
         if !lossless || bytes.len() > limit {
             lossless = false;
-            bytes = encoder.encode_rgb(w, h, rgb.as_raw())
+            bytes = encoder
+                .encode_rgb(w, h, rgb.as_raw())
                 .map_err(|e| format!("WebP encoding failed: {e}"))?;
         }
         if bytes.len() <= limit {
@@ -701,9 +724,16 @@ fn remote_webp(
 fn embedded_cover(path: &str) -> Option<Vec<u8>> {
     const LIMIT: u64 = 2 << 20;
     let mut zip = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
-    let name = zip.file_names().flatten().find(|name| matches!(name.to_ascii_lowercase().as_str(),
-        "docprops/thumbnail.jpeg" | "docprops/thumbnail.jpg" | "docprops/thumbnail.png"
-    ))?.into_owned();
+    let name = zip
+        .file_names()
+        .flatten()
+        .find(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "docprops/thumbnail.jpeg" | "docprops/thumbnail.jpg" | "docprops/thumbnail.png"
+            )
+        })?
+        .into_owned();
     let entry = zip.by_name(&name).ok()?;
     if entry.size() > LIMIT {
         return None;
@@ -750,7 +780,10 @@ fn handle_slide_render(
         serde_json::from_value(param).map_err(|e| format!("Invalid slide.render params: {e}"))?;
 
     let result = render_slide(state, &req, cancel_flag);
-    if result.is_err() && req.slide_index == 0 && req.format.as_deref() == Some("webp")
+    if result.is_err()
+        && req.slide_index == 0
+        && req.format.as_deref() == Some("webp")
+        && !req.fixed_width()
         && !cancel_flag.load(Ordering::Relaxed)
     {
         if let Some(cover) = req.path.as_deref().and_then(embedded_cover) {
@@ -787,8 +820,9 @@ fn render_slide(
     let (slide_w_pt, slide_h_pt) = slide_points(cx, cy);
     let format = req.format.as_deref().unwrap_or("png");
 
+    let desktop = format == "png" || (format == "webp" && req.fixed_width());
     let target_width: u32 = match format {
-        "png" => {
+        _ if desktop => {
             let w = req.width.unwrap_or(240).clamp(16, 640);
             let h = ((w as f64) * (cy as f64) / (cx as f64)).round().max(1.0);
             if !h.is_finite() || h > MAX_THUMBNAIL_HEIGHT {
@@ -872,15 +906,28 @@ fn render_slide(
     }
 
     match format {
-        "png" => {
-            let png = encode_fast_png(&slide.rgba, slide.width, slide.height)?;
+        _ if desktop => {
+            // Keep the original RGBA raster and report the deck dimensions
+            // in points for the desktop's X-Slide-Width/Height headers.
+            let (mime, bytes) = if format == "webp" {
+                let bytes = encode_lossless_webp(
+                    &slide.rgba,
+                    slide.width,
+                    slide.height,
+                    ExtendedColorType::Rgba8,
+                )?;
+                ("image/webp", bytes)
+            } else {
+                let bytes = encode_fast_png(&slide.rgba, slide.width, slide.height)?;
+                ("image/png", bytes)
+            };
             Ok((
                 json!({
-                    "mime": "image/png",
+                    "mime": mime,
                     "width": slide_w_pt,
                     "height": slide_h_pt,
                 }),
-                png,
+                bytes,
             ))
         }
         "jpeg" | "webp" => {
@@ -1451,6 +1498,28 @@ mod tests {
     }
 
     #[test]
+    fn desktop_webp_retains_full_width_slide_points_and_pixels() {
+        let state = test_state();
+        let flag = AtomicBool::new(false);
+        for name in ["builds.pptx", "builds.ppt"] {
+            let mut req = json!({ "path": fixture_path(name), "slideIndex": 0, "width": 640 });
+            let (original, png) = handle_slide_render(&state, req.clone(), &flag).unwrap();
+            req["format"] = json!("webp");
+            let (meta, webp) = handle_slide_render(&state, req.clone(), &flag).unwrap();
+            assert_eq!(meta["mime"], "image/webp");
+            assert_eq!(meta["width"], original["width"]);
+            assert_eq!(meta["height"], original["height"]);
+            let image = image::load_from_memory_with_format(&webp, image::ImageFormat::WebP).unwrap();
+            assert_eq!(image.dimensions(), (640, 360));
+            assert_eq!(image.to_rgba8(), image::load_from_memory(&png).unwrap().to_rgba8());
+
+            req["maxBytes"] = json!(24 * 1024);
+            let (_, mobile) = handle_slide_render(&state, req, &flag).unwrap();
+            assert_eq!(image::load_from_memory(&mobile).unwrap().dimensions(), (384, 216));
+        }
+    }
+
+    #[test]
     fn renders_inherited_theme_picture_with_the_background_reference_color() {
         // Ion uses a duotone picture in the third background style. The
         // master maps bg2 to the dark theme color behind light foregrounds.
@@ -1665,7 +1734,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_mixed_builds_and_jpeg_remote_within_max_bytes() {
+    fn renders_mixed_builds_and_jpeg_within_max_bytes() {
         let state = test_state();
         let path = fixture_path("mixed-builds.pptx");
         let flag = AtomicBool::new(false);
@@ -1687,6 +1756,32 @@ mod tests {
         assert_eq!(meta["mime"], "image/jpeg");
         assert!(jpg_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
         assert!(jpg_bytes.len() <= 24 * 1024);
+    }
+
+    #[test]
+    fn remote_webp_preserves_slide_pixels_and_bounds_detailed_images() {
+        let slide = RgbImage::from_fn(384, 216, |x, y| {
+            if x == y { Rgb([0, 0, 0]) } else { Rgb([255, 255, 255]) }
+        });
+        let (meta, bytes) = remote_webp(slide.clone(), true, None).unwrap();
+        assert_eq!(meta["mime"], "image/webp");
+        assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgb8(), slide);
+
+        // Incompressible pixels exercise the byte cap even when the caller
+        // supplies a larger limit.
+        let mut noise = slide;
+        let mut seed = 1u32;
+        for byte in noise.as_mut() {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (seed >> 24) as u8;
+        }
+        let (meta, bytes) = remote_webp(noise, true, Some(usize::MAX)).unwrap();
+        assert!(bytes.len() <= 24 * 1024);
+        let (w, h) = image::load_from_memory(&bytes).unwrap().dimensions();
+        assert_eq!((w, h), (192, 108));
+        assert_eq!(meta["width"], w);
+        assert_eq!(meta["height"], h);
+        assert!(remote_webp(RgbImage::new(1, 1), true, Some(1)).is_err());
     }
 
     #[test]

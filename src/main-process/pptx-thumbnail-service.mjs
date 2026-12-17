@@ -530,23 +530,21 @@ export function createPptxThumbnailService({
     cachedBytes = 0;
   }
 
-  async function renderSlidePng(localPath, slideIndex = 0, width = 240, { signal } = {}) {
+  async function renderSlideWebP(localPath, slideIndex = 0, width = 240, { signal } = {}) {
     const result = await call(
       "slide.render",
       {
         path: localPath,
         slideIndex: Number.isInteger(slideIndex) && slideIndex >= 0 ? slideIndex : 0,
         width: Number(width) > 0 ? Math.round(Number(width)) : 240,
-        format: "png",
+        format: "webp",
       },
       { signal },
     );
-    return {
-      data: result.data,
-      mime: result.mime || "image/png",
-      width: result.width,
-      height: result.height,
-    };
+    if (result.mime !== "image/webp" || !result.data.length) {
+      throw new Error("Invalid WebP thumbnail");
+    }
+    return result;
   }
 
   // A file stat cannot be interrupted. Keep its subscribers detachable so a
@@ -599,7 +597,7 @@ export function createPptxThumbnailService({
     const hit = cacheGet(key);
     if (hit) return Promise.resolve(hit);
     return sharedRequest(inflight, key, signal, async renderSignal => {
-      const entry = await renderSlidePng(localPath, slideIndex, width, { signal: renderSignal });
+      const entry = await renderSlideWebP(localPath, slideIndex, width, { signal: renderSignal });
       renderSignal.throwIfAborted();
       const after = await stat(localPath, { bigint: true });
       renderSignal.throwIfAborted();
@@ -683,7 +681,7 @@ export function createPptxThumbnailService({
   }
 
   return {
-    renderSlidePng,
+    renderSlideWebP,
     createProtocolHandler,
     warm() {
       if (!closed) void ensureStarted().catch(() => {});

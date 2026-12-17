@@ -215,7 +215,9 @@ func TestThumbnailWebP(t *testing.T) {
 	data, _ := hex.DecodeString("52494646220000005745425056503820160000001001009d012a0100010001c0280000142000fefc9d00")
 	badWidth := bytes.Clone(data)
 	badWidth[27] = 2
-	for _, bad := range [][]byte{nil, []byte("junk"), {0xff, 0xd8, 0xff}, badWidth, data[:32], make([]byte, MaxThumbBytes+1)} {
+	badSize := bytes.Clone(data)
+	badSize[16] -= 2
+	for _, bad := range [][]byte{nil, []byte("junk"), {0xff, 0xd8, 0xff}, badWidth, badSize, data[:32], make([]byte, MaxThumbBytes+1)} {
 		if Thumbnail(req, token, bad) != nil {
 			t.Fatal("accepted invalid WebP")
 		}

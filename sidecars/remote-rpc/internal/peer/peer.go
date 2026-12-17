@@ -324,7 +324,7 @@ func (p *Peer) SendText(b []byte) error {
 	return p.send(b, true)
 }
 
-// SendBinary applies the same channel and backpressure checks to a JPEG frame.
+// SendBinary applies the same channel and backpressure checks to thumbnail frames.
 func (p *Peer) SendBinary(b []byte) error {
 	return p.send(b, false)
 }

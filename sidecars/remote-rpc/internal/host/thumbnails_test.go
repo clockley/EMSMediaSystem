@@ -178,11 +178,12 @@ func TestThumbnailRequiresRendererAndRespectsGlobalLimit(t *testing.T) {
 	if _, err := r.svc.loadThumbnail(t.Context(), req, thumbToken); err != errThumbnailUnavailable {
 		t.Fatalf("no renderer: %v", err)
 	}
-	r.svc.thumbnailSlots <- struct{}{}
-	r.svc.thumbnailSlots <- struct{}{}
-	defer func() { <-r.svc.thumbnailSlots; <-r.svc.thumbnailSlots }()
+	for range 4 {
+		r.svc.thumbnailSlots <- struct{}{}
+		defer func() { <-r.svc.thumbnailSlots }()
+	}
 	if _, err := r.svc.loadThumbnail(context.Background(), req, thumbToken); err != errThumbnailBusy {
-		t.Fatalf("third render: %v", err)
+		t.Fatalf("fifth render: %v", err)
 	}
 }
 

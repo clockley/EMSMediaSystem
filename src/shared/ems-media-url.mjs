@@ -171,7 +171,7 @@ export function isEmsThumbnailUrl(url) {
 
 /**
  * Derive an `ems-thumbnail://` URL from a registered `ems-media://` URL.
- * Shape: ems-thumbnail://<token>/<mediaId>/<slideIndex>.png?w=<width>[&v=<revision>]
+ * Shape: ems-thumbnail://<token>/<mediaId>/<slideIndex>.webp?w=<width>[&v=<revision>]
  */
 export function emsThumbnailUrlFromMediaUrl(
   emsMediaUrl,
@@ -182,7 +182,7 @@ export function emsThumbnailUrlFromMediaUrl(
   if (!parsed) return "";
   const index = Number.isInteger(slideIndex) && slideIndex >= 0 ? Math.min(9999, slideIndex) : 0;
   const clampedWidth = Math.max(16, Math.min(640, Math.round(Number(width) || 240)));
-  let url = `${EMS_THUMBNAIL_URL_PREFIX}${parsed.token}/${parsed.mediaId}/${index}.png?w=${clampedWidth}`;
+  let url = `${EMS_THUMBNAIL_URL_PREFIX}${parsed.token}/${parsed.mediaId}/${index}.webp?w=${clampedWidth}`;
   if (revision !== undefined && revision !== null && String(revision).length > 0) {
     url += `&v=${encodeURIComponent(String(revision))}`;
   }
@@ -195,7 +195,7 @@ export function emsThumbnailUrlFromMediaUrl(
 export function parseEmsThumbnailUrl(url) {
   if (!isEmsThumbnailUrl(url)) return null;
   const match = String(url).match(
-    /^[^:]+:\/\/([^/?#]+)\/([^/?#]+)\/(\d+)\.png(?:\?([^#]*))?(?:#.*)?$/,
+    /^[^:]+:\/\/([^/?#]+)\/([^/?#]+)\/(\d+)\.webp(?:\?([^#]*))?(?:#.*)?$/,
   );
   if (!match) return null;
   const token = match[1].toLowerCase();

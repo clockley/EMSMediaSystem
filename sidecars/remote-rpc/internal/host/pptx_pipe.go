@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"emsmediasystem/remote-rpc/internal/protocol"
 )
@@ -19,16 +21,27 @@ type thumbnailRenderer interface {
 	close()
 }
 
-// One request owns both directions of the pipe until its entire frame is read.
-// The renderer serializes slides from the same deck and retains its parsed deck.
+type slideResult struct {
+	data []byte
+	err  error
+}
+
+// One child keeps the parsed deck warm. Its workers can finish in any order,
+// so serialize only the writes and dispatch complete frames by JSON-RPC ID.
 type slidePipe struct {
-	binary string
-	args   []string
-	slot   chan struct{}
-	cmd    *exec.Cmd
-	input  *json.Encoder
-	output io.Reader
-	nextID uint64
+	binary      string
+	args        []string
+	cancelGrace time.Duration
+
+	mu          sync.Mutex
+	wg          sync.WaitGroup
+	cmd         *exec.Cmd
+	nextID      uint64
+	writes      chan map[string]any
+	pending     map[uint64]chan slideResult
+	cancelling  map[uint64]struct{}
+	cancelTimer *time.Timer
+	timedOut    bool
 }
 
 func newSlidePipe() thumbnailRenderer {
@@ -42,7 +55,7 @@ func newSlidePipe() thumbnailRenderer {
 	if info, err := os.Stat(binary); err != nil || !info.Mode().IsRegular() {
 		return nil
 	}
-	p := &slidePipe{binary: binary, slot: make(chan struct{}, 1)}
+	p := &slidePipe{binary: binary}
 	root := filepath.Dir(bin)
 	for _, dir := range []string{filepath.Join(root, "app.asar.unpacked"), root, filepath.Dir(root)} {
 		fonts := filepath.Join(dir, "fonts", "OfficeFallbacks")
@@ -54,70 +67,98 @@ func newSlidePipe() thumbnailRenderer {
 	return p
 }
 
-func (p *slidePipe) start() error {
+func (p *slidePipe) grace() time.Duration {
+	if p.cancelGrace > 0 {
+		return p.cancelGrace
+	}
+	return 2 * time.Second
+}
+
+func (p *slidePipe) startLocked() error {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		return err
+	}
 	cmd := exec.Command(p.binary, p.args...)
 	hideSlideWindow(cmd)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		return err
-	}
+	cmd.Stdin = inR
+	cmd.Stdout = outW
 	if err := cmd.Start(); err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
 		return err
 	}
-	p.cmd, p.input, p.output = cmd, json.NewEncoder(in), out
+	_ = inR.Close()
+	_ = outW.Close()
+
+	p.cmd = cmd
+	p.pending = make(map[uint64]chan slideResult)
+	p.cancelling = make(map[uint64]struct{})
+	p.timedOut = false
+	// Leave room for a cancellation per outstanding request. A blocked child
+	// must never hold the mutex or prevent the deadline from killing it.
+	writes := make(chan map[string]any, 2*thumbnailMaxConcurrent)
+	p.writes = writes
+	p.wg.Add(2)
+	go func() {
+		defer p.wg.Done()
+		defer inW.Close()
+		encoder := json.NewEncoder(inW)
+		for msg := range writes {
+			if err := encoder.Encode(msg); err != nil {
+				p.mu.Lock()
+				if p.cmd == cmd {
+					p.resetLocked(err)
+				}
+				p.mu.Unlock()
+				return
+			}
+		}
+	}()
+	go func() {
+		defer p.wg.Done()
+		defer func() {
+			_ = outR.Close()
+			_ = cmd.Wait()
+		}()
+		p.readReplies(cmd, outR)
+	}()
 	return nil
 }
 
-func (p *slidePipe) reset() {
-	if p.cmd != nil {
-		_ = p.cmd.Process.Kill()
-		_ = p.cmd.Wait()
-		p.cmd, p.input, p.output = nil, nil, nil
+func (p *slidePipe) resetLocked(err error) {
+	if p.cmd == nil {
+		return
 	}
+	if p.cancelTimer != nil {
+		p.cancelTimer.Stop()
+		p.cancelTimer = nil
+	}
+	close(p.writes)
+	_ = p.cmd.Process.Kill()
+	for _, result := range p.pending {
+		result <- slideResult{err: err}
+	}
+	p.cmd, p.writes, p.pending, p.cancelling = nil, nil, nil, nil
+	p.timedOut = false
 }
 
 func (p *slidePipe) close() {
-	p.slot <- struct{}{}
-	p.reset()
-	<-p.slot
+	p.mu.Lock()
+	p.resetLocked(context.Canceled)
+	p.mu.Unlock()
+	p.wg.Wait()
 }
 
 func (p *slidePipe) render(ctx context.Context, method, path string, index int) ([]byte, error) {
-	select {
-	case p.slot <- struct{}{}:
-		defer func() { <-p.slot }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if p.cmd == nil {
-		if err := p.start(); err != nil {
-			return nil, err
-		}
-	}
-	// Interrupt blocked pipe I/O on disconnect. A partial frame cannot be
-	// reused, and the callback must only ever kill this particular process.
-	process := p.cmd.Process
-	stop := context.AfterFunc(ctx, func() { _ = process.Kill() })
-	data, err := p.exchange(method, path, index)
-	if !stop() || (err != nil && !errors.Is(err, errThumbnailUnavailable)) {
-		p.reset()
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	return data, err
-}
-
-func (p *slidePipe) exchange(method, path string, index int) ([]byte, error) {
-	p.nextID++
 	params := map[string]any{
 		"path": path, "format": "webp", "maxWidth": protocol.MaxThumbWidth,
 		"maxHeight": protocol.MaxThumbHeight, "maxBytes": protocol.MaxThumbBytes,
@@ -126,32 +167,149 @@ func (p *slidePipe) exchange(method, path string, index int) ([]byte, error) {
 	if method == "slide.render" {
 		params["slideIndex"] = index
 	}
-	err := p.input.Encode(map[string]any{
-		"jsonrpc": "2.0", "method": method, "id": p.nextID, "params": []any{params},
-	})
+	id, result, err := p.submit(ctx, method, params)
 	if err != nil {
 		return nil, err
 	}
-	meta, err := readSlideField(p.output, 1<<20)
+	select {
+	case reply := <-result:
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return reply.data, reply.err
+	case <-ctx.Done():
+		p.cancel(id, errors.Is(ctx.Err(), context.DeadlineExceeded))
+		return nil, ctx.Err()
+	}
+}
+
+func (p *slidePipe) submit(ctx context.Context, method string, params map[string]any) (uint64, <-chan slideResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	if p.cmd == nil {
+		if err := p.startLocked(); err != nil {
+			return 0, nil, err
+		}
+	}
+	if len(p.pending)+len(p.cancelling) >= thumbnailMaxConcurrent {
+		return 0, nil, errThumbnailBusy
+	}
+	p.nextID++
+	id := p.nextID
+	result := make(chan slideResult, 1)
+	select {
+	case p.writes <- map[string]any{"jsonrpc": "2.0", "method": method, "id": id, "params": []any{params}}:
+		p.pending[id] = result
+		return id, result, nil
+	default:
+		return 0, nil, errThumbnailBusy
+	}
+}
+
+func (p *slidePipe) cancel(id uint64, timedOut bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending[id] == nil {
+		return
+	}
+	delete(p.pending, id)
+	if len(p.pending) == 0 {
+		// A lone stuck rasterizer must not block the next request.
+		p.resetLocked(context.Canceled)
+		return
+	}
+	if timedOut {
+		p.timedOut = true
+	}
+	p.cancelling[id] = struct{}{}
+	if p.cancelTimer == nil {
+		cmd := p.cmd
+		var timer *time.Timer
+		timer = time.AfterFunc(p.grace(), func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.cmd == cmd && p.cancelTimer == timer && len(p.cancelling) > 0 {
+				p.resetLocked(context.DeadlineExceeded)
+			}
+		})
+		p.cancelTimer = timer
+	}
+	select {
+	case p.writes <- map[string]any{"jsonrpc": "2.0", "method": "cancel", "params": []any{map[string]any{"id": id}}}:
+	default:
+		p.resetLocked(context.Canceled)
+	}
+}
+
+func (p *slidePipe) readReplies(cmd *exec.Cmd, out io.Reader) {
+	for {
+		id, result, err := readSlideReply(out)
+		p.mu.Lock()
+		if p.cmd != cmd {
+			p.mu.Unlock()
+			return
+		}
+		if err == nil && (id == 0 || id > p.nextID) {
+			err = errors.New("invalid slide response id")
+		}
+		if err != nil {
+			p.resetLocked(err)
+			p.mu.Unlock()
+			return
+		}
+		// Drain the entire frame even when its caller has disconnected.
+		if waiter := p.pending[id]; waiter != nil {
+			delete(p.pending, id)
+			waiter <- result
+			if len(p.pending) == 0 && len(p.cancelling) > 0 && p.timedOut {
+				p.resetLocked(context.DeadlineExceeded)
+				p.mu.Unlock()
+				return
+			}
+		} else {
+			delete(p.cancelling, id)
+			if len(p.cancelling) == 0 {
+				p.timedOut = false
+				if p.cancelTimer != nil {
+					p.cancelTimer.Stop()
+					p.cancelTimer = nil
+				}
+			}
+		}
+		p.mu.Unlock()
+	}
+}
+
+func readSlideReply(out io.Reader) (uint64, slideResult, error) {
+	meta, err := readSlideField(out, 1<<20)
 	if err != nil {
-		return nil, err
+		return 0, slideResult{}, err
 	}
 	var reply struct {
 		ID     uint64
 		Result struct{ MIME string }
-		Error  json.RawMessage
+		Error  *struct{ Code int }
 	}
-	if json.Unmarshal(meta, &reply) != nil || reply.ID != p.nextID {
-		return nil, errors.New("invalid slide response")
+	if json.Unmarshal(meta, &reply) != nil {
+		return 0, slideResult{}, errors.New("invalid slide response")
 	}
-	data, err := readSlideField(p.output, protocol.MaxThumbBytes)
+	data, err := readSlideField(out, protocol.MaxThumbBytes)
 	if err != nil {
-		return nil, err
+		return 0, slideResult{}, err
 	}
-	if len(reply.Error) != 0 || reply.Result.MIME != "image/webp" || !protocol.ValidThumbnail(data) {
-		return nil, errThumbnailUnavailable
+	if reply.Error != nil {
+		if reply.Error.Code == -32001 {
+			return reply.ID, slideResult{err: errThumbnailBusy}, nil
+		}
+		return reply.ID, slideResult{err: errThumbnailUnavailable}, nil
 	}
-	return data, nil
+	if reply.Result.MIME != "image/webp" || !protocol.ValidThumbnail(data) {
+		return reply.ID, slideResult{err: errThumbnailUnavailable}, nil
+	}
+	return reply.ID, slideResult{data: data}, nil
 }
 
 func readSlideField(r io.Reader, limit int) ([]byte, error) {

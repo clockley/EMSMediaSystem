@@ -21,7 +21,7 @@ function makeSlide() {
 function harness({ snapshot = { revision: 0, media: null, playback: null },
   getNextPptx = async () => new ArrayBuffer(8),
   getNextPptxUrl = (deckKey) => `ems-media://test/${deckKey}`,
-  renderPptx = ({ url, slideIndex, width }) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.png?w=${width || 0}`,
+  renderPptx = ({ url, slideIndex, width }) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.webp?w=${width || 0}`,
   holdOpen = false } = {}) {
   const elements = new Map(), callbacks = {}, intervals = new Map(), removed = [];
   const acknowledgements = [], sourceWrites = [], deckRequests = [], renders = [], warnings = [];
@@ -666,7 +666,7 @@ test("stage requests a live audience RTC peer stream when available and replaces
     createStageVideoSync: () => sync,
     createNativeSlideRenderer: () => native,
     PptxPlayback: class { destroy() {} },
-    emsThumbnailUrlFromMediaUrl: (url, slideIndex) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.png`,
+    emsThumbnailUrlFromMediaUrl: (url, slideIndex) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.webp`,
   });
   vm.runInContext(source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, ""), context);
   await settle();

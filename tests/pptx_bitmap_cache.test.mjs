@@ -20,7 +20,7 @@ const MEDIA_URL = `ems-media://${TOKEN}/deck-id-1234567890/Presentation.pptx`;
 
 test("emsThumbnailUrlFromMediaUrl and parseEmsThumbnailUrl validate tokens, slide indices, widths, and revisions", () => {
   const url = emsThumbnailUrlFromMediaUrl(MEDIA_URL, 3, { width: 220, revision: "v1" });
-  assert.equal(url, `ems-thumbnail://${TOKEN}/deck-id-1234567890/3.png?w=220&v=v1`);
+  assert.equal(url, `ems-thumbnail://${TOKEN}/deck-id-1234567890/3.webp?w=220&v=v1`);
   assert.equal(isEmsThumbnailUrl(url), true);
   assert.deepEqual(parseEmsThumbnailUrl(url), {
     token: TOKEN,
@@ -35,9 +35,10 @@ test("emsThumbnailUrlFromMediaUrl and parseEmsThumbnailUrl validate tokens, slid
   assert.equal(parseEmsThumbnailUrl(clamped).width, 640);
   assert.equal(emsThumbnailUrlFromMediaUrl("https://example.com/a.pptx", 0), "");
 
-  // Rejects bad tokens, traversal segments, and non-png paths.
-  assert.equal(parseEmsThumbnailUrl(`ems-thumbnail://12345/deck-id-1234567890/0.png`), null);
-  assert.equal(parseEmsThumbnailUrl(`ems-thumbnail://${TOKEN}/../0.png`), null);
+  // Rejects bad tokens, traversal segments, and non-WebP paths.
+  assert.equal(parseEmsThumbnailUrl(`ems-thumbnail://12345/deck-id-1234567890/0.webp`), null);
+  assert.equal(parseEmsThumbnailUrl(`ems-thumbnail://${TOKEN}/../0.webp`), null);
+  assert.equal(parseEmsThumbnailUrl(`ems-thumbnail://${TOKEN}/deck-id-1234567890/0.png`), null);
   assert.equal(parseEmsThumbnailUrl(`ems-thumbnail://${TOKEN}/deck-id-1234567890/0.jpg`), null);
 });
 
@@ -84,11 +85,11 @@ test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// w
   });
 
   // HTTP method & auth/validation boundaries
-  assert.equal((await handler({ method: "POST", url: `ems-thumbnail://${TOKEN}/deck-id-1234567890/0.png` })).status, 405);
-  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://${TOKEN}/bad/../../x.png` })).status, 400);
-  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://wrongtoken01234567/deck-id-1234567890/0.png` })).status, 403);
-  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://${TOKEN}/missing-id-123456/0.png` })).status, 404);
-  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://${TOKEN}/deck-id-1234567890/999.png` })).status, 404);
+  assert.equal((await handler({ method: "POST", url: `ems-thumbnail://${TOKEN}/deck-id-1234567890/0.webp` })).status, 405);
+  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://${TOKEN}/bad/../../x.webp` })).status, 400);
+  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://wrongtoken01234567/deck-id-1234567890/0.webp` })).status, 403);
+  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://${TOKEN}/missing-id-123456/0.webp` })).status, 404);
+  assert.equal((await handler({ method: "GET", url: `ems-thumbnail://${TOKEN}/deck-id-1234567890/999.webp` })).status, 404);
 
   // Concurrent requests for the same slide share one render and populate cache.
   const thumbUrl = emsThumbnailUrlFromMediaUrl(MEDIA_URL, 0, { width: 240, revision: "1" });
@@ -98,19 +99,21 @@ test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// w
   ]);
   assert.equal(resA.status, 200);
   assert.equal(resB.status, 200);
-  assert.equal(resA.headers.get("Content-Type"), "image/png");
+  assert.equal(resA.headers.get("Content-Type"), "image/webp");
   assert.equal(resA.headers.get("Cache-Control"), "no-store");
   assert.ok(Number(resA.headers.get("X-Slide-Width")) > 0);
   assert.ok(Number(resA.headers.get("X-Slide-Height")) > 0);
   const bytesA = Buffer.from(await resA.arrayBuffer());
   const bytesB = Buffer.from(await resB.arrayBuffer());
-  assert.deepEqual([...bytesA.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.equal(bytesA.toString("ascii", 0, 4), "RIFF");
+  assert.equal(bytesA.toString("ascii", 8, 16), "WEBPVP8L");
   assert.equal(bytesA.equals(bytesB), true);
   assert.equal(service.cacheStats().entries, 1);
 
   // HEAD returns headers with empty body.
   const headRes = await handler({ method: "HEAD", url: thumbUrl });
   assert.equal(headRes.status, 200);
+  assert.equal(headRes.headers.get("Content-Type"), "image/webp");
   assert.equal(Number(headRes.headers.get("Content-Length")), bytesA.length);
   assert.equal((await headRes.arrayBuffer()).byteLength, 0);
 
@@ -133,7 +136,7 @@ test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// w
   const afterReplace = await handler({ method: "GET", url: thumbUrl });
   assert.equal(afterReplace.status, 200);
   const replacedBytes = Buffer.from(await afterReplace.arrayBuffer());
-  assert.deepEqual([...replacedBytes.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+  assert.equal(replacedBytes.toString("ascii", 8, 16), "WEBPVP8L");
 
   // Aborted request cancels cleanly without caching.
   const ctrl = new AbortController();
@@ -145,7 +148,7 @@ test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// w
   });
   assert.equal(abortedRes.status, 499);
 
-  // Audience stage encoding remains separate from the mobile WebP path.
+  // Standalone stage images still use JPEG.
   const svgPath = path.join(dir, "sample.svg");
   await writeFile(svgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#ff0000"/></svg>');
   const stageSvg = await service.renderStageImage(svgPath);
@@ -215,10 +218,10 @@ test("a replacement sidecar rejects old RPCs even before the previous pipes clos
     },
   });
   t.after(() => service.destroy());
-  const old = assert.rejects(service.renderSlidePng("/deck.pptx", 0), /sidecar stopped/);
+  const old = assert.rejects(service.renderSlideWebP("/deck.pptx", 0), /sidecar stopped/);
   await new Promise(resolve => setImmediate(resolve));
   children[0].exitCode = 1;
-  const next = assert.rejects(service.renderSlidePng("/deck.pptx", 1), /service is closed/);
+  const next = assert.rejects(service.renderSlideWebP("/deck.pptx", 1), /service is closed/);
   await old;
   children[0].emit("close", 1);
   assert.equal(children.length, 2);
@@ -271,11 +274,11 @@ test("bad thumbnail inputs and corrupt replies release RPC slots and listeners",
   t.after(() => service.destroy());
   const { signal } = new AbortController();
   for (let i = 0; i < 16; i++) {
-    await assert.rejects(service.renderSlidePng(1n, 0, 240, { signal }), TypeError);
+    await assert.rejects(service.renderSlideWebP(1n, 0, 240, { signal }), TypeError);
     assert.equal(getEventListeners(signal, "abort").length, 0);
   }
   for (const text of ["null", "{"]) {
-    const pending = assert.rejects(service.renderSlidePng("/deck.pptx", 0, 240, { signal }), /Invalid thumbnail/);
+    const pending = assert.rejects(service.renderSlideWebP("/deck.pptx", 0, 240, { signal }), /Invalid thumbnail/);
     await new Promise(setImmediate);
     const child = children.at(-1);
     assert.equal(child.frames.length, 1);

@@ -65,7 +65,7 @@ export const REMOTE_STATUS_CHANNEL = "remote:status";
 const ACTION_TIMEOUT_MS = 8000;
 const THUMBNAIL_TIMEOUT_MS = 8000;
 const THUMBNAIL_PENDING = Symbol("thumbnail pending");
-const THUMBNAIL_MAX_CONCURRENT = 2;
+const THUMBNAIL_MAX_CONCURRENT = 4;
 // Leave room for both bounded HTTP attempts and sidecar IPC.
 const MANAGEMENT_TIMEOUT_MS = 30000;
 const START_TIMEOUT_MS = 20000;

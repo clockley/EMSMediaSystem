@@ -37,6 +37,7 @@ async function main() {
     const { RemoteConnection } = await import("./connection.mjs");
     const send = RemoteConnection.prototype.send;
     window.reads = {};
+    window.held = [];
     window.lists = 0;
     window.missing = true;
     RemoteConnection.prototype.send = function (text) {
@@ -48,6 +49,10 @@ async function main() {
         return true;
       }
       if (type === "thumbnail.get" && itemId === "slides-1") {
+        if (window.held) {
+          window.held.push({ index, release: () => this.send(text) });
+          return true;
+        }
         reads[index] = (reads[index] || 0) + 1;
         // A different reply type with the same ID must leave the WebP pending.
         if (index === 4) this.onMessage(JSON.stringify({ v: 1, type: "slides.result", requestId,
@@ -68,6 +73,9 @@ async function main() {
   await waitFor('document.querySelector("#slides-status").textContent.startsWith("Show the presentation")');
   assert.equal(await run("lists"), 2);
   await run('document.querySelector("#arm-show").click()');
+  await waitFor("held.length >= 4");
+  assert.deepEqual(await run("held.map(req => req.index).sort()"), [1, 2, 3, 4]);
+  await run("(() => { const batch = held; window.held = null; batch.reverse().forEach(req => req.release()); })()");
   await waitFor(loaded(4));
   await waitFor(loaded(1));
   await waitFor(loaded(2));

@@ -92,6 +92,86 @@ test("observer and layout refresh deduplicate the same pending rail thumbnail", 
   assert.equal(h.context.pptxThumbnailRequests.size, 0);
 });
 
+test("the rail keeps four WebP requests in flight while decode and paint are pending", async () => {
+  const { context, button, requests, paints } = harness();
+  const frames = [];
+  Object.assign(context, {
+    pptxThumbnailActiveCount: 0, pptxThumbnailPendingQueue: new Map(),
+    pptxThumbnailPaintRaf: 0, pptxPendingThumbnailPaints: [],
+    requestAnimationFrame(cb) { return frames.push(cb); },
+  });
+  vm.runInContext([
+    source.match(/^const MAX_CONCURRENT_PPTX_THUMBNAILS = .*;$/m)[0],
+    fn("enqueuePptxThumbnail"), fn("pumpPptxThumbnailQueue"),
+  ].join("\n"), context);
+  for (let i = 0; i < 8; i++) {
+    context.enqueuePptxThumbnail(i, { ...button, dataset: { slideIndex: String(i) } }, 208);
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(new Set(requests.map(r => r.img.src)).size, 4);
+  requests[2].img.onload();
+  assert.equal(requests.length, 5);
+  requests[2].resolve();
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 5, "decode must not release the same slot twice");
+  for (const i of [0, 1, 3]) requests[i].img.onload();
+  assert.equal(requests.length, 8);
+  assert.deepEqual(paints, []);
+  for (const req of requests) req.resolve();
+  await new Promise(setImmediate);
+  assert.equal(context.pptxThumbnailActiveCount, 0);
+  assert.equal(frames.length, 1);
+  frames[0]();
+  await new Promise(setImmediate);
+  assert.deepEqual(paints.sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(context.pptxThumbnailRequests.size, 0);
+});
+
+test("unmounting offscreen thumbnails immediately frees slots and evicts pending RAF paints", async () => {
+  const { context, button, requests, paints } = harness();
+  const frames = [];
+  Object.assign(context, {
+    pptxThumbnailActiveCount: 0, pptxThumbnailPendingQueue: new Map(),
+    pptxThumbnailPaintRaf: 0, pptxPendingThumbnailPaints: [],
+    requestAnimationFrame(cb) { return frames.push(cb); },
+  });
+  vm.runInContext([
+    source.match(/^const MAX_CONCURRENT_PPTX_THUMBNAILS = .*;$/m)[0],
+    fn("enqueuePptxThumbnail"), fn("pumpPptxThumbnailQueue"),
+  ].join("\n"), context);
+
+  const buttons = Array.from({ length: 6 }, (_, i) => ({ ...button, dataset: { slideIndex: String(i) } }));
+  for (let i = 0; i < 6; i++) context.enqueuePptxThumbnail(i, buttons[i], 208);
+  assert.equal(requests.length, 4);
+
+  // Unmounting an in-flight load synchronously releases its slot to queued slide 4.
+  context.unmountPptxThumbnail(0, buttons[0]);
+  assert.equal(requests[0].img.onload, null);
+  assert.equal(requests[0].img.src, "");
+  assert.equal(requests.length, 5);
+
+  // Slide 1 finishes decoding and queues a RAF paint, then leaves the viewport before RAF fires.
+  requests[1].img.onload();
+  assert.equal(requests.length, 6);
+  requests[1].resolve();
+  await new Promise(setImmediate);
+  assert.equal(context.pptxPendingThumbnailPaints.length, 1);
+  context.unmountPptxThumbnail(1, buttons[1]);
+  assert.equal(context.pptxPendingThumbnailPaints.length, 0);
+
+  for (const req of requests.slice(2)) {
+    req.img.onload?.();
+    req.resolve();
+  }
+  requests[0].resolve();
+  await new Promise(setImmediate);
+  assert.equal(context.pptxThumbnailActiveCount, 0);
+  frames[0]?.();
+  await new Promise(setImmediate);
+  assert.deepEqual(paints.sort(), [2, 3, 4, 5]);
+  assert.equal(context.pptxThumbnailRequests.size, 0);
+});
+
 test("leaving the visible rail cancels pending publication and clears image src", async () => {
   const h = harness();
   const pending = h.render();

@@ -10,8 +10,8 @@ the Free Software Foundation, either version 3 of the License, or
 import { isAbsolute } from "node:path";
 import { stat as statFile } from "node:fs/promises";
 
-// Only main resolves scheduled paths. The Go sidecar handles image bytes,
-// including slide rendering, WebP encoding and the per-page cache.
+// Main resolves scheduled paths. Go caches the WebP thumbnails produced
+// by the Rust renderer.
 export function createRemoteThumbnailService({
   resolveLocalPath,
   generateVideoPoster,

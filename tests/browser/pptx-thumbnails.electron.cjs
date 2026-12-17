@@ -1,6 +1,7 @@
 // Real-library pixel and ems-thumbnail:// protocol integration test. Run with Electron after building (`make -j dev`).
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
+const { execFileSync } = require("node:child_process");
 const os = require("node:os");
 const path = require("node:path");
 const { app, BrowserWindow, nativeImage, protocol, session } = require("electron");
@@ -12,6 +13,13 @@ let win;
 let service;
 let watchdog;
 const bulkCount = process.argv.includes("--stress") ? 200 : 12;
+
+function fromRgba(pixels, width, height) {
+  // nativeImage expects BGRA.
+  const bgra = Buffer.from(pixels);
+  for (let i = 0; i < bgra.length; i += 4) [bgra[i], bgra[i + 2]] = [bgra[i + 2], bgra[i]];
+  return nativeImage.createFromBitmap(bgra, { width, height });
+}
 
 function colorCounts(image) {
   const pixels = image.toBitmap();
@@ -41,9 +49,10 @@ async function main() {
   } = await import("../../src/main-process/media-protocol.mjs");
   const {
     createPptxThumbnailService,
+    pptxThumbnailBinaryName,
     installEmsThumbnailProtocol,
   } = await import("../../derived/src/main-process/pptx-thumbnail-service.min.mjs");
-  const { emsThumbnailUrlFromMediaUrl } = await import("../../src/shared/ems-media-url.mjs");
+  const { emsThumbnailUrlFromMediaUrl } = await import("../../derived/src/shared/ems-media-url.min.mjs");
 
   registerEmsMediaSchemePrivileges(protocol);
   await app.whenReady();
@@ -113,11 +122,31 @@ async function main() {
     .replaceAll('prst="rect"', 'prst="ellipse"')
     .replace("</p:spTree>", `<p:sp><p:nvSpPr><p:cNvPr id="99" name="Thumbnail text"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1000000" y="100000"/><a:ext cx="8000000" cy="1000000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz="3200"><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></a:rPr><a:t>VISIBLE THUMBNAIL TEXT</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>`);
   parts["ppt/slides/slide1.xml"] = strToU8(slide);
+  const presentation = strFromU8(parts["ppt/presentation.xml"]);
+  function slideList(count) {
+    const ids = Array.from({ length: count }, (_, i) => `<p:sldId id="${256 + i}" r:id="rId${3 + i % 2}"/>`).join("");
+    return strToU8(presentation.replace(/<p:sldIdLst>.*?<\/p:sldIdLst>/s, `<p:sldIdLst>${ids}</p:sldIdLst>`));
+  }
   const posterPath = path.join(directory, "poster.pptx");
-  await fs.writeFile(posterPath, zipSync({ ...parts, "ppt/media/unused.mp4": [new Uint8Array(1024 * 1024), { level: 0 }] }));
+  await fs.writeFile(posterPath, zipSync({ ...parts, "ppt/presentation.xml": slideList(15),
+    "ppt/media/unused.mp4": [new Uint8Array(1024 * 1024), { level: 0 }] }));
   const posterMediaUrl = registry.registerPath(posterPath);
   const posterThumbUrl = emsThumbnailUrlFromMediaUrl(posterMediaUrl, 0, { width: 240, revision: "1" });
   const badTokenUrl = posterThumbUrl.replace(registry.accessToken, "ewrongtoken0123456789abcdef0123");
+  const railUrl = emsThumbnailUrlFromMediaUrl(posterMediaUrl, 14, { width: 208, revision: "1" });
+  assert.ok(railUrl.endsWith("/14.webp?w=208&v=1"));
+  const railPreview = await win.webContents.executeJavaScript(`(async () => {
+    const res = await fetch(${JSON.stringify(railUrl)});
+    const blob = await res.blob();
+    const bitmap = await createImageBitmap(blob);
+    try {
+      return { mime: blob.type, signature: await blob.slice(8, 16).text(), width: bitmap.width, height: bitmap.height };
+    } finally {
+      bitmap.close();
+    }
+  })()`);
+  assert.deepEqual(railPreview, { mime: "image/webp", signature: "WEBPVP8L", width: 208, height: 117 });
+  console.log("THUMBNAIL_RAIL_WEBP", JSON.stringify(railPreview));
 
   const result = await win.webContents.executeJavaScript(`(async () => {
     ${paintSource}
@@ -126,7 +155,7 @@ async function main() {
     if (!res.ok) throw new Error('ems-thumbnail fetch failed: ' + res.status);
     const slideWidth = Number(res.headers.get('X-Slide-Width'));
     const slideHeight = Number(res.headers.get('X-Slide-Height'));
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const mime = res.headers.get("Content-Type");
 
     const forbidden = await fetch(${JSON.stringify(badTokenUrl)});
 
@@ -140,15 +169,19 @@ async function main() {
     rail.innerHTML = '<span class="pptx-thumbnail-frame song-slide-thumbnail-button__viewport"><span class="pptx-thumbnail-viewport slides-page-list__thumb song-slide-thumbnail-button__thumb"></span></span>';
     const viewport = rail.querySelector('.pptx-thumbnail-viewport');
     const image = document.createElement('img');
+    image.crossOrigin = "anonymous";
     image.src = ${JSON.stringify(posterThumbUrl)};
     await image.decode();
+    const ctx = new OffscreenCanvas(image.naturalWidth, image.naturalHeight).getContext("2d");
+    ctx.drawImage(image, 0, 0);
     paintPptxThumbnail(viewport, rail, 0, { width: image.naturalWidth, height: image.naturalHeight }, image);
     document.body.appendChild(rail);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
     return {
       iframes: document.querySelectorAll('iframe').length,
-      bytes: [...bytes],
+      mime,
+      pixels: ctx.getImageData(0, 0, image.naturalWidth, image.naturalHeight).data,
       slideWidth,
       slideHeight,
       naturalWidth: image.naturalWidth,
@@ -160,9 +193,9 @@ async function main() {
   assert.equal(result.iframes, 0, "Renderer must not create a local thumbnail iframe");
   assert.equal(result.forbiddenStatus, 403);
   assert.equal(result.naturalWidth, 240);
-  assert.deepEqual(result.bytes.slice(0, 4), [0x89, 0x50, 0x4e, 0x47]);
+  assert.equal(result.mime, "image/webp");
 
-  const image = nativeImage.createFromBuffer(Buffer.from(result.bytes));
+  const image = fromRgba(result.pixels, result.naturalWidth, result.naturalHeight);
   const colors = colorCounts(image);
   console.log("THUMBNAIL_SMOKE_PIXELS", JSON.stringify(colors));
   assert.ok(colors.red > 100, `Red shape missing: ${JSON.stringify(colors)}`);
@@ -175,7 +208,6 @@ async function main() {
   console.log("THUMBNAIL_SMOKE_RAIL", JSON.stringify(railColors));
   assert.ok(railColors.red > 100 && railColors.blue > 100, `Rail shapes missing: ${JSON.stringify(railColors)}`);
 
-  const presentation = strFromU8(parts["ppt/presentation.xml"]);
   for (const [cx, cy] of [[8000000, 6000000], [6000000, 8000000], [9000000, 3800000]]) {
     console.log("THUMBNAIL_SIZE", cx, cy);
     parts["ppt/presentation.xml"] = strToU8(presentation.replace(/<p:sldSz[^/]+\/>/,
@@ -183,13 +215,17 @@ async function main() {
     const sizePath = path.join(directory, `size-${cx}-${cy}.pptx`);
     await fs.writeFile(sizePath, zipSync(parts));
     const sizeThumbUrl = emsThumbnailUrlFromMediaUrl(registry.registerPath(sizePath), 0, { width: 240 });
-    const png = await win.webContents.executeJavaScript(`(async () => {
+    const size = await win.webContents.executeJavaScript(`(async () => {
       const res = await fetch(${JSON.stringify(sizeThumbUrl)});
       if (!res.ok) throw new Error('Size render failed: ' + res.status);
-      return [...new Uint8Array(await res.arrayBuffer())];
+      const bitmap = await createImageBitmap(await res.blob());
+      try {
+        return { width: bitmap.width, height: bitmap.height };
+      } finally {
+        bitmap.close();
+      }
     })()`, true);
-    assert.deepEqual(nativeImage.createFromBuffer(Buffer.from(png)).getSize(),
-      { width: 240, height: Math.round(240 * cy / cx) });
+    assert.deepEqual(size, { width: 240, height: Math.round(240 * cy / cx) });
   }
 
   const legacyUrl = registry.registerPath(path.join(root, "tests/fixtures/impress/builds.ppt"));
@@ -217,7 +253,7 @@ async function main() {
   const queueCheck = await win.webContents.executeJavaScript(`(async () => {
     const badRes = await fetch(${JSON.stringify(badThumbUrl)});
     const bulkUrls = Array.from({ length: ${bulkCount} }, (_, i) =>
-      ${JSON.stringify(posterThumbUrl)}.replace('/0.png', '/' + (i % 2) + '.png')
+      ${JSON.stringify(posterThumbUrl)}.replace('/0.webp', '/' + (i % 2) + '.webp')
     );
     const sizes = await Promise.all(bulkUrls.map(async (u) => {
       const r = await fetch(u);
@@ -255,9 +291,7 @@ async function main() {
     const mediaUrl = registry.registerPath(heavyPath);
     // Run the production observer, queue and paint code against a cold deck.
     const navParts = { ...heavyParts };
-    const ids = Array.from({ length: 6 }, (_, i) => `<p:sldId id="${256 + i}" r:id="rId${3 + i % 2}"/>`).join("");
-    navParts["ppt/presentation.xml"] = strToU8(presentation.replace(/<p:sldIdLst>.*?<\/p:sldIdLst>/s,
-      `<p:sldIdLst>${ids}</p:sldIdLst>`));
+    navParts["ppt/presentation.xml"] = slideList(6);
     const navPath = path.join(directory, "navigator.pptx");
     await fs.writeFile(navPath, zipSync(navParts));
     const navUrl = registry.registerPath(navPath);
@@ -354,21 +388,43 @@ async function main() {
     assert.ok(timing.maxGapMs < 250, "Renderer stalled for a quarter second during thumbnail loading");
   }
 
-  // Remote & stage JPEG encoding via binary-framed Rust sidecar
-  const { createRemoteThumbnailService } = await import("../../src/main-process/remote_thumbnails.mjs");
-  const remoteThumbs = createRemoteThumbnailService({
-    resolveLocalPath: (p) => p,
-    renderPowerPointSlide: (p, index) => service.renderRemoteSlide(p, index),
-    encodePowerPointCover: bytes => service.encodeRemoteCover(bytes),
-  });
-  const first = await remoteThumbs.get({ kind: "slides", path: posterPath }, 0);
-  const second = await remoteThumbs.get({ kind: "slides", path: posterPath }, 1);
-  assert.ok(first?.data.length && second?.data.length);
-  assert.ok(first.data.length <= 24576 && second.data.length <= 24576);
-  assert.ok(!first.data.equals(second.data), "Different slides must have different JPEG previews");
-  const remoteFirst = colorCounts(nativeImage.createFromBuffer(first.data));
+  // Exercise the Rust renderer's remote output through the phone parser
+  // and Chromium's WebP decoder, including the embedded-cover path.
+  const { parseHost } = await import("../../cloud/remote-pwa/public/protocol.mjs");
+  async function renderRemote(file, index) {
+    const request = { jsonrpc: "2.0", id: 1, method: "slide.render",
+      params: [{ path: file, slideIndex: index, format: "webp", maxWidth: 384, maxHeight: 216 }] };
+    const reply = execFileSync(path.join(root, "derived/bin", pptxThumbnailBinaryName()), [], {
+      input: JSON.stringify(request) + "\n", timeout: 10000,
+    });
+    const end = 4 + reply.readUInt32BE();
+    const { result } = JSON.parse(reply.subarray(4, end));
+    assert.equal(result.mime, "image/webp");
+    const data = reply.subarray(end + 4);
+    assert.equal(data.length, reply.readUInt32BE(end));
+    assert.ok(data.length <= 24576);
+    const header = { v: 1, type: "thumbnail", requestId: "r1", itemId: "deck", thumb: "0123456789abcdef", mime: result.mime };
+    const frame = Buffer.concat([Buffer.from(JSON.stringify(header) + "\n"), data]);
+    const parsed = parseHost(Uint8Array.from(frame).buffer);
+    assert.deepEqual(Buffer.from(parsed.data), data);
+    const pixels = await win.webContents.executeJavaScript(`(async () => {
+      const blob = new Blob([Uint8Array.from(${JSON.stringify([...data])})], { type: "image/webp" });
+      const bitmap = await createImageBitmap(blob);
+      try {
+        const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+        ctx.drawImage(bitmap, 0, 0);
+        return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+      } finally {
+        bitmap.close();
+      }
+    })()`);
+    return { data, image: fromRgba(pixels, result.width, result.height) };
+  }
+  const first = await renderRemote(posterPath, 0);
+  const second = await renderRemote(posterPath, 1);
+  assert.ok(!first.data.equals(second.data), "Different slides must have different previews");
+  const remoteFirst = colorCounts(first.image);
   assert.ok(remoteFirst.red > 100 && remoteFirst.blue > 100, JSON.stringify(remoteFirst));
-  assert.deepEqual([...first.data.subarray(0, 2)], [0xff, 0xd8]);
 
   const picture = nativeImage.createFromBitmap(Buffer.alloc(960 * 540 * 4, 255), { width: 960, height: 540 });
   const stageImagePath = path.join(directory, "stage image.png");
@@ -379,10 +435,8 @@ async function main() {
 
   const coverPath = path.join(directory, "cover-only.pptx");
   await fs.writeFile(coverPath, zipSync({ "docProps/thumbnail.png": picture.toPNG() }));
-  const cover = await remoteThumbs.get({ kind: "slides", path: coverPath }, 0);
-  assert.ok(cover?.data.length && cover.data.length <= 24576);
-  assert.deepEqual([...cover.data.subarray(0, 2)], [0xff, 0xd8]);
-  assert.deepEqual(nativeImage.createFromBuffer(cover.data).getSize(), { width: 384, height: 216 });
+  const cover = await renderRemote(coverPath, 0);
+  assert.deepEqual(cover.image.getSize(), { width: 384, height: 216 });
 
   console.log("THUMBNAIL_SMOKE_PASS");
 }
