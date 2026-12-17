@@ -5,7 +5,8 @@
 //
 // ?latency=400 sets the round-trip delay in milliseconds (default 120).
 
-const LATENCY_MS = Number(new URLSearchParams(location.search).get("latency")) || 120;
+const params = new URLSearchParams(location.search);
+const LATENCY_MS = Number(params.get("latency")) || 120;
 const CAPABILITIES = ["schedule.select", "presentation.display", "presentation.stop", "thumbnails", "slideThumbnails", "bible", "slides"];
 
 const BOOKS = [
@@ -93,6 +94,10 @@ const state = { scheduleRevision: 1, stateRevision: 1, selectedItemId: "", liveI
 let live = null;
 const lastIndex = new Map(); // itemId -> the slide it was left on, like the desktop remembers
 const opened = new Set(); // PowerPoint files list their slides only once they have been shown
+
+// Simulate reopening the phone while the desktop is already presenting.
+const initialItem = items.find((item) => item.id === params.get("live"));
+if (initialItem?.displayable) showItem(initialItem, (Number.parseInt(params.get("slide"), 10) || 1) - 1);
 
 function stateMessage() {
   let slides = null;

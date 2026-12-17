@@ -128,6 +128,7 @@ let tab = "schedule";
 let bibleTab = null;
 let pickedId = ""; // the service item that is open on this phone
 let pickedSlide = -1; // a slide chosen inside it, or -1 for the item as a whole
+let openLiveOnLaunch = false;
 let lastScheduled = null; // { itemId, index }: where the service order was left for an unscheduled passage
 let anchorId = ""; // the scheduled item that was on screen last: "Up next" is the one after it
 const slideCache = new Map(); // itemId -> { data, pending, error, scheduleRev, liveSig }
@@ -158,6 +159,8 @@ function forgetDevice() {
   cachedSnapshot = null;
   lastScheduled = null;
   anchorId = "";
+  openLiveOnLaunch = false;
+  if (history.state?.emsItem || history.state?.emsSchedule) history.replaceState(null, "");
   device = null;
   try { localStorage.removeItem(STORE_KEY); } catch { /* ignore */ }
 }
@@ -277,10 +280,21 @@ function isBusy() {
 }
 
 function render() {
+  // A fresh launch can have a saved pairing but no browser history. Use the
+  // desktop's live item once, after both the schedule and state have arrived.
+  const synced = view.scheduleRevision >= 0 && view.stateRevision >= 0;
+  const savedId = history.state?.emsItem;
+  if (synced) {
+    if (!pickedId && el.itemPage.hidden && (openLiveOnLaunch || savedId === view.liveId)) {
+      pickedId = view.liveId;
+    }
+    openLiveOnLaunch = false;
+  }
   if (pickedId && (!pickedItem()?.displayable || tab !== "schedule" || el.remote.hidden)) {
     pickedId = "";
     pickedSlide = -1;
   }
+  if (synced && savedId && !pickedId) history.replaceState(null, "");
   renderSchedule();
   renderNow();
   renderDock();
@@ -441,7 +455,6 @@ function renderItemPage() {
     if (!el.itemPage.hidden) {
       el.itemPage.hidden = true;
       el.browsePage.hidden = false;
-      if (history.state?.emsItem) history.replaceState(null, "");
       el.list.parentElement.scrollTop = scheduleScrollTop;
       lastScrolledKey = "";
     }
@@ -885,6 +898,8 @@ function leaveItem() {
   const previous = pickedId;
   pickedId = "";
   pickedSlide = -1;
+  openLiveOnLaunch = false;
+  history.replaceState({ emsSchedule: true }, "");
   render();
   scheduleRows.get(previous)?.pick.focus({ preventScroll: true });
 }
@@ -900,7 +915,6 @@ window.addEventListener("popstate", (event) => {
     pickedSlide = -1;
     showTab("schedule");
   } else {
-    if (event.state?.emsItem) history.replaceState(null, "");
     leaveItem();
   }
 });
@@ -1199,7 +1213,7 @@ setupScanner(showPairingForm);
 
 async function boot() {
   const code = parsePairing(location.hash);
-  if (location.hash || history.state?.emsItem) history.replaceState(null, "", location.pathname + location.search);
+  if (location.hash || (!device && history.state?.emsItem)) history.replaceState(null, "", location.pathname + location.search);
   if (code) {
     showPairingForm(code);
     return;
@@ -1209,6 +1223,7 @@ async function boot() {
     show(el.welcome);
     return;
   }
+  openLiveOnLaunch = device.previouslyConnected && !history.state?.emsItem && !history.state?.emsSchedule;
   await resume();
 }
 

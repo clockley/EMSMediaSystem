@@ -35,6 +35,8 @@ To click through the UI without a desktop or a pairing:
 node scripts/serve.mjs --demo   # http://127.0.0.1:8788/ (add ?welcome for the pairing screens, ?latency=600 for a slow link)
 ```
 
+Open `http://127.0.0.1:8788/?live=slides-1&slide=2` in a new tab to simulate reopening a paired remote during a presentation. It should open the slide grid with slide 2 highlighted. Choose **Schedule** and refresh the tab to check that it stays on the service order.
+
 `--demo` serves `public/` but swaps `api.mjs` and `connection.mjs` for the stand-ins in `scripts/demo/`, which play the desktop inside the page with a sample service order and Bible (protocol v1 messages, placeholder verse text). It is for layout and flow only: no pairing, WebRTC or host rules are exercised, and the stand-ins are never deployed.
 
 The Worker only accepts the `https://remote.ems.church` origin, so the real page cannot be exercised from `localhost`. To test against the real Worker, Metered and the real `remote-rpc` sidecar without running Electron:
