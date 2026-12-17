@@ -212,7 +212,7 @@ function answer(m) {
         stateMessage(),
       ];
     case "ping":
-      return [{ v: 1, type: "pong" }];
+      return [{ v: 1, type: "pong", requestId: m.requestId }];
     case "schedule.select":
       if (!item) return error("not_found");
       state.selectedItemId = item.id;

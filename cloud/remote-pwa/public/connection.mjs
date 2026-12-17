@@ -159,9 +159,12 @@ export class RemoteConnection {
         this.fail(this.opened ? "connection_lost" : "connection_failed");
       } else if (this.opened && states.includes("disconnected")) {
         if (this.disconnectTimer === null) {
-          this.disconnectTimer = this.setTimer(() => {
+          const timer = this.setTimer(() => {
+            if (this.disconnectTimer !== timer) return;
             if ([pc.iceConnectionState, pc.connectionState].includes("disconnected")) this.fail("connection_lost");
           }, DISCONNECTED_GRACE_MS);
+          this.disconnectTimer = timer;
+          this.onStatus("disconnected");
         }
       } else {
         this.clearTimer(this.disconnectTimer);
@@ -184,7 +187,13 @@ export class RemoteConnection {
       this.channel = channel;
       channel.onopen = () => this.channelOpen();
       channel.onmessage = (event) => {
-        if (typeof event.data === "string" && !this.closed) this.onMessage(event.data);
+        if (typeof event.data !== "string" || this.closed) return;
+        // ICE state can lag behind a recovered data channel after a handoff.
+        if (this.disconnectTimer !== null) {
+          this.clearTimer(this.disconnectTimer);
+          this.disconnectTimer = null;
+        }
+        this.onMessage(event.data);
       };
       channel.onclose = () => this.fail("connection_lost");
       channel.onerror = () => this.fail("connection_lost");

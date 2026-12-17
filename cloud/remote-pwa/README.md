@@ -17,10 +17,12 @@ Wide screens put On screen and the controls beside the list. The remote receives
 - `public/api.mjs`: pairing Worker client (tested).
 - `public/bible.mjs`: the Bible tab: reference parsing and book matching (tested), the passage picker, verse choice, recents.
 - `public/app.mjs`, `index.html`, `app.css`: UI. Host-supplied text is only ever set with `textContent`.
-- `public/sw.js`, `manifest.webmanifest`, icons: installable app shell, network first.
+- `public/sw.js` serves the installed app files from a versioned cache so reopening can start the connection immediately. The remote still requests fresh credentials and presentation state.
 - `public/_headers`: strict CSP (`connect-src` only `remote-api.ems.church` and `rms.metered.ca`), no referrer.
 
 The pairing link is `https://remote.ems.church/#pair=<sid>.<token>`. The fragment is removed from the address bar on load, never sent to a server, and the token is single use. After approval the phone keeps its device secret in `localStorage` (cleared by "Forget this phone", a revoke, or the session ending) so a reload or a dropped connection reconnects without a new link.
+
+During a network change the remote checks whether the computer still answers over the existing channel. While **Checking…** is shown, presentation commands are paused and queued actions are discarded. If the first check goes unanswered, a second check can run alongside a fresh credential request. A replacement connection starts only after the original channel fails. Thumbnails stay in memory across reconnects only when the desktop confirms the cached schedule.
 
 ## Develop and test
 
@@ -49,6 +51,8 @@ node cloud/remote-pwa/scripts/host-sim.mjs # prints a single-use pairing link
 Open the link on a phone (or in Chrome with `--host-resolver-rules` if DNS has not propagated yet). `host-sim` auto-approves the phone, publishes a sample schedule (every item kind, two thumbnails, a three verse scripture), answers thumbnail and Bible requests from a tiny built-in Bible, and logs the requests.
 
 ## Deploy
+
+When changing files under `public/`, bump the shell version in `public/sw.js`. The new worker installs the updated files together and uses them on the next page load.
 
 ```sh
 cd cloud/remote-pwa

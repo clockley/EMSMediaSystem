@@ -1,5 +1,5 @@
-// undoc decodes pictures at their original resolution for every render. Give
-// it a small, slide-local package when there are oversized raster pictures.
+// Give undoc a slide-local package with thumbnail-sized pictures and
+// backgrounds that match the presentation viewer.
 // The original parser remains authoritative for slide order and fallback.
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
@@ -11,6 +11,37 @@ use undoc::{pptx::PptxParser, OoxmlContainer};
 const PRESENTATION: &str = "ppt/presentation.xml";
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PACKAGE_BYTES: usize = 24 * 1024 * 1024;
+
+// undoc resolves pictures on slides, layouts and masters, but not relationships
+// owned by the theme. For a picture background (e.g. Ion's duotone texture),
+// use the bgRef color like the viewer does. Keeping the style slot and phClr
+// lets undoc apply the master color map and any slide-specific overrides.
+fn thumbnail_theme(xml: String) -> Option<Vec<u8>> {
+    const DRAWING: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+    const REFERENCE_FILL: &str = r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#;
+    if !xml.contains("blipFill") {
+        return Some(xml.into_bytes());
+    }
+    let doc = roxmltree::Document::parse(&xml).ok()?;
+    let Some(styles) = doc
+        .descendants()
+        .find(|n| n.has_tag_name((DRAWING, "bgFillStyleLst")))
+    else {
+        return Some(xml.into_bytes());
+    };
+    let mut result = String::with_capacity(xml.len());
+    let mut start = 0;
+    for fill in styles
+        .children()
+        .filter(|n| n.has_tag_name((DRAWING, "blipFill")))
+    {
+        result.push_str(&xml[start..fill.range().start]);
+        result.push_str(REFERENCE_FILL);
+        start = fill.range().end;
+    }
+    result.push_str(&xml[start..]);
+    Some(result.into_bytes())
+}
 
 // A slide owns just the parts it needs. Only extraction uses the shared ZIP cursor.
 pub struct Slide {
@@ -85,8 +116,11 @@ impl Cache {
             return Some(0);
         }
         let bytes = container.read_binary(&path).ok()?;
+        let size = bytes.len();
         if !bytes.starts_with(b"\x89PNG") && !bytes.starts_with(&[0xff, 0xd8]) {
-            return None;
+            // Pass through other image types without losing the theme fix.
+            slide.files.insert(path, bytes);
+            return Some(size);
         }
         let (w, h) = ImageReader::new(Cursor::new(&bytes))
             .with_guessed_format()
@@ -94,7 +128,6 @@ impl Cache {
             .into_dimensions()
             .ok()?;
         let pixels = u64::from(w) * u64::from(h);
-        let size = bytes.len();
         if pixels < 2_000_000 || pixels > super::MAX_IMAGE_PIXELS {
             slide.files.insert(path, bytes);
             return Some(size);
@@ -137,10 +170,13 @@ impl Cache {
             return None;
         }
         let slide_path = OoxmlContainer::resolve_path(PRESENTATION, &target.target);
-        let mut parts = vec![slide_path.clone()];
+        let mut parts = vec![(slide_path.clone(), false)];
         for rel in rels.by_id.values() {
             if !rel.external && rel.rel_type.ends_with("/tableStyles") {
-                parts.push(OoxmlContainer::resolve_path(PRESENTATION, &rel.target));
+                parts.push((
+                    OoxmlContainer::resolve_path(PRESENTATION, &rel.target),
+                    false,
+                ));
             }
         }
         let mut slide = Slide {
@@ -148,7 +184,7 @@ impl Cache {
             pictures: Vec::new(),
         };
         let mut size = 0;
-        while let Some(part) = parts.pop() {
+        while let Some((part, is_theme)) = parts.pop() {
             if slide.files.contains_key(&part) {
                 continue;
             }
@@ -157,13 +193,18 @@ impl Cache {
             }
             let (dir, name) = part.rsplit_once('/')?;
             let rel_path = format!("{dir}/_rels/{name}.rels");
-            if container.exists(&rel_path) {
+            // Theme pictures are never decoded by undoc. Avoid copying or
+            // downsampling them just to discard them during rendering.
+            if !is_theme && container.exists(&rel_path) {
                 let relationships = container.read_optional_relationships_for_part(&part).ok()?;
                 for rel in relationships.by_id.values().filter(|rel| !rel.external) {
                     let path = OoxmlContainer::resolve_path(&part, &rel.target);
                     match rel.rel_type.rsplit('/').next()? {
-                        "slideLayout" if part == slide_path => parts.push(path),
-                        "slideMaster" | "theme" => parts.push(path),
+                        "slideLayout" if part == slide_path => parts.push((path, false)),
+                        "slideMaster" | "chart" | "diagramData" | "diagramDrawing" => {
+                            parts.push((path, false))
+                        }
+                        "theme" => parts.push((path, true)),
                         "image" if !slide.files.contains_key(&path) => {
                             if slide.files.len() + slide.pictures.len() >= 128
                                 || path.len() > 4096
@@ -178,7 +219,6 @@ impl Cache {
                                 }
                             }
                         }
-                        "chart" | "diagramData" | "diagramDrawing" => return None,
                         _ => {}
                     }
                 }
@@ -186,7 +226,11 @@ impl Cache {
                 size += data.len();
                 slide.files.insert(rel_path, data);
             }
-            let data = container.read_binary(&part).ok()?;
+            let data = if is_theme {
+                thumbnail_theme(container.read_xml(&part).ok()?)?
+            } else {
+                container.read_binary(&part).ok()?
+            };
             size += data.len();
             if size > MAX_PACKAGE_BYTES {
                 return None;

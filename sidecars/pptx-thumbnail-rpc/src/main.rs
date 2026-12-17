@@ -692,22 +692,15 @@ fn handle_slide_render(
     let req: RenderSlideParams =
         serde_json::from_value(param).map_err(|e| format!("Invalid slide.render params: {e}"))?;
 
-    let cached;
-    let owned;
-    let (entry_cx, entry_cy, slide_count) = if let Some(path) = &req.path {
+    let (parser, entry_cx, entry_cy, slide_count) = if let Some(path) = &req.path {
         let entry = load_cached_deck(state, path)?;
-        let dimensions = (entry.cx, entry.cy, entry.slide_count);
-        cached = Some(entry);
-        owned = None;
-        dimensions
+        (entry.parser, entry.cx, entry.cy, entry.slide_count)
     } else {
         let bytes = read_input_bytes(None, req.bytes_base64.as_deref())?;
         let parser = DeckParser::from_bytes(bytes)?;
         let (cx, cy) = parser.size();
         let count = parser.slide_count();
-        owned = Some(parser);
-        cached = None;
-        (cx, cy, count)
+        (Arc::new(Mutex::new(parser)), cx, cy, count)
     };
 
     if req.slide_index >= slide_count {
@@ -777,31 +770,26 @@ fn handle_slide_render(
         Ok(slide)
     };
 
-    let slide = if let Some(entry) = cached {
-        let lock = || entry.parser.lock().map_err(|_| "Deck parser unavailable".to_string());
-        let package = {
-            let mut parser = lock()?;
-            if cancel_flag.load(Ordering::Relaxed) {
-                return Err("Cancelled".to_string());
-            }
-            match &mut *parser {
-                DeckParser::Pptx(deck, pictures) => pictures.extract(deck, req.slide_index),
-                DeckParser::Ppt(_) => None,
-            }
-        };
+    let lock = || parser.lock().map_err(|_| "Deck parser unavailable".to_string());
+    let package = {
+        let mut parser = lock()?;
         if cancel_flag.load(Ordering::Relaxed) {
             return Err("Cancelled".to_string());
         }
-        // Each private slide parser has its own ZIP cursor. Decode, paint and
-        // encode outside the deck lock, including any fallback font pass.
-        let preview = package.and_then(slide_pictures::Slide::into_parser);
-        match preview {
-            Some(parser) => render(&DeckParser::Pptx(parser, slide_pictures::Cache::default()))
-                .or_else(|_| render(&*lock()?))?,
-            None => render(&*lock()?)?,
+        match &mut *parser {
+            DeckParser::Pptx(deck, pictures) => pictures.extract(deck, req.slide_index),
+            DeckParser::Ppt(_) => None,
         }
-    } else {
-        render(owned.as_ref().unwrap())?
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_string());
+    }
+    // Each private slide parser has its own ZIP cursor. Decode, paint and
+    // encode outside the deck lock, including any fallback font pass.
+    let slide = match package.and_then(slide_pictures::Slide::into_parser) {
+        Some(parser) => render(&DeckParser::Pptx(parser, slide_pictures::Cache::default()))
+            .or_else(|_| render(&*lock()?))?,
+        None => render(&*lock()?)?,
     };
 
     if cancel_flag.load(Ordering::Relaxed) {
@@ -1379,6 +1367,75 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("does not exist"));
+    }
+
+    #[test]
+    fn renders_inherited_theme_picture_with_the_background_reference_color() {
+        // Ion uses a duotone picture in the third background style. The
+        // master maps bg2 to the dark theme color behind light foregrounds.
+        let texture = encode_fast_png(&[128, 128, 128, 255], 1, 1).unwrap();
+        let layout_rels = br#"<Relationships><Relationship Id="l" Type="/slideLayout" Target="../slideLayouts/layout.xml"/></Relationships>"#;
+        let deck = build_stored_zip(&[
+            ("ppt/presentation.xml", br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <p:sldIdLst><p:sldId id="256" r:id="s1"/><p:sldId id="257" r:id="s2"/><p:sldId id="258" r:id="s3"/></p:sldIdLst>
+            </p:presentation>"#),
+            ("ppt/_rels/presentation.xml.rels", br#"<Relationships>
+                <Relationship Id="s1" Type="/slide" Target="slides/slide1.xml"/>
+                <Relationship Id="s2" Type="/slide" Target="slides/slide2.xml"/>
+                <Relationship Id="s3" Type="/slide" Target="slides/slide3.xml"/>
+            </Relationships>"#),
+            ("ppt/slides/slide1.xml", br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld/></p:sld>"#),
+            ("ppt/slides/slide2.xml", br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="EEF0FF"/></a:solidFill></p:bgPr></p:bg></p:cSld>
+            </p:sld>"#),
+            ("ppt/slides/slide3.xml", br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <p:cSld/><p:clrMapOvr><a:overrideClrMapping bg2="accent1"/></p:clrMapOvr>
+            </p:sld>"#),
+            ("ppt/slides/_rels/slide1.xml.rels", layout_rels),
+            ("ppt/slides/_rels/slide2.xml.rels", layout_rels),
+            ("ppt/slides/_rels/slide3.xml.rels", br#"<Relationships>
+                <Relationship Id="l" Type="/slideLayout" Target="../slideLayouts/layout.xml"/>
+                <Relationship Id="c" Type="/chart" Target="../charts/chart1.xml"/>
+            </Relationships>"#),
+            ("ppt/charts/chart1.xml", br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>"#),
+            ("ppt/slideLayouts/layout.xml", br#"<p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld/></p:sldLayout>"#),
+            ("ppt/slideLayouts/_rels/layout.xml.rels", br#"<Relationships><Relationship Id="m" Type="/slideMaster" Target="../slideMasters/master.xml"/></Relationships>"#),
+            ("ppt/slideMasters/master.xml", br#"<p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                <p:cSld><p:bg><p:bgRef idx="1003"><a:schemeClr val="bg2"/></p:bgRef></p:bg></p:cSld>
+                <p:clrMap bg2="dk2"/>
+            </p:sldMaster>"#),
+            ("ppt/slideMasters/_rels/master.xml.rels", br#"<Relationships><Relationship Id="t" Type="/theme" Target="../theme/ion.xml"/></Relationships>"#),
+            ("ppt/theme/ion.xml", br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <a:themeElements>
+                    <a:clrScheme>
+                        <a:dk2><a:srgbClr val="0E5580"/></a:dk2>
+                        <a:accent1><a:srgbClr val="823459"/></a:accent1>
+                    </a:clrScheme>
+                    <a:fmtScheme><a:bgFillStyleLst>
+                        <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:noFill/>
+                        <a:blipFill><a:blip r:embed="pic"><a:duotone><a:schemeClr val="phClr"/><a:schemeClr val="phClr"/></a:duotone></a:blip></a:blipFill>
+                    </a:bgFillStyleLst></a:fmtScheme>
+                </a:themeElements>
+            </a:theme>"#),
+            ("ppt/theme/_rels/ion.xml.rels", br#"<Relationships><Relationship Id="pic" Type="/image" Target="../media/texture.png"/></Relationships>"#),
+            ("ppt/media/texture.png", &texture),
+        ]);
+        let state = test_state();
+        let bytes = BASE64_STANDARD.encode(deck);
+        for (index, color) in [
+            (0, [0x0e, 0x55, 0x80]), // Master color map
+            (1, [0xee, 0xf0, 0xff]), // Explicit slide background
+            (2, [0x82, 0x34, 0x59]), // Slide color map override
+        ] {
+            let (_, png) = handle_slide_render(
+                &state,
+                json!({ "bytesBase64": bytes, "slideIndex": index, "width": 120 }),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let slide = image::load_from_memory(&png).unwrap().to_rgb8();
+            assert_eq!(slide.get_pixel(5, 5).0, color, "slide {index}");
+        }
     }
 
     #[test]

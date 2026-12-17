@@ -285,6 +285,31 @@ test("an ICE-only handoff recovers briefly or reconnects after the grace period"
   assert.deepEqual(r.events.at(-1), ["close", "connection_lost"]);
 });
 
+test("a responding data channel survives a stale ICE disconnect indication", () => {
+  const r = rig();
+  r.conn.start();
+  r.ws.emit(welcome);
+  r.conn.channelOpen();
+  r.pc.iceConnectionState = "disconnected";
+  r.pc.oniceconnectionstatechange();
+  assert.deepEqual(r.events.at(-1), ["status", "disconnected"]);
+  const first = r.timers.at(-1);
+  r.pc.channel.onmessage({ data: '{"v":1,"type":"pong"}' });
+  first.fn();
+  assert.equal(r.conn.closed, false);
+
+  // A timer left over from the first interruption cannot end a later one.
+  r.pc.iceConnectionState = "connected";
+  r.pc.oniceconnectionstatechange();
+  r.pc.iceConnectionState = "disconnected";
+  r.pc.oniceconnectionstatechange();
+  const second = r.timers.at(-1);
+  first.fn();
+  assert.equal(r.conn.closed, false);
+  second.fn();
+  assert.deepEqual(r.events.at(-1), ["close", "connection_lost"]);
+});
+
 test("host departure with an unanswered offer ends the attempt immediately", async () => {
   const r = rig();
   r.conn.start();

@@ -291,7 +291,9 @@ export function parseHost(text, cachedSnapshot = null) {
     case "hello":
       return { type: "hello", capabilities: Array.isArray(m.capabilities) ? m.capabilities.filter((c) => typeof c === "string").slice(0, 16) : [] };
     case "pong":
-      return { type: "pong" };
+      if (m.requestId === undefined) return { type: "pong" };
+      return typeof m.requestId === "string" && m.requestId.length <= LIMITS.requestId && TOKEN.test(m.requestId)
+        ? { type: "pong", requestId: m.requestId } : null;
     case "schedule.current":
       return cachedSnapshot?.snapshotToken && cachedSnapshot.snapshotToken === m.snapshotToken ? cachedSnapshot : null;
     case "schedule.snapshot": {

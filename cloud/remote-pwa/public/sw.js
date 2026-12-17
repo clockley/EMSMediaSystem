@@ -1,5 +1,5 @@
-// App shell cache only. Never caches API or signaling traffic.
-const CACHE = "ems-remote-shell-v22";
+// Bump on shell changes. Never cache API or signaling traffic.
+const CACHE = "ems-remote-shell-v24";
 const SHELL = ["/", "/index.html", "/app.css", "/app.mjs", "/api.mjs", "/scanner.mjs", "/qr-worker.js", "/vendor/jsqr-1.4.0/jsQR.js", "/bible.mjs", "/connection.mjs", "/protocol.mjs", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png", "/icon-180.png"];
 
 self.addEventListener("install", (event) => {
@@ -17,16 +17,11 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin || !SHELL.includes(url.pathname) || url.search) return;
-  // Network first so a deploy is picked up immediately; cache is the offline fallback.
+  // Start reconnecting without waiting on HTML, CSS and two levels of JS.
+  // The next service worker installs its complete shell in a separate cache.
   event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          event.waitUntil(caches.open(CACHE).then((c) => c.put(event.request, copy)));
-        }
-        return res;
-      })
-      .catch(() => caches.match(event.request, { ignoreSearch: true }).then((hit) => hit || caches.match("/index.html"))),
+    caches.match(event.request, { cacheName: CACHE })
+      .catch(() => undefined)
+      .then((hit) => hit || fetch(event.request)),
   );
 });

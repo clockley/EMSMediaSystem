@@ -68,6 +68,14 @@ test("host messages are validated, normalized and bounded", () => {
   assert.equal(err.code, "stale_schedule");
 });
 
+test("heartbeat replies retain the probe ID when supplied by the desktop", () => {
+  const pong = (requestId) => parseHost(JSON.stringify({ v: 1, type: "pong", requestId }));
+  assert.deepEqual(pong("r2-test"), { type: "pong", requestId: "r2-test" });
+  assert.deepEqual(pong(), { type: "pong" });
+  assert.equal(pong("bad id"), null);
+  assert.equal(pong("x".repeat(65)), null);
+});
+
 test("stale snapshots and states never overwrite newer ones", () => {
   let v = emptyView();
   v = reduce(v, { type: "snapshot", revision: 5, items: [{ id: "a", kind: "song", name: "A", displayable: true }], truncated: false });

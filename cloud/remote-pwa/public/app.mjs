@@ -32,6 +32,8 @@ const STORE_KEY = "ems-remote.device.v1";
 const NAME_KEY = "ems-remote.name";
 const PING_MS = 1_000;
 const PROBE_TIMEOUT_MS = 1_500;
+const MIN_WAKE_PROBE_MS = 800;
+const PREPARE_INTERVAL_MS = 15_000;
 const ACTION_TIMEOUT_MS = 25_000;
 const RETRY_MS = [1500, 3000, 6000, 12000, 20000];
 const QUERY_TIMEOUT_MS = 15_000;
@@ -84,8 +86,14 @@ let relayOnly = false;
 let counter = 0;
 let inflight = null; // { id, itemId, soft, done, timer }
 let queued = null; // { soft, run }: one request waiting for the one in flight
-let timers = { retry: 0, ping: 0, silence: 0, poll: 0, toast: 0 };
+let timers = { retry: 0, ping: 0, recheck: 0, silence: 0, poll: 0, toast: 0 };
+let checkingLink = false;
+const probeIds = new Set();
+let preparedCredentials = null;
+let lastPreparation = -Infinity;
 let lastHeard = 0;
+let probeStartedAt = 0;
+let wakeProbeMs = PROBE_TIMEOUT_MS;
 let wakeLock = null;
 let generation = 0;
 let sessionAbort = new AbortController();
@@ -149,6 +157,7 @@ function loadDevice() {
 function saveDevice(d) {
   if (device?.sessionId !== d.sessionId || device?.deviceId !== d.deviceId) {
     cachedSnapshot = null;
+    thumbs.clear();
     lastScheduled = null;
     anchorId = "";
   }
@@ -157,6 +166,7 @@ function saveDevice(d) {
 }
 function forgetDevice() {
   cachedSnapshot = null;
+  thumbs.clear();
   lastScheduled = null;
   anchorId = "";
   openLiveOnLaunch = false;
@@ -276,7 +286,7 @@ const pickedItem = () => findItem(pickedId);
 
 /** True while Show, Back, Next and Stop cannot be sent. Opening a row does not count. */
 function isBusy() {
-  return Boolean(inflight && !inflight.soft) || Boolean(queued && !queued.soft) || !connection || !helloed;
+  return checkingLink || Boolean(inflight && !inflight.soft) || Boolean(queued && !queued.soft) || !connection || !helloed;
 }
 
 function render() {
@@ -414,6 +424,19 @@ function ensureSlidesLoaded(item) {
     liveSig,
   };
   slideCache.set(item.id, record);
+  // PowerPoint lists contain only numbered pages. A loaded deck already
+  // supplies their count with the live position. An unloaded preview can
+  // report a provisional count ending at the current page with Next enabled.
+  if (item.id === view.liveId && item.kind === "slides" && item.thumb && capabilities.has("slideThumbnails") &&
+      liveSlides?.source === "schedule" && liveSlides.itemId === item.id && liveSlides.kind === "slides" &&
+      (liveSlides.index + 1 < liveSlides.count || !liveSlides.canNext)) {
+    record.pending = false;
+    record.data = {
+      slides: Array.from({ length: liveSlides.count }, (_, index) =>
+        ({ index, kind: "slide", label: `Slide ${index + 1}`, text: "" })),
+    };
+    return record;
+  }
   ask((id) => slidesRequest(id, "list", { itemId: item.id }))
     .then((data) => {
       if (slideCache.get(item.id) !== record) return;
@@ -802,7 +825,7 @@ function clearInflight(ok = false) {
  * a Show pressed while that is still on its way is sent as soon as it lands.
  */
 function perform(build, itemId = "", { soft = false, done = null } = {}) {
-  if (!connection || !helloed) return;
+  if (!connection || !helloed || checkingLink) return;
   if (inflight) {
     if (!soft && !inflight.soft) return;
     if (soft && queued && !queued.soft) return;
@@ -1087,7 +1110,7 @@ function wantedThumbJobs() {
 }
 
 function queueThumbs() {
-  if (!capabilities.has("thumbnails")) return;
+  if (!capabilities.has("thumbnails") || view.scheduleRevision < 0 || view.stateRevision < 0) return;
   // Pages of decks that are neither on screen nor open are let go.
   for (const key of thumbs.keys()) {
     const at = key.indexOf(":");
@@ -1331,7 +1354,7 @@ function lost(text) {
 
 // ---- Connection -----------------------------------------------------------
 
-async function connect(gen) {
+async function connect(gen, pendingCredentials = null) {
   if (gen !== generation || connection || fetchingCredentialsFor === gen) return;
   show(el.remote);
   if (!navigator.onLine) return showOffline();
@@ -1340,7 +1363,7 @@ async function connect(gen) {
   setConn("busy", attempt ? "Reconnecting…" : "Connecting…");
   let creds;
   try {
-    creds = await api.credentials(device, sessionAbort.signal);
+    creds = await (pendingCredentials || api.credentials(device, sessionAbort.signal));
   } catch (error) {
     if (gen !== generation) return;
     if (error instanceof ApiError && (error.status === 401 || error.status === 403 || error.status === 404)) {
@@ -1370,11 +1393,15 @@ async function connect(gen) {
         setConn("busy", "Waiting for EMS");
       } else if (code === "connecting") {
         banner("");
+      } else if (code === "disconnected") {
+        checkLink();
       }
     },
     onOpen: () => {
       if (conn !== connection) return;
       lastHeard = Date.now();
+      wakeProbeMs = PROBE_TIMEOUT_MS;
+      probeStartedAt = performance.now();
       conn.send(hello(nextId(), offeredSnapshot?.snapshotToken));
       startKeepalive();
       void keepAwake();
@@ -1394,6 +1421,7 @@ async function connect(gen) {
     onClose: (reason, diag) => {
       if (conn !== connection) return;
       const helloedBeforeClose = helloed;
+      const pending = preparedCredentials;
       if (conn.shouldSwitchRoute(reason)) relayOnly = !conn.relayOnly;
       stopKeepalive();
       releaseWake();
@@ -1405,7 +1433,7 @@ async function connect(gen) {
       renderDiag();
       setConn("bad", "Disconnected");
       banner(`${failureText(reason, diag)} Reconnecting…`);
-      scheduleRetry(gen, helloedBeforeClose);
+      scheduleRetry(gen, helloedBeforeClose, pending);
     },
   });
   connection = conn;
@@ -1441,11 +1469,13 @@ function renderDiag() {
   ].filter(Boolean).join("\n");
 }
 
-function scheduleRetry(gen, wasConnected = false) {
+function scheduleRetry(gen, wasConnected = false, pendingCredentials = null) {
   clearTimeout(timers.retry);
   if (!navigator.onLine) return showOffline();
-  const delay = wasConnected ? 250 : RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)];
-  if (!wasConnected) attempt += 1;
+  // A confirmed drop gets one immediate attempt. Failed setups still back off.
+  if (wasConnected) return void connect(gen, pendingCredentials);
+  const delay = RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)];
+  attempt += 1;
   timers.retry = setTimeout(() => {
     if (gen === generation && !connection) void connect(gen);
   }, delay);
@@ -1474,7 +1504,9 @@ function sessionReset() {
   pickedId = "";
   pickedSlide = -1;
   queued = null;
-  thumbs.clear();
+  // Keep successful images in memory only until this same desktop confirms
+  // the cached snapshot. A full replacement snapshot discards them below.
+  if (!cachedSnapshot) thumbs.clear();
   dropQueries();
   resetThumbRequests();
   slideCache.clear();
@@ -1493,9 +1525,25 @@ function nextId() {
 }
 
 function onHost(msg) {
+  // A late reply to a previous check must not cancel the current one.
+  if (msg.type === "pong" && msg.requestId && timers.silence && !probeIds.has(msg.requestId)) return;
   lastHeard = Date.now();
-  clearTimeout(timers.silence);
-  timers.silence = 0;
+  // On wake, allow four recent round trips, bounded by the usual grace period.
+  // Unsolicited state or thumbnails prove liveness but cannot measure latency.
+  if (msg.type === "hello" || (msg.type === "pong" && timers.recheck)) {
+    const elapsed = performance.now() - probeStartedAt;
+    wakeProbeMs = Math.min(PROBE_TIMEOUT_MS, Math.max(MIN_WAKE_PROBE_MS, 4 * elapsed));
+  } else if (timers.silence && !timers.recheck) {
+    // A late reply cannot be attributed to one of the two pings.
+    wakeProbeMs = PROBE_TIMEOUT_MS;
+  }
+  clearProbe();
+  if (checkingLink) {
+    checkingLink = false;
+    setConn("on", "Connected");
+    banner("");
+    updateBusyControls();
+  }
   switch (msg.type) {
     case "hello":
       attempt = 0;
@@ -1511,6 +1559,8 @@ function onHost(msg) {
     case "snapshot": {
       if (msg.revision < view.scheduleRevision) return;
       if (msg.revision === view.scheduleRevision && msg.snapshotToken === cachedSnapshot?.snapshotToken) return;
+      // Only schedule.current reuses the exact snapshot object in parseHost.
+      if (view.scheduleRevision < 0 && msg !== cachedSnapshot) thumbs.clear();
       cachedSnapshot = msg.snapshotToken ? msg : null;
       view = reduce(view, msg);
       const currentThumbs = new Set(view.items.map((item) => item.thumb));
@@ -1557,15 +1607,57 @@ function onHost(msg) {
   }
 }
 
+function pauseCommands() {
+  if (!helloed || checkingLink) return;
+  checkingLink = true;
+  queued = null;
+  setConn("busy", "Checking…");
+  updateBusyControls();
+}
+
+function clearProbe() {
+  clearTimeout(timers.recheck);
+  clearTimeout(timers.silence);
+  timers.recheck = timers.silence = 0;
+  probeIds.clear();
+  preparedCredentials = null;
+}
+
+// Losing internet access need not interrupt a local phone-to-desktop path.
+function checkLink() {
+  pauseCommands();
+  probeConnection();
+}
+
 // A data channel can still accept writes after the network underneath it is gone.
-function probeConnection() {
+function probeConnection(timeoutMs = PROBE_TIMEOUT_MS) {
   const owner = connection;
   if (!owner?.opened || timers.silence || document.visibilityState !== "visible") return;
-  if (!owner.send(ping(nextId()))) return owner.fail("connection_lost");
+  const sendProbe = () => {
+    const id = nextId();
+    probeIds.add(id);
+    return owner.send(ping(id));
+  };
+  probeStartedAt = performance.now();
+  if (!sendProbe()) return owner.fail("connection_lost");
+  timers.recheck = setTimeout(() => {
+    timers.recheck = 0;
+    if (owner !== connection || document.visibilityState !== "visible") return;
+    pauseCommands();
+    if (!sendProbe()) return owner.fail("connection_lost");
+    // Overlap authorization with the second check. Only start a replacement
+    // peer if the existing link actually fails. Limit requests on slow links.
+    if (helloed && navigator.onLine && wakeProbeMs === MIN_WAKE_PROBE_MS &&
+        performance.now() - lastPreparation >= PREPARE_INTERVAL_MS) {
+      lastPreparation = performance.now();
+      preparedCredentials = api.credentials(device, sessionAbort.signal);
+      preparedCredentials.catch(() => {}); // connect handles failures if needed
+    }
+  }, timeoutMs / 2);
   timers.silence = setTimeout(() => {
     timers.silence = 0;
     if (owner === connection && document.visibilityState === "visible") owner.fail("connection_lost");
-  }, PROBE_TIMEOUT_MS);
+  }, timeoutMs);
 }
 
 function startKeepalive() {
@@ -1584,8 +1676,8 @@ function startKeepalive() {
 }
 function stopKeepalive() {
   clearInterval(timers.ping);
-  clearTimeout(timers.silence);
-  timers.silence = 0;
+  clearProbe();
+  checkingLink = false;
 }
 
 // ---- Connection & Settings Dialog (light dismiss + inline 2-step forget) ----
@@ -1649,7 +1741,15 @@ async function keepAwake() {
       return;
     }
     wakeLock = lock;
-    lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+    lock.addEventListener("release", () => {
+      if (wakeLock !== lock) return;
+      wakeLock = null;
+      // If the OS released the lock while presenting, try again on the
+      // next interaction. Returning from the background is handled below.
+      if (document.visibilityState === "visible") {
+        document.addEventListener("pointerdown", keepAwake, { once: true, passive: true });
+      }
+    });
   } catch { /* optional */ }
   finally {
     requestingWake = false;
@@ -1663,14 +1763,13 @@ function releaseWake() {
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") {
-    clearTimeout(timers.silence);
-    timers.silence = 0;
+    clearProbe();
     return;
   }
   if (!device) return;
   if (connection?.opened) {
     void keepAwake();
-    probeConnection();
+    probeConnection(wakeProbeMs);
   } else if (!connection && el.remote.hidden === false) {
     clearTimeout(timers.retry);
     attempt = 0;
@@ -1689,7 +1788,8 @@ function showOffline() {
 function networkChanged() {
   if (!device || el.remote.hidden || !navigator.onLine) return;
   if (connection?.opened) {
-    probeConnection();
+    clearProbe();
+    checkLink();
   } else {
     // Credentials and signaling may still be waiting on the previous interface.
     endSession();
@@ -1699,6 +1799,11 @@ function networkChanged() {
 
 window.addEventListener("offline", () => {
   if (!device || el.remote.hidden) return;
+  if (connection?.opened && helloed) {
+    clearProbe();
+    checkLink();
+    return;
+  }
   endSession();
   showOffline();
 });
@@ -1706,12 +1811,13 @@ window.addEventListener("online", networkChanged);
 const networkInfo = navigator.connection;
 let networkType = networkInfo?.type;
 networkInfo?.addEventListener("change", () => {
-  // Bandwidth estimates also emit change events. Only restart setup on a
-  // known interface change, while an established peer can be probed cheaply.
+  // Bandwidth estimates also emit change events. They say nothing about
+  // whether our existing connection is working.
   const changedType = networkInfo.type && networkInfo.type !== networkType;
   networkType = networkInfo.type;
-  if (changedType) relayOnly = false;
-  if (changedType || connection?.opened) networkChanged();
+  if (!changedType) return;
+  relayOnly = false;
+  networkChanged();
 });
 
 if ("serviceWorker" in navigator) {
