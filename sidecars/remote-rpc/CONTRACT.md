@@ -47,7 +47,7 @@ Requests (main must answer, or the phone gets `unavailable`):
 | `schedule.selectItem` | `{deviceId,itemId,scheduleRevision}` | `{stateRevision,selectedItemId,liveItemId}` |
 | `presentation.displayItem` | same | same |
 | `presentation.stopItem` | same | same |
-| `schedule.thumbnail` | `{deviceId,itemId,index?,mode?}` | `{thumb,sourcePath?,version?,imagePath?}` or `{thumb,sourcePath?,version?,mime:"image/jpeg",data:<base64>}` |
+| `schedule.thumbnail` | `{deviceId,itemId,index?,mode?,directSlides?}` | `{thumb,sourcePath?,version?,imagePath?,slideSource?}` or `{thumb,sourcePath?,version?,mime:"image/jpeg",data:<base64>}` |
 | `bible.query` | `{deviceId,op:versions\|books\|chapter,version?,book?,chapter?}` | `{op,data}` |
 | `bible.act` | `{deviceId,op:present\|step\|stop,version?,book?,chapter?,verses?,direction?,itemId?}` | same as `presentation.displayItem` |
 | `slides.query` | `{deviceId,op:list,itemId?}` | `{op,data}` |
@@ -56,8 +56,11 @@ Requests (main must answer, or the phone gets `unavailable`):
 On a thumbnail cache miss the sidecar asks main with `mode: "source"`.
 Main resolves the scheduled file and returns its absolute path and version
 (`mtimeNs:size` in decimal). Images and generated video posters also carry
-the image path to decode. PowerPoint pages carry a finished JPEG. If the Go
-decoder cannot read a format, `mode: "render"` requests the Chromium renderer.
+the image path to decode. With `directSlides: true`, main can return
+`slideSource: true` for a PowerPoint file. Go then requests a bounded JPEG
+over a private stdio pipe to the bundled PowerPoint renderer. If rendering or
+image decoding fails, `mode: "render"` requests a finished JPEG from main.
+Older clients receive finished PowerPoint JPEGs directly from main.
 Omitting the mode retains the original JPEG response. Source paths and file
 versions stay in the private host RPC. The phone receives only the token,
 item ID, MIME type, JPEG and request ID.

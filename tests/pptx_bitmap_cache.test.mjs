@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter, getEventListeners } from "node:events";
 import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -163,5 +164,103 @@ test("createPptxThumbnailService binary-frames stdout, serves ems-thumbnail:// w
   assert.deepEqual([...stageSvg.subarray(0, 3)], [0xff, 0xd8, 0xff]);
 
   service.destroy();
+  assert.equal(service.cacheStats().entries, 0);
+});
+
+test("a replacement during rendering cannot populate the previous file's thumbnail cache", async t => {
+  const devRoot = path.resolve(import.meta.dirname, "../derived");
+  const deck = path.resolve(import.meta.dirname, "fixtures/impress/builds.pptx");
+  const service = createPptxThumbnailService({ devRoot });
+  t.after(() => service.destroy());
+  let reads = 0;
+  const handler = service.createProtocolHandler({
+    accessToken: TOKEN,
+    pathForId: () => deck,
+    stat: async () => ({ isFile: () => true, mtimeNs: 1n, size: 10n, ino: ++reads === 1 ? 1n : 2n }),
+  });
+  const url = emsThumbnailUrlFromMediaUrl(MEDIA_URL, 0, { width: 240 });
+  const response = await handler({ url });
+  assert.equal(response.ok, false);
+  assert.equal(service.cacheStats().entries, 0);
+  assert.equal((await handler({ url })).status, 200);
+  assert.equal(service.cacheStats().entries, 1);
+});
+
+test("cancel and destroy detach independent waiters during a stalled file stat", { timeout: 2000 }, async t => {
+  const service = createPptxThumbnailService({});
+  t.after(() => service.destroy());
+  const pending = Promise.withResolvers();
+  let reads = 0;
+  const handler = service.createProtocolHandler({
+    accessToken: TOKEN,
+    pathForId: () => "/deck.pptx",
+    stat() { reads++; return pending.promise; },
+  });
+  const signals = [new AbortController(), new AbortController()];
+  const [first, second] = signals.map(({ signal }, i) => handler({
+    url: emsThumbnailUrlFromMediaUrl(MEDIA_URL, i), signal,
+  }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  signals[0].abort();
+  assert.equal((await first).status, 499);
+  assert.equal(getEventListeners(signals[1].signal, "abort").length, 1);
+  service.destroy();
+  assert.equal((await second).status, 503);
+  assert.equal(getEventListeners(signals[1].signal, "abort").length, 0);
+  pending.resolve({ isFile: () => true });
+});
+
+test("a replacement sidecar rejects old RPCs even before the previous pipes close", { timeout: 2000 }, async t => {
+  const children = [];
+  const service = createPptxThumbnailService({
+    devRoot: ".", fontDirs: [],
+    spawnProcess() {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new EventEmitter(), stdout: new EventEmitter(), stderr: new EventEmitter(),
+        kill() { this.killed = true; },
+      });
+      child.stdin.write = () => true;
+      children.push(child);
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    },
+  });
+  t.after(() => service.destroy());
+  const old = assert.rejects(service.renderSlidePng("/deck.pptx", 0), /sidecar stopped/);
+  await new Promise(resolve => setImmediate(resolve));
+  children[0].exitCode = 1;
+  const next = assert.rejects(service.renderSlidePng("/deck.pptx", 1), /service is closed/);
+  await old;
+  children[0].emit("close", 1);
+  assert.equal(children.length, 2);
+  service.destroy();
+  await next;
+});
+
+test("shutdown during post-render validation releases waiters and prevents cache writes", { timeout: 10000 }, async t => {
+  const service = createPptxThumbnailService({ devRoot: path.resolve(import.meta.dirname, "../derived") });
+  t.after(() => service.destroy());
+  const validation = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const info = { isFile: () => true, size: 1n };
+  let reads = 0;
+  const handler = service.createProtocolHandler({
+    accessToken: TOKEN,
+    pathForId: () => path.resolve(import.meta.dirname, "fixtures/impress/builds.pptx"),
+    stat() {
+      if (++reads === 1) return info;
+      started.resolve();
+      return validation.promise;
+    },
+  });
+  const { signal } = new AbortController();
+  const response = handler({ url: emsThumbnailUrlFromMediaUrl(MEDIA_URL, 0), signal });
+  await started.promise;
+  service.destroy();
+  assert.equal((await response).status, 503);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  validation.resolve(info);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(service.cacheStats().entries, 0);
 });

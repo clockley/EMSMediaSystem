@@ -77,7 +77,7 @@ function harness() {
     currentSongSectionId: null, currentSongSequenceEntryId: null, currentSongSlideId: null,
     currentSongQueueItem: null, currentSongThemeEditingContext: null,
     songLyricsEditor: null, songLyricsEditorOriginal: null, songLyricsEditorQueueItem: null,
-    songEditorSections: [], songEditorActiveIndex: 0, songEditorRevision: 0,
+    songEditorSections: [], songEditorActiveIndex: 0, songEditorRevision: 0, scheduledSongOutputRevision: 0,
     songEditorLibrarySaveInFlight: false, songEditorInitialFolderId: null, songLowerThirdState: { sourceKey: "" }, mediaQueue: [],
     songEditorOpenGate: createLatestRequestGate(), songEditorSaveGate: createLatestRequestGate(),
     songWorkspaceLoadGate: createLatestRequestGate(), songLibraryIntentGate: createLatestRequestGate(),

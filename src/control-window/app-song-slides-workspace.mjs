@@ -28,7 +28,6 @@ let songPreviewRenderToken = 0;
 let songPreviewRerenderRaf = 0;
 let songLibraryClickTimer = null;
 let songLibraryInteraction = 0;
-let deckPageClickTimer = null;
 
 const songWorkspaceLoadGate = createLatestRequestGate();
 const songLibraryIntentGate = createLatestRequestGate();
@@ -45,6 +44,7 @@ const deckMutationGate = createLatestRequestGate();
 const scheduleInsertionCoalescer = createAsyncActionCoalescer();
 const showNowPresentationCoalescer = createAsyncActionCoalescer();
 let songEditorRevision = 0;
+let scheduledSongOutputRevision = 0;
 let songEditorLibrarySaveInFlight = false;
 let songEditorInitialFolderId = null;
 
@@ -1436,7 +1436,7 @@ async function selectSongSection(sectionId, opts = {}) {
   if (currentSongQueueItem) saveMediaFile();
   updateSongArrangementSelection();
   updateSongNavButtonsState();
-  if (opts.syncLive !== false) {
+  if (opts.syncLive !== false && isCurrentWorkspaceSongLive()) {
     await syncActiveScheduledSongPresentation();
   }
   return true;
@@ -2679,6 +2679,19 @@ function isCurrentWorkspaceSongShownNow() {
       songShowNowSourceId &&
       currentWorkspaceSong.id === songShowNowSourceId
   );
+}
+
+function isCurrentWorkspaceSongLive() {
+  if (!hasLiveAudienceTextPresentation("song")) return false;
+  const liveIndex = currentQueueIndex;
+  if (liveIndex >= 0 && liveIndex < mediaQueue.length) {
+    const liveItem = mediaQueue[liveIndex];
+    if (isQueueItemSong(liveItem)) {
+      return currentSongQueueItem === liveItem;
+    }
+  }
+  if (!isCurrentWorkspaceSongShownNow()) return false;
+  return !currentSongQueueItem || !mediaQueue.includes(currentSongQueueItem);
 }
 
 async function loadSongItemIntoWorkspace(item, token) {
@@ -3929,10 +3942,12 @@ async function restoreLiveSongText({ quiet = false } = {}) {
 }
 
 async function syncActiveScheduledSongPresentation() {
+  const revision = ++scheduledSongOutputRevision;
+  const latest = () => scheduledSongOutputRevision === revision;
   if (!hasLiveAudienceTextPresentation("song")) return false;
   if (songLyricsEditor) {
     const owner = currentWorkspaceSong;
-    const revision = songEditorRevision;
+    const editorRevision = songEditorRevision;
     const liveItem = mediaQueue[currentQueueIndex];
     const shownNow = isCurrentWorkspaceSongShownNow();
     if (!shownNow && (!isQueueItemSong(liveItem) ||
@@ -3950,7 +3965,7 @@ async function syncActiveScheduledSongPresentation() {
     }
     return sendSongTextToOutput(draftItem, {
       stageItem: shownNow ? null : liveItem,
-      isCurrent: () => currentWorkspaceSong === owner && songEditorRevision === revision &&
+      isCurrent: () => latest() && currentWorkspaceSong === owner && songEditorRevision === editorRevision &&
         (shownNow ? isCurrentWorkspaceSongShownNow() : mediaQueue[currentQueueIndex] === liveItem),
     });
   }
@@ -3959,16 +3974,16 @@ async function syncActiveScheduledSongPresentation() {
     if (!isCurrentWorkspaceSongShownNow()) return false;
     const item = currentSongPresentationItem();
     if (!item) return false;
-    return sendSongTextToOutput(item);
+    return sendSongTextToOutput(item, { isCurrent: latest });
   }
   const item = mediaQueue[liveIndex];
   if (!isQueueItemSong(item)) {
     if (!isCurrentWorkspaceSongShownNow()) return false;
     const currentItem = currentSongPresentationItem();
     if (!currentItem) return false;
-    return sendSongTextToOutput(currentItem);
+    return sendSongTextToOutput(currentItem, { isCurrent: latest });
   }
-  return sendSongTextToOutput(item);
+  return sendSongTextToOutput(item, { isCurrent: latest });
 }
 
 function showSongTextNow() {
@@ -5081,13 +5096,14 @@ function currentPage() {
   return findPage(currentDeck, currentDeckPageId);
 }
 
-function selectDeckPage(pageId) {
+function selectDeckPage(pageId, { syncLive = true } = {}) {
   commitSlideUndoTransaction();
   flushSlideEditorTextToModel();
   currentDeckPageId = pageId;
   activeSlideTextObjectId = null;
   renderSlideEditorState();
-  return syncActiveDeckPresentation().catch(console.error);
+  if (syncLive) return syncActiveDeckPresentation().catch(console.error);
+  syncCurrentDeckQueueItemSnapshot();
 }
 
 function addDeckPage() {
@@ -5468,22 +5484,12 @@ function renderDeckPageStrip() {
     wrap.appendChild(label);
     row.appendChild(idxEl);
     row.appendChild(wrap);
-    row.addEventListener("click", (event) => {
-      if (event.detail > 1) return;
-      if (deckPageClickTimer !== null) window.clearTimeout(deckPageClickTimer);
-      deckPageClickTimer = window.setTimeout(() => {
-        deckPageClickTimer = null;
-        selectDeckPage(page.id);
-      }, 220);
+    row.addEventListener("click", () => {
+      selectDeckPage(page.id);
     });
     row.addEventListener("dblclick", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (deckPageClickTimer !== null) {
-        window.clearTimeout(deckPageClickTimer);
-        deckPageClickTimer = null;
-      }
-      void recoverOutputHoldsToDeckPage(page.id).catch(console.error);
     });
     host.appendChild(row);
   });
@@ -7954,6 +7960,7 @@ function syncCurrentDeckQueueItemSnapshot() {
 async function syncActiveDeckPresentation() {
   const item = syncCurrentDeckQueueItemSnapshot();
   if (!item) return false;
+  if (!isCurrentWorkspaceSongLive()) return false;
   return syncActiveScheduledSongPresentation();
 }
 

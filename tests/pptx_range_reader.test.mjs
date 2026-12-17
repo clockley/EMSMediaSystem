@@ -8,9 +8,16 @@ import { parseByteRange } from "../src/main-process/media-protocol.mjs";
 
 const url = "ems-media://test/deck.pptx";
 function serve(t, file) {
-  const state = { version: '"first"', requests: [] };
-  t.mock.method(globalThis, "fetch", (_url, { headers, signal }) => {
+  const state = { version: '"first"', requests: [], headRequests: 0 };
+  t.mock.method(globalThis, "fetch", (_url, { method = "GET", headers, signal } = {}) => {
     signal?.throwIfAborted();
+    if (method === "HEAD") {
+      state.headRequests++;
+      return new Response(null, {
+        status: 200,
+        headers: { ETag: state.version, "Content-Length": String(file.length) },
+      });
+    }
     const span = parseByteRange(headers?.Range, file.length);
     state.requests.push(span);
     const partial = span.kind === "partial";
@@ -292,4 +299,42 @@ test("a long-lived deck evicts older compressed data and shares concurrent rerea
   assert.equal(archive.read("b.bin"), reread);
   assert.equal((await reread).byteLength, entry[0].length);
   assert.equal(server.requests.length, before + 1);
+});
+
+test("openPowerPointSource reuses previousSource via HEAD when ETag and length match", async t => {
+  const file = sample();
+  const server = serve(t, file);
+  const first = await openPowerPointSource(url);
+  const requestsAfterOpen = server.requests.length;
+  const reused = await openPowerPointSource(url, undefined, { previousSource: first });
+  assert.equal(reused, first);
+  assert.equal(server.headRequests, 1);
+  assert.equal(server.requests.length, requestsAfterOpen);
+
+  // Changed ETag falls back to a fresh read.
+  server.version = '"second"';
+  const replaced = await openPowerPointSource(url, undefined, { previousSource: first });
+  assert.notEqual(replaced, first);
+  assert.ok(server.requests.length > requestsAfterOpen);
+
+  // Legacy .ppt buffers tagged with identity also reuse via HEAD without fetching bytes.
+  const pptUrl = "ems-media://test/legacy.ppt";
+  const legacyServer = serve(t, Uint8Array.from([1, 2, 3, 4]));
+  const legacyFirst = await openPowerPointSource(pptUrl);
+  const legacyGetsAfterOpen = legacyServer.requests.length;
+  const legacyReused = await openPowerPointSource(pptUrl, undefined, { previousSource: legacyFirst });
+  assert.equal(legacyReused, legacyFirst);
+  assert.equal(legacyServer.headRequests, 1);
+  assert.equal(legacyServer.requests.length, legacyGetsAfterOpen);
+
+  // Aborting during HEAD propagates cancellation instead of falling back to GET.
+  const abortController = new AbortController();
+  t.mock.method(globalThis, "fetch", () => {
+    abortController.abort();
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  });
+  await assert.rejects(
+    openPowerPointSource(url, abortController.signal, { previousSource: replaced }),
+    { name: "AbortError" },
+  );
 });

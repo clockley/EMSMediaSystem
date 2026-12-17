@@ -792,7 +792,8 @@ function isPreviewWorkspaceOverlayVisible() {
     isBibleWorkspaceVisible() ||
     isSongsWorkspaceVisible() ||
     isSlidesWorkspaceVisible() ||
-    isMediaLibraryWorkspaceVisible()
+    isMediaLibraryWorkspaceVisible() ||
+    isPptxPreviewVisible()
   );
 }
 

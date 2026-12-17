@@ -5819,13 +5819,52 @@ async function pinMediaSource(payload = {}) {
     type,
     previousLiveSource,
   );
-  const version = await computeMediaVersion(sourcePath);
   let forceRefresh = payload?.forceRefresh === true;
   const preservePreviousSnapshot = payload?.preservePreviousSnapshot === true;
   const verifyStagedPin = payload?.verifyStagedPin === true;
   const projectPath =
     typeof payload?.projectPath === "string" ? payload.projectPath : activeProjectPath;
   const projectGuid = normalizeProjectGuid(payload?.projectGuid) || activeProjectGuid;
+
+  const existingSnapshotId = activePinnedSnapshotId(previousLiveSource);
+  if (
+    mode === "linked" &&
+    requestedStrategy === "snapshot" &&
+    !forceRefresh &&
+    existingSnapshotId &&
+    previousLiveSource.stagingTier === "full"
+  ) {
+    const sessionCapability = await getSessionMediaStagingCapability();
+    if (sessionCapability.tier === "full") {
+      const staged = await stagedSnapshotFileExists(
+        sessionCapability.stagingDir,
+        sourcePath,
+        existingSnapshotId,
+      );
+      if (staged) {
+        await registerSessionStagedSnapshot(projectGuid, projectPath, existingSnapshotId);
+        return buildLinkedSnapshotPinResult(
+          rawPath,
+          sourcePath,
+          existingSnapshotId,
+          sessionCapability,
+          {
+            previousLiveSource,
+            stagedStat: staged.info,
+            resolvedPath: staged.stagedPath,
+            pinnedMtimeMs: Number.isFinite(previousLiveSource.pinnedMtimeMs)
+              ? previousLiveSource.pinnedMtimeMs
+              : staged.info.mtimeMs,
+            pinnedSizeBytes: Number.isFinite(previousLiveSource.pinnedSizeBytes)
+              ? previousLiveSource.pinnedSizeBytes
+              : staged.info.size,
+          },
+        );
+      }
+    }
+  }
+
+  const version = await computeMediaVersion(sourcePath);
 
   if (mode === "packaged") {
     return {

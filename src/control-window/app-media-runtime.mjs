@@ -1437,6 +1437,16 @@ function saveMediaFile() {
       }
       if (!playingMediaAudioOnly && hasLocalSelection) {
         const previewItem = currentQueuePreviewItem();
+        if (
+          isQueueItemBible(previewItem) ||
+          isQueueItemSong(previewItem) ||
+          pptxRegex.test(previewItem?.path || "") ||
+          pptxRegex.test(mediaFile || "") ||
+          isBiblePath(mediaFile) ||
+          isSongPath(mediaFile)
+        ) {
+          return;
+        }
         if (queueItemOwnsControlPreview(previewItem)) {
           void syncQueuePreviewMediaElements(previewItem);
           return;

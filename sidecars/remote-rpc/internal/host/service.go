@@ -81,20 +81,22 @@ type ItemRequest struct {
 
 // ThumbnailRequest asks main for the thumbnail of one item.
 type ThumbnailRequest struct {
-	Mode     string `json:"mode,omitempty"`
-	Index    int    `json:"index,omitempty"`
-	DeviceID string `json:"deviceId"`
-	ItemID   string `json:"itemId"`
+	DirectSlides bool   `json:"directSlides,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Index        int    `json:"index,omitempty"`
+	DeviceID     string `json:"deviceId"`
+	ItemID       string `json:"itemId"`
 }
 
 // ThumbnailResult describes an approved local source or a finished JPEG. Paths stay on the host.
 type ThumbnailResult struct {
-	SourcePath string `json:"sourcePath,omitempty"`
-	ImagePath  string `json:"imagePath,omitempty"`
-	Version    string `json:"version,omitempty"`
-	Thumb      string `json:"thumb"`
-	MIME       string `json:"mime"`
-	Data       string `json:"data"`
+	SlideSource bool   `json:"slideSource,omitempty"`
+	SourcePath  string `json:"sourcePath,omitempty"`
+	ImagePath   string `json:"imagePath,omitempty"`
+	Version     string `json:"version,omitempty"`
+	Thumb       string `json:"thumb"`
+	MIME        string `json:"mime"`
+	Data        string `json:"data"`
 }
 
 // BibleRequest is a validated Bible tab request forwarded to main.
@@ -252,6 +254,7 @@ func (lp *livePeer) c() PeerConn {
 type Service struct {
 	thumbnails     *thumbnailCache
 	thumbnailSlots chan struct{}
+	slides         *slidePipe
 	resumeStore    *pairing.ResumeStore
 	cfg            Config
 
@@ -283,7 +286,7 @@ type Service struct {
 // New constructs a stopped Service.
 func New(cfg Config) *Service {
 	cfg.defaults()
-	return &Service{cfg: cfg, thumbnailSlots: make(chan struct{}, thumbnailMaxConcurrent)}
+	return &Service{cfg: cfg, slides: newSlidePipe(), thumbnailSlots: make(chan struct{}, thumbnailMaxConcurrent)}
 }
 
 var errNotRunning = rpc.NewError(rpc.CodeRejected, "remote access is not running")
@@ -448,6 +451,9 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 		sig.Close()
 	}
 	s.wg.Wait()
+	if s.slides != nil {
+		s.slides.close()
+	}
 	store := s.resumeStore
 	s.resumeStore = nil
 	var err error

@@ -74,6 +74,10 @@ function abortError(signal) {
   return error;
 }
 
+function thumbnailFileVersion(info) {
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+}
+
 function bytesToBase64(bytes) {
   if (Buffer.isBuffer(bytes)) return bytes.toString("base64");
   if (ArrayBuffer.isView(bytes)) {
@@ -133,6 +137,7 @@ export function createPptxThumbnailService({
 } = {}) {
   let child = null;
   let rxBuffer = Buffer.alloc(0);
+  let rxLength = 0;
   let nextId = 1;
   let activeRpcCount = 0;
   const rpcHighQueue = [];
@@ -169,6 +174,7 @@ export function createPptxThumbnailService({
     startPromise = null;
     child = null;
     rxBuffer = Buffer.alloc(0);
+    rxLength = 0;
     activeRpcCount = 0;
     for (const queue of [rpcHighQueue, rpcNormalQueue]) {
       while (queue.length > 0) {
@@ -204,24 +210,36 @@ export function createPptxThumbnailService({
   function handleData(spawned, chunk) {
     const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     if (part.length === 0) return;
-    rxBuffer = rxBuffer.length === 0 ? part : Buffer.concat([rxBuffer, part]);
+    if (rxLength === 0) {
+      rxBuffer = part;
+    } else {
+      // Grow geometrically so a fragmented image costs linear time to receive.
+      const required = rxLength + part.length;
+      if (required > rxBuffer.length) {
+        const expanded = Buffer.allocUnsafe(Math.max(required, rxLength * 2));
+        rxBuffer.copy(expanded, 0, 0, rxLength);
+        rxBuffer = expanded;
+      }
+      part.copy(rxBuffer, rxLength);
+    }
+    rxLength += part.length;
 
     let offset = 0;
     let drained = false;
-    while (rxBuffer.length - offset >= 4) {
+    while (rxLength - offset >= 4) {
       const metaLen = rxBuffer.readUInt32BE(offset);
       if (metaLen > MAX_META_BYTES) {
         retireSession(spawned, new Error(`Corrupt thumbnail metadata frame (${metaLen} bytes)`));
         return;
       }
-      if (rxBuffer.length - offset < 8 + metaLen) break;
+      if (rxLength - offset < 8 + metaLen) break;
       const binLen = rxBuffer.readUInt32BE(offset + 4 + metaLen);
       if (binLen > MAX_BIN_BYTES) {
         retireSession(spawned, new Error(`Corrupt thumbnail binary frame (${binLen} bytes)`));
         return;
       }
       const totalLen = 8 + metaLen + binLen;
-      if (rxBuffer.length - offset < totalLen) break;
+      if (rxLength - offset < totalLen) break;
 
       const metaJson = rxBuffer.subarray(offset + 4, offset + 4 + metaLen).toString("utf8");
       const dataBuf = binLen > 0
@@ -257,11 +275,12 @@ export function createPptxThumbnailService({
     }
 
     if (child !== spawned) return;
-    if (offset > 0) {
-      rxBuffer = offset === rxBuffer.length
-        ? Buffer.alloc(0)
-        : Buffer.from(rxBuffer.subarray(offset));
+    if (offset === rxLength) {
+      rxBuffer = Buffer.alloc(0);
+    } else if (offset > 0) {
+      rxBuffer = rxBuffer.subarray(offset, rxLength);
     }
+    rxLength -= offset;
     if (drained) pumpRpcQueue();
   }
 
@@ -299,6 +318,7 @@ export function createPptxThumbnailService({
       child = spawned;
       startup = { child: spawned, reject };
       rxBuffer = Buffer.alloc(0);
+      rxLength = 0;
       let stderr = "";
       spawned.stdout.on("data", (data) => {
         if (child === spawned) handleData(spawned, data);
@@ -337,6 +357,9 @@ export function createPptxThumbnailService({
     if (child && !child.killed && child.exitCode == null && child.signalCode == null) {
       return;
     }
+    // exitCode can be set before "close" drains the old process's pipes.
+    // Settle its queue before swapping children, or close will be ignored.
+    if (child) retireSession(child, new Error("PowerPoint thumbnail sidecar stopped"));
     const opening = start();
     startPromise = opening;
     try {
@@ -531,53 +554,63 @@ export function createPptxThumbnailService({
     };
   }
 
-  function getOrRenderCachedSlide({ key, localPath, slideIndex, width, signal }) {
+  // A file stat cannot be interrupted. Keep its subscribers detachable so a
+  // slow filesystem never holds cancelled protocol requests until it returns.
+  function sharedRequest(records, key, signal, run) {
+    if (closed) return Promise.reject(new PptxThumbnailClosedError());
+    if (signal?.aborted) return Promise.reject(abortError(signal));
+    let record = records.get(key);
+    if (!record) {
+      const controller = new AbortController();
+      const waiters = new Set();
+      const settle = (method, value) => {
+        if (records.get(key) === record) records.delete(key);
+        for (const waiter of waiters) {
+          waiter.detach();
+          waiter[method](value);
+        }
+        waiters.clear();
+      };
+      record = { waiters, cancel(error) {
+        settle("reject", error);
+        controller.abort(error);
+      } };
+      records.set(key, record);
+      Promise.resolve().then(() => {
+        controller.signal.throwIfAborted();
+        return run(controller.signal);
+      }).then(
+        value => settle("resolve", value),
+        error => settle("reject", error),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, detach: () => signal?.removeEventListener("abort", onAbort) };
+      const onAbort = () => {
+        if (!record.waiters.delete(waiter)) return;
+        waiter.detach();
+        const error = abortError(signal);
+        reject(error);
+        if (!record.waiters.size) record.cancel(error);
+      };
+      record.waiters.add(waiter);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  function getOrRenderCachedSlide({ key, localPath, slideIndex, width, signal, version, stat }) {
     if (closed) return Promise.reject(new PptxThumbnailClosedError());
     if (signal?.aborted) return Promise.reject(abortError(signal));
     const hit = cacheGet(key);
     if (hit) return Promise.resolve(hit);
-
-    let record = inflight.get(key);
-    if (!record) {
-      const controller = new AbortController();
-      record = { waiters: new Set(), controller };
-      inflight.set(key, record);
-      renderSlidePng(localPath, slideIndex, width, { signal: controller.signal })
-        .then(
-          (entry) => {
-            if (inflight.get(key) === record) inflight.delete(key);
-            if (!closed && !controller.signal.aborted) cacheSet(key, entry);
-            for (const waiter of [...record.waiters]) {
-              waiter.detach();
-              waiter.resolve(entry);
-            }
-            record.waiters.clear();
-          },
-          (error) => {
-            if (inflight.get(key) === record) inflight.delete(key);
-            for (const waiter of [...record.waiters]) {
-              waiter.detach();
-              waiter.reject(error);
-            }
-            record.waiters.clear();
-          },
-        );
-    }
-
-    return new Promise((resolve, reject) => {
-      const waiter = { resolve, reject, detach: () => {} };
-      const onAbort = () => {
-        if (!record.waiters.delete(waiter)) return;
-        waiter.detach();
-        reject(abortError(signal));
-        if (record.waiters.size === 0) {
-          if (inflight.get(key) === record) inflight.delete(key);
-          record.controller.abort(abortError(signal));
-        }
-      };
-      waiter.detach = () => signal?.removeEventListener("abort", onAbort);
-      record.waiters.add(waiter);
-      signal?.addEventListener("abort", onAbort, { once: true });
+    return sharedRequest(inflight, key, signal, async renderSignal => {
+      const entry = await renderSlidePng(localPath, slideIndex, width, { signal: renderSignal });
+      renderSignal.throwIfAborted();
+      const after = await stat(localPath, { bigint: true });
+      renderSignal.throwIfAborted();
+      if (thumbnailFileVersion(after) !== version) throw new Error("Presentation changed while rendering");
+      cacheSet(key, entry);
+      return entry;
     });
   }
 
@@ -601,31 +634,27 @@ export function createPptxThumbnailService({
       if (request?.signal?.aborted) {
         return new Response("Aborted", { status: 499 });
       }
-      let statPromise = inflightStats.get(localPath);
-      if (!statPromise) {
-        statPromise = Promise.resolve()
-          .then(() => stat(localPath, { bigint: true }))
-          .finally(() => {
-            if (inflightStats.get(localPath) === statPromise) {
-              inflightStats.delete(localPath);
-            }
-          });
-        inflightStats.set(localPath, statPromise);
-      }
+      const started = performance.now();
       let info;
       try {
-        info = await statPromise;
+        info = await sharedRequest(inflightStats, localPath, request?.signal,
+          async () => stat(localPath, { bigint: true }));
       } catch {
+        if (request?.signal?.aborted) return new Response("Aborted", { status: 499 });
+        if (closed) return new Response("Service closed", { status: 503 });
         return new Response("Not Found", { status: 404 });
       }
       if (!info?.isFile?.()) {
         return new Response("Not Found", { status: 404 });
       }
-      const version = `${info.mtimeNs}:${info.size}`;
+      const version = thumbnailFileVersion(info);
       const key = `${localPath}\0${version}\0${parsed.slideIndex}\0${parsed.width}`;
       try {
+        const ready = performance.now();
         const entry = await getOrRenderCachedSlide({
           key,
+          version,
+          stat,
           localPath,
           slideIndex: parsed.slideIndex,
           width: parsed.width,
@@ -634,10 +663,13 @@ export function createPptxThumbnailService({
         return new Response(method === "HEAD" ? null : entry.data, {
           status: 200,
           headers: {
+            "Server-Timing": `stat;dur=${(ready - started).toFixed(1)}, thumbnail;dur=${(performance.now() - ready).toFixed(1)}`,
+            "Timing-Allow-Origin": "*",
             "Content-Type": entry.mime,
             "Content-Length": String(entry.data.byteLength),
             "Cache-Control": "no-store",
             "Access-Control-Allow-Origin": "*",
+            "Cross-Origin-Resource-Policy": "cross-origin",
             "X-Slide-Width": String(entry.width),
             "X-Slide-Height": String(entry.height),
           },
@@ -646,6 +678,7 @@ export function createPptxThumbnailService({
         if (request?.signal?.aborted || error?.name === "AbortError") {
           return new Response("Aborted", { status: 499 });
         }
+        if (closed) return new Response("Service closed", { status: 503 });
         if (/does not exist|ENOENT|Failed to read/i.test(String(error?.message || ""))) {
           return new Response("Not Found", { status: 404 });
         }
@@ -730,11 +763,9 @@ export function createPptxThumbnailService({
     destroy() {
       if (closed) return;
       closed = true;
-      for (const [key, record] of inflight.entries()) {
-        inflight.delete(key);
-        record.controller.abort(new PptxThumbnailClosedError());
+      for (const records of [inflight, inflightStats]) {
+        for (const record of records.values()) record.cancel(new PptxThumbnailClosedError());
       }
-      inflightStats.clear();
       clearCache();
       const currentChild = child;
       reset(new PptxThumbnailClosedError());

@@ -878,3 +878,28 @@ test("running status preserves secure storage warning across startup and outage 
   assert.equal(r.service.status().message, warning);
   r.service.close();
 });
+
+test("direct PowerPoint requests release only approved scheduled metadata and retain JPEG fallback", async () => {
+  const { createRemoteThumbnailService } = await import("../src/main-process/remote_thumbnails.mjs");
+  const renders = [];
+  const thumbnails = createRemoteThumbnailService({
+    resolveLocalPath: path => path,
+    stat: async () => ({ isFile: () => true, size: 20n, mtimeNs: 10n }),
+    renderPowerPointSlide: async (path, page) => {
+      renders.push([path, page]);
+      return Buffer.from("jpeg");
+    },
+  });
+  const r = await connectedRig({ options: { thumbnails } });
+  const deck = { id: "deck", kind: "slides", source: "/media/show.pptx", name: "Show", displayable: true };
+  r.service.publishState(snapshot({ items: [deck], selectedItemId: "deck" }));
+  const req = { deviceId: "dev1", itemId: "deck", mode: "source", directSlides: true, index: 1, sourcePath: "/other.pptx" };
+  const result = await r.client.fromSidecar("schedule.thumbnail", req);
+  assert.deepEqual(result, {
+    thumb: r.service.tracker.item("deck").thumb, slideSource: true, sourcePath: deck.source, version: "10:20",
+  });
+  assert.deepEqual(renders, []);
+  const fallback = await r.client.fromSidecar("schedule.thumbnail", { ...req, mode: "render" });
+  assert.equal(fallback.data, Buffer.from("jpeg").toString("base64"));
+  assert.deepEqual(renders, [[deck.source, 1]]);
+});

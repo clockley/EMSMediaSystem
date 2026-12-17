@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
 import { getPptxContainLayout } from "../src/shared/app-pptx-utils.mjs";
 
 function functionSource(source, name, nextName) {
@@ -109,4 +110,93 @@ test("PowerPoint contain layout respects both output dimensions", () => {
     displayHeight: 576,
   });
   assert.equal(getPptxContainLayout(1280, 720, 0, 1080), null);
+});
+
+test("PPTX preview clicks do not bubble to video-wrapper or trigger saveMediaFile video fallback", async () => {
+  const [previewController, mediaRuntime, workspaceShell, renderer] = await Promise.all([
+    readFile(new URL("../src/control-window/app-preview-controller.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-media-runtime.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
+  ]);
+
+  // 1. saveMediaFile must not assign a .pptx URL to #preview video or call video.load().
+  const saveMediaFileFn = functionSource(mediaRuntime, "saveMediaFile", "restoreMediaFile");
+  const videoOps = [];
+  const fakeVideo = {
+    id: "preview",
+    style: {},
+    setAttribute(name, value) { videoOps.push(["setAttribute", name, value]); },
+    load() { videoOps.push(["load"]); },
+  };
+  const pptxItem = { path: "/decks/presentation.pptx", type: "pptx" };
+  const runtimeCtx = vm.createContext({
+    MEDIAPLAYER: "mediaplayer",
+    STREAMPLAYER: "streamplayer",
+    currentMode: "mediaplayer",
+    playingMediaAudioOnly: false,
+    mediaPlayerInputState: { filePaths: ["/decks/presentation.pptx"], clear() { this.filePaths = []; }, urlInpt: "" },
+    mediaQueue: [pptxItem],
+    currentQueueIndex: 0,
+    mediaFile: "/decks/presentation.pptx",
+    prePathname: "",
+    startTime: 0,
+    activeLiveStream: false,
+    video: fakeVideo,
+    document: {
+      getElementById: (id) => (id === "preview" ? fakeVideo : null),
+      querySelector: () => null,
+    },
+    scheduleAutosaveProjectState() {},
+    scheduleMediaWatchSync() {},
+    resetPreviewWarningState() {},
+    setMediaCountdownText() {},
+    isActiveMediaWindow: () => false,
+    setSharedRendererState(patch) { Object.assign(runtimeCtx, patch); },
+    isImg: () => false,
+    isLiveStream: () => false,
+    currentQueuePreviewItem: () => pptxItem,
+    isQueueItemBible: () => false,
+    isQueueItemSong: () => false,
+    isBiblePath: () => false,
+    isSongPath: () => false,
+    pptxRegex: /\.pptx?$/i,
+    queueItemOwnsControlPreview: () => false,
+  });
+  vm.runInContext(`${saveMediaFileFn}\nsaveMediaFile();`, runtimeCtx);
+  assert.deepEqual(videoOps, []);
+
+  // 2. PPTX shell and thumbnail buttons stop click/dblclick propagation; cleanup removes listeners.
+  const shellFn = functionSource(previewController, "ensurePptxPreviewShell", "updatePptxNavigatorSelection");
+  const disposeFn = functionSource(previewController, "disposePptxRenderResources", "ensurePptxPreviewShell");
+  const stopClickFn = functionSource(previewController, "stopPptxPreviewClick", "handlePptxPreviewKeydown");
+  const navigatorFn = functionSource(previewController, "buildPptxNavigator", "showPptxSlide");
+  assert.match(shellFn, /container\.addEventListener\("click", stopPptxPreviewClick\)/);
+  assert.match(shellFn, /container\.addEventListener\("dblclick", stopPptxPreviewClick\)/);
+  assert.match(shellFn, /controls\.addEventListener\("click", event => \{\s*event\.stopPropagation\(\);/);
+  assert.match(disposeFn, /container\?\.removeEventListener\("click", stopPptxPreviewClick\)/);
+  assert.match(disposeFn, /container\?\.removeEventListener\("dblclick", stopPptxPreviewClick\)/);
+  assert.match(navigatorFn, /button\.addEventListener\("click", \(event\) => \{\s*event\.stopPropagation\(\);/);
+  assert.match(stopClickFn, /event\.stopPropagation\(\);/);
+
+  // 3. isPreviewWorkspaceOverlayVisible includes isPptxPreviewVisible, and mediaElementLoadedAudioOnly excludes PPTX/deck.
+  const overlayFn = functionSource(workspaceShell, "isPreviewWorkspaceOverlayVisible", "pauseInactivePreviewBehindWorkspace");
+  const audioOnlyFn = functionSource(renderer, "mediaElementLoadedAudioOnly", "disableNativeVideoControls");
+  const helperCtx = vm.createContext({
+    isBibleWorkspaceVisible: () => false,
+    isSongsWorkspaceVisible: () => false,
+    isSlidesWorkspaceVisible: () => false,
+    isMediaLibraryWorkspaceVisible: () => false,
+    isPptxPreviewVisible: () => true,
+    isLikelyAudioItem: () => false,
+    isBiblePath: () => false,
+    isSongPath: () => false,
+    isDeckPath: (p) => /\.deck$/i.test(p || ""),
+    isImg: () => false,
+    pptxRegex: /\.pptx?$/i,
+  });
+  vm.runInContext(`${overlayFn}\n${audioOnlyFn}`, helperCtx);
+  assert.equal(helperCtx.isPreviewWorkspaceOverlayVisible(), true);
+  assert.equal(helperCtx.mediaElementLoadedAudioOnly({ videoTracks: { length: 0 } }, "/decks/slides.pptx"), false);
+  assert.equal(helperCtx.mediaElementLoadedAudioOnly({ videoTracks: { length: 0 } }, "/decks/sample.deck"), false);
 });

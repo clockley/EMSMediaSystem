@@ -614,7 +614,10 @@ async function restorePreviewCueAfterPresentationStopped() {
   if (currentCueIndex() < 0) return true;
 
   if (isQueueItemPptx(cue.item)) {
+    const resolvedPath = await resolveQueueItemMediaPath(cue.item);
+    if (currentCueIndex() < 0) return true;
     await loadPptxPreview(cue.item.path, {
+      resolvedPath,
       startSlide: pptxStartSlideForItem(cue.item),
     });
     if (currentCueIndex() < 0) return true;
@@ -825,7 +828,10 @@ async function loadQueueItemIntoPreviewCue(index) {
   if (isQueueItemPptx(item)) {
     clearVideoPreviewCueOverlay();
     stopPreviewAudioCue();
+    const resolvedPath = await resolveQueueItemMediaPath(item);
+    if (previewCueIndexForItem(item, token) < 0) return;
     await loadPptxPreview(item.path, {
+      resolvedPath,
       preserveLiveAudio: isLocalAppWindowPresentationActive(),
       preserveLiveVideo: isQueuePresentationActive() && isQueueItemVideo(currentLiveQueueItem()),
       preserveLiveBible: isBiblePresentationActive(),

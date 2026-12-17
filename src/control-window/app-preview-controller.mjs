@@ -49,6 +49,7 @@ import {
   previewLoadToken,
   queueItemStageLabel,
   refreshStageNotesForLiveItem,
+  resolveQueueItemMediaPath,
   resolveQueuePresentationVideo,
   restoreLivePreview,
   restorePreviewToLiveOutput,
@@ -80,7 +81,8 @@ let pptxThumbnailHandles = new Map();
 
 let pptxThumbnailHandleOwners = new Map();
 
-const MAX_CONCURRENT_PPTX_THUMBNAILS = 6;
+const MAX_CONCURRENT_PPTX_THUMBNAILS = 4;
+const PPTX_THUMBNAIL_PREFETCH_PX = 560;
 
 let pptxThumbnailRequests = new Map();
 let pptxThumbnailPendingQueue = new Map();
@@ -199,7 +201,9 @@ function layoutPptxSlideStage(_stage, _slideEl, containerEl, fallbackSize = {}) 
 function relayoutVisiblePptxThumbnails() {
   const thumbnailList = document.getElementById("pptxThumbnailList");
   if (!thumbnailList) return;
-  thumbnailList.querySelectorAll(".pptx-thumbnail-viewport").forEach((viewport) => {
+  pptxThumbnailHandleOwners.forEach((button) => {
+    const viewport = button.querySelector(".pptx-thumbnail-viewport");
+    if (!viewport) return;
     layoutPptxSlideStage(null, null, viewport, {
       slideWidth: Number(viewport.dataset.slideWidth),
       slideHeight: Number(viewport.dataset.slideHeight),
@@ -301,6 +305,13 @@ function nextPptxPreviewRequestToken() {
   return pptxPreviewRequestToken;
 }
 
+function cancelPendingPptxPreviewLoad() {
+  const opening = !pptxPlayback && pptxOpenAbortController;
+  if (!opening && !pptxSourceCheckController) return;
+  nextPptxPreviewRequestToken();
+  opening?.abort?.();
+}
+
 function isCurrentPptxPreviewRequest(token) {
   return token === pptxPreviewRequestToken;
 }
@@ -369,13 +380,20 @@ async function loadPptxPreview(filePath, opts = {}) {
   const openAbortController = new AbortController();
   let checkedSource;
   let checkedMediaUrl = "";
-  if (opts.resolvedPath && hasLoadedPptxPreview(filePath)) {
+  let resolvedReadPayload = opts.resolvedPath || null;
+  if (hasLoadedPptxPreview(filePath)) {
     // The displayed archive stays live until the replacement check succeeds.
     pptxSourceCheckController = openAbortController;
     try {
-      checkedMediaUrl = await invoke("powerpoint-url", opts.resolvedPath);
+      if (!resolvedReadPayload) {
+        resolvedReadPayload = await mediaReadPayloadForPath(filePath);
+        openAbortController.signal.throwIfAborted();
+      }
+      checkedMediaUrl = await invoke("powerpoint-url", resolvedReadPayload);
       openAbortController.signal.throwIfAborted();
-      checkedSource = await openPowerPointSource(checkedMediaUrl, openAbortController.signal);
+      checkedSource = await openPowerPointSource(checkedMediaUrl, openAbortController.signal, {
+        previousSource: pptxPreviewSource,
+      });
     } catch (error) {
       if (openAbortController.signal.aborted || !isCurrentPptxPreviewRequest(requestToken)) return;
       throw error;
@@ -410,7 +428,7 @@ async function loadPptxPreview(filePath, opts = {}) {
   let mediaUrl = checkedMediaUrl;
   const sourcePromise = (async () => {
     if (checkedSource) return checkedSource;
-    const readPayload = opts.resolvedPath || await mediaReadPayloadForPath(filePath);
+    const readPayload = resolvedReadPayload || await mediaReadPayloadForPath(filePath);
     openAbortController.signal.throwIfAborted();
     mediaUrl = await invoke("powerpoint-url", readPayload);
     openAbortController.signal.throwIfAborted();
@@ -524,6 +542,8 @@ function disposePptxRenderResources() {
   disposePptxPreviewSlide();
   const container = document.getElementById("pptxPreviewContainer");
   container?.removeEventListener("keydown", handlePptxPreviewKeydown);
+  container?.removeEventListener("click", stopPptxPreviewClick);
+  container?.removeEventListener("dblclick", stopPptxPreviewClick);
   container?.replaceChildren();
   document.body.classList.remove("is-pptx-sidebar-resizing");
   pptxPreviewSource = null;
@@ -535,6 +555,10 @@ function ensurePptxPreviewShell(container) {
   if (mainPane && thumbnailList) return { mainPane, thumbnailList };
 
   container.innerHTML = "";
+  container.removeEventListener("click", stopPptxPreviewClick);
+  container.removeEventListener("dblclick", stopPptxPreviewClick);
+  container.addEventListener("click", stopPptxPreviewClick);
+  container.addEventListener("dblclick", stopPptxPreviewClick);
   restorePptxSidebarWidth(container);
   const sidebar = document.createElement("aside");
   sidebar.id = "pptxSlideNavigator";
@@ -571,6 +595,7 @@ function ensurePptxPreviewShell(container) {
     <button type="button" data-step="next" disabled>Reveal / Next slide</button>
   `;
   controls.addEventListener("click", event => {
+    event.stopPropagation();
     const button = event.target.closest("button[data-step]");
     if (button) stepPptxPreview(button.dataset.step === "next");
   });
@@ -686,6 +711,7 @@ async function renderPptxThumbnail(index, button, measuredWidth = 0) {
   try {
     image.alt = "";
     image.decoding = "async";
+    image.fetchPriority = "high";
     image.src = url;
     await image.decode();
     if (!paintLive()) return;
@@ -762,7 +788,7 @@ function refreshVisiblePptxThumbnails() {
     if (!Number.isFinite(index)) return;
     const rect = button.getBoundingClientRect();
     const isVisible =
-      rect.bottom >= listRect.top - 240 && rect.top <= listRect.bottom + 240;
+      rect.bottom >= listRect.top - PPTX_THUMBNAIL_PREFETCH_PX && rect.top <= listRect.bottom + PPTX_THUMBNAIL_PREFETCH_PX;
     if (isVisible) enqueuePptxThumbnail(index, button, rect.width);
     else unmountPptxThumbnail(index, button);
   });
@@ -875,7 +901,8 @@ function buildPptxNavigator() {
         <span class="pptx-thumbnail-viewport slides-page-list__thumb"></span>
       </span>
     `;
-    button.addEventListener("click", () => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
       void jumpToPptxSlide(i);
     });
     button.addEventListener("keydown", (event) => {
@@ -915,7 +942,7 @@ function buildPptxNavigator() {
       },
       {
         root: thumbnailList,
-        rootMargin: "240px 0px",
+        rootMargin: `${PPTX_THUMBNAIL_PREFETCH_PX}px 0px`,
       },
     );
     thumbnailList.querySelectorAll(".pptx-thumbnail-button").forEach((button) => {
@@ -953,6 +980,9 @@ function sendPptxSlideToMediaWindow(
     isQueueItemPptx(mediaQueue[currentQueueIndex])
       ? mediaQueue[currentQueueIndex]
       : null;
+  if (isQueuePlaying && !livePptxItem) {
+    return false;
+  }
   const livePptxPath = livePptxItem?.path || mediaFile || "";
   if (
     !pptxFilePath ||
@@ -1018,10 +1048,19 @@ function pptxStartSlideForItem(item) {
   return isSavedPptxSlideIndex(savedSlide) ? Math.max(0, Math.floor(savedSlide)) : 0;
 }
 
-function publishPptxPosition() {
+function publishPptxPosition(syncLive = true) {
   window.dispatchEvent(new Event("ems-presentation-changed"));
   if (pptxFilePath && rememberPptxSlide(pptxFilePath, pptxCurrentSlide)) scheduleAutosaveProjectState();
-  if (isActiveMediaWindow() && activeMediaWindowContentType === "pptx") {
+  const cue = typeof currentPreviewCue === "function" ? currentPreviewCue() : null;
+  const previewingSeparateCue = Boolean(
+    cue && (typeof isQueuePlaying === "undefined" || !isQueuePlaying || cue.index !== currentQueueIndex),
+  );
+  if (
+    syncLive &&
+    !previewingSeparateCue &&
+    isActiveMediaWindow() &&
+    activeMediaWindowContentType === "pptx"
+  ) {
     sendPptxSlideToMediaWindow(pptxCurrentSlide, undefined, pptxPlayback.clickCount, true, pptxPlayback.triggers);
   }
 }
@@ -1059,11 +1098,11 @@ function queuePptxPreviewAction(target, action) {
   return navigation;
 }
 
-function jumpToPptxSlide(index) {
+function jumpToPptxSlide(index, { syncLive = true } = {}) {
   const slideIndex = clampPptxSlideIndex(index);
-  return queuePptxPreviewAction(slideIndex, async (_playback, isCurrent) => {
+  return queuePptxPreviewAction(`${syncLive ? "live" : "preview"}:${slideIndex}`, async (_playback, isCurrent) => {
     try {
-      if (await showPptxSlide(slideIndex) && isCurrent()) publishPptxPosition();
+      if (await showPptxSlide(slideIndex) && isCurrent()) publishPptxPosition(syncLive);
     } catch {
       if (isCurrent()) showGnomeToast("This slide could not be displayed.");
     }
@@ -1222,7 +1261,16 @@ async function restorePptxPreviewForMediaTab() {
       updatePptxNavigatorSelection();
     }
   } else {
+    const resolvedQueueIndex = findQueueIndexByPath(pptxPath);
+    const queueItem = resolvedQueueIndex >= 0 ? mediaQueue[resolvedQueueIndex] : null;
+    const resolvedPath =
+      queueItem && typeof resolveQueueItemMediaPath === "function"
+        ? await resolveQueueItemMediaPath(queueItem)
+        : undefined;
+    if (!isCurrentPptxPreviewRequest(requestToken) || selection !== previewLoadToken ||
+        currentPptxPreviewFilePath() !== pptxPath || isNonPptxPreviewCueActive()) return;
     await loadPptxPreview(pptxPath, {
+      resolvedPath,
       startSlide: savedSlide,
       preserveLiveAudio: isLocalAppWindowPresentationActive(),
     });
@@ -1364,7 +1412,7 @@ async function remotePptxSelectSlide(item, queueIndex, targetIndex, { isLive = f
   if (targetIndex >= pptxSlideCount) {
     return { ok: false, code: "no_more" };
   }
-  await jumpToPptxSlide(targetIndex);
+  await jumpToPptxSlide(targetIndex, { syncLive: true });
   return { ok: true };
 }
 
@@ -1372,6 +1420,7 @@ export {
   applyPptxSidebarWidth,
   bindPptxSidebarResize,
   buildPptxNavigator,
+  cancelPendingPptxPreviewLoad,
   clampPptxSidebarWidth,
   clampPptxSlideIndex,
   currentPptxPreviewFilePath,

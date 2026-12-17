@@ -610,6 +610,7 @@ import {
   clampPptxSlideIndex,
   getLivePptxSlideFromMediaWindow,
   hidePptxPreview,
+  cancelPendingPptxPreviewLoad,
   hasLoadedPptxPreview,
   hidePptxPreviewIfNeeded,
   isPptxPreviewVisible,
@@ -1747,6 +1748,7 @@ function seekMedia(mediaEl, requestedTime) {
 }
 
 function nextPreviewLoadToken() {
+  cancelPendingPptxPreviewLoad();
   previewLoadToken += 1;
   return previewLoadToken;
 }
@@ -2041,8 +2043,8 @@ function mediaElementHasTracks(mediaEl, trackName) {
 
 function mediaElementLoadedAudioOnly(mediaEl, filePath) {
   if (isLikelyAudioItem(filePath)) return true;
-  if (isBiblePath(filePath) || isSongPath(filePath)) return false;
-  if (isImg(filePath)) return false;
+  if (isBiblePath(filePath) || isSongPath(filePath) || isDeckPath(filePath)) return false;
+  if (isImg(filePath) || pptxRegex.test(filePath || "")) return false;
 
   const videoTracks = mediaEl?.videoTracks;
   if (!videoTracks || typeof videoTracks.length !== "number") {

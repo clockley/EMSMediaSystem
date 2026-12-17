@@ -601,7 +601,9 @@ export class RemoteService {
     let timer = null;
     try {
       image = await Promise.race([
-        Promise.resolve().then(() => this.thumbnails.get(source, index, params.mode === "source")).finally(() => {
+        Promise.resolve().then(() => this.thumbnails.get(
+          source, index, params.mode === "source", params.directSlides === true,
+        )).finally(() => {
           this.thumbnailsRunning -= 1;
         }),
         new Promise((resolve) => {
@@ -618,6 +620,9 @@ export class RemoteService {
     if (image === THUMBNAIL_PENDING) throw remoteError("busy", "Thumbnail is still being generated.");
     const metadata = image?.sourcePath && (params.mode === "source" || params.mode === "render")
       ? { sourcePath: image.sourcePath, version: image.version } : {};
+    if (params.mode === "source" && params.directSlides === true && image?.slideSource) {
+      return { thumb: item.thumb, ...metadata, slideSource: true };
+    }
     if (params.mode === "source" && image?.imagePath) {
       return { thumb: item.thumb, ...metadata, imagePath: image.imagePath };
     }

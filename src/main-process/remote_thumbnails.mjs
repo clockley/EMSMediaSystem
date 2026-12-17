@@ -47,14 +47,14 @@ export function createRemoteThumbnailService({
 
   async function render(kind, localPath, index, goEncode) {
     if (kind === "slides") {
-      if (!/\.pptx$/i.test(localPath)) return null;
+      if (!/\.pptx?$/i.test(localPath)) return null;
       if (renderPowerPointSlide) {
         try {
           const rendered = await renderPowerPointSlide(localPath, index);
           if (rendered?.length && rendered.length <= REMOTE_THUMBNAIL_MAX_BYTES) return rendered;
         } catch { /* Older files may still contain a usable first-page cover. */ }
       }
-      if (index !== 0 || !encodePowerPointCover) return null;
+      if (index !== 0 || !encodePowerPointCover || !/\.pptx$/i.test(localPath)) return null;
       const bytes = await readEmbeddedCover(localPath);
       if (!bytes) return null;
       const cover = await encodePowerPointCover(bytes);
@@ -97,7 +97,7 @@ export function createRemoteThumbnailService({
       inflight.clear();
     },
     /** Prepare a Go-decodable file or request a finished JPEG from the hidden renderer. */
-    async get(source, index = 0, goEncode = false) {
+    async get(source, index = 0, goEncode = false, directSlides = false) {
       const epoch = generation;
       const kind = source?.kind;
       if ((kind !== "image" && kind !== "video" && kind !== "slides") || typeof source?.path !== "string") return null;
@@ -112,6 +112,9 @@ export function createRemoteThumbnailService({
       if (epoch !== generation || !info?.isFile?.()) return null;
       const version = `${info.mtimeNs}:${info.size}`;
       const metadata = { sourcePath: localPath, version };
+      if (goEncode && directSlides && kind === "slides" && /\.pptx?$/i.test(localPath)) {
+        return { ...metadata, slideSource: true };
+      }
       if (goEncode && kind === "image") return { ...metadata, imagePath: localPath };
       const key = JSON.stringify([kind, localPath, version, index, goEncode]);
       let pending = inflight.get(key);

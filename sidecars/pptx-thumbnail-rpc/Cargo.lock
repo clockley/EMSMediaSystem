@@ -475,8 +475,11 @@ name = "pptx-thumbnail-rpc"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "cfb",
+ "crc32fast",
  "image",
  "resvg",
+ "roxmltree 0.21.3",
  "serde",
  "serde_json",
  "undoc",

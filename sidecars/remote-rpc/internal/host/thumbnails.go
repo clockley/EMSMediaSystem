@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"emsmediasystem/remote-rpc/internal/protocol"
@@ -164,6 +165,7 @@ func (s *Service) loadThumbnail(ctx context.Context, req ThumbnailRequest, token
 	default:
 		return ThumbnailResult{}, errThumbnailBusy
 	}
+	req.DirectSlides = s.slides != nil
 	res, err := s.cfg.Main.Thumbnail(ctx, req)
 	if err != nil {
 		return ThumbnailResult{}, err
@@ -174,14 +176,25 @@ func (s *Service) loadThumbnail(ctx context.Context, req ThumbnailRequest, token
 	if err := ctx.Err(); err != nil {
 		return ThumbnailResult{}, err
 	}
-	if res.ImagePath != "" {
-		if !filepath.IsAbs(res.ImagePath) || !currentVersion(res.SourcePath, res.Version) {
+	if res.SlideSource || res.ImagePath != "" {
+		if !currentVersion(res.SourcePath, res.Version) {
 			return ThumbnailResult{}, errThumbnailUnavailable
 		}
-		res.Data, err = encodeThumbnail(res.ImagePath)
+		if res.SlideSource {
+			ext := strings.ToLower(filepath.Ext(res.SourcePath))
+			if s.slides == nil || (ext != ".pptx" && ext != ".ppt") {
+				return ThumbnailResult{}, errThumbnailUnavailable
+			}
+			res.Data, err = s.slides.render(ctx, res.SourcePath, req.Index)
+		} else if filepath.IsAbs(res.ImagePath) {
+			res.Data, err = encodeThumbnail(res.ImagePath)
+		} else {
+			return ThumbnailResult{}, errThumbnailUnavailable
+		}
 		res.MIME = "image/jpeg"
 		if err != nil && ctx.Err() == nil {
 			req.Mode = "render"
+			req.DirectSlides = false
 			res, err = s.cfg.Main.Thumbnail(ctx, req)
 			if err != nil {
 				return ThumbnailResult{}, err

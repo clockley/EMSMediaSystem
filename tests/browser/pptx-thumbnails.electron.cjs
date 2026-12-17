@@ -58,13 +58,29 @@ async function main() {
     app,
     devRoot: path.join(root, "derived"),
   });
-  await installEmsThumbnailProtocol(
-    session.defaultSession,
-    service.createProtocolHandler({
-      accessToken: registry.accessToken,
-      pathForId: registry.pathForId,
-    }),
-  );
+  const handleThumbnail = service.createProtocolHandler({
+    accessToken: registry.accessToken,
+    pathForId: registry.pathForId,
+  });
+  let activeRequests = 0;
+  let peakRequests = 0;
+  await installEmsThumbnailProtocol(session.defaultSession, async request => {
+    activeRequests++;
+    peakRequests = Math.max(peakRequests, activeRequests);
+    try {
+      return await handleThumbnail(request);
+    } finally {
+      activeRequests--;
+    }
+  });
+
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({ responseHeaders: {
+      ...details.responseHeaders,
+      "Cross-Origin-Embedder-Policy": ["require-corp"],
+      "Cross-Origin-Opener-Policy": ["same-origin"],
+    } });
+  });
 
   win = new BrowserWindow({
     show: false,
@@ -176,6 +192,24 @@ async function main() {
       { width: 240, height: Math.round(240 * cy / cx) });
   }
 
+  const legacyUrl = registry.registerPath(path.join(root, "tests/fixtures/impress/builds.ppt"));
+  const legacySlides = await Promise.all([0, 1].map(index => {
+    const url = emsThumbnailUrlFromMediaUrl(legacyUrl, index, { width: 240 });
+    return win.webContents.executeJavaScript(`(async () => {
+      const image = new Image();
+      image.crossOrigin = "anonymous";
+      image.src = ${JSON.stringify(url)};
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.getContext("2d").drawImage(image, 0, 0);
+      return canvas.toDataURL();
+    })()`);
+  }));
+  assert.notEqual(legacySlides[0], legacySlides[1]);
+  for (const slide of legacySlides) assert.equal(nativeImage.createFromDataURL(slide).getSize().width, 240);
+
   console.log("THUMBNAIL_QUEUE");
   const badPath = path.join(directory, "corrupt.pptx");
   await fs.writeFile(badPath, Buffer.from([0, 1, 2, 3]));
@@ -195,6 +229,130 @@ async function main() {
   assert.ok(queueCheck.badStatus >= 400);
   assert.equal(queueCheck.bulkCount, bulkCount);
   assert.ok(queueCheck.minBytes > 100);
+
+  if (process.argv.includes("--stress")) {
+    // Exercise cache misses on a media-heavy deck while the renderer handles UI tasks.
+    const heavyPath = path.join(directory, "embedded-media.pptx");
+    const heavyParts = { ...parts };
+    const picture = nativeImage.createFromBitmap(Buffer.alloc(4096 * 2304 * 4, Buffer.from([255, 0, 255, 255])),
+      { width: 4096, height: 2304 });
+    heavyParts["ppt/media/shared.png"] = picture.toPNG();
+    for (const number of [1, 2]) {
+      const rels = `ppt/slides/_rels/slide${number}.xml.rels`;
+      const page = `ppt/slides/slide${number}.xml`;
+      heavyParts[rels] = strToU8(strFromU8(parts[rels]).replace("</Relationships>",
+        '<Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/shared.png"/></Relationships>'));
+      heavyParts[page] = strToU8(strFromU8(parts[page]).replace("</p:spTree>",
+        '<p:pic><p:nvPicPr><p:cNvPr id="777" name="Photo"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>' +
+        '<p:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
+        '<p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6000000" cy="4000000"/></a:xfrm>' +
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree>'));
+    }
+    await fs.writeFile(heavyPath, zipSync({
+      ...heavyParts,
+      "ppt/media/unused.mp4": [new Uint8Array(48 * 1024 * 1024), { level: 0 }],
+    }));
+    const mediaUrl = registry.registerPath(heavyPath);
+    // Run the production observer, queue and paint code against a cold deck.
+    const navParts = { ...heavyParts };
+    const ids = Array.from({ length: 6 }, (_, i) => `<p:sldId id="${256 + i}" r:id="rId${3 + i % 2}"/>`).join("");
+    navParts["ppt/presentation.xml"] = strToU8(presentation.replace(/<p:sldIdLst>.*?<\/p:sldIdLst>/s,
+      `<p:sldIdLst>${ids}</p:sldIdLst>`));
+    const navPath = path.join(directory, "navigator.pptx");
+    await fs.writeFile(navPath, zipSync(navParts));
+    const navUrl = registry.registerPath(navPath);
+    const navUrls = Array.from({ length: 6 }, (_, i) => emsThumbnailUrlFromMediaUrl(navUrl, i, { width: 208 }));
+    const navSource = ["disposePptxThumbnails", "renderPptxThumbnail", "unmountPptxThumbnail",
+      "schedulePptxThumbnailRefresh", "pumpPptxThumbnailQueue", "enqueuePptxThumbnail", "buildPptxNavigator"]
+      .map(name => {
+        const match = controller.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^}`, "m"));
+        assert.ok(match, name);
+        return match[0];
+      }).join("\n");
+    peakRequests = 0;
+    // A hidden window can stop delivering animation frames after capturePage.
+    win.showInactive();
+    const painted = await win.webContents.executeJavaScript(`(async () => {
+      const emsThumbnailUrlFromMediaUrl = (_, index) => ${JSON.stringify(navUrls)}[index];
+      ${controller.slice(controller.indexOf("let pptxPlayback ="), controller.indexOf("function clampPptxSlideIndex("))}
+      ${paintSource}
+      ${navSource}
+      const container = document.createElement("div");
+      container.id = "pptxPreviewContainer";
+      container.style.cssText = "position:fixed;inset:0;display:block";
+      const thumbnailList = document.createElement("div");
+      thumbnailList.style.cssText = "width:208px;height:460px;overflow:auto";
+      container.appendChild(thumbnailList);
+      document.body.appendChild(container);
+      function ensurePptxPreviewShell() { return { thumbnailList }; }
+      function updatePptxNavigatorSelection() {}
+      function handlePptxPreviewKeydown() {}
+      pptxPlayback = {};
+      pptxThumbnailMediaUrl = ${JSON.stringify(navUrl)};
+      pptxSlideCount = 6;
+      buildPptxNavigator();
+      const deadline = performance.now() + 5000;
+      while (pptxThumbnailHandles.size < 6 && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      const count = pptxThumbnailHandles.size;
+      disposePptxThumbnails();
+      container.remove();
+      return count;
+    })()`);
+    console.log("THUMBNAIL_NAVIGATOR", { peakRequests, painted });
+    assert.equal(peakRequests, 4);
+    assert.equal(painted, 6);
+
+    const urls = Array.from({ length: bulkCount }, (_, i) =>
+      emsThumbnailUrlFromMediaUrl(mediaUrl, i % 2, { width: 200 + Math.floor(i / 2) }));
+    const timing = await win.webContents.executeJavaScript(`(async () => {
+      const urls = ${JSON.stringify(urls)};
+      const latencies = [];
+      const pixels = [];
+      let ticks = 0;
+      let maxGap = 0;
+      let last = performance.now();
+      const tick = () => {
+        const now = performance.now();
+        maxGap = Math.max(maxGap, now - last);
+        last = now;
+        ticks++;
+      };
+      const timer = setInterval(tick, 16);
+      async function load() {
+        while (urls.length) {
+          const image = new Image();
+          image.decoding = "async";
+          image.crossOrigin = "anonymous";
+          image.fetchPriority = "high";
+          const started = performance.now();
+          image.src = urls.shift();
+          await image.decode();
+          latencies.push(performance.now() - started);
+          if (pixels.length < 2) {
+            const ctx = document.createElement("canvas").getContext("2d");
+            ctx.drawImage(image, 0, 0);
+            pixels.push([...ctx.getImageData(10, 10, 1, 1).data]);
+          }
+        }
+      }
+      try {
+        await Promise.all(Array.from({ length: 4 }, load));
+        const ticksWhileLoading = ticks;
+        tick();
+        latencies.sort((a, b) => a - b);
+        return { ticksWhileLoading, maxGapMs: Math.round(maxGap), pixels,
+          medianMs: latencies[Math.floor(latencies.length / 2)], p95Ms: latencies[Math.floor(latencies.length * 0.95)] };
+      } finally {
+        clearInterval(timer);
+      }
+    })()`);
+    assert.ok(timing.ticksWhileLoading > 0, "Renderer should service timers during thumbnail loading");
+    console.log("THUMBNAIL_RESPONSIVENESS", JSON.stringify(timing));
+    assert.deepEqual(timing.pixels, [[255, 0, 255, 255], [255, 0, 255, 255]]);
+    assert.ok(timing.maxGapMs < 250, "Renderer stalled for a quarter second during thumbnail loading");
+  }
 
   // Remote & stage JPEG encoding via binary-framed Rust sidecar
   const { createRemoteThumbnailService } = await import("../../src/main-process/remote_thumbnails.mjs");

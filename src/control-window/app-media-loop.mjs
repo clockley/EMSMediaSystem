@@ -399,12 +399,7 @@ async function resolveQueueItemMediaPath(item) {
     if (liveSource?.mode === "packaged") {
       return item.path;
     }
-    const hasSnapshotId =
-      typeof liveSource?.snapshotId === "string" && liveSource.snapshotId.length > 0;
-    if (
-      queueItemNeedsDefaultSnapshotPin(item) ||
-      (!queueItemHasSafeSnapshotPin(item) && !hasSnapshotId)
-    ) {
+    if (!liveSource || queueItemNeedsDefaultSnapshotPin(item)) {
       const pinned = await invoke("pin-media-source", payload);
       applyPinnedMediaSource(item, pinned);
       if (typeof pinned?.resolvedPath === "string" && pinned.resolvedPath.length > 0) {
@@ -446,23 +441,6 @@ async function stagedMediaUrlForItem(item) {
 }
 
 async function mediaReadPayloadForPath(filePath) {
-  const item = queueItemForPath(filePath);
-  if (item) {
-    if (queueItemNeedsDefaultSnapshotPin(item)) {
-      await pinQueueMediaSources([item], {
-        force: true,
-        skipScheduleAutosave: true,
-        repairStaging: true,
-      });
-    } else if (queueItemHasSafeSnapshotPin(item)) {
-      await pinQueueMediaSources([item], {
-        skipScheduleAutosave: true,
-        repairStaging: true,
-      });
-    }
-    const payload = mediaPinPayloadForItem(item);
-    if (payload) return payload;
-  }
   return resolveQueueMediaPathByPath(filePath);
 }
 

@@ -312,10 +312,47 @@ export function createWorkerRangeArchive({ url, version, byteLength, parts, sign
   return buildRangeArchive({ url, version, size: byteLength, parts, signal });
 }
 
-export async function openPowerPointSource(urlPromise, signal) {
+function sourceHeadIdentity(source) {
+  if (!source || isDeferredPowerPointUrlSource(source)) return null;
+  if (typeof source.read === "function") {
+    if (!source.url || !source.version || !Number.isSafeInteger(source.byteLength)) return null;
+    try {
+      source.check?.();
+    } catch {
+      return null;
+    }
+    return { url: source.url, version: source.version, byteLength: source.byteLength };
+  }
+  const id = powerPointBufferIdentity(source);
+  if (id?.url && id?.version && Number.isSafeInteger(source.byteLength)) {
+    return { url: id.url, version: id.version, byteLength: source.byteLength };
+  }
+  return null;
+}
+
+export async function openPowerPointSource(urlPromise, signal, { previousSource } = {}) {
   const url = await urlPromise;
   signal?.throwIfAborted();
   if (!isEmsMediaUrl(url)) throw new Error("Presentation could not be located");
+  const prevId = sourceHeadIdentity(previousSource);
+  if (prevId && prevId.url === url) {
+    try {
+      const head = await fetch(url, { method: "HEAD", signal, cache: "no-store" });
+      await head.body?.cancel?.().catch(() => {});
+      signal?.throwIfAborted();
+      if (head.ok) {
+        const etag = head.headers.get("etag");
+        const rawLength = head.headers.get("content-length");
+        const contentLength = rawLength === null || rawLength === "" ? NaN : Number(rawLength);
+        if (etag === prevId.version && contentLength === prevId.byteLength) {
+          previousSource.check?.();
+          return previousSource;
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
   // Legacy .ppt uses an OLE container and must reach the package as a complete file.
   if (!/\.pptx$/i.test(new URL(url).pathname)) return fetchPowerPointBytes(url, signal);
   const request = (byteRange, readSignal = signal) => fetch(url, { signal: readSignal, cache: "no-store", headers: { Range: byteRange } });

@@ -284,3 +284,202 @@ test("choosing song background files updates the preview and saved path, and can
   assert.equal(preview.backgroundPath, "");
   assert.equal(song.defaultRender.background.path, "");
 });
+
+test("a native deck thumbnail never takes live, and updates live output only when this deck is live", async () => {
+  let row;
+  let cuedPage;
+  const liveSyncs = [];
+  const deckItem = { id: "deck-item", type: "deck" };
+  const otherItem = { id: "other-item", type: "song" };
+  const host = { appendChild(element) { row = element; } };
+  let isLive = false;
+  const context = vm.createContext({
+    currentDeck: { id: "deck-1", pages: [{ id: "second" }] },
+    currentDeckPageId: "first",
+    activeSlideTextObjectId: null,
+    currentSongQueueItem: deckItem,
+    mediaQueue: [deckItem, otherItem],
+    currentQueueIndex: 0,
+    songShowNowModeActive: false,
+    songShowNowSourceId: null,
+    currentWorkspaceSong: { id: "deck-1" },
+    document: {
+      getElementById: () => host,
+      createElement: () => {
+        const listeners = {};
+        return {
+          dataset: {},
+          style: {},
+          appendChild() {},
+          addEventListener(name, handler) { listeners[name] = handler; },
+          dispatch(name) { listeners[name]?.({ detail: 1, preventDefault() {}, stopPropagation() {} }); },
+        };
+      },
+    },
+    hasLiveAudienceTextPresentation: (kind) => isLive && kind === "song",
+    isQueueItemSong: () => true,
+    commitSlideUndoTransaction() {},
+    flushSlideEditorTextToModel() {},
+    renderSlideEditorState() {},
+    renderDeckPageThumbnail() {},
+    syncCurrentDeckQueueItemSnapshot() {
+      cuedPage = context.currentDeckPageId;
+      return context.currentSongQueueItem;
+    },
+    syncActiveScheduledSongPresentation: async () => {
+      liveSyncs.push(context.currentDeckPageId);
+      return true;
+    },
+    recoverOutputHoldsToDeckPage() {
+      assert.fail("thumbnail double-click must not take the deck live");
+    },
+  });
+  vm.runInContext(
+    [
+      "isCurrentWorkspaceSongShownNow",
+      "isCurrentWorkspaceSongLive",
+      "selectDeckPage",
+      "syncActiveDeckPresentation",
+      "renderDeckPageStrip",
+    ].map((name) => functionSource(songs, name)).join("\n"),
+    context,
+  );
+  context.renderDeckPageStrip();
+
+  // Not live: click and dblclick only cue the page without syncing live output.
+  row.dispatch("click");
+  row.dispatch("dblclick");
+  await flush();
+  assert.equal(cuedPage, "second");
+  assert.deepEqual(liveSyncs, []);
+
+  // Another item is live: clicking a cued deck thumbnail must not send live output.
+  isLive = true;
+  context.currentQueueIndex = 1;
+  context.currentDeckPageId = "first";
+  row.dispatch("click");
+  await flush();
+  assert.equal(cuedPage, "second");
+  assert.deepEqual(liveSyncs, []);
+
+  // This deck is live: clicking a thumbnail updates the audience slide.
+  context.currentQueueIndex = 0;
+  context.currentDeckPageId = "first";
+  row.dispatch("click");
+  await flush();
+  assert.deepEqual(liveSyncs, ["second"]);
+});
+
+test("selecting a song thumbnail previews without taking live, and syncs live only when this song is live", async () => {
+  const section = { id: "chorus" };
+  const slide = { sectionId: section.id, sequenceEntryId: "repeat", slideId: "chorus-repeat" };
+  const scheduledSong = { id: "song-item", type: "song" };
+  const otherSong = { id: "other-song", type: "song" };
+  const previews = [];
+  const liveSyncs = [];
+  let audienceSongLive = false;
+  const context = vm.createContext({
+    createSongSlidesOverviewController: (options) => options,
+    currentWorkspaceSong: { id: "song-1", sections: [section] },
+    currentSongQueueItem: null,
+    mediaQueue: [scheduledSong, otherSong],
+    currentQueueIndex: -1,
+    songShowNowModeActive: false,
+    songShowNowSourceId: null,
+    currentSongSectionId: null,
+    currentSongSlideId: null,
+    currentSongSequenceEntryId: null,
+    currentSongEnabledSections: () => [section],
+    currentResolvedSongPresentation: () => ({ resolvedPresentation: { slides: [slide] } }),
+    renderSongSectionPreview: async () => previews.push(context.currentSongSlideId),
+    setSongLowerThirdCue() {},
+    syncCurrentSongQueueItemSection() {},
+    saveMediaFile() {},
+    updateSongArrangementSelection() {},
+    updateSongNavButtonsState() {},
+    hasLiveAudienceTextPresentation: (kind) => audienceSongLive && kind === "song",
+    isQueueItemSong: () => true,
+    syncActiveScheduledSongPresentation: async () => {
+      liveSyncs.push(context.currentSongSlideId);
+      return true;
+    },
+  });
+  const overview = songs.slice(songs.indexOf("const songSlidesOverview ="), songs.indexOf("function openSongSlidesOverview("));
+  vm.runInContext(
+    [
+      functionSource(songs, "isCurrentWorkspaceSongShownNow"),
+      functionSource(songs, "isCurrentWorkspaceSongLive"),
+      functionSource(songs, "selectSongSection"),
+      overview,
+    ].join("\n"),
+    context,
+  );
+  const selectTile = () => vm.runInContext("songSlidesOverview", context).onSelectSlide(slide);
+
+  // 1. Not presenting: previews exact slide without publishing live.
+  selectTile();
+  await flush();
+  assert.deepEqual(previews, [slide.slideId]);
+  assert.equal(context.currentSongSequenceEntryId, slide.sequenceEntryId);
+  assert.deepEqual(liveSyncs, []);
+
+  // 2. Different song is live in queue: previewing a cued song does not overwrite live output.
+  audienceSongLive = true;
+  context.currentQueueIndex = 1;
+  context.currentSongQueueItem = scheduledSong;
+  selectTile();
+  await flush();
+  assert.deepEqual(liveSyncs, []);
+
+  // 3. Same song is live in queue: clicking a thumbnail changes the live audience slide.
+  context.currentQueueIndex = 0;
+  selectTile();
+  await flush();
+  assert.deepEqual(liveSyncs, [slide.slideId]);
+
+  // 4. Shown via Show Now (not in queue): clicking a thumbnail changes the live audience slide.
+  context.currentQueueIndex = -1;
+  context.currentSongQueueItem = null;
+  context.songShowNowModeActive = true;
+  context.songShowNowSourceId = "song-1";
+  selectTile();
+  await flush();
+  assert.deepEqual(liveSyncs, [slide.slideId, slide.slideId]);
+});
+
+test("an older live deck page cannot publish after a newer page finishes loading fonts", async () => {
+  const item = { page: "A" };
+  const fonts = [];
+  const sent = [];
+  const context = vm.createContext({
+    mediaQueue: [item], currentQueueIndex: 0, songLyricsEditor: null,
+    scheduledSongOutputRevision: 0,
+    isCurrentWorkspaceSongLive: () => true,
+    syncCurrentDeckQueueItemSnapshot: () => item,
+    hasLiveAudienceTextPresentation: () => true,
+    isQueueItemSong: () => true,
+    audiencePlaybackCoordinator: {
+      activePlaybackId: () => "same-playback",
+      matchesActivePlayback: () => true,
+    },
+    songItemForAudienceResolution: source => ({ ...source }),
+    waitForTextFonts() {
+      const load = deferred();
+      fonts.push(load);
+      return load.promise;
+    },
+    resolvedSongPresentation: source => ({ message: { page: source.page } }),
+    slideTransitionPayloadForQueueItem: () => null,
+    sendAudienceTextMessage: (_, message) => sent.push(message.page),
+  });
+  vm.runInContext(["syncActiveDeckPresentation", "syncActiveScheduledSongPresentation", "sendSongTextToOutput"]
+    .map(name => functionSource(songs, name)).join("\n"), context);
+  const first = context.syncActiveDeckPresentation();
+  item.page = "B";
+  const second = context.syncActiveDeckPresentation();
+  fonts[1].resolve();
+  assert.equal(await second, true);
+  fonts[0].resolve();
+  assert.equal(await first, false);
+  assert.deepEqual(sent, ["B"]);
+});

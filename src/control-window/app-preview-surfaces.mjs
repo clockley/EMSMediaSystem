@@ -469,7 +469,10 @@ async function restorePreviewToLiveOutput(index) {
     hideSlidesWorkspace();
   }
   if (isQueueItemPptx(item)) {
-    const liveSlide = await getLivePptxSlideFromMediaWindow(item.path);
+    const [liveSlide, resolvedPath] = await Promise.all([
+      getLivePptxSlideFromMediaWindow(item.path),
+      resolveQueueItemMediaPath(item),
+    ]);
     if (!isCurrentPreviewLoad(token)) return;
     const startSlide = isSavedPptxSlideIndex(liveSlide)
       ? liveSlide
@@ -486,7 +489,7 @@ async function restorePreviewToLiveOutput(index) {
     clearVideoPreviewCueOverlay();
     setMediaCountdownOverlayVisible(false);
     setMediaCountdownText("");
-    await loadPptxPreview(item.path, { startSlide });
+    await loadPptxPreview(item.path, { startSlide, resolvedPath });
     if (!isCurrentPreviewLoad(token)) return;
     syncMediaLoopState({ notify: false });
     updatePreviewCueUI();

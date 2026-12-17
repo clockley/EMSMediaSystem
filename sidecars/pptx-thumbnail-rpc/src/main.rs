@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufWriter, Cursor, Write};
+use std::io::{self, BufRead, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
@@ -22,15 +22,59 @@ use image::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use undoc::pptx::PptxParser;
-use undoc::raster::SlideRasterOptions;
+use undoc::raster::{RasteredSlide, SlideRasterOptions};
+
+mod legacy_ppt;
+mod slide_pictures;
+
+// Keep the format choice with the cached parser, including for byte-only RPCs.
+enum DeckParser {
+    Pptx(PptxParser, slide_pictures::Cache),
+    Ppt(legacy_ppt::Deck),
+}
+
+impl DeckParser {
+    fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+            legacy_ppt::Deck::open(bytes).map(Self::Ppt)
+        } else if bytes.starts_with(b"PK") {
+            let parser = PptxParser::from_bytes(bytes)
+                .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
+            let pictures = slide_pictures::Cache::default();
+            Ok(Self::Pptx(parser, pictures))
+        } else {
+            Err("Unrecognized PowerPoint file format".into())
+        }
+    }
+
+    fn slide_count(&self) -> usize {
+        match self {
+            Self::Pptx(parser, _) => parser.slide_count(),
+            Self::Ppt(deck) => deck.document.sections.len(),
+        }
+    }
+
+    fn size(&self) -> (u64, u64) {
+        match self {
+            Self::Pptx(parser, _) => parse_slide_size_emu(parser),
+            Self::Ppt(deck) => deck.size_emu(),
+        }
+    }
+
+    fn render_slide(&self, index: usize, options: &SlideRasterOptions) -> Result<RasteredSlide, String> {
+        match self {
+            Self::Pptx(parser, _) => parser.render_slide(index, options).map_err(|e| e.to_string()),
+            Self::Ppt(deck) => deck.render_slide(index, options),
+        }
+    }
+}
 
 const EMU_PER_PT: f64 = 12_700.0;
 const DEFAULT_SLIDE_CX: u64 = 9_144_000;
 const DEFAULT_SLIDE_CY: u64 = 6_858_000;
 const MAX_THUMBNAIL_HEIGHT: f64 = 4096.0;
 const MAX_IMAGE_PIXELS: u64 = 64_000_000;
-const WORKER_PARSER_CACHE_CAP: usize = 1;
-const WORKER_PARSER_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PARALLEL_PPTX: usize = 4;
 const DECK_CACHE_MAX_ENTRIES: usize = 4;
 const DECK_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 const DECK_CACHE_SINGLE_MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -65,6 +109,10 @@ struct RpcResponse {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct DeckKey {
     path: PathBuf,
+    #[cfg(unix)]
+    unix_identity: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    creation_time: u64,
     mtime_ns: i128,
     size: u64,
 }
@@ -72,8 +120,7 @@ struct DeckKey {
 #[derive(Clone)]
 struct DeckEntry {
     key: DeckKey,
-    generation: u64,
-    bytes: Arc<Vec<u8>>,
+    parser: Arc<Mutex<DeckParser>>,
     slide_count: usize,
     cx: u64,
     cy: u64,
@@ -82,7 +129,6 @@ struct DeckEntry {
 struct DeckCache {
     entries: VecDeque<DeckEntry>,
     total_bytes: usize,
-    next_generation: u64,
 }
 
 impl DeckCache {
@@ -90,12 +136,16 @@ impl DeckCache {
         Self {
             entries: VecDeque::with_capacity(DECK_CACHE_MAX_ENTRIES),
             total_bytes: 0,
-            next_generation: 0,
         }
     }
 
     fn get(&mut self, key: &DeckKey) -> Option<DeckEntry> {
         let pos = self.entries.iter().position(|e| &e.key == key)?;
+        if self.entries[pos].parser.is_poisoned() {
+            let removed = self.entries.remove(pos)?;
+            self.total_bytes = self.total_bytes.saturating_sub(removed.key.size as usize);
+            return None;
+        }
         if pos != 0 {
             if let Some(entry) = self.entries.remove(pos) {
                 self.entries.push_front(entry);
@@ -107,7 +157,7 @@ impl DeckCache {
     fn insert(
         &mut self,
         key: DeckKey,
-        bytes: Arc<Vec<u8>>,
+        parser: DeckParser,
         slide_count: usize,
         cx: u64,
         cy: u64,
@@ -120,30 +170,28 @@ impl DeckCache {
         while idx < self.entries.len() {
             if self.entries[idx].key.path == key.path {
                 if let Some(removed) = self.entries.remove(idx) {
-                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.key.size as usize);
                 }
             } else {
                 idx += 1;
             }
         }
 
-        self.next_generation += 1;
+        let size = key.size as usize;
         let entry = DeckEntry {
             key,
-            generation: self.next_generation,
-            bytes: Arc::clone(&bytes),
+            parser: Arc::new(Mutex::new(parser)),
             slide_count,
             cx,
             cy,
         };
 
-        let size = bytes.len();
         if size <= DECK_CACHE_SINGLE_MAX_BYTES {
             while self.entries.len() >= DECK_CACHE_MAX_ENTRIES
                 || (!self.entries.is_empty() && self.total_bytes + size > DECK_CACHE_MAX_BYTES)
             {
                 if let Some(evicted) = self.entries.pop_back() {
-                    self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.key.size as usize);
                 }
             }
             self.total_bytes += size;
@@ -164,58 +212,6 @@ struct SharedState {
     deck_opens: AtomicU64,
 }
 
-struct CachedParser {
-    generation: u64,
-    parser: PptxParser,
-}
-
-struct WorkerCache {
-    entries: VecDeque<CachedParser>,
-}
-
-impl WorkerCache {
-    fn new() -> Self {
-        Self {
-            entries: VecDeque::with_capacity(WORKER_PARSER_CACHE_CAP),
-        }
-    }
-
-    fn insert_and_get(&mut self, generation: u64, parser: PptxParser) -> &PptxParser {
-        if let Some(pos) = self.entries.iter().position(|c| c.generation == generation) {
-            if pos != 0 {
-                if let Some(item) = self.entries.remove(pos) {
-                    self.entries.push_front(item);
-                }
-            }
-            return &self.entries[0].parser;
-        }
-        if self.entries.len() >= WORKER_PARSER_CACHE_CAP {
-            self.entries.pop_back();
-        }
-        self.entries.push_front(CachedParser { generation, parser });
-        &self.entries[0].parser
-    }
-
-    fn get_or_open(&mut self, entry: &DeckEntry) -> Result<&PptxParser, String> {
-        if let Some(pos) = self
-            .entries
-            .iter()
-            .position(|c| c.generation == entry.generation)
-        {
-            if pos != 0 {
-                if let Some(item) = self.entries.remove(pos) {
-                    self.entries.push_front(item);
-                }
-            }
-            return Ok(&self.entries[0].parser);
-        }
-
-        let parser = PptxParser::from_bytes(entry.bytes.as_ref().clone())
-            .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
-        Ok(self.insert_and_get(entry.generation, parser))
-    }
-}
-
 struct Job {
     id: Value,
     method: String,
@@ -224,7 +220,17 @@ struct Job {
     cancel_flag: Arc<AtomicBool>,
 }
 
+impl Job {
+    fn deck_path(&self) -> Option<&Path> {
+        if self.method != "slide.render" {
+            return None;
+        }
+        self.param.get("path")?.as_str().map(Path::new)
+    }
+}
+
 struct QueueState {
+    active_decks: HashMap<PathBuf, usize>,
     high: VecDeque<Job>,
     normal: VecDeque<Job>,
     closed: bool,
@@ -239,6 +245,7 @@ impl BoundedQueue {
     fn new() -> Self {
         Self {
             state: Mutex::new(QueueState {
+                active_decks: HashMap::new(),
                 high: VecDeque::with_capacity(MAX_QUEUED_JOBS / 4),
                 normal: VecDeque::with_capacity(MAX_QUEUED_JOBS),
                 closed: false,
@@ -273,13 +280,41 @@ impl BoundedQueue {
     fn pop(&self) -> Option<Job> {
         let mut guard = self.state.lock().unwrap();
         loop {
-            if let Some(job) = guard.high.pop_front().or_else(|| guard.normal.pop_front()) {
+            let state = &mut *guard;
+            let ready = |job: &Job| {
+                job.deck_path().is_none_or(|path| {
+                    let pptx = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pptx"));
+                    let limit = if pptx { MAX_PARALLEL_PPTX } else { 1 };
+                    state.active_decks.get(path).copied().unwrap_or(0) < limit
+                })
+            };
+            let take_ready = |jobs: &mut VecDeque<Job>| {
+                let pos = jobs.iter().position(ready)?;
+                jobs.remove(pos)
+            };
+            if let Some(job) = take_ready(&mut state.high).or_else(|| take_ready(&mut state.normal)) {
+                if let Some(path) = job.deck_path() {
+                    *state.active_decks.entry(path.to_owned()).or_default() += 1;
+                }
                 return Some(job);
             }
             if guard.closed {
                 return None;
             }
             guard = self.not_empty.wait(guard).unwrap();
+        }
+    }
+
+    fn finish(&self, job: &Job) {
+        if let Some(path) = job.deck_path() {
+            let mut state = self.state.lock().unwrap();
+            if let Some(count) = state.active_decks.get_mut(path) {
+                *count -= 1;
+                if *count == 0 {
+                    state.active_decks.remove(path);
+                }
+            }
+            self.not_empty.notify_all();
         }
     }
 
@@ -353,8 +388,12 @@ fn read_input_bytes(path: Option<&str>, bytes_base64: Option<&str>) -> Result<Ve
     Err("Presentation or image source is required".to_string())
 }
 
-fn stat_deck_key(path: &Path) -> Result<DeckKey, String> {
-    let meta = fs::metadata(path)
+fn stat_deck_key(path: &Path, file: &fs::File) -> Result<DeckKey, String> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+    let meta = file.metadata()
         .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("Presentation path is not a file: {}", path.display()));
@@ -368,9 +407,22 @@ fn stat_deck_key(path: &Path) -> Result<DeckKey, String> {
     };
     Ok(DeckKey {
         path: path.to_path_buf(),
+        #[cfg(unix)]
+        unix_identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        #[cfg(windows)]
+        creation_time: meta.creation_time(),
         mtime_ns,
         size: meta.len(),
     })
+}
+
+fn read_deck_version(file: &mut fs::File, key: &DeckKey) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| format!("Failed to read {}: {e}", key.path.display()))?;
+    if bytes.len() as u64 != key.size || stat_deck_key(&key.path, file)? != *key {
+        return Err("Presentation changed while loading".into());
+    }
+    Ok(bytes)
 }
 
 struct InflightLoadGuard<'a> {
@@ -408,14 +460,15 @@ impl Drop for InflightLoadGuard<'_> {
 fn load_cached_deck(
     state: &SharedState,
     path_str: &str,
-) -> Result<(DeckEntry, Option<PptxParser>), String> {
+) -> Result<DeckEntry, String> {
     if path_str.is_empty() {
         return Err("Path must not be empty".to_string());
     }
     let path = Path::new(path_str);
-    let key = stat_deck_key(path)?;
+    let mut file = fs::File::open(path).map_err(|e| format!("Failed to read {path_str}: {e}"))?;
+    let key = stat_deck_key(path, &file)?;
     if let Some(hit) = state.decks.lock().unwrap().get(&key) {
-        return Ok((hit, None));
+        return Ok(hit);
     }
 
     let (cell, is_leader) = {
@@ -435,7 +488,7 @@ fn load_cached_deck(
         while guard.is_none() {
             guard = cvar.wait(guard).unwrap();
         }
-        return guard.as_ref().unwrap().clone().map(|entry| (entry, None));
+        return guard.as_ref().unwrap().clone();
     }
 
     let mut load_guard = InflightLoadGuard {
@@ -445,32 +498,21 @@ fn load_cached_deck(
         finished: false,
     };
 
-    let loaded = (|| -> Result<(DeckEntry, PptxParser), String> {
-        let bytes = fs::read(path).map_err(|e| format!("Failed to read {path_str}: {e}"))?;
-        let parser = PptxParser::from_bytes(bytes.clone())
-            .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
+    // The first lookup may have raced a load that has since finished.
+    let loaded = (|| {
+        if let Some(entry) = state.decks.lock().unwrap().get(&key) {
+            return Ok(entry);
+        }
+        let bytes = read_deck_version(&mut file, &key)?;
+        let parser = DeckParser::from_bytes(bytes)?;
         #[cfg(test)]
         state.deck_opens.fetch_add(1, Ordering::Relaxed);
         let slide_count = parser.slide_count();
-        let (cx, cy) = parse_slide_size_emu(&parser);
-        let entry = state
-            .decks
-            .lock()
-            .unwrap()
-            .insert(key, Arc::new(bytes), slide_count, cx, cy);
-        Ok((entry, parser))
+        let (cx, cy) = parser.size();
+        Ok(state.decks.lock().unwrap().insert(key, parser, slide_count, cx, cy))
     })();
-
-    match loaded {
-        Ok((entry, parser)) => {
-            load_guard.finish(Ok(entry.clone()));
-            Ok((entry, Some(parser)))
-        }
-        Err(err) => {
-            load_guard.finish(Err(err.clone()));
-            Err(err)
-        }
-    }
+    load_guard.finish(loaded.clone());
+    loaded
 }
 
 fn parse_slide_size_emu(parser: &PptxParser) -> (u64, u64) {
@@ -641,7 +683,6 @@ fn encode_jpeg_bounded(
 
 fn handle_slide_render(
     state: &SharedState,
-    cache: &mut WorkerCache,
     param: Value,
     cancel_flag: &AtomicBool,
 ) -> Result<(Value, Vec<u8>), String> {
@@ -651,20 +692,22 @@ fn handle_slide_render(
     let req: RenderSlideParams =
         serde_json::from_value(param).map_err(|e| format!("Invalid slide.render params: {e}"))?;
 
-    let mut owned_parser: Option<PptxParser> = None;
-    let mut fresh_cached_parser: Option<PptxParser> = None;
-    let (entry_cx, entry_cy, slide_count, cached_entry) = if let Some(ref p) = req.path {
-        let (entry, fresh_parser) = load_cached_deck(state, p)?;
-        fresh_cached_parser = fresh_parser;
-        (entry.cx, entry.cy, entry.slide_count, Some(entry))
+    let cached;
+    let owned;
+    let (entry_cx, entry_cy, slide_count) = if let Some(path) = &req.path {
+        let entry = load_cached_deck(state, path)?;
+        let dimensions = (entry.cx, entry.cy, entry.slide_count);
+        cached = Some(entry);
+        owned = None;
+        dimensions
     } else {
         let bytes = read_input_bytes(None, req.bytes_base64.as_deref())?;
-        let parser = PptxParser::from_bytes(bytes)
-            .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
-        let slide_count = parser.slide_count();
-        let (cx, cy) = parse_slide_size_emu(&parser);
-        owned_parser = Some(parser);
-        (cx, cy, slide_count, None)
+        let parser = DeckParser::from_bytes(bytes)?;
+        let (cx, cy) = parser.size();
+        let count = parser.slide_count();
+        owned = Some(parser);
+        cached = None;
+        (cx, cy, count)
     };
 
     if req.slide_index >= slide_count {
@@ -701,56 +744,65 @@ fn handle_slide_render(
     }
 
     let dpi = ((target_width as f64) * 72.0 * EMU_PER_PT / (cx as f64)) as f32;
-    let fast_opts = SlideRasterOptions {
-        dpi,
-        fonts: Vec::new(),
-        font_dirs: Vec::new(),
-        system_fonts: true,
-    };
-
-    if owned_parser.is_none() {
-        if let Some(ref entry) = cached_entry {
-            if entry.bytes.len() > WORKER_PARSER_CACHE_MAX_BYTES {
-                let parser = match fresh_cached_parser.take() {
-                    Some(p) => p,
-                    None => PptxParser::from_bytes(entry.bytes.as_ref().clone())
-                        .map_err(|e| format!("Failed to open PPTX deck: {e}"))?,
-                };
-                owned_parser = Some(parser);
-            }
+    let render = |parser: &DeckParser| -> Result<RasteredSlide, String> {
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("Cancelled".to_string());
         }
-    }
-
-    let parser = match (&owned_parser, &cached_entry) {
-        (Some(p), _) => p,
-        (None, Some(entry)) => {
-            if let Some(fresh) = fresh_cached_parser.take() {
-                cache.insert_and_get(entry.generation, fresh)
-            } else {
-                cache.get_or_open(entry)?
-            }
-        }
-        _ => unreachable!(),
-    };
-
-    let mut slide = parser
-        .render_slide(req.slide_index, &fast_opts)
-        .map_err(|e| format!("Failed to render slide {}: {e}", req.slide_index))?;
-
-    if slide.gaps.text_runs > 0
-        && !state.font_dirs.is_empty()
-        && !cancel_flag.load(Ordering::Relaxed)
-    {
-        let fallback_opts = SlideRasterOptions {
+        let fast_opts = SlideRasterOptions {
             dpi,
             fonts: Vec::new(),
-            font_dirs: state.font_dirs.clone(),
+            font_dirs: if matches!(parser, DeckParser::Ppt(_)) { state.font_dirs.clone() } else { Vec::new() },
             system_fonts: true,
         };
-        if let Ok(retried) = parser.render_slide(req.slide_index, &fallback_opts) {
-            slide = retried;
+
+        let mut slide = parser
+            .render_slide(req.slide_index, &fast_opts)
+            .map_err(|e| format!("Failed to render slide {}: {e}", req.slide_index))?;
+
+        if slide.gaps.text_runs > 0
+            && !state.font_dirs.is_empty()
+            && !cancel_flag.load(Ordering::Relaxed)
+        {
+            let fallback_opts = SlideRasterOptions {
+                dpi,
+                fonts: Vec::new(),
+                font_dirs: state.font_dirs.clone(),
+                system_fonts: true,
+            };
+            if let Ok(retried) = parser.render_slide(req.slide_index, &fallback_opts) {
+                slide = retried;
+            }
         }
-    }
+
+        Ok(slide)
+    };
+
+    let slide = if let Some(entry) = cached {
+        let lock = || entry.parser.lock().map_err(|_| "Deck parser unavailable".to_string());
+        let package = {
+            let mut parser = lock()?;
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err("Cancelled".to_string());
+            }
+            match &mut *parser {
+                DeckParser::Pptx(deck, pictures) => pictures.extract(deck, req.slide_index),
+                DeckParser::Ppt(_) => None,
+            }
+        };
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("Cancelled".to_string());
+        }
+        // Each private slide parser has its own ZIP cursor. Decode, paint and
+        // encode outside the deck lock, including any fallback font pass.
+        let preview = package.and_then(slide_pictures::Slide::into_parser);
+        match preview {
+            Some(parser) => render(&DeckParser::Pptx(parser, slide_pictures::Cache::default()))
+                .or_else(|_| render(&*lock()?))?,
+            None => render(&*lock()?)?,
+        }
+    } else {
+        render(owned.as_ref().unwrap())?
+    };
 
     if cancel_flag.load(Ordering::Relaxed) {
         return Err("Cancelled".to_string());
@@ -919,11 +971,10 @@ fn handle_image_encode(
 
 fn dispatch_job(
     state: &SharedState,
-    cache: &mut WorkerCache,
     job: &Job,
 ) -> Result<(Value, Vec<u8>), String> {
     match job.method.as_str() {
-        "slide.render" => handle_slide_render(state, cache, job.param.clone(), &job.cancel_flag),
+        "slide.render" => handle_slide_render(state, job.param.clone(), &job.cancel_flag),
         "image.encode" => handle_image_encode(job.param.clone(), &job.cancel_flag),
         other => Err(format!("Method not found: {other}")),
     }
@@ -966,18 +1017,6 @@ fn send_frame(
     ));
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    !crc
-}
-
 fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -986,7 +1025,7 @@ fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let name_bytes = name.as_bytes();
         let name_len = name_bytes.len() as u16;
         let size = data.len() as u32;
-        let crc = crc32_ieee(data);
+        let crc = crc32fast::hash(data);
 
         out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         out.extend_from_slice(&20u16.to_le_bytes());
@@ -1109,9 +1148,9 @@ fn main() {
         let _ = warm_system_fonts();
     });
 
-    let workers = thread::available_parallelism()
-        .map(|n| n.get().saturating_sub(1).clamp(2, 8))
-        .unwrap_or(4);
+    // Leave one worker available for stage images or another deck while the
+    // navigator fills all four slots for the current presentation.
+    let workers = MAX_PARALLEL_PPTX + 1;
 
     let mut handles = Vec::with_capacity(workers);
     for _ in 0..workers {
@@ -1119,16 +1158,16 @@ fn main() {
         let state = Arc::clone(&state);
         let tx = tx.clone();
         handles.push(thread::spawn(move || {
-            let mut cache = WorkerCache::new();
             while let Some(job) = queue.pop() {
                 let result = if job.cancel_flag.load(Ordering::Relaxed) {
                     Err("Cancelled".to_string())
                 } else {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        dispatch_job(&state, &mut cache, &job)
+                        dispatch_job(&state, &job)
                     }))
                     .unwrap_or_else(|_| Err("Thumbnail renderer panicked".to_string()))
                 };
+                queue.finish(&job);
                 state.cancelled.lock().unwrap().remove(&job.cancel_key);
                 match result {
                     Ok((val, bin)) => send_frame(&tx, job.id, Some(val), None, bin),
@@ -1274,15 +1313,36 @@ mod tests {
     }
 
     #[test]
+    fn renders_binary_ppt_from_path_and_bytes_in_slide_order() {
+        let state = test_state();
+        let path = fixture_path("builds.ppt");
+        let flag = AtomicBool::new(false);
+        let (_, png) = handle_slide_render(
+            &state, json!({ "path": path, "slideIndex": 0, "width": 240 }), &flag,
+        ).unwrap();
+        let slide = image::load_from_memory(&png).unwrap().to_rgb8();
+        assert_eq!(slide.dimensions(), (240, 135));
+        assert_eq!(slide.get_pixel(40, 60).0, [0xe0, 0x30, 0x30]);
+        assert_eq!(slide.get_pixel(175, 60).0, [0x30, 0x50, 0xe0]);
+        let bytes = BASE64_STANDARD.encode(fs::read(path).unwrap());
+        let (_, png) = handle_slide_render(
+            &state, json!({ "bytesBase64": bytes, "slideIndex": 1, "width": 240 }), &flag,
+        ).unwrap();
+        let slide = image::load_from_memory(&png).unwrap().to_rgb8();
+        assert_eq!(slide.get_pixel(100, 60).0, [0x20, 0xc0, 0x40]);
+        assert!(handle_slide_render(
+            &state, json!({ "bytesBase64": bytes, "slideIndex": 3 }), &flag,
+        ).unwrap_err().contains("does not exist"));
+    }
+
+    #[test]
     fn renders_builds_pptx_to_raw_png_and_reuses_deck_cache() {
         let state = test_state();
-        let mut cache = WorkerCache::new();
         let path = fixture_path("builds.pptx");
         let flag = AtomicBool::new(false);
 
         let (meta, png_bytes) = handle_slide_render(
             &state,
-            &mut cache,
             json!({ "path": path.to_string_lossy(), "slideIndex": 0, "width": 240 }),
             &flag,
         )
@@ -1305,7 +1365,6 @@ mod tests {
         // Second slide from the same unchanged file hits the shared deck LRU without re-parsing.
         let (_meta2, png2) = handle_slide_render(
             &state,
-            &mut cache,
             json!({ "path": path.to_string_lossy(), "slideIndex": 1, "width": 240 }),
             &flag,
         )
@@ -1315,7 +1374,6 @@ mod tests {
 
         let err = handle_slide_render(
             &state,
-            &mut cache,
             json!({ "path": path.to_string_lossy(), "slideIndex": 999, "width": 240 }),
             &flag,
         )
@@ -1326,7 +1384,6 @@ mod tests {
     #[test]
     fn deck_cache_invalidates_when_file_changes() {
         let state = test_state();
-        let mut cache = WorkerCache::new();
         let flag = AtomicBool::new(false);
         let tmp = std::env::temp_dir().join(format!(
             "ems-rust-cache-inval-{}.pptx",
@@ -1336,7 +1393,6 @@ mod tests {
 
         let _ = handle_slide_render(
             &state,
-            &mut cache,
             json!({ "path": tmp.to_string_lossy(), "slideIndex": 0, "width": 160 }),
             &flag,
         )
@@ -1346,13 +1402,66 @@ mod tests {
         fs::copy(fixture_path("mixed-builds.pptx"), &tmp).unwrap();
         let _ = handle_slide_render(
             &state,
-            &mut cache,
             json!({ "path": tmp.to_string_lossy(), "slideIndex": 0, "width": 160 }),
             &flag,
         )
         .unwrap();
         assert_eq!(state.deck_opens.load(Ordering::Relaxed), 2);
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn queued_slides_leave_workers_free_for_other_decks_and_images() {
+        let queue = BoundedQueue::new();
+        let enqueue = |id: u32, method: &str, path: &str, high| {
+            let job = Job {
+                id: json!(id),
+                method: method.into(),
+                param: json!({ "path": path }),
+                cancel_key: format!("n:{id}"),
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            };
+            assert!(queue.try_push(job, high).is_ok());
+        };
+        let mut active = Vec::new();
+        for id in 10..14 {
+            enqueue(id, "slide.render", "a.pptx", false);
+            enqueue(id + 100, "image.encode", "stage.png", false);
+            let slide = queue.pop().unwrap();
+            assert_eq!(slide.id, json!(id));
+            active.push(slide);
+            assert_eq!(queue.pop().unwrap().id, json!(id + 100));
+        }
+        enqueue(2, "slide.render", "a.pptx", true);
+        enqueue(3, "slide.render", "a.pptx", false);
+        enqueue(4, "slide.render", "b.pptx", false);
+        enqueue(5, "image.encode", "stage.png", true);
+        assert_eq!(queue.pop().unwrap().id, json!(5));
+        let other = queue.pop().unwrap();
+        assert_eq!(other.id, json!(4));
+        assert_eq!(queue.cancel_queued("n:3").unwrap().id, json!(3));
+        for slide in &active {
+            queue.finish(slide);
+        }
+        queue.finish(&other);
+        queue.close();
+        let resumed = queue.pop().unwrap();
+        assert_eq!(resumed.id, json!(2));
+        queue.finish(&resumed);
+        assert!(queue.pop().is_none());
+    }
+
+    #[test]
+    fn changed_open_file_is_rejected_before_parsing() {
+        let path = std::env::temp_dir().join(format!("ems-read-{}.pptx", std::process::id()));
+        fs::write(&path, b"first").unwrap();
+        let mut file = fs::File::open(&path).unwrap();
+        let key = stat_deck_key(&path, &file).unwrap();
+        fs::write(&path, b"second").unwrap();
+        let result = read_deck_version(&mut file, &key);
+        drop(file);
+        fs::remove_file(path).unwrap();
+        assert!(result.unwrap_err().contains("changed"));
     }
 
     #[test]
@@ -1404,12 +1513,12 @@ mod tests {
             let b = Arc::clone(&barrier);
             handles.push(thread::spawn(move || {
                 b.wait();
-                load_cached_deck(&state, &p).unwrap().0.generation
+                load_cached_deck(&state, &p).unwrap().parser
             }));
         }
-        let gens: Vec<u64> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let parsers: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         assert_eq!(state.deck_opens.load(Ordering::Relaxed), 1);
-        assert!(gens.windows(2).all(|w| w[0] == w[1]));
+        assert!(parsers.windows(2).all(|w| Arc::ptr_eq(&w[0], &w[1])));
     }
 
     #[test]
@@ -1420,12 +1529,10 @@ mod tests {
     #[test]
     fn renders_mixed_builds_and_jpeg_remote_within_max_bytes() {
         let state = test_state();
-        let mut cache = WorkerCache::new();
         let path = fixture_path("mixed-builds.pptx");
         let flag = AtomicBool::new(false);
         let (meta, jpg_bytes) = handle_slide_render(
             &state,
-            &mut cache,
             json!({
                 "path": path.to_string_lossy(),
                 "slideIndex": 0,

@@ -59,6 +59,10 @@ const mediaWindow = await readFile(
   new URL("../src/media-window/media.mjs", import.meta.url),
   "utf8",
 );
+const mainProcess = await readFile(
+  new URL("../src/main-process/main.mjs", import.meta.url),
+  "utf8",
+);
 
 function functionSource(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -528,4 +532,190 @@ test("Bible editor commits retain the previewed queue item across awaits", () =>
   assert.match(sync, /bibleEntryMatchesQueueItem\(entry\.bible, targetItem\)/);
   assert.match(sync, /Object\.assign\(targetItem/);
   assert.doesNotMatch(sync, /mediaQueue\[targetIndex\] =/);
+});
+
+test("PPTX preview cue and live-restore resolve staged path before loadPptxPreview", () => {
+  const cueLoader = functionSource(
+    presentationPlayback,
+    "async function loadQueueItemIntoPreviewCue(",
+    "async function takeQueueItemLive(",
+  );
+  const cueRestore = functionSource(
+    presentationPlayback,
+    "async function restorePreviewCueAfterPresentationStopped(",
+    "async function loadAudioQueueItemIntoPreviewCue(",
+  );
+  const liveRestore = functionSource(
+    previewSurfaces,
+    "async function restorePreviewToLiveOutput(",
+    "\nexport {",
+  );
+  const tabRestore = functionSource(
+    previewController,
+    "async function restorePptxPreviewForMediaTab(",
+    "function isNonPptxPreviewCueActive(",
+  );
+
+  assert.match(
+    cueLoader,
+    /if \(isQueueItemPptx\(item\)\) \{[\s\S]*?const resolvedPath = await resolveQueueItemMediaPath\(item\);[\s\S]*?if \(previewCueIndexForItem\(item, token\) < 0\) return;[\s\S]*?await loadPptxPreview\(item\.path, \{[\s\S]*?resolvedPath,/,
+  );
+  assert.match(
+    cueRestore,
+    /if \(isQueueItemPptx\(cue\.item\)\) \{[\s\S]*?const resolvedPath = await resolveQueueItemMediaPath\(cue\.item\);[\s\S]*?if \(currentCueIndex\(\) < 0\) return true;[\s\S]*?await loadPptxPreview\(cue\.item\.path, \{[\s\S]*?resolvedPath,/,
+  );
+  assert.match(
+    liveRestore,
+    /if \(isQueueItemPptx\(item\)\) \{[\s\S]*?resolveQueueItemMediaPath\(item\)[\s\S]*?if \(!isCurrentPreviewLoad\(token\)\) return;[\s\S]*?await loadPptxPreview\(item\.path, \{ startSlide, resolvedPath \}\);/,
+  );
+  assert.match(
+    tabRestore,
+    /await resolveQueueItemMediaPath\(queueItem\)[\s\S]*?await loadPptxPreview\(pptxPath, \{[\s\S]*?resolvedPath,/,
+  );
+});
+
+test("resolveQueueItemMediaPath and mediaReadPayloadForPath avoid full-file re-pinning for warn-only and staged items", async () => {
+  const resolveFn = functionSource(
+    mediaLoop,
+    "async function resolveQueueItemMediaPath(",
+    "async function resolveQueueMediaPathByPath(",
+  );
+  const readPayloadFn = functionSource(
+    mediaLoop,
+    "async function mediaReadPayloadForPath(",
+    "function mediaUpdateWarningFingerprint(",
+  );
+  const needsDefaultPinFn = functionSource(
+    projectSession,
+    "function queueItemNeedsDefaultSnapshotPin(",
+    "async function pinQueueMediaSources(",
+  );
+  const queueItemLiveSourceFn = "function queueItemLiveSource(item) { return item?.liveSource; }";
+  const queueItemHasSafeSnapshotPinFn = functionSource(
+    projectSession,
+    "function queueItemHasSafeSnapshotPin(",
+    "function queueItemCanKeepOldMediaVersion(",
+  );
+  const resolveByPathFn = functionSource(
+    mediaLoop,
+    "async function resolveQueueMediaPathByPath(",
+    "function queueItemMediaCacheBust(",
+  );
+
+  const invoked = [];
+  const context = vm.createContext({
+    isQueueItemBible: () => false,
+    isQueueItemSong: () => false,
+    queueItemForPath: (filePath) => itemsByPath.get(filePath) || null,
+    mediaPinPayloadForItem: (item) => ({ path: item.path, liveSource: item.liveSource }),
+    applyPinnedMediaSource() {},
+    invoke: async (channel, payload) => {
+      invoked.push({ channel, payload });
+      if (channel === "resolve-staged-media-path") {
+        return payload.liveSource?.snapshotId ? `/staged/${payload.liveSource.snapshotId}` : payload.path;
+      }
+      return { resolvedPath: payload.path, liveSource: { mode: "linked", strategy: "reference", stagingTier: "warn-only", reason: "unsupported-filesystem" } };
+    },
+    console,
+  });
+  vm.runInContext(
+    [
+      queueItemLiveSourceFn,
+      needsDefaultPinFn,
+      queueItemHasSafeSnapshotPinFn,
+      resolveFn,
+      resolveByPathFn,
+      readPayloadFn,
+    ].join("\n"),
+    context,
+  );
+
+  const warnOnlyItem = {
+    path: "/decks/big.pptx",
+    liveSource: {
+      mode: "linked",
+      strategy: "reference",
+      stagingTier: "warn-only",
+      snapshotId: null,
+      reason: "unsupported-filesystem",
+    },
+  };
+  const stagedItem = {
+    path: "/decks/staged.pptx",
+    liveSource: {
+      mode: "linked",
+      strategy: "snapshot",
+      stagingTier: "full",
+      snapshotId: "deadbeef",
+    },
+  };
+  const itemsByPath = new Map([
+    [warnOnlyItem.path, warnOnlyItem],
+    [stagedItem.path, stagedItem],
+  ]);
+
+  assert.equal(await context.resolveQueueItemMediaPath(warnOnlyItem), "/decks/big.pptx");
+  assert.equal(await context.mediaReadPayloadForPath(stagedItem.path), "/staged/deadbeef");
+  assert.deepEqual(
+    invoked.map((call) => call.channel),
+    ["resolve-staged-media-path", "resolve-staged-media-path"],
+  );
+});
+
+test("pinMediaSource reuses intact staged snapshot before hashing the full source file", async () => {
+  const pinFn = functionSource(
+    mainProcess,
+    "async function pinMediaSource(",
+    "async function resolveStagedMediaPath(",
+  );
+  let hashCalls = 0;
+  const registered = [];
+  const context = vm.createContext({
+    activeProjectPath: "/proj/show.emproj",
+    activeProjectGuid: "guid-1",
+    isRemoteMediaPath: () => false,
+    isVirtualMediaPath: () => false,
+    localFileSystemPathFromMediaPath: (p) => p,
+    liveSourceModeForPin: (ls) => (ls?.mode === "packaged" ? "packaged" : "linked"),
+    requestedLiveSourceStrategy: (_p, _t, ls) => (ls?.mode === "packaged" ? "reference" : "snapshot"),
+    normalizeProjectGuid: (g) => g || "",
+    activePinnedSnapshotId: (ls) => (ls?.snapshotId || "").toLowerCase(),
+    getSessionMediaStagingCapability: async () => ({
+      tier: "full",
+      reason: null,
+      filesystem: "btrfs",
+      stagingDir: "/staging",
+    }),
+    stagedSnapshotFileExists: async (_dir, _src, snapshotId) => ({
+      stagedPath: `/staging/${snapshotId}.pptx`,
+      info: { mtimeMs: 1234, size: 999999999 },
+    }),
+    registerSessionStagedSnapshot: async (guid, path, id) => registered.push({ guid, path, id }),
+    buildLinkedSnapshotPinResult: (rawPath, _src, snapshotId, _cap, opts) => ({
+      path: rawPath,
+      resolvedPath: opts.resolvedPath,
+      liveSource: { snapshotId, stagingTier: "full", strategy: "snapshot" },
+    }),
+    computeMediaVersion: async () => {
+      hashCalls += 1;
+      throw new Error("computeMediaVersion should not run when staged snapshot is intact");
+    },
+  });
+  const pinMediaSource = vm.runInContext(`${pinFn}\npinMediaSource`, context);
+  const result = await pinMediaSource({
+    path: "/decks/huge.pptx",
+    type: "pptx",
+    verifyStagedPin: true,
+    liveSource: {
+      mode: "linked",
+      strategy: "snapshot",
+      stagingTier: "full",
+      snapshotId: "abcdef0123456789",
+      pinnedMtimeMs: 1234,
+      pinnedSizeBytes: 999999999,
+    },
+  });
+  assert.equal(hashCalls, 0);
+  assert.equal(result.resolvedPath, "/staging/abcdef0123456789.pptx");
+  assert.deepEqual(registered, [{ guid: "guid-1", path: "/proj/show.emproj", id: "abcdef0123456789" }]);
 });

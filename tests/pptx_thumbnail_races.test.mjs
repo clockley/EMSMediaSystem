@@ -154,6 +154,53 @@ test("rapid A, B, A thumbnail clicks publish the final A and coalesce consecutiv
   assert.deepEqual(published, [1, 2, 1]);
 });
 
+test("PPTX thumbnail click updates live audience slide only when this PPTX is live", async () => {
+  const { context } = harness();
+  const live = [];
+  const saved = [];
+  let active = true;
+  let cue = null;
+  const gate = Promise.withResolvers();
+  Object.assign(context, {
+    window: { dispatchEvent() {} }, Event,
+    isActiveMediaWindow: () => active,
+    activeMediaWindowContentType: "pptx",
+    isQueuePlaying: true,
+    currentQueueIndex: 0,
+    currentPreviewCue: () => cue,
+    rememberPptxSlide: (_, index) => { saved.push(index); return false; },
+    sendPptxSlideToMediaWindow: index => live.push(index),
+    showPptxSlide: async index => {
+      await gate.promise;
+      context.pptxCurrentSlide = index;
+      return true;
+    },
+  });
+  vm.runInContext(fn("publishPptxPosition"), context);
+
+  // Coalescing distinct syncLive modes on the same slide, and publishing when live.
+  const cueJump = context.jumpToPptxSlide(1, { syncLive: false });
+  const liveJump = context.jumpToPptxSlide(1);
+  gate.resolve();
+  await Promise.all([cueJump, liveJump]);
+  assert.deepEqual(saved, [1, 1]);
+  assert.deepEqual(live, [1]);
+
+  // Clicking a thumbnail when previewing a separate cued PPTX does NOT change audience slide.
+  cue = { index: 2 };
+  await context.jumpToPptxSlide(2);
+  assert.deepEqual(live, [1]);
+
+  // Clicking a thumbnail when nothing is presenting or non-PPTX is live does NOT take it live.
+  cue = null;
+  active = false;
+  await context.jumpToPptxSlide(3);
+  active = true;
+  context.activeMediaWindowContentType = "video";
+  await context.jumpToPptxSlide(4);
+  assert.deepEqual(live, [1]);
+});
+
 test("Next and Take Live observe queued thumbnail jumps in operator order", async () => {
   const { context } = harness();
   vm.runInContext([fn("stepPptxPreview"), fn("pptxPositionForItem")].join("\n"), context);
@@ -240,4 +287,74 @@ test("replacing a pending source check cancels only the obsolete read", async ()
   await second;
   assert.equal(context.pptxSourceCheckController, null);
   assert.equal(live.signal.aborted, false);
+});
+
+test("loadPptxPreview reuses an open deck even when resolvedPath is omitted", async () => {
+  let disposed = 0;
+  let openCalls = 0;
+  let lastOpenOptions = null;
+  const existingSource = { kind: "range-archive" };
+  const context = vm.createContext({
+    AbortController,
+    pptxSourceCheckController: null,
+    pptxOpenAbortController: null,
+    pptxPreviewRequestToken: 0,
+    pptxSlideNavigationPromise: null,
+    pptxSlideNavigationTarget: null,
+    pptxPreviewSource: existingSource,
+    pptxThumbnailMediaUrl: "",
+    pptxCurrentSlide: 2,
+    document: { getElementById: () => ({ style: { setProperty() {} } }) },
+    video: null,
+    resolvePptxPreviewStartSlide: () => 2,
+    hasLoadedPptxPreview: () => true,
+    stopLiveAudioPresentation() {},
+    stopPreviewAudioCue() {},
+    clearVideoPreviewCueOverlay() {},
+    mediaReadPayloadForPath: async (filePath) => `/staged${filePath}`,
+    invoke: async (_channel, payload) => `ems-media://test${payload}`,
+    openPowerPointSource: async (_url, _signal, options) => {
+      openCalls += 1;
+      lastOpenOptions = options;
+      return existingSource;
+    },
+    samePowerPointSource: (a, b) => a === b,
+    clampPptxSlideIndex: (n) => n,
+    setPreviewStackSurface() {},
+    syncPreviewAudioTrackState() {},
+    disposePptxRenderResources: () => { disposed += 1; },
+    PREVIEW_SURFACE_PPTX: "pptx",
+  });
+  vm.runInContext(["nextPptxPreviewRequestToken", "isCurrentPptxPreviewRequest", "loadPptxPreview"].map(fn).join("\n"), context);
+  await context.loadPptxPreview("/deck.pptx");
+  assert.equal(openCalls, 1);
+  assert.equal(lastOpenOptions?.previousSource, existingSource);
+  assert.equal(disposed, 0);
+  assert.equal(context.pptxThumbnailMediaUrl, "ems-media://test/staged/deck.pptx");
+});
+
+test("selecting a new cue cancels an opening deck before resolving the new path", async () => {
+  const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const opening = new AbortController();
+  const context = vm.createContext({
+    previewLoadToken: 1, pptxPreviewRequestToken: 3, pptxPlayback: null,
+    pptxSourceCheckController: null, pptxOpenAbortController: opening,
+    pptxSlideNavigationPromise: null, pptxSlideNavigationTarget: null,
+  });
+  vm.runInContext([
+    fn("cancelPendingPptxPreviewLoad"), fn("nextPptxPreviewRequestToken"),
+    renderer.match(/^function nextPreviewLoadToken\([\s\S]*?^}/m)[0],
+  ].join("\n"), context);
+  assert.equal(context.nextPreviewLoadToken(), 2);
+  assert.equal(opening.signal.aborted, true);
+  assert.equal(context.pptxPreviewRequestToken, 4);
+
+  const displayed = new AbortController();
+  context.pptxPlayback = {};
+  context.pptxOpenAbortController = displayed;
+  const check = new AbortController();
+  context.pptxSourceCheckController = check;
+  context.nextPreviewLoadToken();
+  assert.equal(check.signal.aborted, true);
+  assert.equal(displayed.signal.aborted, false);
 });
