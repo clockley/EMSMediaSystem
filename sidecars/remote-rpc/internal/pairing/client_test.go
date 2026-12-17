@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -231,10 +232,9 @@ func assertRedacted(t *testing.T, formatted string, secrets ...string) {
 }
 
 func TestHungFirstAttemptIsRetriedOnAFreshConnection(t *testing.T) {
-	var calls int
+	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 1 {
+		if calls.Add(1) == 1 {
 			<-r.Context().Done() // a dead pooled connection never answers
 			return
 		}
@@ -254,6 +254,29 @@ func TestHungFirstAttemptIsRetriedOnAFreshConnection(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("retry took too long: %v", time.Since(start))
 	}
+}
+
+type stalledTransport struct{ calls int }
+
+func (tr *stalledTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	tr.calls++
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+func TestCredentialRetryAlsoHasADeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tr := &stalledTransport{}
+		c, err := New("https://example.test", &http.Client{Transport: tr, Timeout: defaultTimeout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		_, err = c.HostCredentials(t.Context(), &HostSession{SessionID: "s", secret: "test"})
+		if !errors.Is(err, context.DeadlineExceeded) || tr.calls != 2 || time.Since(start) != 2*c.attemptTimeout {
+			t.Fatalf("stalled request: %d attempts in %v, error %v", tr.calls, time.Since(start), err)
+		}
+	})
 }
 
 func TestSessionCreationIsNotRetried(t *testing.T) {

@@ -120,10 +120,8 @@ func (c Credentials) GoString() string {
 type Client struct {
 	baseURL string
 	http    *http.Client
-	// attemptTimeout bounds the first try of a request. A pooled connection that
-	// died silently (sleep, Wi-Fi change, NAT timeout) otherwise hangs until the
-	// full client timeout, so the first try is short and a fresh connection
-	// takes over.
+	// Bound both tries. A network change can stall the pooled connection
+	// and the replacement TLS handshake.
 	attemptTimeout time.Duration
 }
 
@@ -324,6 +322,10 @@ func (c *Client) HostCredentials(ctx context.Context, sess *HostSession) (Creden
 	}, nil
 }
 
+// CloseIdleConnections releases the session's HTTP pool, including when
+// the server session is kept for a later desktop restart.
+func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
+
 func (c *Client) Close(ctx context.Context, sess *HostSession) error {
 	if err := requireSession(sess); err != nil {
 		return err
@@ -372,16 +374,19 @@ func (c *Client) doJSON(ctx context.Context, method, path, bearer string, body a
 	// Everything except session creation is safe to repeat, so a request that
 	// never got an answer is retried once on a fresh connection.
 	canRetry := !(method == http.MethodPost && path == "/v1/sessions")
-	first := ctx
-	if canRetry && c.attemptTimeout > 0 {
-		var cancel context.CancelFunc
-		first, cancel = context.WithTimeout(ctx, c.attemptTimeout)
-		defer cancel()
+	attempt := func() (int, http.Header, []byte, error) {
+		request := ctx
+		if canRetry && c.attemptTimeout > 0 {
+			var cancel context.CancelFunc
+			request, cancel = context.WithTimeout(ctx, c.attemptTimeout)
+			defer cancel()
+		}
+		return c.send(request, method, path, bearer, payload)
 	}
-	status, header, raw, err := c.send(first, method, path, bearer, payload)
+	status, header, raw, err := attempt()
 	if err != nil && canRetry && ctx.Err() == nil {
 		c.http.CloseIdleConnections()
-		status, header, raw, err = c.send(ctx, method, path, bearer, payload)
+		status, header, raw, err = attempt()
 	}
 	if err != nil {
 		return err

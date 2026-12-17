@@ -211,6 +211,8 @@ export function installMobileRemote({ invoke, on, send }) {
   const pairingNote = document.getElementById("mobileRemotePairingNote");
   const qrCanvas = document.getElementById("mobileRemoteQr");
   let drawnQrFor = "";
+  let pairingTimer = null;
+  let checkingPairing = false;
   const pendingList = document.getElementById("mobileRemotePending");
   const deviceList = document.getElementById("mobileRemoteDevices");
   if (!dialog || !toggle || !statusLine || !pairing || !linkInput || !pendingList || !deviceList) return;
@@ -610,15 +612,65 @@ export function installMobileRemote({ invoke, on, send }) {
   // The QR carries the same single-use link as the text field.
   function renderQr(url) {
     if (!qrCanvas || url === drawnQrFor) return;
-    drawnQrFor = url;
+    drawnQrFor = "";
     qrCanvas.hidden = true;
     if (!url) return;
     try {
       drawQr(qrCanvas, encodeQr(url), { scale: 4 });
+      drawnQrFor = url;
       qrCanvas.hidden = false;
     } catch (error) {
       console.error("Could not draw the pairing QR code:", error);
     }
+  }
+
+  // Go owns rotation. The dialog also enforces the expiry locally so an
+  // interrupted notification cannot leave an expired code on screen.
+  function renderPairing() {
+    clearTimeout(pairingTimer);
+    const on = status.state === "on";
+    const remaining = status.pairingExpiresAt - Date.now();
+    const url = on && remaining > 0 ? status.pairUrl : "";
+    pairing.hidden = !on;
+    renderQr(url);
+    linkInput.value = url;
+    if (copyButton) copyButton.disabled = !url;
+    if (!on) return;
+    pairingNote.textContent = url
+      ? `Open this link on the phone. It works once and expires at ${new Date(status.pairingExpiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" })}.`
+      : "Refreshing the pairing link…";
+    if (dialog.open) {
+      const retryDraw = qrCanvas && !drawnQrFor;
+      const delay = !url ? 2000 : retryDraw ? Math.min(2000, remaining) : remaining;
+      pairingTimer = setTimeout(checkPairing, delay);
+    }
+  }
+
+  async function invokeStatus(method, ...args) {
+    const before = status;
+    const current = await invoke(method, ...args);
+    // A notification can overtake an older IPC response.
+    if (status === before) applyStatus(current);
+  }
+
+  async function checkPairing() {
+    if (!dialog.open || status.state !== "on") return;
+    renderPairing();
+    if (linkInput.value || checkingPairing) return;
+    checkingPairing = true;
+    try {
+      // Re-read the desktop's latest link without requesting another token.
+      await invokeStatus("remote:get-status");
+    } catch {
+      // The open dialog will retry while the link is missing.
+    } finally {
+      checkingPairing = false;
+    }
+  }
+
+  function showRemoteDialog() {
+    if (!dialog.open) dialog.showModal();
+    renderPairing();
   }
 
   function renderStatus() {
@@ -635,18 +687,7 @@ export function installMobileRemote({ invoke, on, send }) {
       error: "Remote access is not running.",
     };
     statusLine.textContent = status.message || labels[status.state] || "";
-    pairing.hidden = !on;
-    renderQr(on ? status.pairUrl : "");
-    if (copyButton) copyButton.disabled = !on || !status.pairUrl;
-    if (on) {
-      linkInput.value = status.pairUrl;
-      const expires = status.pairingExpiresAt;
-      pairingNote.textContent = expires
-        ? `Open this link on the phone. It works once and expires at ${new Date(expires).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`
-        : "Refreshing the pairing link…";
-    } else {
-      linkInput.value = "";
-    }
+    renderPairing();
     renderDevices();
   }
 
@@ -667,7 +708,7 @@ export function installMobileRemote({ invoke, on, send }) {
     announcedPending = new Set(pending.map((d) => d.deviceId));
     if (fresh.length > 0 && !dialog.open) {
       showGnomeToast(`${fresh[0].name} wants to connect`);
-      dialog.showModal();
+      showRemoteDialog();
     }
   }
 
@@ -678,12 +719,12 @@ export function installMobileRemote({ invoke, on, send }) {
         localStorage.removeItem(preferenceKey);
         resumeSlot = "";
         clearTimeout(restoreTimer);
-        applyStatus(await invoke("remote:disable"));
+        await invokeStatus("remote:disable");
       } else {
         const slot = crypto.randomUUID();
         localStorage.setItem(preferenceKey, slot);
         resumeSlot = slot;
-        applyStatus(await invoke("remote:enable", slot));
+        await invokeStatus("remote:enable", slot);
       }
     } catch (error) {
       statusLine.textContent = friendlyError(error);
@@ -692,6 +733,8 @@ export function installMobileRemote({ invoke, on, send }) {
     }
   });
   copyButton?.addEventListener("click", async () => {
+    renderPairing();
+    if (!linkInput.value) return;
     try {
       await navigator.clipboard.writeText(linkInput.value);
       showGnomeToast("Link copied");
@@ -702,7 +745,7 @@ export function installMobileRemote({ invoke, on, send }) {
   newLinkButton?.addEventListener("click", async () => {
     newLinkButton.disabled = true;
     try {
-      applyStatus(await invoke("remote:new-pairing"));
+      await invokeStatus("remote:new-pairing");
     } catch (error) {
       statusLine.textContent = friendlyError(error);
     } finally {
@@ -710,15 +753,20 @@ export function installMobileRemote({ invoke, on, send }) {
     }
   });
   linkInput.addEventListener("focus", () => linkInput.select());
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) clearTimeout(pairingTimer);
+  });
+  window.addEventListener("focus", checkPairing);
+  document.addEventListener("visibilitychange", checkPairing);
   dialog.addEventListener("keydown", (event) => event.stopPropagation());
   document.getElementById("mobileRemoteClose")?.addEventListener("click", () => dialog.close());
   document.getElementById("menuMobileRemote")?.addEventListener("click", async () => {
     try {
-      applyStatus(await invoke("remote:get-status"));
+      await invokeStatus("remote:get-status");
     } catch (error) {
       console.error("Could not read remote status:", error);
     }
-    if (!dialog.open) dialog.showModal();
+    showRemoteDialog();
   });
 
   on("remote:status", (_event, next) => applyStatus(next));
@@ -728,9 +776,11 @@ export function installMobileRemote({ invoke, on, send }) {
   // A reloaded control window may find remote access already on.
   async function restoreRemote() {
     try {
+      const before = status;
       const current = await invoke("remote:get-status");
+      if (status !== before) return;
       if (resumeSlot && (current.state === "off" || current.state === "error")) {
-        applyStatus(await invoke("remote:enable", resumeSlot));
+        await invokeStatus("remote:enable", resumeSlot);
       } else {
         applyStatus(current);
       }

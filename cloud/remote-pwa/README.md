@@ -22,6 +22,10 @@ Wide screens put On screen and the controls beside the list. The remote receives
 
 The pairing link is `https://remote.ems.church/#pair=<sid>.<token>`. The fragment is removed from the address bar on load, never sent to a server, and the token is single use. After approval the phone keeps its device secret in `localStorage` (cleared by "Forget this phone", a revoke, or the session ending) so a reload or a dropped connection reconnects without a new link.
 
+After fresh authorization and a validated signaling welcome, the phone can send the WebRTC offer to the desktop ID from the Worker while it waits for the room roster. It holds ICE candidates until Metered acknowledges that offer or the desktop answers. If Metered reports `peer_not_found` for that offer, the phone waits for the desktop to join and retries the offer once on the same socket.
+
+The phone uses a one-shot timer for heartbeats. After two quiet seconds in the foreground it pings the desktop. Sending a command or query gives the desktop a second to answer, capped at two seconds from the first unanswered request. A valid reply or state update restarts the idle timer. In the background the phone waits 20 quiet seconds between checks and probes immediately when it becomes visible.
+
 During a network change the remote checks whether the computer still answers over the existing channel. While **Checking…** is shown, presentation commands are paused and queued actions are discarded. If the first check goes unanswered, a second check can run alongside a fresh credential request. A replacement connection starts only after the original channel fails. Thumbnails stay in memory across reconnects only when the desktop confirms the cached schedule.
 
 ## Develop and test

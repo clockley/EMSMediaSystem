@@ -30,6 +30,7 @@ type PairingAPI interface {
 	Revoke(ctx context.Context, s *pairing.HostSession, deviceID string) (pairing.Device, error)
 	HostCredentials(ctx context.Context, s *pairing.HostSession) (pairing.Credentials, error)
 	Close(ctx context.Context, s *pairing.HostSession) error
+	CloseIdleConnections()
 }
 
 // SignalConn is the signaling session surface the host needs.
@@ -225,6 +226,7 @@ type livePeer struct {
 	cancel                 context.CancelFunc
 	peerID, deviceID, name string
 	conn                   PeerConn
+	signaling              SignalConn    // protected by Service.mu, only during negotiation
 	ready                  chan struct{} // closed once conn is assigned
 
 	mu          sync.Mutex
@@ -258,23 +260,24 @@ type Service struct {
 	resumeStore    *pairing.ResumeStore
 	cfg            Config
 
-	lifecycle     sync.RWMutex // serializes session creation and teardown, including worker joins
-	publication   sync.Mutex   // orders state capture and delivery across snapshots, updates and action results
-	mu            sync.Mutex
-	running       bool
-	api           PairingAPI
-	sess          *pairing.HostSession
-	renewal       *pairingRenewal
-	cancel        context.CancelFunc
-	wg            sync.WaitGroup
-	devices       map[string]pairing.Device // by device ID
-	notified      map[string]bool           // pending devices already reported
-	revoked       map[string]bool           // peer IDs revoked locally
-	peers         map[string]*livePeer      // by peer ID
-	offers        map[string]*bucket        // per-peer offer limiter
-	sigConn       SignalConn
-	kick          chan struct{}
-	sigWake       chan struct{}
+	lifecycle      sync.RWMutex // serializes session creation and teardown, including worker joins
+	publication    sync.Mutex   // orders state capture and delivery across snapshots, updates and action results
+	mu             sync.Mutex
+	running        bool
+	api            PairingAPI
+	sess           *pairing.HostSession
+	renewal        *pairingRenewal
+	cancel         context.CancelFunc
+	wg             sync.WaitGroup
+	approvalEpoch  uint64                    // invalidates polls started before an approval completed
+	devices        map[string]pairing.Device // by device ID
+	notified       map[string]bool           // pending devices already reported
+	revoked        map[string]bool           // peer IDs revoked locally
+	peers          map[string]*livePeer      // by peer ID
+	offers         map[string]*bucket        // per-peer offer limiter
+	sigConn        SignalConn
+	kick           chan struct{}
+	sigWake        chan struct{}
 	snapshot       []byte
 	snapshotToken  string
 	state          StateUpdate
@@ -311,6 +314,11 @@ func (s *Service) start(ctx context.Context, baseURL, slot string) (StartResult,
 		if api, err = s.cfg.NewAPI(baseURL); err != nil {
 			return StartResult{}, rpc.NewError(rpc.CodeInvalidParams, "invalid remote service address")
 		}
+		defer func() {
+			if !s.running { // startup failed before the session took ownership
+				api.CloseIdleConnections()
+			}
+		}()
 	}
 	store := pairing.NewResumeStore(s.cfg.ResumeDirectory, baseURL, slot)
 	sess, blocked := store.Load(s.cfg.Now())
@@ -403,6 +411,7 @@ func (s *Service) disable(ctx context.Context, baseURL, slot string) error {
 		if err != nil {
 			return err
 		}
+		defer api.CloseIdleConnections()
 		closeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := api.Close(closeCtx, sess); err != nil && !isNotFound(err) {
@@ -433,7 +442,6 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 	api := s.api
 	cancel := s.cancel
 	peers := s.peers
-	sig := s.sigConn
 	s.peers = map[string]*livePeer{}
 	s.sigConn = nil
 	s.sess = nil
@@ -447,10 +455,13 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 		lp.conn.Close()
 		s.cfg.Main.Notify("remote.deviceDisconnected", map[string]any{"deviceId": lp.deviceID})
 	}
-	if sig != nil {
-		sig.Close()
-	}
+	// The signaling loop owns and closes its socket on cancellation.
 	s.wg.Wait()
+	defer api.CloseIdleConnections()
+	s.mu.Lock()
+	s.api = nil
+	s.cancel = nil
+	s.mu.Unlock()
 	if s.slides != nil {
 		s.slides.close()
 	}
@@ -477,10 +488,27 @@ func (s *Service) Approve(ctx context.Context, deviceID string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.apiv().Approve(ctx, sess, deviceID); err != nil {
+	approved, err := s.apiv().Approve(ctx, sess, deviceID)
+	if err != nil {
 		return rpc.NewError(rpc.CodeRejected, "approval failed: "+briefError(err))
 	}
-	s.pokePoll()
+	// The Worker returns the approved device. Start signaling immediately,
+	// without waiting for a second round trip to retrieve the same decision.
+	s.mu.Lock()
+	d, known := s.devices[deviceID]
+	confirmed := known && d.Status == "pending" && approved.Status == "approved" &&
+		approved.DeviceID == deviceID && approved.PeerID != "" && approved.PeerID == d.PeerID && !s.revoked[d.PeerID]
+	if confirmed {
+		s.approvalEpoch++
+		s.devices[deviceID] = approved
+		s.cfg.Main.Notify("remote.devicesChanged", map[string]any{"devices": s.devicesLocked()})
+	}
+	s.mu.Unlock()
+	if confirmed {
+		s.wakeSignal()
+	} else {
+		s.pokePoll()
+	}
 	return nil
 }
 
@@ -518,6 +546,7 @@ func (s *Service) Revoke(ctx context.Context, deviceID string) error {
 	}
 	s.cfg.Main.Notify("remote.devicesChanged", map[string]any{"devices": s.devicesLocked()})
 	s.mu.Unlock()
+	s.wakeSignal()
 	if lp != nil {
 		lp.cancelWork()
 		lp.conn.Close()

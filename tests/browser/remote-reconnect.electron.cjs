@@ -61,6 +61,33 @@ async function main() {
   await waitFor(secondSlide);
   const length = await run("history.length");
 
+  // Keep the phone active for longer than the idle deadline, then let it
+  // go quiet. Count messages on the demo channel, including any extra pings.
+  const activity = await run(`(async () => {
+    const { RemoteConnection } = await import("./connection.mjs");
+    const send = RemoteConnection.prototype.send;
+    let pings = 0;
+    let steps = 0;
+    RemoteConnection.prototype.send = function (text) {
+      const msg = JSON.parse(text);
+      if (msg.type === "ping") pings++;
+      if (msg.type === "slides" && msg.op === "step") steps++;
+      return send.call(this, text);
+    };
+    try {
+      for (const button of ["#step-prev", "#step-next"]) {
+        document.querySelector(button).click();
+        await new Promise(resolve => setTimeout(resolve, 1300));
+      }
+      const activePings = pings;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return { steps, activePings, totalPings: pings };
+    } finally {
+      RemoteConnection.prototype.send = send;
+    }
+  })()`);
+  assert.deepEqual(activity, { steps: 2, activePings: 0, totalPings: 1 });
+
   // A brief loss of internet access can leave the local channel intact.
   const paused = await run(`(() => {
     window.slideBeforeDrop = document.querySelector('[aria-current="true"]');

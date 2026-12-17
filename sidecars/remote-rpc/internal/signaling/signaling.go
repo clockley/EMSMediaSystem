@@ -69,6 +69,8 @@ type Event struct {
 
 type frame struct {
 	Type           string `json:"type"`
+	Code           string `json:"code"`
+	RequestID      string `json:"requestId"`
 	PeerID         string `json:"peerId"`
 	ExpiresAt      int64  `json:"expiresAt"`
 	ServerTime     int64  `json:"serverTime"`
@@ -89,17 +91,19 @@ type frame struct {
 
 // Conn is a live signaling session. Create one with Dial.
 type Conn struct {
-	cfg    Config
-	ws     *websocket.Conn
-	limit  int
-	ttl    time.Duration
-	ice    []ICEServer
-	events chan Event
-	queue  chan []byte
+	cfg      Config
+	ws       *websocket.Conn
+	limit    int
+	ttl      time.Duration
+	ice      []ICEServer
+	events   chan Event
+	queue    chan []byte
+	activity chan struct{}
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	closeOnce sync.Once
 
 	mu  sync.Mutex
 	err error
@@ -187,18 +191,17 @@ func Dial(parent context.Context, cfg Config) (*Conn, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Conn{cfg: cfg, ws: ws, limit: limit, ttl: ttl, ice: ice,
-		events: make(chan Event, eventBuffer), queue: make(chan []byte, sendQueue),
+		events: make(chan Event, eventBuffer), queue: make(chan []byte, sendQueue), activity: make(chan struct{}, 1),
 		ctx: ctx, cancel: cancel}
-	c.wg.Add(3)
-	go c.heartbeatLoop()
-	go c.writeLoop()
-	go c.readLoop()
+	c.wg.Go(func() { idleHeartbeat(ctx, c.activity, c.checkHeartbeat) })
+	c.wg.Go(c.writeLoop)
+	c.wg.Go(c.readLoop)
 	if err := c.send(map[string]string{"type": "subscribe", "channel": cfg.Room, "requestId": "subscribe-1"}); err != nil {
 		c.Close()
 		return nil, err
 	}
 	// Tie the session to the caller's lifetime and to the JWT lifetime.
-	go func() {
+	c.wg.Go(func() {
 		timer := time.NewTimer(ttl)
 		defer timer.Stop()
 		select {
@@ -208,7 +211,7 @@ func Dial(parent context.Context, cfg Config) (*Conn, error) {
 			c.fail(errors.New("signaling credentials expired"))
 		case <-ctx.Done():
 		}
-	}()
+	})
 	return c, nil
 }
 
@@ -238,13 +241,13 @@ func (c *Conn) Close() {
 }
 
 func (c *Conn) fail(err error) {
-	c.mu.Lock()
-	if c.err == nil {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
 		c.err = err
-	}
-	c.mu.Unlock()
-	c.cancel()
-	_ = c.ws.CloseNow()
+		c.mu.Unlock()
+		c.cancel()
+		_ = c.ws.CloseNow()
+	})
 }
 
 // Send transmits a signaling payload to one peer. It never blocks.
@@ -275,25 +278,27 @@ func (c *Conn) send(v any) error {
 	}
 }
 
-// Waiting for a heartbeat reply must not hold up an answer to a reconnecting phone.
-func (c *Conn) heartbeatLoop() {
-	defer c.wg.Done()
-	heartbeat := time.NewTicker(5 * time.Second)
-	defer heartbeat.Stop()
+// Only inbound signaling traffic proves this socket is alive. Presentation
+// commands arrive on a separate WebRTC channel and cannot extend this timer.
+func idleHeartbeat(ctx context.Context, activity <-chan struct{}, check func(time.Duration) bool) {
+	const idle = 5 * time.Second
+	timer := time.NewTimer(idle)
+	defer timer.Stop()
 	for {
 		select {
-		case <-c.ctx.Done():
+		case <-ctx.Done():
 			return
-		case <-heartbeat.C:
-			if !c.checkHeartbeat(3 * time.Second) {
+		case <-activity:
+		case <-timer.C:
+			if !check(3 * time.Second) {
 				return
 			}
 		}
+		timer.Reset(idle)
 	}
 }
 
 func (c *Conn) writeLoop() {
-	defer c.wg.Done()
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -333,7 +338,6 @@ func (c *Conn) emit(e Event) bool {
 }
 
 func (c *Conn) readLoop() {
-	defer c.wg.Done()
 	defer close(c.events)
 	for {
 		typ, raw, err := c.ws.Read(c.ctx)
@@ -345,6 +349,10 @@ func (c *Conn) readLoop() {
 		if typ != websocket.MessageText || json.Unmarshal(raw, &f) != nil {
 			c.fail(errors.New("invalid signaling frame"))
 			return
+		}
+		select {
+		case c.activity <- struct{}{}:
+		default:
 		}
 		switch f.Type {
 		case "presence":
@@ -369,6 +377,11 @@ func (c *Conn) readLoop() {
 				return
 			}
 		case "error":
+			// A phone can leave signaling while its last ICE candidates
+			// are in transit. Only the subscription uses a request ID.
+			if f.Code == "peer_not_found" && f.RequestID == "" {
+				continue
+			}
 			c.fail(errors.New("signaling provider rejected a request"))
 			return
 		case "going_away":

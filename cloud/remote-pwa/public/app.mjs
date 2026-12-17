@@ -30,7 +30,9 @@ import {
 
 const STORE_KEY = "ems-remote.device.v1";
 const NAME_KEY = "ems-remote.name";
-const PING_MS = 1_000;
+const IDLE_PING_MS = 2_000;
+const REQUEST_PING_MS = 1_000;
+const BACKGROUND_PING_MS = 20_000;
 const PROBE_TIMEOUT_MS = 1_500;
 const MIN_WAKE_PROBE_MS = 800;
 const PREPARE_INTERVAL_MS = 15_000;
@@ -91,7 +93,7 @@ let checkingLink = false;
 const probeIds = new Set();
 let preparedCredentials = null;
 let lastPreparation = -Infinity;
-let lastHeard = 0;
+let unansweredSince = null;
 let probeStartedAt = 0;
 let wakeProbeMs = PROBE_TIMEOUT_MS;
 let wakeLock = null;
@@ -840,7 +842,7 @@ function perform(build, itemId = "", { soft = false, done = null } = {}) {
   } catch {
     return;
   }
-  if (!connection.send(text)) {
+  if (!sendRequest(text)) {
     say("Not connected to EMS.", true);
     return;
   }
@@ -1195,7 +1197,7 @@ function ask(build) {
       reject(new Error("timeout"));
     }, QUERY_TIMEOUT_MS);
     queries.set(id, { resolve, reject, timer });
-    if (!connection.send(text)) {
+    if (!sendRequest(text)) {
       clearTimeout(timer);
       queries.delete(id);
       reject(new Error("offline"));
@@ -1399,11 +1401,9 @@ async function connect(gen, pendingCredentials = null) {
     },
     onOpen: () => {
       if (conn !== connection) return;
-      lastHeard = Date.now();
       wakeProbeMs = PROBE_TIMEOUT_MS;
       probeStartedAt = performance.now();
-      conn.send(hello(nextId(), offeredSnapshot?.snapshotToken));
-      startKeepalive();
+      if (!sendRequest(hello(nextId(), offeredSnapshot?.snapshotToken))) return conn.fail("connection_lost");
       void keepAwake();
     },
     onMessage: (text) => {
@@ -1412,7 +1412,7 @@ async function connect(gen, pendingCredentials = null) {
       // A desktop downgraded between connections may reject the extended hello.
       if (!helloed && offeredSnapshot && msg?.type === "error" && msg.code === "bad_request") {
         offeredSnapshot = null;
-        conn.send(hello(nextId()));
+        if (!sendRequest(hello(nextId()))) conn.fail("connection_lost");
         return;
       }
       if (msg) onHost(msg);
@@ -1527,7 +1527,6 @@ function nextId() {
 function onHost(msg) {
   // A late reply to a previous check must not cancel the current one.
   if (msg.type === "pong" && msg.requestId && timers.silence && !probeIds.has(msg.requestId)) return;
-  lastHeard = Date.now();
   // On wake, allow four recent round trips, bounded by the usual grace period.
   // Unsolicited state or thumbnails prove liveness but cannot measure latency.
   if (msg.type === "hello" || (msg.type === "pong" && timers.recheck)) {
@@ -1538,6 +1537,8 @@ function onHost(msg) {
     wakeProbeMs = PROBE_TIMEOUT_MS;
   }
   clearProbe();
+  unansweredSince = null;
+  scheduleKeepalive();
   if (checkingLink) {
     checkingLink = false;
     setConn("on", "Connected");
@@ -1633,6 +1634,7 @@ function checkLink() {
 function probeConnection(timeoutMs = PROBE_TIMEOUT_MS) {
   const owner = connection;
   if (!owner?.opened || timers.silence || document.visibilityState !== "visible") return;
+  clearTimeout(timers.ping);
   const sendProbe = () => {
     const id = nextId();
     probeIds.add(id);
@@ -1660,22 +1662,42 @@ function probeConnection(timeoutMs = PROBE_TIMEOUT_MS) {
   }, timeoutMs);
 }
 
-function startKeepalive() {
-  stopKeepalive();
-  let lastBackgroundPing = Date.now();
-  timers.ping = setInterval(() => {
+// A successful send gives EMS time to answer. Only incoming traffic can
+// satisfy an outstanding probe or reset the limit on unanswered requests.
+function sendRequest(text) {
+  if (!connection?.send(text)) return false;
+  if (!timers.silence) {
+    unansweredSince ??= performance.now();
+    scheduleKeepalive();
+  }
+  return true;
+}
+
+function scheduleKeepalive() {
+  clearTimeout(timers.ping);
+  const owner = connection;
+  if (!owner?.opened || timers.silence) return;
+  let delay = IDLE_PING_MS;
+  if (document.visibilityState !== "visible") {
+    delay = BACKGROUND_PING_MS;
+  } else if (unansweredSince !== null) {
+    const remaining = IDLE_PING_MS - (performance.now() - unansweredSince);
+    delay = Math.max(0, Math.min(REQUEST_PING_MS, remaining));
+  }
+  timers.ping = setTimeout(() => {
+    if (owner !== connection || !owner.opened) return;
     if (document.visibilityState !== "visible") {
-      if (Date.now() - lastBackgroundPing >= 20_000) {
-        connection?.send(ping(nextId()));
-        lastBackgroundPing = Date.now();
-      }
-    } else if (Date.now() - lastHeard >= PING_MS) {
+      owner.send(ping(nextId()));
+      scheduleKeepalive();
+    } else {
       probeConnection();
     }
-  }, PING_MS);
+  }, delay);
 }
+
 function stopKeepalive() {
-  clearInterval(timers.ping);
+  clearTimeout(timers.ping);
+  unansweredSince = null;
   clearProbe();
   checkingLink = false;
 }
@@ -1764,6 +1786,7 @@ function releaseWake() {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") {
     clearProbe();
+    scheduleKeepalive();
     return;
   }
   if (!device) return;

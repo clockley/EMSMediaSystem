@@ -36,6 +36,7 @@ func TestPairingRenewal(t *testing.T) {
 		api := &renewalAPI{fakeAPI: r.api, reply: make(chan error)}
 		r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
 		r.svc.cfg.PollIdle = time.Hour
+		r.svc.cfg.PollActive = time.Hour
 		initial, err := r.svc.Start(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
@@ -99,6 +100,79 @@ func TestPairingRenewal(t *testing.T) {
 		time.Sleep(6 * time.Minute)
 		if api.attempts.Load() != 3 || r.main.count("remote.pairingChanged") != 3 {
 			t.Fatal("renewal continued after stop")
+		}
+	})
+}
+
+func TestConsumedLinkClearsBeforeExpiryAndIgnoresOlderPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		api := &renewalAPI{fakeAPI: r.api, reply: make(chan error)}
+		r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
+		r.svc.cfg.PollIdle, r.svc.cfg.PollActive = time.Hour, time.Hour
+		initial, err := r.svc.Start(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.svc.Stop(t.Context())
+		synctest.Wait()
+		// An already used QR and an unchanged roster are independent.
+		api.mu.Lock()
+		api.pairing = false
+		api.mu.Unlock()
+		r.svc.pokePoll()
+		synctest.Wait()
+		if api.attempts.Load() != 1 || r.main.count("remote.pairingChanged") != 1 ||
+			r.svc.renewal.current.URL != "" {
+			t.Fatal("inactive link stayed visible until the original deadline")
+		}
+		api.reply <- errors.New("offline")
+		synctest.Wait()
+		r.svc.pokePoll()
+		time.Sleep(9 * time.Second)
+		synctest.Wait()
+		if api.attempts.Load() != 1 {
+			t.Fatal("poll bypassed the rotation retry delay")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if api.attempts.Load() != 2 {
+			t.Fatal("missing retry for an invalidated link with time remaining")
+		}
+		api.reply <- nil
+		synctest.Wait()
+		// A response captured before the timer or operator replaced the code
+		// cannot immediately revoke the new link.
+		r.svc.applyStatus(pairing.SessionStatus{PairingActive: false}, 0, initial.PairURL)
+		synctest.Wait()
+		if url := r.svc.renewal.current.URL; url == "" || url == initial.PairURL ||
+			api.attempts.Load() != 2 || r.main.count("remote.pairingChanged") != 2 {
+			t.Fatal("old poll overwrote the new QR")
+		}
+	})
+}
+
+func TestPairingExpiryDuringSleepClearsBeforeNetworkRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		api := &renewalAPI{fakeAPI: r.api, reply: make(chan error)}
+		r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
+		var offset atomic.Int64
+		r.svc.cfg.Now = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
+		if _, err := r.svc.Start(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
+		defer r.svc.Stop(t.Context())
+		synctest.Wait()
+		api.mu.Lock()
+		api.statusErr = errors.New("offline")
+		api.mu.Unlock()
+		// Wall time passed during sleep while the monotonic timer stood still.
+		offset.Store(int64(6 * time.Minute))
+		r.svc.pokePoll()
+		synctest.Wait()
+		if api.attempts.Load() != 1 || r.main.count("remote.pairingChanged") != 1 || r.svc.renewal.current.URL != "" {
+			t.Fatal("expired code survived wake while status was unavailable")
 		}
 	})
 }

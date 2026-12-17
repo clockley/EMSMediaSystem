@@ -669,8 +669,9 @@ test("sidecar pairing changes clear and update the displayed link", async () => 
   const r = rig({ fakeTimers: true });
   await r.service.enable();
   assert.equal(r.timers.length, 0);
-  r.client.note("remote.pairingChanged", { pairUrl: "", pairingExpiresAt: Date.now() });
+  r.client.note("remote.pairingChanged", { pairUrl: "", pairingExpiresAt: r.client.startResult.pairingExpiresAt });
   assert.equal(r.sent.at(-1).payload.pairUrl, "");
+  assert.equal(r.sent.at(-1).payload.pairingExpiresAt, 0);
   const fresh = { pairUrl: "fresh", pairingExpiresAt: Date.now() + 60000 };
   r.client.note("remote.pairingChanged", fresh);
   assert.equal(r.sent.at(-1).payload.pairUrl, "fresh");

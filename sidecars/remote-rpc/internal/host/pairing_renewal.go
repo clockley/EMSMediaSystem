@@ -30,6 +30,20 @@ func pairingResult(info pairing.PairingInfo) PairingResult {
 	return PairingResult{PairURL: info.URL, PairingExpiresAt: info.ExpiresAt.UnixMilli()}
 }
 
+// Keep the previous expiry so a concurrent New link request can join this
+// renewal. Stop exposing the QR immediately, even while rotation is offline.
+func (s *Service) invalidatePairingLocked(r *pairingRenewal) {
+	if r.current.URL == "" {
+		return
+	}
+	r.current.URL, r.current.Token = "", ""
+	r.notifyPending = s.cfg.Main.Notify("remote.pairingChanged", pairingResult(r.current)) != nil
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
 // CreatePairing requests a fresh link for the running session.
 func (s *Service) CreatePairing(ctx context.Context) (PairingResult, error) {
 	return s.createPairing(ctx, 0)
@@ -85,13 +99,9 @@ func (s *Service) rotatePairingLocked(r *pairingRenewal) *pairingRotation {
 			r.current = info
 			call.result = pairingResult(info)
 			r.notifyPending = s.cfg.Main.Notify("remote.pairingChanged", call.result) != nil
-			select {
-			case s.kick <- struct{}{}:
-			default:
-			}
 		}
 		r.retryAt = time.Time{}
-		if call.err != nil && !r.current.ExpiresAt.After(now) {
+		if call.err != nil && (r.current.URL == "" || !r.current.ExpiresAt.After(now)) {
 			r.retryAt = now.Add(10 * time.Second)
 		}
 		select {
@@ -111,11 +121,8 @@ func (s *Service) renewPairingLoop(r *pairingRenewal) {
 		}
 		now := s.cfg.Now()
 		next := r.current.ExpiresAt
-		if !next.After(now) {
-			if r.current.URL != "" {
-				r.current.URL = ""
-				r.notifyPending = true
-			}
+		if r.current.URL == "" || !next.After(now) {
+			s.invalidatePairingLocked(r)
 			next = r.retryAt
 			if !next.After(now) {
 				s.rotatePairingLocked(r)

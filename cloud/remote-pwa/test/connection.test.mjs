@@ -99,6 +99,101 @@ test("negotiates as the offerer once the host is present and opens the channel",
   assert.deepEqual(r.events.filter((e) => e[0] === "message"), [["message", "payload"]]);
 });
 
+test("the offer overlaps presence, but candidates wait for confirmed delivery", async () => {
+  const r = rig();
+  r.conn.start();
+  assert.deepEqual(r.ws.sent, []);
+  r.ws.emit(welcome);
+  await tick();
+  const [subscription, offer] = r.ws.sent;
+  assert.equal(subscription.type, "subscribe");
+  assert.equal(offer.data.kind, "offer");
+  assert.equal(offer.to, creds.hostPeerId);
+  assert.ok(offer.requestId && offer.requestId !== subscription.requestId);
+  r.pc.onicecandidate({ candidate: { toJSON: () => ({ candidate: "early" }) } });
+  r.ws.emit({ type: "ack", requestId: subscription.requestId, ok: true });
+  r.ws.emit({ type: "direct", from: "stranger", data: { kind: "answer", sdp: "wrong" } });
+  assert.equal(r.pc.remote, undefined);
+  assert.equal(r.conn.shouldSwitchRoute("connection_failed"), false);
+  assert.equal(r.ws.sent.length, 2);
+  r.ws.emit({ type: "ack", requestId: offer.requestId, ok: true });
+  r.ws.emit({ type: "presence", channel: creds.room, joined: [{ peerId: creds.hostPeerId }] });
+  r.ws.emit({ type: "ack", requestId: offer.requestId, ok: true });
+  r.pc.onicecandidate({ candidate: null });
+  assert.equal(r.conn.shouldSwitchRoute("connection_failed"), true);
+  assert.deepEqual(r.ws.sent.slice(1).map(f => f.data.kind), ["offer", "ice", "ice"]);
+  assert.equal(r.ws.sent[2].data.candidate.candidate, "early");
+  assert.equal(r.ws.sent[3].data.candidate, null);
+  r.conn.close();
+});
+
+test("the desktop answer can confirm delivery before the signaling ack", async () => {
+  const r = rig();
+  r.conn.start();
+  r.ws.emit(welcome);
+  await tick();
+  r.pc.onicecandidate({ candidate: null });
+  r.ws.emit({ type: "direct", from: creds.hostPeerId, data: { kind: "answer", sdp: "answer" } });
+  r.ws.emit({ type: "ack", requestId: r.ws.sent[1].requestId, ok: true });
+  await tick();
+  assert.equal(r.pc.remote.sdp, "answer");
+  assert.deepEqual(r.ws.sent.slice(1).map(f => f.data.kind), ["offer", "ice"]);
+  r.conn.close();
+});
+
+test("an undelivered offer waits for EMS, even when its arrival races the rejection", async () => {
+  for (const joinedFirst of [false, true]) {
+    const r = rig();
+    r.conn.start();
+    r.ws.emit(welcome);
+    await tick();
+    const offer = r.ws.sent[1];
+    const joined = { type: "presence", channel: creds.room, joined: [{ peerId: creds.hostPeerId }] };
+    r.pc.onicecandidate({ candidate: { toJSON: () => ({ candidate: "early" }) } });
+    r.ws.emit({ type: "presence", channel: creds.room, joined: [] });
+    if (joinedFirst) r.ws.emit(joined);
+    assert.equal(r.ws.sent.length, 2);
+    r.ws.emit({ type: "error", requestId: offer.requestId, code: "peer_not_found" });
+    if (!joinedFirst) {
+      r.ws.emit({ ...joined, channel: "other" });
+      r.ws.emit({ ...joined, joined: [{ peerId: "other" }] });
+      assert.equal(r.ws.sent.length, 2);
+      assert.equal(r.conn.shouldSwitchRoute("setup_timeout"), false);
+      r.ws.emit(joined);
+    }
+    r.ws.emit(joined);
+    assert.equal(r.conn.closed, false);
+    assert.deepEqual(r.ws.sent.slice(1).map(f => f.data.kind), ["offer", "offer", "ice"]);
+    assert.equal(r.ws.sent[2].to, creds.hostPeerId);
+    assert.deepEqual(r.ws.sent[2].data, offer.data);
+    assert.equal(r.ws.sent[3].data.candidate.candidate, "early");
+    r.conn.close();
+  }
+});
+
+test("unrelated and permission errors cannot cause a second offer", async () => {
+  for (const code of ["channel_not_authorized", "peer_not_found"]) {
+    const r = rig();
+    r.conn.start();
+    r.ws.emit(welcome);
+    await tick();
+    const requestId = r.ws.sent[code === "peer_not_found" ? 0 : 1].requestId;
+    r.ws.emit({ type: "error", requestId, code });
+    assert.deepEqual(r.events.at(-1), ["close", "signaling_failed"]);
+    assert.equal(r.ws.sent.length, 2);
+  }
+});
+
+test("an invalid desktop identity cannot receive an offer", () => {
+  for (const hostPeerId of ["", null, creds.selfId]) {
+    const r = rig({ creds: { ...creds, hostPeerId } });
+    r.conn.start();
+    r.ws.emit(welcome);
+    assert.deepEqual(r.events.at(-1), ["close", "negotiation_failed"]);
+    assert.deepEqual(r.ws.sent, []);
+  }
+});
+
 test("a bad welcome ends the attempt", () => {
   const r = rig();
   r.conn.start();

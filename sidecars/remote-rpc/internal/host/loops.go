@@ -35,9 +35,8 @@ func (b *bucket) allow(now time.Time) bool {
 	return true
 }
 
-// pollLoop mirrors the Worker's device list. It is the only source of
-// authorization: a device is allowed to connect only while the Worker reports
-// it approved and it has not been revoked locally.
+// pollLoop reconciles the Worker's device list with confirmed approvals
+// and local revocations.
 func (s *Service) pollLoop(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -56,11 +55,21 @@ func (s *Service) pollLoop(ctx context.Context) {
 				}
 			}
 		}
-		sess, err := s.session()
-		if err != nil {
+		s.mu.Lock()
+		if !s.running {
+			s.mu.Unlock()
 			return
 		}
-		st, err := s.apiv().Status(ctx, sess)
+		sess, api, epoch := s.sess, s.api, s.approvalEpoch
+		r := s.renewal
+		// A sleeping computer can miss the wall-clock expiry even though
+		// the timer still has time left. Check before any network wait.
+		if !r.current.ExpiresAt.After(s.cfg.Now()) {
+			s.invalidatePairingLocked(r)
+		}
+		observedLink := r.current.URL
+		s.mu.Unlock()
+		st, err := api.Status(ctx, sess)
 		interval := s.cfg.PollIdle
 		switch {
 		case err == nil:
@@ -77,17 +86,20 @@ func (s *Service) pollLoop(ctx context.Context) {
 					degraded = false
 				}
 			}
-			if st.PairingActive || hasPending(st) {
+			if observedLink != "" || st.PairingActive || hasPending(st) {
 				interval = s.cfg.PollActive
 			}
 			s.resumeStore.Contact(s.cfg.Now())
-			s.applyStatus(st)
+			if !s.applyStatus(st, epoch, observedLink) {
+				timer.Reset(0) // an approval overtook this poll
+				continue
+			}
 			for _, d := range st.Devices {
 				s.mu.Lock()
 				blocked := s.revoked[d.PeerID]
 				s.mu.Unlock()
 				if blocked && (d.Status == "approved" || d.Status == "pending") {
-					if _, err := s.apiv().Revoke(ctx, sess, d.DeviceID); err != nil && ctx.Err() == nil {
+					if _, err := api.Revoke(ctx, sess, d.DeviceID); err != nil && ctx.Err() == nil {
 						s.logf("host: revocation awaiting confirmation: %s", briefError(err))
 					}
 				}
@@ -135,7 +147,7 @@ func sessionGone(err error) bool {
 	return errors.As(err, &api) && (api.Status == 401 || api.Status == 403 || api.Status == 404 || api.Status == 410)
 }
 
-func (s *Service) applyStatus(st pairing.SessionStatus) {
+func (s *Service) applyStatus(st pairing.SessionStatus, epoch uint64, observedLink string) bool {
 	type pendingNote struct {
 		id, name string
 		expires  int64
@@ -144,9 +156,16 @@ func (s *Service) applyStatus(st pairing.SessionStatus) {
 	var closing []*livePeer
 
 	s.mu.Lock()
-	if !s.running {
+	if !s.running || epoch != s.approvalEpoch {
 		s.mu.Unlock()
-		return
+		return false
+	}
+	// The Worker can consume a single-use link or expire it before our
+	// local clock. A poll begun before a rotation cannot invalidate its result.
+	r := s.renewal
+	if observedLink != "" && observedLink == r.current.URL &&
+		(!st.PairingActive || (!st.PairingExpiresAt.IsZero() && !st.PairingExpiresAt.Equal(r.current.ExpiresAt))) {
+		s.invalidatePairingLocked(r)
 	}
 	next := make(map[string]pairing.Device, len(st.Devices))
 	for _, d := range st.Devices {
@@ -190,6 +209,7 @@ func (s *Service) applyStatus(st pairing.SessionStatus) {
 		lp.conn.Close()
 	}
 	s.wakeSignal()
+	return true
 }
 
 func sameDevices(a, b map[string]pairing.Device) bool {
@@ -243,15 +263,23 @@ func (s *Service) approvedPeer(peerID string) (pairing.Device, bool) {
 // Established peer connections survive signaling reconnects.
 func (s *Service) signalLoop(ctx context.Context) {
 	backoff := s.cfg.Backoff
-	for {
-		if !s.waitForApproved(ctx) {
-			return
+	var prepared *pairing.Credentials
+	for ctx.Err() == nil {
+		if s.approvedCount() == 0 {
+			prepared = nil
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.sigWakeChan():
+				continue
+			}
 		}
-		uptime := s.runSignaling(ctx)
+		uptime, next := s.runSignaling(ctx, prepared)
+		prepared = next
 		if ctx.Err() != nil {
 			return
 		}
-		if uptime > 10*time.Second {
+		if uptime > 10*time.Second || s.approvedCount() == 0 {
 			backoff = s.cfg.Backoff
 			continue // promptly replace a previously healthy signaling session
 		}
@@ -264,34 +292,30 @@ func (s *Service) signalLoop(ctx context.Context) {
 	}
 }
 
-func (s *Service) waitForApproved(ctx context.Context) bool {
-	for {
-		if s.approvedCount() > 0 {
-			return true
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-s.sigWakeChan():
-		}
-	}
-}
-
-func (s *Service) runSignaling(ctx context.Context) time.Duration {
+func (s *Service) runSignaling(ctx context.Context, creds *pairing.Credentials) (time.Duration, *pairing.Credentials) {
 	sess, err := s.session()
 	if err != nil {
-		return 0
+		return 0, nil
 	}
-	creds, err := s.apiv().HostCredentials(ctx, sess)
-	if err != nil {
-		return 0
+	api := s.apiv()
+	if creds == nil {
+		fresh, err := api.HostCredentials(ctx, sess)
+		if err != nil || ctx.Err() != nil || s.approvedCount() == 0 {
+			return 0, nil
+		}
+		creds = &fresh
 	}
 	conn, err := s.cfg.Dial(ctx, signaling.Config{Token: creds.Token, Room: creds.Room, SelfID: creds.SelfID})
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	connectedAt := s.cfg.Now()
 	s.mu.Lock()
+	if !s.running || ctx.Err() != nil {
+		s.mu.Unlock()
+		conn.Close()
+		return 0, nil
+	}
 	s.sigConn = conn
 	s.mu.Unlock()
 	defer func() {
@@ -302,25 +326,60 @@ func (s *Service) runSignaling(ctx context.Context) time.Duration {
 		s.mu.Unlock()
 		conn.Close()
 	}()
+	// Fetch the next short-lived token while this socket can still answer
+	// offers. Never open two signaling sockets with the same host identity.
+	const lead = 5 * time.Second
+	var refresh <-chan time.Time
+	if ttl := conn.TTL(); ttl > 30*time.Second {
+		refresh = time.After(ttl - lead)
+	}
+	var ready <-chan pairing.Credentials
+	var started time.Time
+serve:
 	for {
 		select {
 		case <-ctx.Done():
-			return s.cfg.Now().Sub(connectedAt)
+			return 0, nil
 		case <-conn.Done():
-			return s.cfg.Now().Sub(connectedAt)
+			break serve
+		case <-refresh:
+			refresh = nil
+			started = s.cfg.Now()
+			request, cancel := context.WithTimeout(ctx, lead)
+			defer cancel()
+			result := make(chan pairing.Credentials, 1)
+			ready = result
+			s.wg.Go(func() {
+				defer cancel()
+				fresh, err := api.HostCredentials(request, sess)
+				if err == nil && request.Err() == nil {
+					result <- fresh
+				}
+			})
 		case <-s.sigWakeChan():
 			if s.approvedCount() == 0 {
-				return s.cfg.Now().Sub(connectedAt)
+				return 0, nil
 			}
 		case ev, ok := <-conn.Events():
 			if !ok {
-				return s.cfg.Now().Sub(connectedAt)
+				break serve
 			}
 			if ev.Kind == signaling.EventDirect {
 				s.handleDirect(conn, ev)
 			}
 		}
 	}
+	now := s.cfg.Now()
+	// A stalled refresh must never hold up reconnect. Discard a token
+	// left over from an unexpectedly long suspension.
+	select {
+	case fresh := <-ready:
+		if now.Sub(started) <= 2*lead && fresh.Token != "" && fresh.SelfID == creds.SelfID && fresh.Room == creds.Room {
+			return now.Sub(connectedAt), &fresh
+		}
+	default:
+	}
+	return now.Sub(connectedAt), nil
 }
 
 func (s *Service) handleDirect(conn SignalConn, ev signaling.Event) {
@@ -340,8 +399,9 @@ func (s *Service) handleDirect(conn SignalConn, ev signaling.Event) {
 	}
 	s.mu.Lock()
 	lp := s.peers[ev.PeerID]
+	negotiating := lp != nil && lp.signaling == conn
 	s.mu.Unlock()
-	if lp == nil {
+	if !negotiating {
 		return
 	}
 	if err := lp.conn.HandleSignal(ev.Data); err != nil {
@@ -363,17 +423,18 @@ func (s *Service) acceptOffer(conn SignalConn, ev signaling.Event, dev pairing.D
 		return
 	}
 	peerCtx, cancel := context.WithCancel(context.Background())
-	lp := &livePeer{ctx: peerCtx, cancel: cancel, peerID: ev.PeerID, deviceID: dev.DeviceID, name: protocol.SanitizeName(dev.Name),
+	lp := &livePeer{ctx: peerCtx, cancel: cancel, signaling: conn, peerID: ev.PeerID, deviceID: dev.DeviceID, name: protocol.SanitizeName(dev.Name),
 		limiter: newBucket(20, 8, now), thumbs: newBucket(60, 30, now), queries: make(chan struct{}, 3),
 		seen: map[string]cached{}, ready: make(chan struct{})}
 	s.logf("host: offer from device %s (%d ICE servers)", shortID(dev.DeviceID), len(conn.ICEServers()))
-	pc, err := s.cfg.NewPeer(peer.Config{ICEServers: conn.ICEServers(), RelayOnly: s.cfg.RelayOnly, Logf: s.cfg.Logf}, peer.Handlers{
+	pc, err := s.cfg.NewPeer(peer.Config{ICEServers: conn.ICEServers(), RelayOnly: s.cfg.RelayOnly, Logf: s.cfg.Logf, Cleanup: &s.wg}, peer.Handlers{
 		SendSignal: func(data any) error {
 			s.mu.Lock()
-			current := s.sigConn == conn && s.peers[ev.PeerID] == lp
+			socket := lp.signaling
+			current := socket != nil && s.sigConn == socket && s.peers[lp.peerID] == lp
 			s.mu.Unlock()
 			if current {
-				_ = conn.Send(ev.PeerID, data) // best effort: trickle ICE may outlive signaling
+				_ = socket.Send(lp.peerID, data) // best effort: trickle ICE may outlive signaling
 			}
 			return nil
 		},
@@ -390,7 +451,7 @@ func (s *Service) acceptOffer(conn SignalConn, ev signaling.Event, dev pairing.D
 	s.mu.Lock()
 	old := s.peers[ev.PeerID]
 	current := s.devices[dev.DeviceID]
-	if !s.running || current.Status != "approved" || current.PeerID != ev.PeerID || s.revoked[ev.PeerID] {
+	if !s.running || lp.ctx.Err() != nil || current.Status != "approved" || current.PeerID != ev.PeerID || s.revoked[ev.PeerID] {
 		s.mu.Unlock()
 		cancel()
 		pc.Close()
@@ -423,11 +484,19 @@ func shortID(id string) string {
 func (s *Service) onOpen(lp *livePeer) {
 	s.logf("host: data channel open for device %s", shortID(lp.deviceID))
 	s.mu.Lock()
-	if s.peers[lp.peerID] != lp {
+	if s.peers[lp.peerID] != lp || lp.ctx.Err() != nil {
 		s.mu.Unlock()
 		return
 	}
+	// A long-running presentation can outlive many signaling sockets.
+	// Drop the socket reference and ignore any remaining trickle ICE.
+	lp.signaling = nil
 	lp.mu.Lock()
+	if lp.open {
+		lp.mu.Unlock()
+		s.mu.Unlock()
+		return
+	}
 	lp.open = true
 	lp.helloTimer = time.AfterFunc(s.cfg.HelloWait, func() {
 		lp.mu.Lock()

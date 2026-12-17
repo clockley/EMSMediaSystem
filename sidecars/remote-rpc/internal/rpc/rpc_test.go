@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -217,4 +218,55 @@ func TestCanceledCallDoesNotQueueWork(t *testing.T) {
 	if !errors.Is(err, context.Canceled) || len(p.a.queue) != 0 || len(p.a.pending) != 0 {
 		t.Fatalf("canceled call left work behind: %v", err)
 	}
+}
+
+func TestCancelReleasesBlockedPipes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in, sender := io.Pipe()
+		reader, out := io.Pipe()
+		defer sender.Close()
+		defer reader.Close()
+		c := New(in, out, Options{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- c.Serve(ctx) }()
+		if err := c.Notify("remote.devicesChanged", nil); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait() // read is waiting for input, write has no consumer
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if _, err := sender.Write([]byte("late")); !errors.Is(err, io.ErrClosedPipe) {
+			t.Fatal("shutdown left the read pipe open")
+		}
+		if _, err := reader.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+			t.Fatal("shutdown left the writer blocked")
+		}
+	})
+}
+
+func TestEOFAwaitsLastWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reader, out := io.Pipe()
+		defer reader.Close()
+		c := New(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`), out, Options{})
+		c.Handle("ping", func(context.Context, json.RawMessage) (any, error) { return "pong", nil })
+		done := make(chan error, 1)
+		go func() { done <- c.Serve(t.Context()) }()
+		time.Sleep(100 * time.Millisecond)
+		if len(done) != 0 {
+			t.Fatal("Serve returned with the final write still blocked")
+		}
+		data, err := io.ReadAll(reader)
+		if err != nil || !strings.Contains(string(data), `"result":"pong"`) {
+			t.Fatalf("final response %q: %v", data, err)
+		}
+		if err := <-done; !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+	})
 }

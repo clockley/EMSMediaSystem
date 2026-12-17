@@ -76,6 +76,8 @@ func newHarness(t *testing.T, label string, ordered bool) *harness {
 
 func newHarnessWithOpenHandler(t *testing.T, label string, ordered bool, onOpen func()) *harness {
 	t.Helper()
+	var cleanup sync.WaitGroup
+	t.Cleanup(cleanup.Wait)
 	h := &harness{opened: make(chan struct{}, 1), received: make(chan string, 16), closed: make(chan error, 1)}
 	var o *offerer
 	ready := make(chan struct{})
@@ -114,7 +116,7 @@ func newHarnessWithOpenHandler(t *testing.T, label string, ordered bool, onOpen 
 		}
 		return nil
 	}
-	p, err := New(Config{Tune: tuned}, Handlers{
+	p, err := New(Config{Tune: tuned, Cleanup: &cleanup}, Handlers{
 		SendSignal: toOfferer,
 		OnOpen:     func() { h.opened <- struct{}{}; onOpen() },
 		OnMessage:  func(b []byte) { h.received <- string(b) },
@@ -313,5 +315,35 @@ func TestCloseIsIdempotentAndNotifiesOnce(t *testing.T) {
 	}
 	if err := p.SendText([]byte("x")); err == nil {
 		t.Fatal("send after close must fail")
+	}
+}
+
+func TestCloseDuringNegotiationReleasesTimersAndCandidates(t *testing.T) {
+	var cleanup sync.WaitGroup
+	p, err := New(Config{Cleanup: &cleanup}, Handlers{
+		SendSignal: func(any) error { return nil },
+		OnMessage:  func([]byte) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	ice := json.RawMessage(`{"kind":"ice","candidate":null}`)
+	if err := p.HandleSignal(ice); err != nil {
+		t.Fatal(err)
+	}
+	p.onState(webrtc.PeerConnectionStateDisconnected)
+	var callbacks sync.WaitGroup
+	callbacks.Go(p.Close)
+	callbacks.Go(func() { p.onState(webrtc.PeerConnectionStateConnected) })
+	callbacks.Go(func() { _ = p.HandleSignal(ice) })
+	callbacks.Wait()
+	cleanup.Wait()
+	p.onState(webrtc.PeerConnectionStateDisconnected)
+	if p.discTmr != nil || len(p.pending) != 0 || p.pc.ConnectionState() != webrtc.PeerConnectionStateClosed {
+		t.Fatal("late event retained a timer, candidate or transport")
+	}
+	if p.HandleSignal(ice) == nil {
+		t.Fatal("closed peer accepted a late candidate")
 	}
 }

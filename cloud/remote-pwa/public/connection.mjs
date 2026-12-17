@@ -18,6 +18,7 @@ const DIRECT_SETUP_MS = 25_000;
 const RELAY_SETUP_MS = 45_000;
 const HOST_WAIT_MS = 15_000;
 const DISCONNECTED_GRACE_MS = 1_500;
+const EARLY_OFFER_ID = "offer-1";
 
 export class RemoteConnection {
   /**
@@ -45,7 +46,8 @@ export class RemoteConnection {
     this.closed = false;
     this.opened = false;
     this.disconnectTimer = null;
-    this.hostPresent = false;
+    this.hostPresent = null; // unknown until the first room roster
+    this.awaitingDelivery = false;
     this.localOffer = null;
     this.answerReceived = false;
     this.remoteSet = false;
@@ -93,15 +95,18 @@ export class RemoteConnection {
     if (!frame) throw new Error("bad frame");
     if (!this.welcomed) {
       const welcome = validateWelcome(frame, selfId);
+      if (typeof this.creds.hostPeerId !== "string" || !this.creds.hostPeerId || this.creds.hostPeerId === selfId) {
+        throw new Error("invalid host identity");
+      }
       this.welcomed = true;
       this.frameLimit = welcome.frameLimit;
       this.note({ signaling: "ready", iceServers: welcome.iceServers.length });
+      this.sendFrame({ type: "subscribe", channel: room, requestId: "subscribe-1" });
       this.pc = this.createPeer({
         iceServers: welcome.iceServers,
         ...(this.relayOnly ? { iceTransportPolicy: "relay" } : {}),
       });
       this.wirePeer();
-      this.sendFrame({ type: "subscribe", channel: room, requestId: "subscribe-1" });
       void this.prepareOffer();
       this.hostTimer = this.setTimer(() => {
         if (!this.hostPresent && !this.answerReceived) this.onStatus("waiting_host");
@@ -111,6 +116,7 @@ export class RemoteConnection {
     switch (frame.type) {
       case "presence":
         if (frame.channel !== room) return;
+        this.hostPresent ??= false;
         if (Array.isArray(frame.left) && frame.left.some((p) => p?.peerId === this.creds.hostPeerId)) {
           if (!this.opened) {
             if (this.offerSent && !this.answerReceived) {
@@ -132,12 +138,26 @@ export class RemoteConnection {
         if (frame.from !== this.creds.hostPeerId || !this.offerSent) return;
         this.direct(parseSignalData(frame.data));
         return;
+      case "ack":
+        if (this.awaitingDelivery && frame.requestId === EARLY_OFFER_ID && frame.ok === true) this.confirmDelivery();
+        return;
       case "error":
+        // Only a definite rejection permits retrying the offer. The host may
+        // have joined in the meantime, or may still be starting up.
+        if (this.awaitingDelivery && frame.requestId === EARLY_OFFER_ID && frame.code === "peer_not_found") {
+          this.awaitingDelivery = false;
+          this.offerSent = false;
+          this.hostPresent ??= false;
+          this.sendOfferWhenReady();
+          return;
+        }
+        this.fail("signaling_failed");
+        return;
       case "going_away":
         this.fail("signaling_failed");
         return;
       default:
-        return; // ack, pong and anything else are ignored
+        return; // pong and anything else are ignored
     }
   }
 
@@ -150,7 +170,7 @@ export class RemoteConnection {
         this.diag.gathered[type] += 1;
         this.note({});
       }
-      if (!this.offerSent) this.outIce.push(candidate);
+      if (!this.offerSent || this.awaitingDelivery) this.outIce.push(candidate);
       else this.sendSignal({ kind: "ice", candidate });
     };
     const checkPath = () => {
@@ -210,10 +230,18 @@ export class RemoteConnection {
   }
 
   sendOfferWhenReady() {
-    if (!this.localOffer || !this.hostPresent || this.offerSent || this.closed) return;
+    if (!this.localOffer || this.hostPresent === false || this.offerSent || this.closed) return;
     this.onStatus("connecting");
-    this.sendSignal({ kind: "offer", sdp: this.localOffer });
+    // Metered can deliver directly to the Worker-provided peer ID while
+    // subscribe is in flight. Keep ICE queued until delivery is confirmed.
+    this.awaitingDelivery = this.hostPresent === null;
+    this.sendSignal({ kind: "offer", sdp: this.localOffer }, this.awaitingDelivery ? EARLY_OFFER_ID : undefined);
     this.offerSent = true;
+    if (!this.awaitingDelivery) this.confirmDelivery();
+  }
+
+  confirmDelivery() {
+    this.awaitingDelivery = false;
     for (const candidate of this.outIce.splice(0)) this.sendSignal({ kind: "ice", candidate });
   }
 
@@ -222,6 +250,7 @@ export class RemoteConnection {
     try {
       if (data.kind === "answer") {
         if (this.answerReceived) return;
+        if (this.awaitingDelivery) this.confirmDelivery();
         this.answerReceived = true;
         await this.pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
         while (!this.closed && this.pendingIce.length) await this.pc.addIceCandidate(this.pendingIce.shift());
@@ -238,8 +267,9 @@ export class RemoteConnection {
 
   // Only switch ICE policy when a host was available to try the current one.
   shouldSwitchRoute(reason) {
-    return !this.opened && this.offerSent && (reason === "connection_failed" || reason === "connection_lost" ||
-      (reason === "setup_timeout" && (this.hostPresent || this.answerReceived)));
+    if (this.opened || !this.offerSent || this.awaitingDelivery) return false;
+    return reason === "connection_failed" || reason === "connection_lost" ||
+      (reason === "setup_timeout" && (this.hostPresent || this.answerReceived));
   }
 
   channelOpen() {
@@ -269,8 +299,8 @@ export class RemoteConnection {
     }
   }
 
-  sendSignal(data) {
-    this.sendFrame({ type: "send", to: this.creds.hostPeerId, data });
+  sendSignal(data, requestId) {
+    this.sendFrame({ type: "send", to: this.creds.hostPeerId, data, requestId });
   }
 
   sendFrame(frame) {

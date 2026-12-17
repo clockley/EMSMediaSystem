@@ -34,6 +34,9 @@ var ErrBackpressure = errors.New("data channel send buffer full")
 // Config parameterizes a Peer.
 type Config struct {
 	ICEServers []signaling.ICEServer
+	// Cleanup lets the host wait for Pion workers at session shutdown while
+	// keeping Close nonblocking inside Pion callbacks.
+	Cleanup *sync.WaitGroup
 	// RelayOnly forces TURN relay candidates (diagnostics and restricted networks).
 	RelayOnly bool
 	// Tune lets tests adjust the Pion settings engine. Production leaves it nil.
@@ -80,6 +83,7 @@ type Peer struct {
 	setup   *time.Timer
 	discTmr *time.Timer
 	once    sync.Once
+	cleanup *sync.WaitGroup
 }
 
 // New creates a Peer in the waiting-for-offer state.
@@ -109,11 +113,23 @@ func New(cfg Config, h Handlers) (*Peer, error) {
 	if err != nil {
 		return nil, errors.New("invalid ICE configuration")
 	}
-	p := &Peer{pc: pc, h: h, logf: cfg.Logf}
+	p := &Peer{pc: pc, h: h, logf: cfg.Logf, cleanup: cfg.Cleanup}
+	if p.cleanup != nil {
+		p.cleanup.Add(1)
+	}
 	if p.logf == nil {
 		p.logf = func(string, ...any) {}
 	}
-	p.setup = time.AfterFunc(setupDeadline, func() { p.finish(errors.New("connection setup timed out")) })
+	p.dcMu.Lock()
+	p.setup = time.AfterFunc(setupDeadline, func() {
+		p.dcMu.Lock()
+		expired := !p.closed && p.dc == nil
+		p.dcMu.Unlock()
+		if expired {
+			p.finish(errors.New("connection setup timed out"))
+		}
+	})
+	p.dcMu.Unlock()
 	gathered := map[string]int{}
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		s := signalData{Kind: "ice"}
@@ -161,29 +177,29 @@ func (p *Peer) onState(state webrtc.PeerConnectionState) {
 	case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 		p.finish(errors.New("peer connection lost"))
 	case webrtc.PeerConnectionStateDisconnected:
-		p.mu.Lock()
-		if p.discTmr == nil {
+		p.dcMu.Lock()
+		if !p.closed && p.discTmr == nil {
 			var timer *time.Timer
 			timer = time.AfterFunc(disconnectedGrace, func() {
 				// Stop cannot recall an already-running callback. Only the
 				// timer for the current interruption may close this peer.
-				p.mu.Lock()
+				p.dcMu.Lock()
 				expired := p.discTmr == timer && p.pc.ConnectionState() == webrtc.PeerConnectionStateDisconnected
-				p.mu.Unlock()
+				p.dcMu.Unlock()
 				if expired {
 					p.finish(errors.New("peer connection lost"))
 				}
 			})
 			p.discTmr = timer
 		}
-		p.mu.Unlock()
+		p.dcMu.Unlock()
 	case webrtc.PeerConnectionStateConnected:
-		p.mu.Lock()
+		p.dcMu.Lock()
 		if p.discTmr != nil {
 			p.discTmr.Stop()
 			p.discTmr = nil
 		}
-		p.mu.Unlock()
+		p.dcMu.Unlock()
 	}
 }
 
@@ -242,6 +258,12 @@ func (p *Peer) HandleSignal(raw json.RawMessage) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.dcMu.Lock()
+	closed := p.closed
+	p.dcMu.Unlock()
+	if closed {
+		return errors.New("peer closed")
+	}
 	switch s.Kind {
 	case "ice":
 		candidate := webrtc.ICECandidateInit{}
@@ -322,16 +344,21 @@ func (p *Peer) finish(err error) {
 		}
 		p.dcMu.Lock()
 		p.closed = true
-		p.dcMu.Unlock()
 		p.setup.Stop()
-		p.mu.Lock()
 		if p.discTmr != nil {
 			p.discTmr.Stop()
+			p.discTmr = nil
 		}
-		p.mu.Unlock()
-		// Close can block on Pion internals; never hold locks across it.
+		p.dcMu.Unlock()
+		// GracefulClose waits for callbacks, so it must run outside them.
 		go func() {
-			_ = p.pc.Close()
+			if p.cleanup != nil {
+				defer p.cleanup.Done()
+			}
+			p.mu.Lock()
+			p.pending = nil
+			p.mu.Unlock()
+			_ = p.pc.GracefulClose()
 		}()
 		if p.h.OnClosed != nil {
 			p.h.OnClosed(err)

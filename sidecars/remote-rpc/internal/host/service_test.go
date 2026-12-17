@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -76,8 +77,15 @@ func (a *fakeAPI) RotatePairing(context.Context, *pairing.HostSession) (pairing.
 }
 func (a *fakeAPI) Approve(_ context.Context, _ *pairing.HostSession, id string) (pairing.Device, error) {
 	a.record("approve:" + id)
-	a.setStatus(id, "approved")
-	return pairing.Device{}, nil
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range a.devices {
+		if a.devices[i].DeviceID == id {
+			a.devices[i].Status = "approved"
+			return a.devices[i], nil
+		}
+	}
+	return pairing.Device{}, errors.New("unknown device")
 }
 func (a *fakeAPI) Reject(_ context.Context, _ *pairing.HostSession, id string) (pairing.Device, error) {
 	a.record("reject:" + id)
@@ -105,6 +113,7 @@ func (a *fakeAPI) Close(context.Context, *pairing.HostSession) error {
 	a.mu.Unlock()
 	return nil
 }
+func (a *fakeAPI) CloseIdleConnections() { a.record("release") }
 
 type fakeSignal struct {
 	events chan signaling.Event
@@ -204,11 +213,11 @@ type fakeMain struct {
 	notes     []note
 	notifyErr error
 	selects   []ItemRequest
-	displays []ItemRequest
-	stops    []ItemRequest
-	result   ActionResult
-	err      error
-	block    chan struct{}
+	displays  []ItemRequest
+	stops     []ItemRequest
+	result    ActionResult
+	err       error
+	block     chan struct{}
 
 	thumbnailFunc func(context.Context, ThumbnailRequest) (ThumbnailResult, error)
 	thumbReqs     []ThumbnailRequest
@@ -337,7 +346,7 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{t: t, api: &fakeAPI{}, main: &fakeMain{}, sig: newFakeSignal()}
+	r := &rig{t: t, api: &fakeAPI{pairing: true}, main: &fakeMain{}, sig: newFakeSignal()}
 	r.svc = New(Config{
 		// Production wires only NewAPI; the rig must exercise the same path.
 		NewAPI: func(string) (PairingAPI, error) { return r.api, nil }, Main: r.main,
@@ -851,6 +860,9 @@ func TestStopReleasesEverything(t *testing.T) {
 	if !r.api.closed {
 		t.Fatal("worker session must be closed")
 	}
+	if !r.api.called("release") {
+		t.Fatal("session HTTP connections were left idle")
+	}
 	if err := r.svc.Stop(context.Background()); err != nil {
 		t.Fatal("stop must be idempotent")
 	}
@@ -1129,4 +1141,203 @@ func TestStopWaitsForPeerWorkAndDiscardsLateActionState(t *testing.T) {
 			t.Error("an old action changed the next session's initial state")
 		}
 	})
+}
+
+// Freeze a pending status response in transit while the operator approves.
+type delayedStatusAPI struct {
+	*fakeAPI
+	polls   int
+	release chan struct{}
+}
+
+func (a *delayedStatusAPI) Status(ctx context.Context, sess *pairing.HostSession) (pairing.SessionStatus, error) {
+	st, err := a.fakeAPI.Status(ctx, sess)
+	a.polls++
+	if a.polls == 2 {
+		select {
+		case <-a.release:
+		case <-ctx.Done():
+			return pairing.SessionStatus{}, ctx.Err()
+		}
+	}
+	return st, err
+}
+
+func TestApprovalOvertakesPendingPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		api := &delayedStatusAPI{fakeAPI: r.api, release: make(chan struct{})}
+		r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
+		r.api.addDevice(pairing.Device{DeviceID: "dev", PeerID: "phone", Status: "pending"})
+		ctx := context.Background()
+		if _, err := r.svc.Start(ctx, "https://example.test"); err != nil {
+			t.Fatal(err)
+		}
+		defer r.svc.Stop(ctx)
+		synctest.Wait()
+		r.svc.pokePoll()
+		synctest.Wait()
+		if api.polls != 2 {
+			t.Fatal("second poll did not start")
+		}
+		if err := r.svc.Approve(ctx, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if r.dialed != 1 {
+			t.Fatal("approval still waits for the status poll")
+		}
+		r.sig.offer("phone")
+		synctest.Wait()
+		p := r.peer(0)
+		if p == nil {
+			t.Fatal("immediate offer was lost")
+		}
+		p.h.OnOpen()
+		hello(r, p)
+		close(api.release)
+		synctest.Wait()
+		if api.polls != 3 || p.isClosed() || !r.svc.Devices()[0].Connected {
+			t.Fatal("an older poll rolled back approval or skipped reconciliation")
+		}
+	})
+}
+
+type refreshAPI struct {
+	*fakeAPI
+	requests atomic.Int32
+	hold     chan struct{}
+	canceled bool
+}
+
+func (a *refreshAPI) HostCredentials(ctx context.Context, s *pairing.HostSession) (pairing.Credentials, error) {
+	request := a.requests.Add(1)
+	creds, err := a.fakeAPI.HostCredentials(ctx, s)
+	if request == 2 {
+		creds.Token = "fresh.host.token"
+		if a.hold != nil {
+			select {
+			case <-a.hold:
+			case <-ctx.Done():
+				a.canceled = true
+				return pairing.Credentials{}, ctx.Err()
+			}
+		}
+	}
+	return creds, err
+}
+
+func TestSignalingRefreshKeepsServingAndStopsWithSession(t *testing.T) {
+	for _, stopEarly := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			api := &refreshAPI{fakeAPI: r.api, hold: make(chan struct{})}
+			r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
+			r.svc.cfg.PollIdle = time.Hour
+			r.svc.cfg.PollActive = time.Hour
+			next := newFakeSignal()
+			var tokens []string
+			r.svc.cfg.Dial = func(_ context.Context, cfg signaling.Config) (SignalConn, error) {
+				tokens = append(tokens, cfg.Token)
+				if len(tokens) == 1 {
+					return r.sig, nil
+				}
+				select {
+				case <-r.sig.Done():
+				default:
+					t.Error("opened two sockets for the same identity")
+				}
+				return next, nil
+			}
+			ctx := context.Background()
+			r.api.addDevice(pairing.Device{DeviceID: "dev", PeerID: "phone", Status: "approved"})
+			if _, err := r.svc.Start(ctx, "https://example.test"); err != nil {
+				t.Fatal(err)
+			}
+			defer r.svc.Stop(ctx)
+			synctest.Wait()
+			time.Sleep(294 * time.Second)
+			if api.requests.Load() != 1 {
+				t.Fatal("early or repeated credential request")
+			}
+			time.Sleep(2 * time.Second)
+			synctest.Wait()
+			if api.requests.Load() != 2 || len(tokens) != 1 {
+				t.Fatal("expected one refresh before expiry")
+			}
+			r.sig.offer("phone")
+			synctest.Wait()
+			p := r.peer(0)
+			if p == nil {
+				t.Fatal("a credential request blocked the current socket")
+			}
+			p.h.OnOpen()
+			hello(r, p)
+			if stopEarly {
+				if err := r.svc.Stop(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if !api.canceled || len(tokens) != 1 || !p.isClosed() {
+					t.Fatal("stopped session left work behind")
+				}
+				return
+			}
+			close(api.hold)
+			synctest.Wait()
+			r.sig.Close()
+			synctest.Wait()
+			if len(tokens) != 2 || tokens[1] != "fresh.host.token" || api.requests.Load() != 2 || p.isClosed() {
+				t.Fatal("signaling refresh dropped a peer or waited for another credential request")
+			}
+			if err := r.svc.Revoke(ctx, "dev"); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			select {
+			case <-next.Done():
+			default:
+				t.Fatal("signaling stayed open after last revoke")
+			}
+		})
+	}
+}
+
+func TestPeerClosedDuringCreationIsNeverInstalled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		create := r.svc.cfg.NewPeer
+		r.svc.cfg.NewPeer = func(cfg peer.Config, h peer.Handlers) (PeerConn, error) {
+			pc, err := create(cfg, h)
+			pc.Close()
+			return pc, err
+		}
+		ctx := context.Background()
+		r.api.addDevice(pairing.Device{DeviceID: "dev", PeerID: "phone", Status: "approved"})
+		if _, err := r.svc.Start(ctx, "https://example.test"); err != nil {
+			t.Fatal(err)
+		}
+		defer r.svc.Stop(ctx)
+		synctest.Wait()
+		r.sig.offer("phone")
+		synctest.Wait()
+		if r.peer(0) == nil || len(r.svc.peers) != 0 || len(r.peer(0).signals) != 0 {
+			t.Fatal("closed peer retained or given an offer")
+		}
+	})
+}
+
+func TestOpenPeerDetachesFromSignaling(t *testing.T) {
+	r := newRig(t)
+	p, phone := r.pairAndConnect()
+	if err := p.h.SendSignal(map[string]any{"kind": "ice"}); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.handleDirect(r.sig, signaling.Event{PeerID: phone, Data: json.RawMessage(`{"kind":"ice","candidate":null}`)})
+	r.sig.mu.Lock()
+	defer r.sig.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(r.sig.sent) != 0 || len(p.signals) != 1 {
+		t.Fatal("an open peer continued exchanging signaling traffic")
+	}
 }

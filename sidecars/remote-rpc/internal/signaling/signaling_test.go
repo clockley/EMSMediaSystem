@@ -6,7 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,9 +41,11 @@ func newFakeServerWithOptions(t *testing.T, welcome string, options *websocket.A
 			return
 		}
 		defer c.CloseNow()
-		ctx := r.Context()
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
 		_ = c.Write(ctx, websocket.MessageText, []byte(welcome))
 		go func() {
+			defer cancel()
 			for {
 				_, b, err := c.Read(ctx)
 				if err != nil {
@@ -48,7 +53,11 @@ func newFakeServerWithOptions(t *testing.T, welcome string, options *websocket.A
 				}
 				var m map[string]any
 				_ = json.Unmarshal(b, &m)
-				f.received <- m
+				select {
+				case f.received <- m:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}()
 		for {
@@ -201,6 +210,95 @@ func TestSilentSocketFailsHeartbeat(t *testing.T) {
 	case <-conn.Done():
 	default:
 		t.Fatal("signaling reconnect loop was not notified")
+	}
+}
+
+func TestIdleHeartbeatResetsOnInboundTraffic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		activity := make(chan struct{}, 1)
+		var probes atomic.Int32
+		go idleHeartbeat(t.Context(), activity, func(timeout time.Duration) bool {
+			if timeout != 3*time.Second {
+				t.Error("wrong response deadline")
+			}
+			return probes.Add(1) < 2
+		})
+		for range 5 {
+			time.Sleep(4 * time.Second)
+			activity <- struct{}{}
+		}
+		time.Sleep(4999 * time.Millisecond)
+		if probes.Load() != 0 {
+			t.Fatal("ping sent on an active socket")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if probes.Load() != 1 {
+			t.Fatal("missing idle ping")
+		}
+		time.Sleep(10 * time.Second)
+		if probes.Load() != 2 {
+			t.Fatal("failed heartbeat did not stop the loop")
+		}
+	})
+}
+
+func TestLateCandidateErrorDoesNotDisconnectOtherPhones(t *testing.T) {
+	f := newFakeServer(t, goodWelcome)
+	c, err := Dial(t.Context(), Config{Endpoint: f.endpoint(), Token: testJWT, Room: "room-1", SelfID: "host-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	<-f.received
+	if err := c.Send("phone-1", map[string]any{"kind": "ice", "candidate": nil}); err != nil {
+		t.Fatal(err)
+	}
+	<-f.received
+	f.push <- `{"type":"error","code":"peer_not_found"}`
+	f.push <- `{"type":"direct","from":"phone-2","data":{"kind":"offer","sdp":"x"}}`
+	select {
+	case e := <-c.Events():
+		if e.Kind != EventDirect || e.PeerID != "phone-2" {
+			t.Fatal("second phone's offer was dropped")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second phone did not reach the host")
+	}
+	f.push <- `{"type":"error","requestId":"subscribe-1","code":"channel_not_authorized"}`
+	select {
+	case <-c.Done():
+		if c.Err() == nil {
+			t.Fatal("subscription rejection must fail")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscription rejection ignored")
+	}
+}
+
+func TestConcurrentShutdownJoinsSocketWorkers(t *testing.T) {
+	f := newFakeServer(t, goodWelcome)
+	for range 10 {
+		ctx, cancel := context.WithCancel(t.Context())
+		c, err := Dial(ctx, Config{Endpoint: f.endpoint(), Token: testJWT, Room: "room-1", SelfID: "host-1"})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		<-f.received
+		var wg sync.WaitGroup
+		wg.Go(cancel)
+		wg.Go(c.Close)
+		wg.Go(c.Close)
+		wg.Wait()
+		select {
+		case _, ok := <-c.Events():
+			if ok {
+				t.Fatal("unexpected event after close")
+			}
+		default:
+			t.Fatal("read loop outlived Close")
+		}
 	}
 }
 

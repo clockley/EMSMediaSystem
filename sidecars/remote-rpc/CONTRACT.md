@@ -10,6 +10,17 @@ asks main to act, and main asks the control renderer. The phone is authorized
 only by the Worker's device status (approved and not locally revoked); peer IDs
 are server-stamped in signaling.
 
+The host can start signaling from a successful Worker approval response that
+matches the pending device and peer IDs. It refreshes any status poll that
+started before that approval. Local revocation always wins.
+
+While phones are approved, the host keeps one signaling socket open and
+requests its next token five seconds before expiry. An established WebRTC
+connection survives socket replacement. The host checks the socket after
+five quiet seconds and allows three seconds for a pong. Only messages from
+the signaling service reset this idle timer. Phone commands and their
+replies travel over WebRTC, which the phone checks independently.
+
 ## Main -> sidecar
 
 | Method | Params | Result |
@@ -74,7 +85,7 @@ tab passage); at either end it answers `no_more`.
 Errors use JSON-RPC `error.data.code` from the stable set below.
 
 Notifications: `remote.statusChanged {state,message?}`,
-`remote.pairingChanged {pairUrl,pairingExpiresAt}` (empty URL on expiry, refreshed URL on successful rotation),
+`remote.pairingChanged {pairUrl,pairingExpiresAt}` (empty URL on expiry or use, refreshed URL on successful rotation),
 `remote.pairingRequested {deviceId,name,expiresAt}`,
 `remote.devicesChanged`, `remote.deviceConnected`, `remote.deviceDisconnected`.
 

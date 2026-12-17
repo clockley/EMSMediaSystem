@@ -67,7 +67,7 @@ const ACTION_TIMEOUT_MS = 8000;
 const THUMBNAIL_TIMEOUT_MS = 8000;
 const THUMBNAIL_PENDING = Symbol("thumbnail pending");
 const THUMBNAIL_MAX_CONCURRENT = 2;
-// The pairing HTTP client allows 7s for its first attempt and 15s for its retry.
+// Leave room for both bounded HTTP attempts and sidecar IPC.
 const MANAGEMENT_TIMEOUT_MS = 30000;
 const START_TIMEOUT_MS = 20000;
 const MAX_RESTARTS = 3;
@@ -162,7 +162,7 @@ export class RemoteService {
 
   /** Snapshot for the operator UI. Contains the single-use pairing link. */
   status() {
-    const hasLink = this.state === "on" && this.pairing.expiresAt > this.now();
+    const hasLink = this.state === "on" && this.pairing.url && this.pairing.expiresAt > this.now();
     const devices = [...this.devices.values()].map((d) => ({ ...d }));
     return {
       state: this.state,

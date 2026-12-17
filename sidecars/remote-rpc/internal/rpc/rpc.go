@@ -118,10 +118,10 @@ type Conn struct {
 	done  chan struct{}
 	once  sync.Once
 	sem   chan struct{}
-	hwg   sync.WaitGroup // running request handlers
 }
 
-// New creates a Conn. Handlers must be registered before Serve.
+// New creates a Conn. Serve owns the streams and closes closable endpoints
+// on shutdown to interrupt blocked pipe I/O. Register handlers before Serve.
 func New(r io.Reader, w io.Writer, opts Options) *Conn {
 	opts = opts.withDefaults()
 	return &Conn{
@@ -169,7 +169,7 @@ func (c *Conn) Serve(ctx context.Context) error {
 	select {
 	case err = <-readErr:
 		if errors.Is(err, io.EOF) {
-			c.drain(ctx)
+			c.drain(ctx, writerDone)
 		}
 	case err = <-writerDone:
 	case <-ctx.Done():
@@ -177,33 +177,44 @@ func (c *Conn) Serve(ctx context.Context) error {
 	}
 	c.shutdown()
 	cancel()
+	if r, ok := c.r.(io.Closer); ok {
+		_ = r.Close()
+	}
+	if w, ok := c.w.(io.Closer); ok {
+		_ = w.Close()
+	}
 	return err
 }
 
 // drain lets already-accepted requests finish and flushes their responses
 // after the peer stops sending, bounded so shutdown never hangs.
-func (c *Conn) drain(ctx context.Context) {
-	done := make(chan struct{})
-	go func() { c.hwg.Wait(); close(done) }()
-	deadline := time.NewTimer(2 * time.Second)
-	defer deadline.Stop()
+func (c *Conn) drain(ctx context.Context, writerDone <-chan error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	// EOF means no new handlers can start. Acquiring every slot waits for
+	// existing handlers without leaving a waiter behind on timeout.
+	for range cap(c.sem) {
+		select {
+		case c.sem <- struct{}{}:
+		case <-writerDone:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+	// A dequeued response may still be in Write. Let the writer acknowledge
+	// the end of the queue before closing the output.
 	select {
-	case <-done:
-	case <-deadline.C:
+	case c.queue <- nil:
+	case <-writerDone:
 		return
 	case <-ctx.Done():
 		return
 	}
-	for len(c.queue) > 0 {
-		select {
-		case <-deadline.C:
-			return
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * time.Millisecond):
-		}
+	select {
+	case <-writerDone:
+	case <-ctx.Done():
 	}
-	time.Sleep(5 * time.Millisecond) // let the writer finish the last line
 }
 
 func (c *Conn) shutdown() {
@@ -227,6 +238,9 @@ func (c *Conn) writeLoop(ctx context.Context) error {
 		case <-c.done:
 			return nil
 		case line := <-c.queue:
+			if line == nil {
+				return nil
+			}
 			if _, err := c.w.Write(line); err != nil {
 				return err
 			}
@@ -239,6 +253,9 @@ func (c *Conn) readLoop(ctx context.Context) error {
 	// The effective limit is the larger of max and the initial capacity.
 	scanner.Buffer(make([]byte, 0, min(64*1024, c.opts.MaxMessageBytes)), c.opts.MaxMessageBytes)
 	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
@@ -296,9 +313,7 @@ func (c *Conn) dispatch(ctx context.Context, m *message) {
 	}
 	id := append(json.RawMessage(nil), m.ID...)
 	params := append(json.RawMessage(nil), m.Params...)
-	c.hwg.Add(1)
 	go func() {
-		defer c.hwg.Done()
 		defer func() { <-c.sem }()
 		hctx, cancel := context.WithTimeout(ctx, c.opts.HandlerTimeout)
 		defer cancel()
