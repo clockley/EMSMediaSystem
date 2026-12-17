@@ -1,7 +1,7 @@
 # Copyright (C) 2025 Christian Lockley
 # Licensed under GNU General Public License v3
 #TODO: Add derived file path fixups for css, html, js and mjs files. This is needed to prevent refrencing the derived files in the source code.
-.PHONY: all all-paid dev dev-paid app app-dev bible bible-paid check-deps clean help js-minify rebuild status FORCE test test-js test-go test-go-songs test-go-bible test-go-media-library test-go-media-watcher test-go-remote test-songs-import
+.PHONY: all all-paid dev dev-paid app app-dev bible bible-paid check-deps clean help js-minify rebuild status FORCE test test-js test-go test-rust test-go-songs test-go-bible test-go-media-library test-go-media-watcher test-go-remote test-songs-import
 
 # If any recipe step fails, remove the target instead of leaving a half-written (or empty) file.
 .DELETE_ON_ERROR:
@@ -86,6 +86,7 @@ MEDIA_WATCHER_ROOT = sidecars/media-watcher
 MEDIA_LIBRARY_RPC_ROOT = sidecars/media-library-rpc
 SONGS_RPC_ROOT = sidecars/songs-rpc
 REMOTE_RPC_ROOT = sidecars/remote-rpc
+PPTX_THUMBNAIL_RPC_ROOT = sidecars/pptx-thumbnail-rpc
 ATEM_RPC_ROOT = sidecars/atem-rpc
 ATEM_RPC_SOURCE = $(ATEM_RPC_ROOT)/main.mjs
 ATEM_RPC_SHIM = $(ATEM_RPC_ROOT)/freetype2-shim.cjs
@@ -115,6 +116,7 @@ BUILD_ARTIFACTS_DIR = build-artifacts
 # be supplied through the environment or command line; otherwise the shell's
 # PATH selects the matching go/GOROOT installation.
 GO ?= go
+CARGO ?= cargo
 FPC ?= fpc
 # Shipped x64 sidecars must run on the original AMD64 baseline. Keep this
 # explicit so a developer or CI-level GOAMD64 setting cannot raise it.
@@ -144,6 +146,7 @@ MEDIA_WATCHER_GO_SOURCES = $(MEDIA_WATCHER_ROOT)/main.go $(MEDIA_WATCHER_ROOT)/g
 MEDIA_LIBRARY_RPC_GO_SOURCES = $(wildcard $(MEDIA_LIBRARY_RPC_ROOT)/*.go) $(MEDIA_LIBRARY_RPC_ROOT)/go.mod $(MEDIA_LIBRARY_RPC_ROOT)/go.sum
 SONGS_RPC_GO_SOURCES = $(wildcard $(SONGS_RPC_ROOT)/*.go) $(wildcard $(SONGS_RPC_ROOT)/internal/*/*.go) $(SONG_MODEL_MANIFEST) $(SONGS_RPC_ROOT)/go.mod $(SONGS_RPC_ROOT)/go.sum
 REMOTE_RPC_GO_SOURCES = $(wildcard $(REMOTE_RPC_ROOT)/*.go) $(wildcard $(REMOTE_RPC_ROOT)/internal/*/*.go) $(REMOTE_RPC_ROOT)/go.mod $(REMOTE_RPC_ROOT)/go.sum
+PPTX_THUMBNAIL_RPC_SOURCES = $(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.lock) $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/src/*.rs) $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/src/*/*.rs)
 PARADOX_HELPER_ROOT = $(SONGS_RPC_ROOT)/helpers/paradox
 PARADOX_HELPER_MAIN = $(PARADOX_HELPER_ROOT)/paradox_probe.pas
 PARADOX_HELPER_VENDOR = $(PARADOX_HELPER_ROOT)/vendor
@@ -176,6 +179,7 @@ MEDIA_WATCHER_BINS := $(DERIVED_DIR)/bin/media-watcher-linux-x64 $(DERIVED_DIR)/
 MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-linux-x64 $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe
 SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-linux-x64 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
 REMOTE_RPC_BINS := $(DERIVED_DIR)/bin/remote-rpc-linux-x64 $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe
+PPTX_THUMBNAIL_RPC_BINS := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe
 PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-linux-x64 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOARCH_T := amd64
@@ -197,6 +201,12 @@ $(DERIVED_DIR)/bin/songs-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/songs-rpc-linux-x64: GOARCH_T := amd64
 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe: GOOS_T := windows
 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe: GOARCH_T := amd64
+$(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64: RUST_TARGET_T := x86_64-unknown-linux-gnu
+$(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64: RUST_BIN_NAME_T := pptx-thumbnail-rpc
+$(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64: RUST_IS_WIN_T := 0
+$(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_TARGET_T := x86_64-pc-windows-gnu
+$(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_BIN_NAME_T := pptx-thumbnail-rpc.exe
+$(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_IS_WIN_T := 1
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_OS_T := linux
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_CPU_T := x86_64
 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe: PARADOX_OS_T := win64
@@ -212,6 +222,7 @@ ifneq ($(WINDOWS), 1)
   MEDIA_LIBRARY_RPC_HOST_BIN := $(DERIVED_DIR)/bin/media-library-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   REMOTE_RPC_HOST_BIN := $(DERIVED_DIR)/bin/remote-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   SONGS_HOST_BIN := $(DERIVED_DIR)/bin/songs-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
+  PPTX_THUMBNAIL_RPC_HOST_BIN := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   PARADOX_HOST_BIN := $(DERIVED_DIR)/bin/ems-paradox-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   ifeq ($(filter $(HOST_BIN),$(BIBLE_SIDECAR_BINS)),)
     BIBLE_SIDECAR_BINS += $(HOST_BIN)
@@ -243,6 +254,12 @@ ifneq ($(WINDOWS), 1)
     $(MEDIA_LIBRARY_RPC_HOST_BIN): GOOS_T := $(HOST_GOOS)
     $(MEDIA_LIBRARY_RPC_HOST_BIN): GOARCH_T := $(HOST_GOARCH)
   endif
+  ifeq ($(filter $(PPTX_THUMBNAIL_RPC_HOST_BIN),$(PPTX_THUMBNAIL_RPC_BINS)),)
+    PPTX_THUMBNAIL_RPC_BINS += $(PPTX_THUMBNAIL_RPC_HOST_BIN)
+    $(PPTX_THUMBNAIL_RPC_HOST_BIN): RUST_TARGET_T := $(if $(filter windows,$(HOST_GOOS)),$(if $(filter arm64,$(HOST_GOARCH)),aarch64-pc-windows-msvc,x86_64-pc-windows-gnu),$(if $(filter arm64,$(HOST_GOARCH)),aarch64-unknown-linux-gnu,x86_64-unknown-linux-gnu))
+    $(PPTX_THUMBNAIL_RPC_HOST_BIN): RUST_BIN_NAME_T := pptx-thumbnail-rpc$(if $(filter windows,$(HOST_GOOS)),.exe,)
+    $(PPTX_THUMBNAIL_RPC_HOST_BIN): RUST_IS_WIN_T := $(if $(filter windows,$(HOST_GOOS)),1,0)
+  endif
 endif
 
 ifeq ($(WINDOWS), 1)
@@ -251,6 +268,7 @@ ifeq ($(WINDOWS), 1)
   DEV_MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe
   DEV_SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
   DEV_REMOTE_RPC_BINS := $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe
+  DEV_PPTX_THUMBNAIL_RPC_BINS := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe
   DEV_PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 else
   DEV_BIBLE_SIDECAR_BINS := $(HOST_BIN)
@@ -258,6 +276,7 @@ else
   DEV_MEDIA_LIBRARY_RPC_BINS := $(MEDIA_LIBRARY_RPC_HOST_BIN)
   DEV_SONGS_SIDECAR_BINS := $(SONGS_HOST_BIN)
   DEV_REMOTE_RPC_BINS := $(REMOTE_RPC_HOST_BIN)
+  DEV_PPTX_THUMBNAIL_RPC_BINS := $(PPTX_THUMBNAIL_RPC_HOST_BIN)
   DEV_PARADOX_HELPER_BINS := $(PARADOX_HOST_BIN)
 endif
 
@@ -267,8 +286,8 @@ IMAGE_DEST := $(patsubst ./%,$(DERIVED_DIR)/%,$(IMAGE_SRC))
 DERIVED_RESOURCES = $(IMAGE_DEST) # Includes all copied binary/static resources
 SONG_MODEL_MANIFEST = $(SONGS_RPC_ROOT)/internal/embedding/assets.json
 SONG_MODEL_FILES = models/model_int8.onnx models/tokenizer.json models/LICENSE
-APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
-APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
 BIBLE_RESOURCES = $(BIBLE_DB_OUT) $(BIBLE_CACHE_OUT)
 
 ifeq ($(NO_COLOR), 1)
@@ -678,6 +697,25 @@ else
 endif
 	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
 
+# --- PPTX thumbnail Rust sidecar (built directly by Make) ---
+$(PPTX_THUMBNAIL_RPC_BINS): $(PPTX_THUMBNAIL_RPC_SOURCES) | $(DERIVED_DIR)
+ifeq ($(WINDOWS), 1)
+	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
+	@echo "$(COLOR_YELLOW)Building PPTX thumbnail RPC sidecar ($(RUST_TARGET_T)) -> $@$(COLOR_RESET)"
+	@powershell -NoProfile -c "$$env:RUSTFLAGS='-C target-cpu=x86-64'; & '$(CARGO)' build --release --manifest-path '$(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml' --target x86_64-pc-windows-msvc; Copy-Item -Force '$(PPTX_THUMBNAIL_RPC_ROOT)/target/x86_64-pc-windows-msvc/release/pptx-thumbnail-rpc.exe' '$@'"
+else
+	@mkdir -p $(dir $@)
+	@echo "$(COLOR_YELLOW)Building PPTX thumbnail RPC sidecar ($(RUST_TARGET_T)) -> $@$(COLOR_RESET)"
+	@if [ "$(RUST_IS_WIN_T)" = "1" ] && ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then \
+		echo "$(COLOR_RED)Error: x86_64-w64-mingw32-gcc and Rust target $(RUST_TARGET_T) are required to cross-compile $@$(COLOR_RESET)" >&2; \
+		exit 1; \
+	fi
+	@RUSTFLAGS="-C target-cpu=x86-64" "$(CARGO)" build --release --manifest-path "$(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml" --target "$(RUST_TARGET_T)"
+	@cp "$(PPTX_THUMBNAIL_RPC_ROOT)/target/$(RUST_TARGET_T)/release/$(RUST_BIN_NAME_T)" "$@"
+	@[ "$(RUST_IS_WIN_T)" = "1" ] || chmod 755 "$@"
+endif
+	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
+
 # Bundle the ATEM JSON-RPC service and all npm dependencies into one portable
 # Node script. Electron launches it with ELECTRON_RUN_AS_NODE in production.
 $(ATEM_RPC_OUT): $(ATEM_RPC_SOURCE) $(ATEM_RPC_SHIM) package.json yarn.lock | $(DERIVED_DIR)
@@ -731,8 +769,13 @@ endif
 # JavaScript files and Go modules do not share fixtures, ports, or databases.
 # `make -j test` (what `yarn test` runs) overlaps them. `make test` without -j
 # still runs the same targets, one after another.
-test: test-js test-go
-	@echo "$(COLOR_GREEN)$(TICK) JavaScript and Go tests passed$(COLOR_RESET)"
+test: test-js test-go test-rust
+	@echo "$(COLOR_GREEN)$(TICK) JavaScript, Go, and Rust tests passed$(COLOR_RESET)"
+
+test-rust:
+	@echo "$(COLOR_YELLOW)Running PPTX thumbnail Rust tests$(COLOR_RESET)"
+	@"$(CARGO)" test --manifest-path "$(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml"
+	@echo "$(COLOR_GREEN)$(TICK) PPTX thumbnail Rust tests passed$(COLOR_RESET)"
 
 test-js:
 	@echo "$(COLOR_YELLOW)Running JavaScript tests$(COLOR_RESET)"
@@ -813,6 +856,7 @@ check-deps:
 	@command -v sqlite3 >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: sqlite3 is required$(COLOR_RESET)" >&2; exit 1; }
 	@"$(DOTNET)" --list-runtimes >/dev/null 2>&1 || test -x "$(DOTNET_STANDALONE)" || command -v curl >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: .NET 8 SDK is required to cross-publish the Windows video poster$(COLOR_RESET)" >&2; exit 1; }
 	@$(NODE) -e "const {spawnSync}=require('node:child_process'); const m=String(spawnSync(process.argv[1]||'go',['version'],{encoding:'utf8'}).stdout||'').match(/go(\\d+)\\.(\\d+)/); process.exit(m&&(Number(m[1])>1||Number(m[2])>=27)?0:1);" "$(GO)" || { echo "$(COLOR_RED)Error: configured Go command '$(GO)' must be version 1.27+$(COLOR_RESET)" >&2; exit 1; }
+	@command -v "$(CARGO)" >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: Rust cargo ('$(CARGO)') is required$(COLOR_RESET)" >&2; exit 1; }
 
 # Rule: Generate CSS source map
 $(CSS_MIN_MAP): $(CSS_SRC)
@@ -842,7 +886,7 @@ js-minify: $(MINIFIED_JS_FILES)
 $(APP_BUNDLE_OUT): src/shared/autosave-stream.mjs src/shared/schedule-item-availability.mjs
 $(APP_BUNDLE_OUT): src/control-window/app-remote-bridge.mjs src/control-window/remote-stop.mjs src/shared/qr.mjs src/shared/remote-schedule.mjs src/shared/remote-scripture-view.mjs
 $(APP_BUNDLE_OUT): src/shared/pptx-playback.mjs src/shared/pptx-range-reader.mjs src/control-window/app-ccli-report.mjs src/shared/ccli-report.mjs src/shared/media-element-forwarding-suppression.mjs src/control-window/app-background-audio.mjs src/shared/bible-verse-navigation.mjs
-$(APP_BUNDLE_OUT): $(APP_BUNDLE_SRC) src/control-window/app-renderer.mjs src/control-window/app-song-slides-workspace.mjs src/control-window/app-bible-workspace.mjs src/control-window/app-confidence-monitor.mjs src/control-window/app-network-preview.mjs src/control-window/app-preview-controller.mjs src/control-window/app-project-session.mjs src/control-window/app-schedule-controller.mjs src/control-window/app-presentation-playback.mjs src/control-window/app-live-outputs.mjs src/control-window/app-logo-hold.mjs src/control-window/app-media-loop.mjs src/control-window/app-preview-surfaces.mjs src/control-window/app-operator-chrome.mjs src/control-window/app-media-runtime.mjs src/control-window/app-workspace-shell.mjs src/control-window/app-media-library-workspace.mjs src/shared/async-operation-ownership.mjs src/shared/app-media-utils.mjs src/shared/media-watch-identity.mjs src/shared/preview-audio-tracks.mjs src/shared/ems-media-url.mjs src/shared/app-bible-reference-utils.mjs src/shared/app-bible-scripture-render.mjs src/shared/scripture-presentation-state.mjs src/shared/lower-third-theme.mjs src/shared/app-countdown.mjs src/shared/app-pptx-utils.mjs src/shared/pptx-bitmap-cache.mjs src/shared/local-video-relay.mjs src/shared/app-controls-utils.mjs src/shared/app-media-loading-utils.mjs src/shared/app-toasts.mjs src/shared/app-output-hold.mjs src/shared/app-ui-templates.mjs src/shared/app-song-utils.mjs src/shared/app-slide-utils.mjs src/shared/playback-transition-coordinator.mjs src/shared/output-compositor.mjs src/shared/output-roles.mjs src/shared/global-navigation-state.mjs src/shared/schedule-item-notes.mjs src/shared/stage-content.mjs src/schemas/ems-slide.types.mjs Makefile | $(DERIVED_DIR)
+$(APP_BUNDLE_OUT): $(APP_BUNDLE_SRC) src/control-window/app-renderer.mjs src/control-window/app-song-slides-workspace.mjs src/control-window/app-bible-workspace.mjs src/control-window/app-confidence-monitor.mjs src/control-window/app-network-preview.mjs src/control-window/app-preview-controller.mjs src/control-window/app-project-session.mjs src/control-window/app-schedule-controller.mjs src/control-window/app-presentation-playback.mjs src/control-window/app-live-outputs.mjs src/control-window/app-logo-hold.mjs src/control-window/app-media-loop.mjs src/control-window/app-preview-surfaces.mjs src/control-window/app-operator-chrome.mjs src/control-window/app-media-runtime.mjs src/control-window/app-workspace-shell.mjs src/control-window/app-media-library-workspace.mjs src/shared/async-operation-ownership.mjs src/shared/app-media-utils.mjs src/shared/media-watch-identity.mjs src/shared/preview-audio-tracks.mjs src/shared/ems-media-url.mjs src/shared/app-bible-reference-utils.mjs src/shared/app-bible-scripture-render.mjs src/shared/scripture-presentation-state.mjs src/shared/lower-third-theme.mjs src/shared/app-countdown.mjs src/shared/app-pptx-utils.mjs src/shared/local-video-relay.mjs src/shared/app-controls-utils.mjs src/shared/app-media-loading-utils.mjs src/shared/app-toasts.mjs src/shared/app-output-hold.mjs src/shared/app-ui-templates.mjs src/shared/app-song-utils.mjs src/shared/app-slide-utils.mjs src/shared/playback-transition-coordinator.mjs src/shared/output-compositor.mjs src/shared/output-roles.mjs src/shared/global-navigation-state.mjs src/shared/schedule-item-notes.mjs src/shared/stage-content.mjs src/schemas/ems-slide.types.mjs Makefile | $(DERIVED_DIR)
 ifeq ($(WINDOWS), 1)
 	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
 else
@@ -871,9 +915,6 @@ $(DERIVED_DIR)/src/shared/pptx-metafile-worker.min.js: src/shared/pptx-metafile-
 
 $(DERIVED_DIR)/src/shared/pptx-slide-parser-worker.min.js: src/shared/pptx-slide-parser-worker.js src/shared/pptx-metafile-pool.mjs src/shared/pptx-slide-parser.mjs src/shared/pptx-range-reader.mjs src/shared/ems-media-url.mjs src/shared/pptx-selected-entry.mjs patches/ooxml-core-selected-entry.patch patches/ooxml-ui-interactive-builds.patch yarn.lock Makefile | $(DERIVED_DIR)/src/shared/pptx-metafile-worker.min.js
 	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-parser-chunks/[name]-[hash]
-
-$(DERIVED_DIR)/src/shared/pptx-thumbnail-frame.min.js: src/shared/pptx-thumbnail-frame.js src/shared/remote-schedule.mjs src/shared/pptx-thumbnail-deck.mjs src/shared/pptx-slide-worker.mjs src/shared/pptx-range-reader.mjs src/shared/ems-media-url.mjs src/shared/pptx-slide-parser.mjs src/shared/pptx-selected-entry.mjs patches/ooxml-core-selected-entry.patch patches/ooxml-ui-interactive-builds.patch yarn.lock Makefile | $(DERIVED_DIR)/src/shared/pptx-slide-parser-worker.min.js
-	@$(ESBUILD) "$<" $(PPTX_VIEWER_FLAGS) --loader:.css=text --format=esm --splitting --outdir="$(@D)" --entry-names=[name].min --chunk-names=pptx-thumbnail-chunks/[name]-[hash]
 
 $(DERIVED_DIR)/%.min.js: %.js | $(DERIVED_DIR)
 ifeq ($(WINDOWS), 1)

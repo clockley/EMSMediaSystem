@@ -119,6 +119,8 @@ export class RemoteService {
 
     this.state = "off"; // off | starting | on | stopping | error
     this.message = "";
+    this.baseMessage = "";
+    this.degraded = false;
     this.pairing = { url: "", expiresAt: 0 };
     this.devices = new Map();
     this.locallyRevoked = new Set();
@@ -209,6 +211,8 @@ export class RemoteService {
     this.cancelRestart();
     this.state = "starting";
     this.message = "";
+    this.baseMessage = "";
+    this.degraded = false;
     this.emitStatus();
     try {
       await this.startSession();
@@ -253,9 +257,11 @@ export class RemoteService {
       const device = sanitizeDevice(raw);
       if (device) this.devices.set(device.deviceId, device);
     }
-    this.message = this.resumeSlot && result.remembered === false
+    this.baseMessage = this.resumeSlot && result.remembered === false
       ? "Remote access is on. Secure storage is unavailable. Phones will need to pair again after restart."
       : "";
+    this.degraded = false;
+    this.message = this.baseMessage;
     for (const deliver of events) deliver();
     if (this.state !== "on" || this.closed) return;
     this.startedAt = this.now();
@@ -283,6 +289,8 @@ export class RemoteService {
     this.thumbnails?.clear?.();
     this.locallyRevoked.clear();
     this.message = "";
+    this.baseMessage = "";
+    this.degraded = false;
     this.pairing = { url: "", expiresAt: 0 };
     this.devices.clear();
     this.emitStatus();
@@ -709,10 +717,18 @@ export class RemoteService {
     const state = params?.state;
     const message = typeof params?.message === "string" ? params.message.slice(0, 200) : "";
     if (state === "degraded" && this.state === "on") {
+      this.degraded = true;
       this.message = message;
       this.emitStatus();
+    } else if (state === "running" && this.state === "on") {
+      if (this.degraded || message) {
+        this.degraded = false;
+        this.message = message || this.baseMessage;
+        this.emitStatus();
+      }
     } else if (state === "error" && this.state === "on") {
       this.failRendererRequests();
+      this.degraded = false;
       this.message = message || "Remote access stopped.";
       this.state = "error";
       this.emitStatus();
@@ -749,7 +765,10 @@ export class RemoteService {
         if (this.closed || this.state !== "starting") return;
         try {
           const resumed = await this.startSession();
-          if (resumed === false && !this.message) this.message = "Remote access restarted. Phones must scan the new link.";
+          if (resumed === false && !this.baseMessage) {
+            this.baseMessage = "Remote access restarted. Phones must scan the new link.";
+            if (!this.degraded) this.message = this.baseMessage;
+          }
         } catch (error) {
           this.state = "error";
           this.message = friendlyMessage(error, "Remote access could not restart.");
@@ -776,6 +795,9 @@ export class RemoteService {
     this.devices.clear();
     this.locallyRevoked.clear();
     this.state = "off";
+    this.message = "";
+    this.baseMessage = "";
+    this.degraded = false;
     this.tracker = new RemoteStateTracker();
     this.thumbnails?.clear?.();
     this.cancelRestart();

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -298,5 +301,158 @@ func TestConcurrentRotationsReturnIndependentResults(t *testing.T) {
 	}
 	if sess.Pairing.Token != "initial" {
 		t.Fatal("rotation mutated shared session")
+	}
+}
+
+func TestTransportConfiguresHTTP2HealthChecks(t *testing.T) {
+	tr := newTransport()
+	if !tr.ForceAttemptHTTP2 || tr.HTTP2 == nil {
+		t.Fatalf("expected HTTP2 config on transport: %+v", tr.HTTP2)
+	}
+	if tr.HTTP2.SendPingTimeout <= 0 || tr.HTTP2.PingTimeout <= 0 || tr.HTTP2.WriteByteTimeout <= 0 {
+		t.Fatalf("expected positive HTTP/2 health-check timeouts, got %+v", tr.HTTP2)
+	}
+}
+
+func TestDeadHTTP2ConnectionWithInflightStreamRecovers(t *testing.T) {
+	inflightStarted := make(chan struct{})
+	stopTest := make(chan struct{})
+	var startedOnce sync.Once
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sessions/s":
+			_, _ = w.Write([]byte(`{"expiresAt":1700001800000,"pairing":{"active":false},"devices":[],"revision":1}`))
+		case "/v1/sessions/s/credentials":
+			startedOnce.Do(func() { close(inflightStarted) })
+			select {
+			case <-r.Context().Done():
+			case <-stopTest:
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var blackhole atomic.Bool
+	var accepted atomic.Int32
+	var connsMu sync.Mutex
+	var openConns []net.Conn
+	track := func(c net.Conn) {
+		connsMu.Lock()
+		openConns = append(openConns, c)
+		connsMu.Unlock()
+	}
+
+	targetAddr := srv.Listener.Addr().String()
+	var proxyWG sync.WaitGroup
+	defer proxyWG.Wait()
+	defer func() {
+		close(stopTest)
+		_ = ln.Close()
+		connsMu.Lock()
+		for _, c := range openConns {
+			_ = c.Close()
+		}
+		connsMu.Unlock()
+	}()
+	proxyWG.Add(1)
+	go func() {
+		defer proxyWG.Done()
+		for {
+			clientConn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			track(clientConn)
+			serverConn, err := net.Dial("tcp", targetAddr)
+			if err != nil {
+				_ = clientConn.Close()
+				continue
+			}
+			track(serverConn)
+			forward := func(dst, src net.Conn) {
+				buf := make([]byte, 32*1024)
+				for {
+					n, err := src.Read(buf)
+					if n > 0 && !blackhole.Load() {
+						if _, werr := dst.Write(buf[:n]); werr != nil {
+							return
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}
+			proxyWG.Add(1)
+			go func() {
+				defer proxyWG.Done()
+				defer clientConn.Close()
+				defer serverConn.Close()
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() { defer wg.Done(); forward(serverConn, clientConn) }()
+				go func() { defer wg.Done(); forward(clientConn, serverConn) }()
+				wg.Wait()
+			}()
+		}
+	}()
+
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.ForceAttemptHTTP2 = true
+	tr.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout:  60 * time.Millisecond,
+		PingTimeout:      60 * time.Millisecond,
+		WriteByteTimeout: 150 * time.Millisecond,
+	}
+	c, err := New("https://"+ln.Addr().String(), &http.Client{Transport: tr, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.attemptTimeout = 100 * time.Millisecond
+	sess := &HostSession{SessionID: "s", secret: "h"}
+
+	if _, err := c.Status(context.Background(), sess); err != nil {
+		t.Fatalf("initial status failed: %v", err)
+	}
+
+	credDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := c.HostCredentials(ctx, sess)
+		credDone <- err
+	}()
+	<-inflightStarted
+
+	// Drop all HTTP/2 frames silently while the credentials stream is active.
+	// With HTTP/2 ping health checks, the dead connection must abort well before
+	// the 5s request timeout and be evicted from the pool.
+	start := time.Now()
+	blackhole.Store(true)
+	if err := <-credDone; err == nil {
+		t.Fatal("expected stalled credentials call to fail")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("dead HTTP/2 connection took too long to abort: %v", elapsed)
+	}
+
+	// Restore the network: the dead HTTP/2 ClientConn must have been closed so
+	// Status dials a fresh connection instead of reusing the blackholed socket.
+	blackhole.Store(false)
+	if _, err := c.Status(context.Background(), sess); err != nil {
+		t.Fatalf("expected Status to recover on a fresh HTTP/2 connection, got %v", err)
+	}
+	if accepted.Load() < 2 {
+		t.Fatalf("expected a new TCP connection after HTTP/2 health check failure, got %d", accepted.Load())
 	}
 }

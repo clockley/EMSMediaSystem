@@ -144,7 +144,10 @@ import {
 } from "../shared/ems-media-url.min.mjs";
 import { configureConfidenceCaptureRuntime } from "./confidence-capture-runtime.min.mjs";
 import { closeMp4SyncWorker, warmMp4SyncWorker } from "./mp4-sync-fix.min.mjs";
-import { createPptxThumbnailWindowService } from "./pptx-thumbnail-window.min.mjs";
+import {
+  createPptxThumbnailService,
+  installEmsThumbnailProtocol,
+} from "./pptx-thumbnail-service.min.mjs";
 import { installSystemAppearance } from "./system-appearance.min.mjs";
 import { createMainWorkerClient } from "./worker-client.min.mjs";
 const nativeConfidenceCaptureEnabled = configureConfidenceCaptureRuntime({
@@ -284,12 +287,10 @@ const remoteService = new RemoteService({
   thumbnails: createRemoteThumbnailService({
     resolveLocalPath: (rawPath) => resolveStageMediaLocalPath(rawPath),
     renderImage(localPath) {
-      return pptxThumbnailService?.renderRemoteImage(pathToFileURL(localPath).href);
+      return pptxThumbnailService?.renderRemoteImage(localPath);
     },
-    async renderPowerPointSlide(localPath, index) {
-      const url = emsMediaPathRegistry.registerPath(localPath);
-      if (!url || !pptxThumbnailService) return null;
-      return pptxThumbnailService.renderRemoteSlide(url, index);
+    renderPowerPointSlide(localPath, index) {
+      return pptxThumbnailService?.renderRemoteSlide(localPath, index) ?? null;
     },
     encodePowerPointCover: bytes => pptxThumbnailService?.encodeRemoteCover(bytes),
     generateVideoPoster: (localPath) => generateVideoPoster(localPath, videoPosterOptions),
@@ -2703,7 +2704,7 @@ async function handleStageItemThumbnail(event, request = {}) {
     const output = path.join(outputDir, `${cacheKey}.jpg`);
     const existing = await stat(output).catch(() => null);
     if (!existing?.isFile()) {
-      const jpeg = await pptxThumbnailService.renderStageImage(pathToFileURL(localPath).href);
+      const jpeg = await pptxThumbnailService.renderStageImage(localPath);
       await writeFileAtomic(output, jpeg);
       await pruneStageThumbnailCache(outputDir, output);
     }
@@ -7393,17 +7394,17 @@ app.whenReady().then(async () => {
   await installEmsMediaProtocol(session.defaultSession, emsMediaProtocolHandler);
   await installEmsMediaProtocol(mediaPresentationSession, emsMediaProtocolHandler);
   warmMp4SyncWorker();
-  pptxThumbnailService = createPptxThumbnailWindowService({
-    BrowserWindow,
-    MessageChannelMain,
-    ipcMain,
-    session,
-    installEmsMediaProtocol,
-    emsMediaProtocolHandler,
-    derivedSrcDir,
-    isAllowedSender: (sender) =>
-      sender === win?.webContents || sender === stageWindow?.webContents,
+  pptxThumbnailService = createPptxThumbnailService({
+    app,
+    devRoot: derivedRoot,
   });
+  const emsThumbnailProtocolHandler = pptxThumbnailService.createProtocolHandler({
+    accessToken: emsMediaAccessToken,
+    pathForId: emsMediaPathRegistry.pathForId,
+  });
+  await installEmsThumbnailProtocol(session.defaultSession, emsThumbnailProtocolHandler);
+  await installEmsThumbnailProtocol(mediaPresentationSession, emsThumbnailProtocolHandler);
+  pptxThumbnailService.warm();
 
   // Many googlevideo URLs expect a YouTube Referer; hls.js / dash.js XHRs
   // do not send one by default.

@@ -127,6 +127,16 @@ const VIEWER_OPTIONS = {
   showInspector: false,
   showThumbnails: false,
   showCompatibilityToasts: false,
+  customization: {
+    hiddenPanels: [
+      "slidesPane",
+      "statusBar",
+      "inspector",
+      "notes",
+      "titleBar",
+      "quickAccessToolbar",
+    ],
+  },
   googleFonts: false,
   allowExternalContent: false,
   fitPadding: 0,

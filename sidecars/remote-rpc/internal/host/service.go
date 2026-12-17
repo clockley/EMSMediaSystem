@@ -272,11 +272,12 @@ type Service struct {
 	sigConn       SignalConn
 	kick          chan struct{}
 	sigWake       chan struct{}
-	snapshot      []byte
-	snapshotToken string
-	state         StateUpdate
-	haveState     bool
-	partialState  bool // action result arrived ahead of the full renderer update
+	snapshot       []byte
+	snapshotToken  string
+	state          StateUpdate
+	haveState      bool
+	partialState   bool   // action result arrived ahead of the full renderer update
+	storageWarning string // sticky degraded warning when secure storage becomes unavailable
 }
 
 // New constructs a stopped Service.
@@ -360,6 +361,7 @@ func (s *Service) start(ctx context.Context, baseURL, slot string) (StartResult,
 	s.offers = map[string]*bucket{}
 	s.kick = make(chan struct{}, 1)
 	s.sigWake = make(chan struct{}, 1)
+	s.storageWarning = ""
 	initialDevices := s.devicesLocked()
 	s.mu.Unlock()
 
@@ -433,6 +435,7 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 	s.sigConn = nil
 	s.sess = nil
 	s.renewal = nil
+	s.storageWarning = ""
 	s.mu.Unlock()
 
 	cancel()
@@ -522,7 +525,13 @@ func (s *Service) Revoke(ctx context.Context, deviceID string) error {
 		}
 	}
 	if wasResumable && !s.resumeStore.Available() {
-		s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "degraded", "message": "The phone is blocked. Secure storage is unavailable, so phones must pair again after restart."})
+		const warning = "The phone is blocked. Secure storage is unavailable, so phones must pair again after restart."
+		s.mu.Lock()
+		if s.running && s.sess == sess {
+			s.storageWarning = warning
+		}
+		s.mu.Unlock()
+		_ = s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "degraded", "message": warning})
 	}
 	s.pokePoll()
 	return nil

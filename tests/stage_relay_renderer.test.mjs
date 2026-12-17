@@ -19,7 +19,9 @@ function makeSlide() {
 }
 
 function harness({ snapshot = { revision: 0, media: null, playback: null },
-  getNextPptx = async () => new ArrayBuffer(8), renderPptx = async () => ({ url: "blob:slide", width: 1920, height: 1080 }),
+  getNextPptx = async () => new ArrayBuffer(8),
+  getNextPptxUrl = (deckKey) => `ems-media://test/${deckKey}`,
+  renderPptx = ({ url, slideIndex, width }) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.png?w=${width || 0}`,
   holdOpen = false } = {}) {
   const elements = new Map(), callbacks = {}, intervals = new Map(), removed = [];
   const acknowledgements = [], sourceWrites = [], deckRequests = [], renders = [], warnings = [];
@@ -82,7 +84,7 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
   }
   const api = {
     sessionId: "stage", getLocalMedia: () => snapshot,
-    getNextPptxUrl(deckKey) { deckRequests.push(deckKey); return `ems-media://test/${deckKey}`; },
+    getNextPptxUrl(deckKey) { deckRequests.push(deckKey); return getNextPptxUrl(deckKey); },
     acknowledge(value) { acknowledgements.push(value); }, ready() { ready++; },
   };
   for (const [method, key] of [["onCommand", "command"], ["onLocalMedia", "media"], ["onLocalPlayback", "playback"]]) {
@@ -104,7 +106,10 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
     },
     openPowerPointSource: (url, signal) => Promise.resolve(getNextPptx(new URL(url).pathname.slice(1), signal)),
     PptxPlayback,
-    pptxSlideBitmap(options) { renders.push(options); return renderPptx(options); },
+    emsThumbnailUrlFromMediaUrl(url, slideIndex, options) {
+      renders.push({ url, slideIndex, ...options });
+      return renderPptx({ url, slideIndex, ...options });
+    },
   });
   vm.runInContext(source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, ""), context);
   const command = (layer, payload) => {
@@ -386,30 +391,27 @@ test("current PPTX keeps one deck open and changes slides without reading it aga
   assert.deepEqual(h.sync.sources, []);
 });
 
-test("stage cards share the indexed deck and reopen it after a failed range read", async () => {
-  let failed = false;
-  const first = { check() { if (failed) throw new Error("Presentation changed"); } };
-  const replacement = { check() {} };
-  const h = harness({ getNextPptx: () => failed ? replacement : first });
+test("next PPTX renders via ems-thumbnail without reopening current deck", async () => {
+  const h = harness();
   await settle();
   h.callbacks.media({ revision: 1, media: pptx() });
   h.content({ nextMedia: pptx({ slideIndex: 0 }) });
   await settle();
-  assert.deepEqual(h.deckRequests, ["deck-a"]);
-  assert.equal(h.decks[0].openedBytes, first);
-  assert.equal(h.renders[0].bytes, first);
-
-  failed = true;
-  h.content({ nextMedia: pptx({ slideIndex: 0 }) });
-  await settle();
   assert.deepEqual(h.deckRequests, ["deck-a", "deck-a"]);
-  assert.equal(h.renders[1].bytes, replacement);
-  assert.notEqual(h.renders[0].key, h.renders[1].key);
-  assert.equal(h.decks[0].destroyed, 1);
-  assert.equal(h.decks[1].openedBytes, replacement);
+  assert.equal(h.decks.length, 1);
+  assert.equal(h.renders.length, 1);
+  assert.equal(h.renders[0].url, "ems-media://test/deck-a");
+  assert.equal(h.renders[0].slideIndex, 0);
+  assert.match(h.element("stageNextPptx").dataset.bitmap, /^ems-thumbnail:\/\//);
+
+  h.content({ nextMedia: pptx({ slideIndex: 1 }) });
+  await settle();
+  assert.equal(h.decks.length, 1);
+  assert.equal(h.renders.length, 2);
+  assert.equal(h.renders[1].slideIndex, 1);
 });
 
-test("a shared stage read is aborted only when its final card releases it", async () => {
+test("an abandoned current PPTX read is aborted when replaced or unloaded", async () => {
   const signals = [];
   const oldRead = deferred();
   const h = harness({ getNextPptx(key, signal) {
@@ -418,18 +420,13 @@ test("a shared stage read is aborted only when its final card releases it", asyn
   } });
   await settle();
   h.callbacks.media({ revision: 1, media: pptx() });
-  h.content({ nextMedia: pptx() });
   await settle();
   h.callbacks.media({ revision: 2, media: pptx({ deckKey: "deck-b" }) });
   await settle();
   assert.equal(signals.length, 2);
-  assert.equal(signals[0].aborted, false);
-  h.content({ nextMedia: pptx({ deckKey: "deck-b" }) });
-  await settle();
   assert.equal(signals[0].aborted, true);
   oldRead.resolve(new ArrayBuffer(8));
   await settle();
-  assert.equal(h.renders.length, 1);
   assert.equal(h.decks.length, 1);
   assert.equal(signals[1].aborted, false);
   h.callbacks.beforeunload();
@@ -452,7 +449,12 @@ test("current PPTX discards a stale deck fetch before opening a viewer", async (
 test("late current and next PPTX results are dropped after the stage moves on", async () => {
   const pending = [], h = harness({
     holdOpen: true,
-    renderPptx: () => { const job = deferred(); pending.push(job); return job.promise; },
+    getNextPptxUrl: (key) => {
+      if (key !== "next") return `ems-media://test/${key}`;
+      const job = deferred();
+      pending.push(job);
+      return job.promise;
+    },
   });
   await settle();
   h.callbacks.media({ revision: 1, media: pptx() });
@@ -462,10 +464,10 @@ test("late current and next PPTX results are dropped after the stage moves on", 
   h.callbacks.media({ revision: 2, media: { kind: "image", url: "file:///new.png" } });
   h.content({ next: "Text instead", nextMedia: { kind: "text" } });
   h.decks[0].gate.resolve();
-  pending[0].resolve({ url: "blob:late", width: 100, height: 50 });
+  pending[0].resolve("ems-media://test/next");
   await settle();
   assert.equal(h.decks[0].destroyed, 1);
-  assert.equal(h.renders[0].isCurrent(), false);
+  assert.equal(h.renders.length, 0);
   assert.equal(h.element("stageNextPptx").dataset.bitmap, undefined);
   assert.equal(h.element("stageCurrentImage").src, "file:///new.png");
   assert.equal(h.element("stageNextMedia").hidden, true);
@@ -508,14 +510,18 @@ test("unload disposes the open deck, timers and listeners", async () => {
   h.callbacks.playback(playback());
   assert.deepEqual(h.sync.sources, []);
   assert.deepEqual(h.sync.playback, []);
-  assert.equal(h.renders[0].isCurrent(), false);
 });
 
 test("unload invalidates pending PPTX renders and a late initial media pull", async () => {
   const initial = deferred(), pending = [], h = harness({
     snapshot: initial.promise,
     holdOpen: true,
-    renderPptx: () => { const job = deferred(); pending.push(job); return job.promise; },
+    getNextPptxUrl: (key) => {
+      if (key !== "next") return `ems-media://test/${key}`;
+      const job = deferred();
+      pending.push(job);
+      return job.promise;
+    },
   });
   h.callbacks.media({ revision: 1, media: pptx() });
   h.content({ nextMedia: pptx({ deckKey: "next" }) }); await settle();
@@ -523,10 +529,10 @@ test("unload invalidates pending PPTX renders and a late initial media pull", as
   assert.equal(pending.length, 1);
   h.callbacks.beforeunload();
   h.decks[0].gate.resolve();
-  pending[0].resolve({ url: "blob:late", width: 10, height: 10 });
+  pending[0].resolve("ems-media://test/next");
   initial.resolve({ revision: 99, media: video(), playback: playback() }); await settle();
   assert.equal(h.decks[0].destroyed, 1);
-  assert.equal(h.renders[0].isCurrent(), false);
+  assert.equal(h.renders.length, 0);
   assert.equal(h.element("stageNextPptx").dataset.bitmap, undefined);
   assert.deepEqual(h.sync.sources, []);
   assert.deepEqual(h.sync.playback, []);
@@ -660,7 +666,7 @@ test("stage requests a live audience RTC peer stream when available and replaces
     createStageVideoSync: () => sync,
     createNativeSlideRenderer: () => native,
     PptxPlayback: class { destroy() {} },
-    pptxSlideBitmap: async () => ({ url: "blob:slide", width: 1, height: 1 }),
+    emsThumbnailUrlFromMediaUrl: (url, slideIndex) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.png`,
   });
   vm.runInContext(source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, ""), context);
   await settle();
@@ -713,13 +719,15 @@ test("stage requests a live audience RTC peer stream when available and replaces
 });
 test("stage updates reuse the pending next-slide render", async () => {
   const gate = deferred();
-  const h = harness({ renderPptx: () => gate.promise });
+  const h = harness({ getNextPptxUrl: () => gate.promise });
   await settle();
   const nextMedia = pptx();
   h.content({ nextMedia }); await settle();
   h.content({ nextMedia, current: "Changed" }); await settle();
-  assert.equal(h.renders.length, 1);
-  gate.resolve({ url: "blob:next", width: 320, height: 180 });
+  assert.equal(h.deckRequests.length, 1);
+  assert.equal(h.renders.length, 0);
+  gate.resolve("ems-media://test/deck-a");
   await settle();
-  assert.equal(h.element("stageNextPptx").dataset.bitmap, "blob:next");
+  assert.equal(h.renders.length, 1);
+  assert.match(h.element("stageNextPptx").dataset.bitmap, /^ems-thumbnail:\/\//);
 });

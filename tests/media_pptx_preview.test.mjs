@@ -45,7 +45,7 @@ test("scheduled PowerPoint preview shows every slide in a selectable navigator",
   assert.doesNotMatch(navigator, /slides-page-list__label|Slide \$\{i \+ 1\}/);
   assert.match(navigator, /jumpToPptxSlide\(i\)/);
   assert.match(navigator, /IntersectionObserver/);
-  assert.match(source, /pptxSlideBitmap\(\{/);
+  assert.match(source, /emsThumbnailUrlFromMediaUrl\(/);
   assert.match(source, /await image\.decode\(\)/);
   assert.doesNotMatch(source, /document\.adoptNode/);
   assert.match(source, /pptxThumbnailRequests\.has\(button\)/);

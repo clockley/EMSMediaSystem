@@ -19,24 +19,22 @@ test("Media cards use Adwaita hover and dropped-item highlighting", async () => 
   assert.match(css, /\.media-library__item\.is-drop-revealed\s*\{/);
 });
 
-test("Presentation cards cache one bitmap of the first slide", async () => {
+test("Presentation cards derive an ems-thumbnail URL for the first slide", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const start = source.indexOf("function posterCacheKey(");
   const end = source.indexOf("\nfunction observeMediaThumbnail(", start);
   const renderer = source.slice(start, end);
-  assert.match(renderer, /renderPptxSlidePng\(\{/);
-  assert.match(renderer, /slideIndex: 0/);
-  assert.match(renderer, /thumbnailDataUrl\(png.bytes\)/);
+  assert.match(renderer, /emsThumbnailUrlFromMediaUrl\(mediaUrl,\s*0,/);
   assert.match(renderer, /rememberPosterUrl\(cacheKey, url\)/);
-  assert.doesNotMatch(renderer, /pptx-renderer|PptxViewer\.open/);
+  assert.doesNotMatch(renderer, /pptx-renderer|PptxViewer\.open|renderPptxSlidePng/);
 });
 
-test("presentation card bitmaps are cached only while the card stays connected", async () => {
+test("presentation card thumbnail URLs are cached only while the card stays connected", async () => {
   const source = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const start = source.indexOf("function posterCacheKey(");
   const end = source.indexOf("\nfunction observeMediaThumbnail(", start);
   const code = source.slice(start, end);
-  let creatingFor = "";
+  let invokeFor = "";
   const live = {
     isConnected: true, clientWidth: 240, dataset: {},
     querySelector() { return null; }, insertBefore() {},
@@ -48,31 +46,28 @@ test("presentation card bitmaps are cached only while the card stays connected",
   const context = vm.createContext({
     posterCache: new Map(),
     presentationPosterKeys: new Set(),
-    thumbnailDataUrl() {
-      if (creatingFor.startsWith("other:")) gone.isConnected = false;
-      return "data:image/webp;base64,CQ==";
-    },
-    bridge: { invoke: async (channel) => {
+    bridge: { invoke: async (channel, localPath) => {
       assert.equal(channel, "powerpoint-url");
-      return "ems-media://test/registered/deck.pptx";
+      invokeFor = localPath;
+      if (invokeFor === "/other.pptx") gone.isConnected = false;
+      return `ems-media://e0123456789abcdef/id/${encodeURIComponent(localPath.slice(1))}`;
     } },
-    openPowerPointSource: async (url) => {
-      assert.equal(await url, "ems-media://test/registered/deck.pptx");
-      return new Uint8Array([1, 2, 3]).buffer;
-    },
+    emsThumbnailUrlFromMediaUrl: (mediaUrl, index, opts) =>
+      `ems-thumbnail://e0123456789abcdef/id/${index}.png?w=${opts.width}&v=${opts.revision}`,
     document: { createElement: () => ({ src: "", addEventListener() {}, getAttribute: () => null }) },
-    renderPptxSlidePng: async ({ key }) => {
-      creatingFor = key;
-      return { bytes: new Uint8Array([9]), width: 100, height: 56 };
-    },
-    Blob,
   });
   vm.runInContext(`${code}\nthis.render = renderPresentationCardThumbnail;`, context);
-  await context.render({ thumbnail: live, item: { id: "deck", contentIdentity: "v1", localPath: "/deck.pptx" } });
-  assert.equal(context.posterCache.get("deck:v1"), "data:image/webp;base64,CQ==");
-  await context.render({ thumbnail: gone, item: { id: "other", contentIdentity: "v2", localPath: "/other.pptx" } });
-  assert.equal(context.posterCache.has("other:v2"), false);
-  assert.equal(context.posterCache.get("deck:v1"), "data:image/webp;base64,CQ==");
+  await context.render({ thumbnail: live, item: { id: "deck", kind: "presentation", contentIdentity: "v1", localPath: "/deck.pptx" } });
+  assert.equal(
+    context.posterCache.get("deck:v1:240"),
+    "ems-thumbnail://e0123456789abcdef/id/0.png?w=240&v=v1",
+  );
+  await context.render({ thumbnail: gone, item: { id: "other", kind: "presentation", contentIdentity: "v2", localPath: "/other.pptx" } });
+  assert.equal(context.posterCache.has("other:v2:240"), false);
+  assert.equal(
+    context.posterCache.get("deck:v1:240"),
+    "ems-thumbnail://e0123456789abcdef/id/0.png?w=240&v=v1",
+  );
 });
 
 test("replacing the grid cancels obsolete reads and retains only displayed presentation posters", async () => {

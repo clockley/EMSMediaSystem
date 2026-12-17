@@ -34,6 +34,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 export const EMS_MEDIA_SCHEME = "ems-media";
 export const EMS_MEDIA_URL_PREFIX = `${EMS_MEDIA_SCHEME}://`;
+export const EMS_THUMBNAIL_SCHEME = "ems-thumbnail";
+export const EMS_THUMBNAIL_URL_PREFIX = `${EMS_THUMBNAIL_SCHEME}://`;
 
 /** Containers whose `stss` sync table can be repaired (ISO BMFF / QuickTime). */
 export const EMS_MEDIA_VIDEO_EXTENSION_RE = /\.(mp4|m4v|mov)$/i;
@@ -161,6 +163,53 @@ export function parseEmsMediaUrl(url) {
   }
   if (!displayName || displayName.includes("\0") || /[\\/]/.test(displayName)) return null;
   return { token, mediaId, displayName };
+}
+
+export function isEmsThumbnailUrl(url) {
+  return typeof url === "string" && url.toLowerCase().startsWith(EMS_THUMBNAIL_URL_PREFIX);
+}
+
+/**
+ * Derive an `ems-thumbnail://` URL from a registered `ems-media://` URL.
+ * Shape: ems-thumbnail://<token>/<mediaId>/<slideIndex>.png?w=<width>[&v=<revision>]
+ */
+export function emsThumbnailUrlFromMediaUrl(
+  emsMediaUrl,
+  slideIndex = 0,
+  { width = 240, revision = "" } = {},
+) {
+  const parsed = parseEmsMediaUrl(emsMediaUrl);
+  if (!parsed) return "";
+  const index = Number.isInteger(slideIndex) && slideIndex >= 0 ? Math.min(9999, slideIndex) : 0;
+  const clampedWidth = Math.max(16, Math.min(640, Math.round(Number(width) || 240)));
+  let url = `${EMS_THUMBNAIL_URL_PREFIX}${parsed.token}/${parsed.mediaId}/${index}.png?w=${clampedWidth}`;
+  if (revision !== undefined && revision !== null && String(revision).length > 0) {
+    url += `&v=${encodeURIComponent(String(revision))}`;
+  }
+  return url;
+}
+
+/**
+ * Split an `ems-thumbnail://` URL into token, mediaId, slideIndex, width, and optional revision.
+ */
+export function parseEmsThumbnailUrl(url) {
+  if (!isEmsThumbnailUrl(url)) return null;
+  const match = String(url).match(
+    /^[^:]+:\/\/([^/?#]+)\/([^/?#]+)\/(\d+)\.png(?:\?([^#]*))?(?:#.*)?$/,
+  );
+  if (!match) return null;
+  const token = match[1].toLowerCase();
+  const mediaId = match[2];
+  if (!isValidEmsMediaAccessToken(token) || !MEDIA_ID_RE.test(mediaId)) return null;
+  const slideIndex = Number.parseInt(match[3], 10);
+  if (!Number.isSafeInteger(slideIndex) || slideIndex < 0 || slideIndex > 9999) return null;
+  const query = new URLSearchParams(match[4] || "");
+  const rawWidth = Number(query.get("w"));
+  const width = Number.isFinite(rawWidth) && rawWidth > 0
+    ? Math.max(16, Math.min(640, Math.round(rawWidth)))
+    : 240;
+  const revision = query.get("v") || "";
+  return { token, mediaId, slideIndex, width, revision };
 }
 
 const crossOriginPolicyInstalled = new WeakSet();

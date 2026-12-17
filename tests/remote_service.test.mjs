@@ -837,3 +837,44 @@ test("supervised restart waits for the failed process even after backoff expires
   assert.equal(r.service.status().state, "on");
   r.service.close();
 });
+
+test("recovering from degraded status clears the unreachable message and notifies the renderer", async () => {
+  const r = rig();
+  await r.service.enable();
+  const sentBefore = r.sent.length;
+  r.client.note("remote.statusChanged", { state: "degraded", message: "Cannot reach the remote service. Retrying." });
+  assert.equal(r.service.status().message, "Cannot reach the remote service. Retrying.");
+  assert.equal(r.sent.length, sentBefore + 1);
+  assert.equal(r.sent.at(-1).payload.message, "Cannot reach the remote service. Retrying.");
+
+  r.client.note("remote.statusChanged", { state: "running" });
+  assert.equal(r.service.status().state, "on");
+  assert.equal(r.service.status().message, "");
+  assert.equal(r.sent.length, sentBefore + 2);
+  assert.equal(r.sent.at(-1).payload.message, "");
+
+  // Steady-state running notification without a prior degraded state does not emit noise.
+  r.client.note("remote.statusChanged", { state: "running" });
+  assert.equal(r.sent.length, sentBefore + 2);
+  r.service.close();
+});
+
+test("running status preserves secure storage warning across startup and outage recovery", async () => {
+  const r = rig();
+  const slot = "24ce90ab-b950-4264-8f12-e7ad65e007bb";
+  r.client.call = async (method) => {
+    assert.equal(method, "remote.start");
+    r.client.note("remote.statusChanged", { state: "running" });
+    return { ...r.client.startResult, remembered: false, devices: [] };
+  };
+  const status = await r.service.enable(slot);
+  const warning = "Remote access is on. Secure storage is unavailable. Phones will need to pair again after restart.";
+  assert.equal(status.message, warning);
+
+  r.client.note("remote.statusChanged", { state: "degraded", message: "Cannot reach the remote service. Retrying." });
+  assert.equal(r.service.status().message, "Cannot reach the remote service. Retrying.");
+
+  r.client.note("remote.statusChanged", { state: "running" });
+  assert.equal(r.service.status().message, warning);
+  r.service.close();
+});

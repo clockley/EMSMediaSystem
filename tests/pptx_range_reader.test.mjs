@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { zipSync, unzipSync, strToU8 } from "fflate";
 import { openPowerPointSource, samePowerPointSource } from "../src/shared/pptx-range-reader.mjs";
-import { openThumbnailPresentation } from "../src/shared/pptx-thumbnail-deck.mjs";
+import { loadPresentation, SelectedSlideSource } from "ooxml-ui/pptx/dom";
 import { parseByteRange } from "../src/main-process/media-protocol.mjs";
 
 const url = "ems-media://test/deck.pptx";
@@ -131,7 +131,7 @@ test("a cached small transfer rechecks cancellation before copying", async t => 
   await assert.rejects(pending, {name: "AbortError"});
 });
 
-test("a library poster reads its slide without transferring the rest of the deck", async t => {
+test("a range-backed PowerPoint source reads its slide without transferring the rest of the deck", async t => {
   const parts = unzipSync(await readFile(new URL("./fixtures/impress/builds.pptx", import.meta.url)));
   const file = zipSync({
     "ppt/media/unused.mp4": [new Uint8Array(2 * 1024 * 1024), { level: 0 }],
@@ -140,15 +140,19 @@ test("a library poster reads its slide without transferring the rest of the deck
   });
   const server = serve(t, file);
   const archive = await openPowerPointSource(Promise.resolve(url));
-  const deck = await openThumbnailPresentation(archive);
+  const source = new SelectedSlideSource(Uint8Array.of(80, 75, 3, 4).buffer, {
+    slideIndices: [0],
+    allowExternalImages: false,
+    rangeArchive: archive,
+  });
+  const deck = await loadPresentation(source, { allowExternalImages: false });
   try {
-    const { slide } = await deck.getSlide(0);
-    assert.ok(slide.elements.length);
-    assert.deepEqual(Object.keys(deck.slides), ["0"]);
+    assert.ok(deck.slides[0].elements.length);
+    assert.equal(deck.slides.length, 1);
     const unused = archive.parts.get("ppt/media/unused.mp4");
     assert.ok(server.requests.every(span => span.kind === "partial" && span.start >= unused.end));
   } finally {
-    await deck.dispose();
+    deck.handler?.dispose();
   }
 });
 

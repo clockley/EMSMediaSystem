@@ -6,7 +6,7 @@ import {
 import { openPowerPointSource } from "../shared/pptx-range-reader.min.mjs";
 import { resolveAlertTokens } from "../shared/alert-tokens.min.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.min.mjs";
-import { pptxSlideBitmap } from "../shared/pptx-bitmap-cache.min.mjs";
+import { emsThumbnailUrlFromMediaUrl } from "../shared/ems-media-url.min.mjs";
 import { LocalVideoRelay } from "../shared/local-video-relay.min.mjs";
 import { createStageVideoSync } from "../shared/stage-video-sync.min.mjs";
 import { createNativeSlideRenderer } from "../shared/native-slide-renderer.min.mjs";
@@ -32,8 +32,6 @@ let currentNativeActive = false;
 let nextPptxToken = 0;
 let nextPptxRenderKey = "";
 let nextPptxRetryAt = 0;
-let nextSourceLease = null;
-let nextSourceKey = "";
 const deckSources = new Map();
 let nextSourceId = 0;
 
@@ -60,18 +58,19 @@ function renderOverlay(id, titleId, textId, payload) {
   setText(textId, resolveAlertTokens(payload?.message, payload?.tokenDefinitions, Date.now()));
 }
 
-function clearNextSource() {
-  const lease = nextSourceLease;
-  nextSourceLease = null;
-  nextSourceKey = "";
-  try { lease?.release(); } catch {}
-}
-
-function clearNextPptx({ keepSource = false } = {}) {
+function clearNextPptx() {
   nextPptxToken += 1;
   nextPptxRenderKey = "";
   nextPptxRetryAt = 0;
-  if (!keepSource) clearNextSource();
+  const pptxViewport = document.getElementById("stageNextPptx");
+  if (pptxViewport) {
+    delete pptxViewport.dataset.bitmap;
+    const img = pptxViewport.querySelector?.("img");
+    if (img) {
+      img.src = "";
+      img.remove?.();
+    }
+  }
 }
 
 // Current and next slides share the ZIP directory and previously fetched parts.
@@ -90,18 +89,7 @@ function retainDeckSource(deckKey) {
   let entry = cachedDeckSource(deckKey);
   if (!entry) {
     const controller = new AbortController();
-    const promise = typeof api.connectPptxThumbnailService === "function"
-      ? Promise.resolve(api.getNextPptxUrl(deckKey)).then((url) => {
-          controller.signal.throwIfAborted();
-          if (!url) throw new Error("Presentation could not be located");
-          return {
-            emsMediaUrl: url,
-            check() {
-              controller.signal.throwIfAborted();
-            },
-          };
-        })
-      : openPowerPointSource(api.getNextPptxUrl(deckKey), controller.signal);
+    const promise = openPowerPointSource(api.getNextPptxUrl(deckKey), controller.signal);
     entry = { id: ++nextSourceId, promise, controller, users: 0 };
     promise.then(source => { entry.source = source; }, () => {
       if (deckSources.get(deckKey) === entry) deckSources.delete(deckKey);
@@ -122,16 +110,6 @@ function retainDeckSource(deckKey) {
       }
     },
   };
-}
-
-function useNextSource(deckKey) {
-  const existing = cachedDeckSource(deckKey);
-  if (existing && nextSourceLease?.promise === existing.promise) return existing.promise;
-  clearNextSource();
-  const retained = retainDeckSource(deckKey);
-  nextSourceKey = deckKey;
-  nextSourceLease = retained;
-  return retained.promise;
 }
 
 function paintStageBitmap(viewport, url) {
@@ -202,16 +180,14 @@ function renderNextMedia(content = {}) {
       ? media.slideIndex
       : 0;
     const renderKey = `${media.deckKey}:${slideIndex}:${media.revision || ""}`;
-    const sameSource = nextSourceLease && nextSourceLease.promise === cachedDeckSource(media.deckKey)?.promise;
     if (nextPptxRenderKey === renderKey &&
-        (nextPptxRetryAt ? Date.now() < nextPptxRetryAt : sameSource)) {
+        (!nextPptxRetryAt || Date.now() < nextPptxRetryAt)) {
       if (card?.dataset) card.dataset.nextMedia = "pptx";
       if (container) container.hidden = false;
       if (pptxViewport) pptxViewport.hidden = false;
       return;
     }
-    const keepSource = nextSourceKey === media.deckKey && Boolean(nextSourceLease);
-    clearNextPptx({ keepSource });
+    clearNextPptx();
     nextPptxRenderKey = renderKey;
     const token = nextPptxToken;
     if (card?.dataset) card.dataset.nextMedia = "pptx";
@@ -229,34 +205,22 @@ function renderNextMedia(content = {}) {
     const cssWidth = Math.max(220, Math.round((pptxViewport?.clientWidth || 320) / 16) * 16);
     void (async () => {
       const isCurrent = () => !stageDisposed && token === nextPptxToken;
-      let source = null;
+      let mediaUrl = "";
       try {
-        source = await useNextSource(media.deckKey);
+        mediaUrl = await api.getNextPptxUrl(media.deckKey);
       } catch {
-        source = null;
+        mediaUrl = "";
       }
-      if (!isCurrent() || !source || !pptxViewport) {
-        if (isCurrent()) nextPptxRetryAt = Date.now() + 2000;
+      if (!isCurrent()) return;
+      const thumbUrl = emsThumbnailUrlFromMediaUrl(mediaUrl, slideIndex, {
+        width: cssWidth,
+        revision: media.revision || "",
+      });
+      if (!thumbUrl || !pptxViewport) {
+        nextPptxRetryAt = Date.now() + 2000;
         return;
       }
-      let entry = null;
-      try {
-        entry = await pptxSlideBitmap({
-          key: `stage:${nextSourceLease.id}:${slideIndex}:${cssWidth}`,
-          bytes: source,
-          slideIndex,
-          cssWidth,
-          isCurrent,
-        });
-      } catch {
-        entry = null;
-      }
-      if (!entry || !isCurrent()) {
-        if (isCurrent()) nextPptxRetryAt = Date.now() + 2000;
-        return;
-      }
-      source.check?.();
-      paintStageBitmap(pptxViewport, entry.url);
+      paintStageBitmap(pptxViewport, thumbUrl);
     })().catch(() => {
       if (token === nextPptxToken) nextPptxRetryAt = Date.now() + 2000;
     });

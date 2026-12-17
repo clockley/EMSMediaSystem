@@ -199,9 +199,10 @@ type note struct {
 }
 
 type fakeMain struct {
-	mu       sync.Mutex
-	notes    []note
-	selects  []ItemRequest
+	mu        sync.Mutex
+	notes     []note
+	notifyErr error
+	selects   []ItemRequest
 	displays []ItemRequest
 	stops    []ItemRequest
 	result   ActionResult
@@ -290,9 +291,25 @@ func (m *fakeMain) Notify(method string, params any) error {
 	var p map[string]any
 	_ = json.Unmarshal(b, &p)
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.notifyErr != nil && method == "remote.statusChanged" {
+		return m.notifyErr
+	}
 	m.notes = append(m.notes, note{method, p})
-	m.mu.Unlock()
 	return nil
+}
+func (m *fakeMain) statusStates() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, x := range m.notes {
+		if x.method == "remote.statusChanged" {
+			if st, ok := x.params["state"].(string); ok {
+				out = append(out, st)
+			}
+		}
+	}
+	return out
 }
 func (m *fakeMain) count(method string) int {
 	m.mu.Lock()
@@ -998,4 +1015,86 @@ func TestHelloReusesOnlyMatchingSchedule(t *testing.T) {
 	if got := strings.Join(p.sentTypes()[before:], ","); got != "hello,schedule.snapshot,presentation.state" {
 		t.Fatal(got)
 	}
+}
+
+func TestPollDegradedRecoversToRunning(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.svc.Start(context.Background(), "https://example.test"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "initial running", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running"
+	})
+
+	r.api.mu.Lock()
+	r.api.statusErr = errors.New("offline")
+	r.api.mu.Unlock()
+	eventually(t, "degraded notification", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running,degraded"
+	})
+
+	r.api.mu.Lock()
+	r.api.statusErr = nil
+	r.api.mu.Unlock()
+	eventually(t, "recovered notification", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running,degraded,running"
+	})
+	time.Sleep(50 * time.Millisecond)
+	if got := strings.Join(r.main.statusStates(), ","); got != "running,degraded,running" {
+		t.Fatalf("unexpected duplicate status notifications: %s", got)
+	}
+
+	// A second outage must still degrade and recover again.
+	r.api.mu.Lock()
+	r.api.statusErr = errors.New("offline again")
+	r.api.mu.Unlock()
+	eventually(t, "second degraded notification", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running,degraded,running,degraded"
+	})
+	r.api.mu.Lock()
+	r.api.statusErr = nil
+	r.api.mu.Unlock()
+	eventually(t, "second recovered notification", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running,degraded,running,degraded,running"
+	})
+}
+
+func TestPollRetriesStatusNotificationsWhenQueueFull(t *testing.T) {
+	r := newRig(t)
+	if _, err := r.svc.Start(context.Background(), "https://example.test"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "initial running", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running"
+	})
+
+	r.main.mu.Lock()
+	r.main.notifyErr = rpc.ErrQueueFull
+	r.main.mu.Unlock()
+	r.api.mu.Lock()
+	r.api.statusErr = errors.New("offline")
+	r.api.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+
+	r.main.mu.Lock()
+	r.main.notifyErr = nil
+	r.main.mu.Unlock()
+	eventually(t, "retried degraded notification", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running,degraded"
+	})
+
+	r.main.mu.Lock()
+	r.main.notifyErr = rpc.ErrQueueFull
+	r.main.mu.Unlock()
+	r.api.mu.Lock()
+	r.api.statusErr = nil
+	r.api.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+
+	r.main.mu.Lock()
+	r.main.notifyErr = nil
+	r.main.mu.Unlock()
+	eventually(t, "retried recovered notification", func() bool {
+		return strings.Join(r.main.statusStates(), ",") == "running,degraded,running"
+	})
 }

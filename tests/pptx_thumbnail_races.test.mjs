@@ -16,16 +16,25 @@ function harness() {
   const viewport = { clientWidth: 240, querySelector: () => null, replaceChildren() {} };
   const button = { isConnected: true, dataset: { slideIndex: "0" }, querySelector: () => viewport };
   const context = vm.createContext({
-    pptxPlayback: { frame: { isConnected: true } }, pptxThumbnailDeck: "pptx-deck:1",
+    pptxPlayback: { frame: { isConnected: true } },
+    pptxThumbnailMediaUrl: "ems-media://e0123456789abcdef/deck-1/deck.pptx",
     pptxPreviewEpoch: 1, pptxFilePath: "/deck.pptx", pptxThumbnailRenderToken: 1,
     pptxThumbnailRequests: new Map(), pptxThumbnailHandleOwners: new Map(), pptxThumbnailHandles: new Map(),
     pptxPreviewRequestToken: 1, pptxCurrentSlide: 0, pptxSlideNavigationPromise: null,
     pptxSlideNavigationTarget: null, pptxSlideCount: 1,
-    document: { createElement: () => ({ decode: async () => {} }) },
-    pptxSlideBitmap(options) {
-      const deferred = Promise.withResolvers();
-      requests.push({ ...deferred, options });
-      return deferred.promise;
+    emsThumbnailUrlFromMediaUrl: (url, index, opts) => `${url}#${index}:${opts.width}`,
+    document: {
+      createElement() {
+        const deferred = Promise.withResolvers();
+        const img = {
+          src: "",
+          naturalWidth: 160,
+          naturalHeight: 90,
+          decode() { return deferred.promise; },
+        };
+        requests.push({ ...deferred, img });
+        return img;
+      },
     },
     paintPptxThumbnail(_viewport, _button, index) { paints.push(index); },
     console,
@@ -76,20 +85,20 @@ test("observer and layout refresh deduplicate the same pending rail thumbnail", 
   const duplicate = h.render();
   await Promise.resolve();
   assert.equal(h.requests.length, 1);
-  assert.equal(h.requests[0].options.deckHandle, "pptx-deck:1");
-  h.requests[0].resolve({ url: "blob:slide", width: 160, height: 90 });
+  assert.match(h.requests[0].img.src, /^ems-media:.*#0:/);
+  h.requests[0].resolve();
   await Promise.all([first, duplicate]);
   assert.deepEqual(h.paints, [0]);
   assert.equal(h.context.pptxThumbnailRequests.size, 0);
 });
 
-test("leaving the visible rail cancels pending publication, even before a handle exists", async () => {
+test("leaving the visible rail cancels pending publication and clears image src", async () => {
   const h = harness();
   const pending = h.render();
   await Promise.resolve();
   h.context.unmountPptxThumbnail(0, h.button);
-  assert.equal(h.requests[0].options.isCurrent(), false);
-  h.requests[0].resolve({ url: "blob:late", width: 160, height: 90 });
+  assert.equal(h.requests[0].img.src, "");
+  h.requests[0].resolve();
   await pending;
   assert.deepEqual(h.paints, []);
 });
@@ -102,10 +111,10 @@ test("a stale thumbnail finally cannot erase a replacement request for the same 
   const replacement = h.render();
   await Promise.resolve();
   assert.equal(h.requests.length, 2);
-  h.requests[0].resolve({ url: "blob:old" });
+  h.requests[0].resolve();
   await old;
   assert.equal(h.context.pptxThumbnailRequests.size, 1);
-  h.requests[1].resolve({ url: "blob:new" });
+  h.requests[1].resolve();
   await replacement;
   assert.deepEqual(h.paints, [0]);
 });
@@ -208,7 +217,7 @@ test("replacing a pending source check cancels only the obsolete read", async ()
     pptxPreviewRequestToken: 0, pptxSlideNavigationPromise: null, pptxSlideNavigationTarget: null,
     pptxPreviewSource: {}, pptxCurrentSlide: 0, document: { getElementById: () => ({style: {}}) },
     video: null, resolvePptxPreviewStartSlide: () => 0, hasLoadedPptxPreview: () => true,
-    stopPreviewAudioCue() {}, clearVideoPreviewCueOverlay() {}, invoke() {},
+    stopPreviewAudioCue() {}, clearVideoPreviewCueOverlay() {}, invoke: () => "ems-media://test/deck",
     openPowerPointSource(_, signal) {
       const request = Promise.withResolvers();
       checks.push({...request, signal});
@@ -220,7 +229,9 @@ test("replacing a pending source check cancels only the obsolete read", async ()
   vm.runInContext(["nextPptxPreviewRequestToken", "isCurrentPptxPreviewRequest", "loadPptxPreview"].map(fn).join("\n"), context);
   const open = () => context.loadPptxPreview("/deck.pptx", {resolvedPath: "/deck.pptx", preserveLiveBible: true});
   const first = open();
+  await Promise.resolve();
   const second = open();
+  await Promise.resolve();
   assert.ok(checks[0].signal.aborted);
   checks[0].reject(new Error("obsolete read"));
   await first;

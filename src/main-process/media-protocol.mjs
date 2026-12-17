@@ -42,12 +42,13 @@ import {
   EMS_MEDIA_POWERPOINT_EXTENSION_RE,
   EMS_MEDIA_SCHEME,
   EMS_MEDIA_VIDEO_EXTENSION_RE,
+  EMS_THUMBNAIL_SCHEME,
   isEmsMediaEligiblePath,
   parseEmsMediaUrl,
   registeredMediaIdToEmsMediaUrl,
 } from "../shared/ems-media-url.mjs";
 
-export { EMS_MEDIA_SCHEME };
+export { EMS_MEDIA_SCHEME, EMS_THUMBNAIL_SCHEME };
 
 /**
  * - standard/secure: a normal hierarchical, potentially-trustworthy origin.
@@ -86,10 +87,19 @@ export function emsMediaRangeChunkBytes(filePath) {
     : EMS_MEDIA_STREAM_CHUNK_BYTES;
 }
 
+export const EMS_THUMBNAIL_SCHEME_PRIVILEGES = Object.freeze({
+  standard: true,
+  secure: true,
+  supportFetchAPI: true,
+  corsEnabled: true,
+  bypassCSP: true,
+});
+
 /** Must be called before `app.whenReady()`. */
 export function registerEmsMediaSchemePrivileges(protocol) {
   protocol.registerSchemesAsPrivileged([
     { scheme: EMS_MEDIA_SCHEME, privileges: { ...EMS_MEDIA_SCHEME_PRIVILEGES } },
+    { scheme: EMS_THUMBNAIL_SCHEME, privileges: { ...EMS_THUMBNAIL_SCHEME_PRIVILEGES } },
   ]);
 }
 

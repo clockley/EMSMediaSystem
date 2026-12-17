@@ -1,0 +1,19 @@
+[package]
+name = "pptx-thumbnail-rpc"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+resvg = "0.45"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+undoc = { version = "0.31.1", default-features = false, features = ["raster"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

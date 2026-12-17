@@ -1,0 +1,1492 @@
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io::{self, BufRead, BufWriter, Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::UNIX_EPOCH;
+
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType as PngCompressionType, FilterType as PngFilterType, PngEncoder};
+use image::imageops::FilterType;
+use image::{
+    DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder as _, ImageReader, Limits, Rgb,
+    RgbImage,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use undoc::pptx::PptxParser;
+use undoc::raster::SlideRasterOptions;
+
+const EMU_PER_PT: f64 = 12_700.0;
+const DEFAULT_SLIDE_CX: u64 = 9_144_000;
+const DEFAULT_SLIDE_CY: u64 = 6_858_000;
+const MAX_THUMBNAIL_HEIGHT: f64 = 4096.0;
+const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+const WORKER_PARSER_CACHE_CAP: usize = 1;
+const WORKER_PARSER_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const DECK_CACHE_MAX_ENTRIES: usize = 4;
+const DECK_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+const DECK_CACHE_SINGLE_MAX_BYTES: usize = 256 * 1024 * 1024;
+const MAX_QUEUED_JOBS: usize = 128;
+const WRITER_CHANNEL_BOUND: usize = 64;
+
+#[derive(Deserialize)]
+struct RpcRequest {
+    #[allow(dead_code)]
+    jsonrpc: Option<String>,
+    id: Option<Value>,
+    method: String,
+    params: Option<Value>,
+}
+
+#[derive(Serialize)]
+struct RpcError {
+    code: i32,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct RpcResponse {
+    jsonrpc: &'static str,
+    id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<RpcError>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DeckKey {
+    path: PathBuf,
+    mtime_ns: i128,
+    size: u64,
+}
+
+#[derive(Clone)]
+struct DeckEntry {
+    key: DeckKey,
+    generation: u64,
+    bytes: Arc<Vec<u8>>,
+    slide_count: usize,
+    cx: u64,
+    cy: u64,
+}
+
+struct DeckCache {
+    entries: VecDeque<DeckEntry>,
+    total_bytes: usize,
+    next_generation: u64,
+}
+
+impl DeckCache {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(DECK_CACHE_MAX_ENTRIES),
+            total_bytes: 0,
+            next_generation: 0,
+        }
+    }
+
+    fn get(&mut self, key: &DeckKey) -> Option<DeckEntry> {
+        let pos = self.entries.iter().position(|e| &e.key == key)?;
+        if pos != 0 {
+            if let Some(entry) = self.entries.remove(pos) {
+                self.entries.push_front(entry);
+            }
+        }
+        self.entries.front().cloned()
+    }
+
+    fn insert(
+        &mut self,
+        key: DeckKey,
+        bytes: Arc<Vec<u8>>,
+        slide_count: usize,
+        cx: u64,
+        cy: u64,
+    ) -> DeckEntry {
+        if let Some(existing) = self.get(&key) {
+            return existing;
+        }
+        // Replace stale versions of the same path before inserting.
+        let mut idx = 0;
+        while idx < self.entries.len() {
+            if self.entries[idx].key.path == key.path {
+                if let Some(removed) = self.entries.remove(idx) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+                }
+            } else {
+                idx += 1;
+            }
+        }
+
+        self.next_generation += 1;
+        let entry = DeckEntry {
+            key,
+            generation: self.next_generation,
+            bytes: Arc::clone(&bytes),
+            slide_count,
+            cx,
+            cy,
+        };
+
+        let size = bytes.len();
+        if size <= DECK_CACHE_SINGLE_MAX_BYTES {
+            while self.entries.len() >= DECK_CACHE_MAX_ENTRIES
+                || (!self.entries.is_empty() && self.total_bytes + size > DECK_CACHE_MAX_BYTES)
+            {
+                if let Some(evicted) = self.entries.pop_back() {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+                }
+            }
+            self.total_bytes += size;
+            self.entries.push_front(entry.clone());
+        }
+        entry
+    }
+}
+
+type InflightLoadCell = Arc<(Mutex<Option<Result<DeckEntry, String>>>, Condvar)>;
+
+struct SharedState {
+    font_dirs: Vec<PathBuf>,
+    decks: Mutex<DeckCache>,
+    inflight_loads: Mutex<HashMap<DeckKey, InflightLoadCell>>,
+    cancelled: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    #[cfg(test)]
+    deck_opens: AtomicU64,
+}
+
+struct CachedParser {
+    generation: u64,
+    parser: PptxParser,
+}
+
+struct WorkerCache {
+    entries: VecDeque<CachedParser>,
+}
+
+impl WorkerCache {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(WORKER_PARSER_CACHE_CAP),
+        }
+    }
+
+    fn insert_and_get(&mut self, generation: u64, parser: PptxParser) -> &PptxParser {
+        if let Some(pos) = self.entries.iter().position(|c| c.generation == generation) {
+            if pos != 0 {
+                if let Some(item) = self.entries.remove(pos) {
+                    self.entries.push_front(item);
+                }
+            }
+            return &self.entries[0].parser;
+        }
+        if self.entries.len() >= WORKER_PARSER_CACHE_CAP {
+            self.entries.pop_back();
+        }
+        self.entries.push_front(CachedParser { generation, parser });
+        &self.entries[0].parser
+    }
+
+    fn get_or_open(&mut self, entry: &DeckEntry) -> Result<&PptxParser, String> {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|c| c.generation == entry.generation)
+        {
+            if pos != 0 {
+                if let Some(item) = self.entries.remove(pos) {
+                    self.entries.push_front(item);
+                }
+            }
+            return Ok(&self.entries[0].parser);
+        }
+
+        let parser = PptxParser::from_bytes(entry.bytes.as_ref().clone())
+            .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
+        Ok(self.insert_and_get(entry.generation, parser))
+    }
+}
+
+struct Job {
+    id: Value,
+    method: String,
+    param: Value,
+    cancel_key: String,
+    cancel_flag: Arc<AtomicBool>,
+}
+
+struct QueueState {
+    high: VecDeque<Job>,
+    normal: VecDeque<Job>,
+    closed: bool,
+}
+
+struct BoundedQueue {
+    state: Mutex<QueueState>,
+    not_empty: Condvar,
+}
+
+impl BoundedQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(QueueState {
+                high: VecDeque::with_capacity(MAX_QUEUED_JOBS / 4),
+                normal: VecDeque::with_capacity(MAX_QUEUED_JOBS),
+                closed: false,
+            }),
+            not_empty: Condvar::new(),
+        }
+    }
+
+    fn try_push(&self, job: Job, is_high: bool) -> Result<(), Job> {
+        let mut guard = self.state.lock().unwrap();
+        if guard.closed || (guard.high.len() + guard.normal.len()) >= MAX_QUEUED_JOBS {
+            return Err(job);
+        }
+        if is_high {
+            guard.high.push_back(job);
+        } else {
+            guard.normal.push_back(job);
+        }
+        self.not_empty.notify_one();
+        Ok(())
+    }
+
+    fn cancel_queued(&self, cancel_key: &str) -> Option<Job> {
+        let mut guard = self.state.lock().unwrap();
+        if let Some(pos) = guard.high.iter().position(|j| j.cancel_key == cancel_key) {
+            return guard.high.remove(pos);
+        }
+        let pos = guard.normal.iter().position(|j| j.cancel_key == cancel_key)?;
+        guard.normal.remove(pos)
+    }
+
+    fn pop(&self) -> Option<Job> {
+        let mut guard = self.state.lock().unwrap();
+        loop {
+            if let Some(job) = guard.high.pop_front().or_else(|| guard.normal.pop_front()) {
+                return Some(job);
+            }
+            if guard.closed {
+                return None;
+            }
+            guard = self.not_empty.wait(guard).unwrap();
+        }
+    }
+
+    fn close(&self) {
+        let mut guard = self.state.lock().unwrap();
+        guard.closed = true;
+        self.not_empty.notify_all();
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderSlideParams {
+    path: Option<String>,
+    bytes_base64: Option<String>,
+    slide_index: usize,
+    width: Option<u32>,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    format: Option<String>,
+    quality: Option<u8>,
+    max_bytes: Option<usize>,
+    background: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EncodeImageParams {
+    path: Option<String>,
+    bytes_base64: Option<String>,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
+    quality: Option<u8>,
+    max_bytes: Option<usize>,
+    background: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CancelParams {
+    id: Value,
+}
+
+fn id_key(id: &Value) -> String {
+    match id {
+        Value::String(s) => format!("s:{s}"),
+        Value::Number(n) => format!("n:{n}"),
+        other => format!("j:{other}"),
+    }
+}
+
+fn first_param(params: Option<Value>) -> Value {
+    match params {
+        Some(Value::Array(mut arr)) if !arr.is_empty() => arr.remove(0),
+        Some(obj @ Value::Object(_)) => obj,
+        _ => Value::Object(serde_json::Map::new()),
+    }
+}
+
+fn read_input_bytes(path: Option<&str>, bytes_base64: Option<&str>) -> Result<Vec<u8>, String> {
+    if let Some(p) = path {
+        if p.is_empty() {
+            return Err("Path must not be empty".to_string());
+        }
+        return fs::read(p).map_err(|e| format!("Failed to read {p}: {e}"));
+    }
+    if let Some(b64) = bytes_base64 {
+        return BASE64_STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Invalid base64 payload: {e}"));
+    }
+    Err("Presentation or image source is required".to_string())
+}
+
+fn stat_deck_key(path: &Path) -> Result<DeckKey, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("Presentation path is not a file: {}", path.display()));
+    }
+    let mtime_ns = match meta.modified() {
+        Ok(ts) => match ts.duration_since(UNIX_EPOCH) {
+            Ok(d) => d.as_nanos() as i128,
+            Err(e) => -(e.duration().as_nanos() as i128),
+        },
+        Err(_) => 0,
+    };
+    Ok(DeckKey {
+        path: path.to_path_buf(),
+        mtime_ns,
+        size: meta.len(),
+    })
+}
+
+struct InflightLoadGuard<'a> {
+    state: &'a SharedState,
+    key: DeckKey,
+    cell: InflightLoadCell,
+    finished: bool,
+}
+
+impl<'a> InflightLoadGuard<'a> {
+    fn finish(&mut self, outcome: Result<DeckEntry, String>) {
+        self.finished = true;
+        self.state.inflight_loads.lock().unwrap().remove(&self.key);
+        let (lock, cvar) = &*self.cell;
+        *lock.lock().unwrap() = Some(outcome);
+        cvar.notify_all();
+    }
+}
+
+impl Drop for InflightLoadGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.state.inflight_loads.lock().unwrap().remove(&self.key);
+        let (lock, cvar) = &*self.cell;
+        let mut guard = lock.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some(Err("Presentation load aborted".to_string()));
+        }
+        cvar.notify_all();
+    }
+}
+
+fn load_cached_deck(
+    state: &SharedState,
+    path_str: &str,
+) -> Result<(DeckEntry, Option<PptxParser>), String> {
+    if path_str.is_empty() {
+        return Err("Path must not be empty".to_string());
+    }
+    let path = Path::new(path_str);
+    let key = stat_deck_key(path)?;
+    if let Some(hit) = state.decks.lock().unwrap().get(&key) {
+        return Ok((hit, None));
+    }
+
+    let (cell, is_leader) = {
+        let mut inflight = state.inflight_loads.lock().unwrap();
+        if let Some(existing) = inflight.get(&key) {
+            (Arc::clone(existing), false)
+        } else {
+            let cell = Arc::new((Mutex::new(None), Condvar::new()));
+            inflight.insert(key.clone(), Arc::clone(&cell));
+            (cell, true)
+        }
+    };
+
+    if !is_leader {
+        let (lock, cvar) = &*cell;
+        let mut guard = lock.lock().unwrap();
+        while guard.is_none() {
+            guard = cvar.wait(guard).unwrap();
+        }
+        return guard.as_ref().unwrap().clone().map(|entry| (entry, None));
+    }
+
+    let mut load_guard = InflightLoadGuard {
+        state,
+        key: key.clone(),
+        cell,
+        finished: false,
+    };
+
+    let loaded = (|| -> Result<(DeckEntry, PptxParser), String> {
+        let bytes = fs::read(path).map_err(|e| format!("Failed to read {path_str}: {e}"))?;
+        let parser = PptxParser::from_bytes(bytes.clone())
+            .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
+        #[cfg(test)]
+        state.deck_opens.fetch_add(1, Ordering::Relaxed);
+        let slide_count = parser.slide_count();
+        let (cx, cy) = parse_slide_size_emu(&parser);
+        let entry = state
+            .decks
+            .lock()
+            .unwrap()
+            .insert(key, Arc::new(bytes), slide_count, cx, cy);
+        Ok((entry, parser))
+    })();
+
+    match loaded {
+        Ok((entry, parser)) => {
+            load_guard.finish(Ok(entry.clone()));
+            Ok((entry, Some(parser)))
+        }
+        Err(err) => {
+            load_guard.finish(Err(err.clone()));
+            Err(err)
+        }
+    }
+}
+
+fn parse_slide_size_emu(parser: &PptxParser) -> (u64, u64) {
+    let Ok(xml) = parser.container().read_xml("ppt/presentation.xml") else {
+        return (DEFAULT_SLIDE_CX, DEFAULT_SLIDE_CY);
+    };
+    extract_sld_sz(&xml).unwrap_or((DEFAULT_SLIDE_CX, DEFAULT_SLIDE_CY))
+}
+
+fn extract_sld_sz(xml: &str) -> Option<(u64, u64)> {
+    let mut search = xml;
+    while let Some(lt) = search.find('<') {
+        let rest = &search[lt + 1..];
+        let end = rest.find('>')?;
+        let tag = &rest[..end];
+        let name = tag.split(|c: char| c.is_whitespace() || c == '/').next()?;
+        let local = name.rsplit(':').next().unwrap_or(name);
+        if local == "sldSz" {
+            let cx = extract_xml_u64_attr(tag, "cx")?;
+            let cy = extract_xml_u64_attr(tag, "cy")?;
+            if cx > 0 && cy > 0 {
+                return Some((cx, cy));
+            }
+        }
+        search = &rest[end + 1..];
+    }
+    None
+}
+
+fn extract_xml_u64_attr(tag: &str, attr: &str) -> Option<u64> {
+    let bytes = tag.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
+        i += 1;
+    }
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        if i == start {
+            break;
+        }
+        let key = &tag[start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let quote = bytes[i];
+                i += 1;
+                let vstart = i;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                let val = &tag[vstart..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                if key == attr {
+                    return val.trim().parse::<u64>().ok();
+                }
+            }
+        }
+    }
+    None
+}
+
+fn slide_points(cx: u64, cy: u64) -> (u32, u32) {
+    let w = ((cx as f64) / EMU_PER_PT).round().max(1.0) as u32;
+    let h = ((cy as f64) / EMU_PER_PT).round().max(1.0) as u32;
+    (w, h)
+}
+
+fn parse_background(bg: Option<&str>) -> [u8; 3] {
+    match bg.unwrap_or("white") {
+        "black" => [0, 0, 0],
+        _ => [255, 255, 255],
+    }
+}
+
+fn composite_straight_rgba(rgba: &[u8], width: u32, height: u32, bg: [u8; 3]) -> RgbImage {
+    let mut rgb = RgbImage::new(width, height);
+    for (dst, src) in rgb.pixels_mut().zip(rgba.chunks_exact(4)) {
+        let a = src[3] as u16;
+        if a == 255 {
+            *dst = Rgb([src[0], src[1], src[2]]);
+        } else if a == 0 {
+            *dst = Rgb(bg);
+        } else {
+            let inv = 255 - a;
+            let r = ((src[0] as u16 * a + bg[0] as u16 * inv + 127) / 255) as u8;
+            let g = ((src[1] as u16 * a + bg[1] as u16 * inv + 127) / 255) as u8;
+            let b = ((src[2] as u16 * a + bg[2] as u16 * inv + 127) / 255) as u8;
+            *dst = Rgb([r, g, b]);
+        }
+    }
+    rgb
+}
+
+fn composite_premultiplied_rgba(rgba: &[u8], width: u32, height: u32, bg: [u8; 3]) -> RgbImage {
+    let mut rgb = RgbImage::new(width, height);
+    for (dst, src) in rgb.pixels_mut().zip(rgba.chunks_exact(4)) {
+        let a = src[3] as u16;
+        if a == 255 {
+            *dst = Rgb([src[0], src[1], src[2]]);
+        } else if a == 0 {
+            *dst = Rgb(bg);
+        } else {
+            let inv = 255 - a;
+            let r = src[0].saturating_add(((bg[0] as u16 * inv + 127) / 255) as u8);
+            let g = src[1].saturating_add(((bg[1] as u16 * inv + 127) / 255) as u8);
+            let b = src[2].saturating_add(((bg[2] as u16 * inv + 127) / 255) as u8);
+            *dst = Rgb([r, g, b]);
+        }
+    }
+    rgb
+}
+
+fn encode_fast_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity((width as usize * height as usize) / 2);
+    let encoder = PngEncoder::new_with_quality(
+        &mut out,
+        PngCompressionType::Fast,
+        PngFilterType::Sub,
+    );
+    encoder
+        .write_image(rgba, width, height, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("PNG encoding failed: {e}"))?;
+    Ok(out)
+}
+
+fn encode_jpeg_bounded(
+    mut rgb: RgbImage,
+    quality: u8,
+    max_bytes: Option<usize>,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let q = quality.clamp(1, 100);
+    loop {
+        let (w, h) = rgb.dimensions();
+        let mut out = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut out, q);
+        encoder
+            .encode_image(&rgb)
+            .map_err(|e| format!("JPEG encoding failed: {e}"))?;
+        if max_bytes.is_none_or(|limit| out.len() <= limit) {
+            return Ok((out, w, h));
+        }
+        if w == 1 && h == 1 {
+            return Err("Thumbnail exceeds size limit".to_string());
+        }
+        let next_w = (w / 2).max(1);
+        let next_h = (h / 2).max(1);
+        rgb = image::imageops::resize(&rgb, next_w, next_h, FilterType::Triangle);
+    }
+}
+
+fn handle_slide_render(
+    state: &SharedState,
+    cache: &mut WorkerCache,
+    param: Value,
+    cancel_flag: &AtomicBool,
+) -> Result<(Value, Vec<u8>), String> {
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_string());
+    }
+    let req: RenderSlideParams =
+        serde_json::from_value(param).map_err(|e| format!("Invalid slide.render params: {e}"))?;
+
+    let mut owned_parser: Option<PptxParser> = None;
+    let mut fresh_cached_parser: Option<PptxParser> = None;
+    let (entry_cx, entry_cy, slide_count, cached_entry) = if let Some(ref p) = req.path {
+        let (entry, fresh_parser) = load_cached_deck(state, p)?;
+        fresh_cached_parser = fresh_parser;
+        (entry.cx, entry.cy, entry.slide_count, Some(entry))
+    } else {
+        let bytes = read_input_bytes(None, req.bytes_base64.as_deref())?;
+        let parser = PptxParser::from_bytes(bytes)
+            .map_err(|e| format!("Failed to open PPTX deck: {e}"))?;
+        let slide_count = parser.slide_count();
+        let (cx, cy) = parse_slide_size_emu(&parser);
+        owned_parser = Some(parser);
+        (cx, cy, slide_count, None)
+    };
+
+    if req.slide_index >= slide_count {
+        return Err(format!("Slide {} does not exist", req.slide_index));
+    }
+
+    let cx = entry_cx.max(12_700);
+    let cy = entry_cy.max(12_700);
+    let (slide_w_pt, slide_h_pt) = slide_points(cx, cy);
+    let format = req.format.as_deref().unwrap_or("png");
+
+    let target_width: u32 = match format {
+        "png" => {
+            let w = req.width.unwrap_or(240).clamp(16, 640);
+            let h = ((w as f64) * (cy as f64) / (cx as f64)).round().max(1.0);
+            if !h.is_finite() || h > MAX_THUMBNAIL_HEIGHT {
+                return Err("Invalid thumbnail dimensions".to_string());
+            }
+            w
+        }
+        "jpeg" => {
+            let max_w = req.max_width.unwrap_or(384).max(1) as f64;
+            let max_h = req.max_height.unwrap_or(216).max(1) as f64;
+            let w_pt = (cx as f64) / EMU_PER_PT;
+            let h_pt = (cy as f64) / EMU_PER_PT;
+            let scale = (max_w / w_pt).min(max_h / h_pt).min(1.0);
+            (w_pt * scale).round().max(1.0) as u32
+        }
+        other => return Err(format!("Unsupported thumbnail format: {other}")),
+    };
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_string());
+    }
+
+    let dpi = ((target_width as f64) * 72.0 * EMU_PER_PT / (cx as f64)) as f32;
+    let fast_opts = SlideRasterOptions {
+        dpi,
+        fonts: Vec::new(),
+        font_dirs: Vec::new(),
+        system_fonts: true,
+    };
+
+    if owned_parser.is_none() {
+        if let Some(ref entry) = cached_entry {
+            if entry.bytes.len() > WORKER_PARSER_CACHE_MAX_BYTES {
+                let parser = match fresh_cached_parser.take() {
+                    Some(p) => p,
+                    None => PptxParser::from_bytes(entry.bytes.as_ref().clone())
+                        .map_err(|e| format!("Failed to open PPTX deck: {e}"))?,
+                };
+                owned_parser = Some(parser);
+            }
+        }
+    }
+
+    let parser = match (&owned_parser, &cached_entry) {
+        (Some(p), _) => p,
+        (None, Some(entry)) => {
+            if let Some(fresh) = fresh_cached_parser.take() {
+                cache.insert_and_get(entry.generation, fresh)
+            } else {
+                cache.get_or_open(entry)?
+            }
+        }
+        _ => unreachable!(),
+    };
+
+    let mut slide = parser
+        .render_slide(req.slide_index, &fast_opts)
+        .map_err(|e| format!("Failed to render slide {}: {e}", req.slide_index))?;
+
+    if slide.gaps.text_runs > 0
+        && !state.font_dirs.is_empty()
+        && !cancel_flag.load(Ordering::Relaxed)
+    {
+        let fallback_opts = SlideRasterOptions {
+            dpi,
+            fonts: Vec::new(),
+            font_dirs: state.font_dirs.clone(),
+            system_fonts: true,
+        };
+        if let Ok(retried) = parser.render_slide(req.slide_index, &fallback_opts) {
+            slide = retried;
+        }
+    }
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_string());
+    }
+
+    match format {
+        "png" => {
+            let png = encode_fast_png(&slide.rgba, slide.width, slide.height)?;
+            Ok((
+                json!({
+                    "mime": "image/png",
+                    "width": slide_w_pt,
+                    "height": slide_h_pt,
+                }),
+                png,
+            ))
+        }
+        "jpeg" => {
+            let bg = parse_background(req.background.as_deref());
+            let mut rgb = composite_premultiplied_rgba(&slide.rgba, slide.width, slide.height, bg);
+            let max_w = req.max_width.unwrap_or(384).max(1);
+            let max_h = req.max_height.unwrap_or(216).max(1);
+            if rgb.width() > max_w || rgb.height() > max_h {
+                let scale = (max_w as f64 / rgb.width() as f64)
+                    .min(max_h as f64 / rgb.height() as f64)
+                    .min(1.0);
+                let nw = ((rgb.width() as f64) * scale).round().max(1.0) as u32;
+                let nh = ((rgb.height() as f64) * scale).round().max(1.0) as u32;
+                rgb = image::imageops::resize(&rgb, nw, nh, FilterType::Triangle);
+            }
+            let quality = req.quality.unwrap_or(60);
+            let (jpeg, w, h) = encode_jpeg_bounded(rgb, quality, req.max_bytes)?;
+            Ok((
+                json!({
+                    "mime": "image/jpeg",
+                    "width": w,
+                    "height": h,
+                }),
+                jpeg,
+            ))
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn looks_like_svg(path: Option<&str>, bytes: &[u8]) -> bool {
+    if let Some(p) = path {
+        if Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
+        {
+            return true;
+        }
+    }
+    let head_len = bytes.len().min(512);
+    let head = String::from_utf8_lossy(&bytes[..head_len]);
+    let trimmed = head.trim_start_matches('\u{feff}').trim_start();
+    trimmed.starts_with("<svg")
+        || (trimmed.starts_with("<?xml") && trimmed.contains("<svg"))
+}
+
+fn encode_svg_to_rgb(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+    bg: [u8; 3],
+) -> Result<RgbImage, String> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(bytes, &opt)
+        .map_err(|e| format!("Failed to parse SVG: {e}"))?;
+    let size = tree.size();
+    let src_w = size.width().max(1.0) as f64;
+    let src_h = size.height().max(1.0) as f64;
+    let scale = (max_w as f64 / src_w).min(max_h as f64 / src_h).min(1.0);
+    let out_w = (src_w * scale).round().max(1.0) as u32;
+    let out_h = (src_h * scale).round().max(1.0) as u32;
+    if (out_w as u64) * (out_h as u64) > MAX_IMAGE_PIXELS {
+        return Err("SVG output dimensions exceed limit".to_string());
+    }
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(out_w, out_h)
+        .ok_or_else(|| "Failed to allocate SVG pixmap".to_string())?;
+    let sx = out_w as f32 / size.width().max(1.0);
+    let sy = out_h as f32 / size.height().max(1.0);
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+    Ok(composite_premultiplied_rgba(pixmap.data(), out_w, out_h, bg))
+}
+
+fn encode_raster_to_rgb(
+    bytes: &[u8],
+    max_w: u32,
+    max_h: u32,
+    bg: [u8; 3],
+) -> Result<RgbImage, String> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Could not detect image format: {e}"))?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
+    reader.limits(limits.clone());
+    let (src_w, src_h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("Could not read image dimensions: {e}"))?;
+    if src_w == 0 || src_h == 0 || (src_w as u64) * (src_h as u64) > MAX_IMAGE_PIXELS {
+        return Err("Image dimensions exceed limit".to_string());
+    }
+
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("Could not detect image format: {e}"))?;
+    reader.limits(limits);
+    let decoded: DynamicImage = reader
+        .decode()
+        .map_err(|e| format!("Could not decode image: {e}"))?;
+
+    let (w, h) = decoded.dimensions();
+    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64).min(1.0);
+    let out_w = ((w as f64) * scale).round().max(1.0) as u32;
+    let out_h = ((h as f64) * scale).round().max(1.0) as u32;
+    let rgba = if out_w != w || out_h != h {
+        image::imageops::resize(&decoded.to_rgba8(), out_w, out_h, FilterType::Triangle)
+    } else {
+        decoded.to_rgba8()
+    };
+    Ok(composite_straight_rgba(rgba.as_raw(), out_w, out_h, bg))
+}
+
+fn handle_image_encode(
+    param: Value,
+    cancel_flag: &AtomicBool,
+) -> Result<(Value, Vec<u8>), String> {
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_string());
+    }
+    let req: EncodeImageParams =
+        serde_json::from_value(param).map_err(|e| format!("Invalid image.encode params: {e}"))?;
+    let bytes = read_input_bytes(req.path.as_deref(), req.bytes_base64.as_deref())?;
+    let max_w = req.max_width.unwrap_or(384).max(1);
+    let max_h = req.max_height.unwrap_or(216).max(1);
+    let bg = parse_background(req.background.as_deref());
+    let rgb = if looks_like_svg(req.path.as_deref(), &bytes) {
+        encode_svg_to_rgb(&bytes, max_w, max_h, bg)?
+    } else {
+        encode_raster_to_rgb(&bytes, max_w, max_h, bg)?
+    };
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err("Cancelled".to_string());
+    }
+    let quality = req.quality.unwrap_or(60);
+    let (jpeg, w, h) = encode_jpeg_bounded(rgb, quality, req.max_bytes)?;
+    Ok((
+        json!({
+            "mime": "image/jpeg",
+            "width": w,
+            "height": h,
+        }),
+        jpeg,
+    ))
+}
+
+fn dispatch_job(
+    state: &SharedState,
+    cache: &mut WorkerCache,
+    job: &Job,
+) -> Result<(Value, Vec<u8>), String> {
+    match job.method.as_str() {
+        "slide.render" => handle_slide_render(state, cache, job.param.clone(), &job.cancel_flag),
+        "image.encode" => handle_image_encode(job.param.clone(), &job.cancel_flag),
+        other => Err(format!("Method not found: {other}")),
+    }
+}
+
+fn write_frame(out: &mut BufWriter<io::StdoutLock<'_>>, resp: &RpcResponse, bin: &[u8]) {
+    let Ok(meta) = serde_json::to_vec(resp) else {
+        return;
+    };
+    let Ok(meta_len) = u32::try_from(meta.len()) else {
+        return;
+    };
+    let Ok(bin_len) = u32::try_from(bin.len()) else {
+        return;
+    };
+    let _ = out.write_all(&meta_len.to_be_bytes());
+    let _ = out.write_all(&meta);
+    let _ = out.write_all(&bin_len.to_be_bytes());
+    if !bin.is_empty() {
+        let _ = out.write_all(bin);
+    }
+    let _ = out.flush();
+}
+
+fn send_frame(
+    tx: &SyncSender<(RpcResponse, Vec<u8>)>,
+    id: Value,
+    result: Option<Value>,
+    error: Option<RpcError>,
+    bin: Vec<u8>,
+) {
+    let _ = tx.send((
+        RpcResponse {
+            jsonrpc: "2.0",
+            id,
+            result,
+            error,
+        },
+        bin,
+    ));
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for &(name, data) in entries {
+        let offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let name_len = name_bytes.len() as u16;
+        let size = data.len() as u32;
+        let crc = crc32_ieee(data);
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    let count = entries.len() as u16;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn warm_system_fonts() -> Result<(), String> {
+    const RELS: &[u8] = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>"#;
+    const PRES: &[u8] = br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>"#;
+    const SLIDE: &[u8] = br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name=""/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="127000" cy="127000"/></a:xfrm><a:prstGeom prst="rect"/></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>A</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+    let bytes = build_stored_zip(&[
+        ("ppt/_rels/presentation.xml.rels", RELS),
+        ("ppt/presentation.xml", PRES),
+        ("ppt/slides/slide1.xml", SLIDE),
+    ]);
+    let parser = PptxParser::from_bytes(bytes).map_err(|e| format!("Warmup open failed: {e}"))?;
+    let opts = SlideRasterOptions {
+        dpi: 1.0,
+        fonts: Vec::new(),
+        font_dirs: Vec::new(),
+        system_fonts: true,
+    };
+    parser
+        .render_slide(0, &opts)
+        .map_err(|e| format!("Warmup render failed: {e}"))?;
+    Ok(())
+}
+
+fn parse_font_dirs(args: &[String]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--font-dir" {
+            if let Some(dir) = args.get(i + 1) {
+                let p = PathBuf::from(dir);
+                if p.is_dir() {
+                    dirs.push(p);
+                }
+                i += 2;
+                continue;
+            }
+        } else if let Some(dir) = args[i].strip_prefix("--font-dir=") {
+            let p = PathBuf::from(dir);
+            if p.is_dir() {
+                dirs.push(p);
+            }
+        }
+        i += 1;
+    }
+    dirs
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let font_dirs = parse_font_dirs(&args);
+
+    let state = Arc::new(SharedState {
+        font_dirs,
+        decks: Mutex::new(DeckCache::new()),
+        inflight_loads: Mutex::new(HashMap::new()),
+        cancelled: Mutex::new(HashMap::new()),
+        #[cfg(test)]
+        deck_opens: AtomicU64::new(0),
+    });
+    let queue = Arc::new(BoundedQueue::new());
+    let (tx, rx) = mpsc::sync_channel::<(RpcResponse, Vec<u8>)>(WRITER_CHANNEL_BOUND);
+
+    let writer_handle = thread::spawn(move || {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
+        while let Ok((resp, bin)) = rx.recv() {
+            write_frame(&mut out, &resp, &bin);
+        }
+    });
+
+    thread::spawn(|| {
+        let _ = warm_system_fonts();
+    });
+
+    let workers = thread::available_parallelism()
+        .map(|n| n.get().saturating_sub(1).clamp(2, 8))
+        .unwrap_or(4);
+
+    let mut handles = Vec::with_capacity(workers);
+    for _ in 0..workers {
+        let queue = Arc::clone(&queue);
+        let state = Arc::clone(&state);
+        let tx = tx.clone();
+        handles.push(thread::spawn(move || {
+            let mut cache = WorkerCache::new();
+            while let Some(job) = queue.pop() {
+                let result = if job.cancel_flag.load(Ordering::Relaxed) {
+                    Err("Cancelled".to_string())
+                } else {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        dispatch_job(&state, &mut cache, &job)
+                    }))
+                    .unwrap_or_else(|_| Err("Thumbnail renderer panicked".to_string()))
+                };
+                state.cancelled.lock().unwrap().remove(&job.cancel_key);
+                match result {
+                    Ok((val, bin)) => send_frame(&tx, job.id, Some(val), None, bin),
+                    Err(msg) => send_frame(
+                        &tx,
+                        job.id,
+                        None,
+                        Some(RpcError {
+                            code: if msg == "Cancelled" { -32800 } else { -32000 },
+                            message: msg,
+                        }),
+                        Vec::new(),
+                    ),
+                }
+            }
+        }));
+    }
+
+    let stdin = io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: RpcRequest = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(e) => {
+                send_frame(
+                    &tx,
+                    Value::Null,
+                    None,
+                    Some(RpcError {
+                        code: -32700,
+                        message: format!("Parse error: {e}"),
+                    }),
+                    Vec::new(),
+                );
+                continue;
+            }
+        };
+
+        let param = first_param(req.params);
+        if req.method == "cancel" {
+            if let Ok(c) = serde_json::from_value::<CancelParams>(param) {
+                let key = id_key(&c.id);
+                if let Some(flag) = state.cancelled.lock().unwrap().get(&key) {
+                    flag.store(true, Ordering::Relaxed);
+                }
+                if let Some(evicted) = queue.cancel_queued(&key) {
+                    state.cancelled.lock().unwrap().remove(&key);
+                    send_frame(
+                        &tx,
+                        evicted.id,
+                        None,
+                        Some(RpcError {
+                            code: -32800,
+                            message: "Cancelled".to_string(),
+                        }),
+                        Vec::new(),
+                    );
+                }
+            }
+            continue;
+        }
+
+        let Some(id) = req.id else {
+            continue;
+        };
+
+        if req.method == "ping" {
+            send_frame(&tx, id, Some(json!({ "ok": true })), None, Vec::new());
+            continue;
+        }
+
+        let cancel_key = id_key(&id);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        state
+            .cancelled
+            .lock()
+            .unwrap()
+            .insert(cancel_key.clone(), Arc::clone(&cancel_flag));
+
+        let is_high = param.get("priority").and_then(Value::as_str) == Some("high");
+        let job = Job {
+            id,
+            method: req.method,
+            param,
+            cancel_key: cancel_key.clone(),
+            cancel_flag,
+        };
+        if let Err(rejected) = queue.try_push(job, is_high) {
+            state.cancelled.lock().unwrap().remove(&cancel_key);
+            send_frame(
+                &tx,
+                rejected.id,
+                None,
+                Some(RpcError {
+                    code: -32001,
+                    message: "Thumbnail queue full".to_string(),
+                }),
+                Vec::new(),
+            );
+        }
+    }
+
+    queue.close();
+    for handle in handles {
+        let _ = handle.join();
+    }
+    drop(tx);
+    let _ = writer_handle.join();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH as EPOCH};
+
+    fn test_state() -> SharedState {
+        let font_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fonts/OfficeFallbacks");
+        let font_dirs = if font_dir.is_dir() {
+            vec![font_dir]
+        } else {
+            Vec::new()
+        };
+        SharedState {
+            font_dirs,
+            decks: Mutex::new(DeckCache::new()),
+            inflight_loads: Mutex::new(HashMap::new()),
+            cancelled: Mutex::new(HashMap::new()),
+            deck_opens: AtomicU64::new(0),
+        }
+    }
+
+    fn fixture_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/impress")
+            .join(name)
+    }
+
+    #[test]
+    fn renders_builds_pptx_to_raw_png_and_reuses_deck_cache() {
+        let state = test_state();
+        let mut cache = WorkerCache::new();
+        let path = fixture_path("builds.pptx");
+        let flag = AtomicBool::new(false);
+
+        let (meta, png_bytes) = handle_slide_render(
+            &state,
+            &mut cache,
+            json!({ "path": path.to_string_lossy(), "slideIndex": 0, "width": 240 }),
+            &flag,
+        )
+        .expect("slide.render should succeed");
+        assert_eq!(meta["mime"], "image/png");
+        let slide_w = meta["width"].as_u64().unwrap();
+        let slide_h = meta["height"].as_u64().unwrap();
+        assert!(slide_w > 0 && slide_h > 0);
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let img = image::load_from_memory(&png_bytes).unwrap();
+        assert_eq!(img.width(), 240);
+        let expected_h = ((240.0 * slide_h as f64) / slide_w as f64).round() as u32;
+        assert_eq!(img.height(), expected_h);
+        assert!(
+            img.to_rgb8().pixels().any(|p| p.0 != [255, 255, 255]),
+            "rendered slide PNG must contain non-white pixels"
+        );
+
+        // Second slide from the same unchanged file hits the shared deck LRU without re-parsing.
+        let (_meta2, png2) = handle_slide_render(
+            &state,
+            &mut cache,
+            json!({ "path": path.to_string_lossy(), "slideIndex": 1, "width": 240 }),
+            &flag,
+        )
+        .expect("second slide should render");
+        assert!(png2.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(state.deck_opens.load(Ordering::Relaxed), 1);
+
+        let err = handle_slide_render(
+            &state,
+            &mut cache,
+            json!({ "path": path.to_string_lossy(), "slideIndex": 999, "width": 240 }),
+            &flag,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not exist"));
+    }
+
+    #[test]
+    fn deck_cache_invalidates_when_file_changes() {
+        let state = test_state();
+        let mut cache = WorkerCache::new();
+        let flag = AtomicBool::new(false);
+        let tmp = std::env::temp_dir().join(format!(
+            "ems-rust-cache-inval-{}.pptx",
+            SystemTime::now().duration_since(EPOCH).unwrap().as_nanos()
+        ));
+        fs::copy(fixture_path("builds.pptx"), &tmp).unwrap();
+
+        let _ = handle_slide_render(
+            &state,
+            &mut cache,
+            json!({ "path": tmp.to_string_lossy(), "slideIndex": 0, "width": 160 }),
+            &flag,
+        )
+        .unwrap();
+        assert_eq!(state.deck_opens.load(Ordering::Relaxed), 1);
+
+        fs::copy(fixture_path("mixed-builds.pptx"), &tmp).unwrap();
+        let _ = handle_slide_render(
+            &state,
+            &mut cache,
+            json!({ "path": tmp.to_string_lossy(), "slideIndex": 0, "width": 160 }),
+            &flag,
+        )
+        .unwrap();
+        assert_eq!(state.deck_opens.load(Ordering::Relaxed), 2);
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn bounded_queue_evicts_cancelled_jobs() {
+        let queue = BoundedQueue::new();
+        for i in 0..MAX_QUEUED_JOBS {
+            let key = format!("n:{i}");
+            let job = Job {
+                id: json!(i),
+                method: "slide.render".to_string(),
+                param: Value::Null,
+                cancel_key: key,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            };
+            assert!(queue.try_push(job, false).is_ok());
+        }
+        let overflow = Job {
+            id: json!(999),
+            method: "slide.render".to_string(),
+            param: Value::Null,
+            cancel_key: "n:999".to_string(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(queue.try_push(overflow, false).is_err());
+        let evicted = queue.cancel_queued("n:5").expect("job 5 should be queued");
+        assert_eq!(evicted.id, json!(5));
+        let replacement = Job {
+            id: json!(1000),
+            method: "slide.render".to_string(),
+            param: Value::Null,
+            cancel_key: "n:1000".to_string(),
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(queue.try_push(replacement, true).is_ok());
+        let first = queue.pop().unwrap();
+        assert_eq!(first.id, json!(1000));
+    }
+
+    #[test]
+    fn concurrent_first_loads_single_flight_per_deck() {
+        let state = Arc::new(test_state());
+        let path = fixture_path("builds.pptx");
+        let path_str = path.to_string_lossy().to_string();
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let state = Arc::clone(&state);
+            let p = path_str.clone();
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                load_cached_deck(&state, &p).unwrap().0.generation
+            }));
+        }
+        let gens: Vec<u64> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(state.deck_opens.load(Ordering::Relaxed), 1);
+        assert!(gens.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn warm_system_fonts_succeeds() {
+        warm_system_fonts().expect("synthetic warmup PPTX should parse and rasterize");
+    }
+
+    #[test]
+    fn renders_mixed_builds_and_jpeg_remote_within_max_bytes() {
+        let state = test_state();
+        let mut cache = WorkerCache::new();
+        let path = fixture_path("mixed-builds.pptx");
+        let flag = AtomicBool::new(false);
+        let (meta, jpg_bytes) = handle_slide_render(
+            &state,
+            &mut cache,
+            json!({
+                "path": path.to_string_lossy(),
+                "slideIndex": 0,
+                "maxWidth": 384,
+                "maxHeight": 216,
+                "format": "jpeg",
+                "quality": 60,
+                "maxBytes": 24 * 1024,
+                "background": "white",
+            }),
+            &flag,
+        )
+        .expect("jpeg slide.render should succeed");
+        assert_eq!(meta["mime"], "image/jpeg");
+        assert!(jpg_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+        assert!(jpg_bytes.len() <= 24 * 1024);
+    }
+
+    #[test]
+    fn encodes_png_and_svg_images_with_requested_background() {
+        let flag = AtomicBool::new(false);
+        let mut png_buf = Vec::new();
+        let mut img = image::RgbaImage::new(64, 32);
+        for p in img.pixels_mut() {
+            *p = image::Rgba([0, 0, 0, 0]);
+        }
+        img.write_to(&mut Cursor::new(&mut png_buf), image::ImageFormat::Png)
+            .unwrap();
+
+        let (_meta, jpg_bytes) = handle_image_encode(
+            json!({
+                "bytesBase64": BASE64_STANDARD.encode(&png_buf),
+                "maxWidth": 32,
+                "maxHeight": 32,
+                "quality": 86,
+                "background": "black",
+            }),
+            &flag,
+        )
+        .unwrap();
+        let decoded = image::load_from_memory(&jpg_bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.width(), 32);
+        assert_eq!(decoded.height(), 16);
+        assert_eq!(decoded.get_pixel(0, 0).0, [0, 0, 0]);
+
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="rgb(0,0,255)"/></svg>"#;
+        let (_svg_meta, svg_jpg) = handle_image_encode(
+            json!({
+                "bytesBase64": BASE64_STANDARD.encode(svg),
+                "maxWidth": 80,
+                "maxHeight": 80,
+                "quality": 80,
+                "background": "white",
+            }),
+            &flag,
+        )
+        .unwrap();
+        let svg_decoded = image::load_from_memory(&svg_jpg).unwrap().to_rgb8();
+        assert_eq!(svg_decoded.width(), 80);
+        assert_eq!(svg_decoded.height(), 40);
+        let px = svg_decoded.get_pixel(40, 20).0;
+        assert!(px[2] > 200 && px[0] < 50 && px[1] < 50);
+    }
+}

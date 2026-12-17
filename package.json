@@ -8,6 +8,7 @@
     "test": "make -j test",
     "test:js": "make test-js",
     "test:go": "make -j test-go",
+    "test:rust": "make test-rust",
     "test:slides": "node --test tests/resolved_*.test.mjs tests/song_slide_order.test.mjs tests/video_poster.test.mjs",
     "test:slides:browser": "electron --headless --no-sandbox tests/browser/resolved-measurement.electron.cjs",
     "test:pptx-thumbnails:electron": "electron --headless --no-sandbox tests/browser/pptx-thumbnails.electron.cjs",
@@ -68,7 +69,8 @@
     "afterPack": "build-scripts/after-pack.cjs",
     "npmRebuild": false,
     "asarUnpack": [
-      "**/*.node"
+      "**/*.node",
+      "fonts/OfficeFallbacks/**/*"
     ],
     "files": [
       "!src/**/*",

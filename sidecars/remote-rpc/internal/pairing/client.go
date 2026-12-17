@@ -128,16 +128,27 @@ type Client struct {
 }
 
 // newTransport returns a transport that notices dead connections sooner than the
-// defaults: short dial and handshake limits, TCP keepalives, and idle
-// connections that expire before typical home NAT timeouts.
+// defaults: short dial and handshake limits, TCP keepalives, HTTP/2 ping
+// health checks so half-open multiplexed connections are closed even while
+// requests are active, and idle connections that expire before home NAT timeouts.
 func newTransport() *http.Transport {
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
-			Timeout:   8 * time.Second,
-			KeepAlive: 15 * time.Second,
+			Timeout: 8 * time.Second,
+			KeepAliveConfig: net.KeepAliveConfig{
+				Enable:   true,
+				Idle:     15 * time.Second,
+				Interval: 5 * time.Second,
+				Count:    3,
+			},
 		}).DialContext,
-		ForceAttemptHTTP2:     true,
+		ForceAttemptHTTP2: true,
+		HTTP2: &http.HTTP2Config{
+			SendPingTimeout:  6 * time.Second,
+			PingTimeout:      4 * time.Second,
+			WriteByteTimeout: 5 * time.Second,
+		},
 		TLSHandshakeTimeout:   8 * time.Second,
 		IdleConnTimeout:       20 * time.Second,
 		MaxIdleConns:          4,

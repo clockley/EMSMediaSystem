@@ -1,6 +1,5 @@
-import { createDeferredPowerPointUrlSource, openPowerPointSource } from "../shared/pptx-range-reader.mjs";
+import { emsThumbnailUrlFromMediaUrl } from "../shared/ems-media-url.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
-import { pptxBitmapKey, renderPptxSlidePng, thumbnailDataUrl } from "../shared/pptx-bitmap-cache.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
 import {
   bindTransportTimeDisplay,
@@ -96,7 +95,7 @@ function availabilityLabel(availability) {
 }
 
 function pumpPosterQueue() {
-  while (activePosterJobs < 2 && posterQueue.length) {
+  while (activePosterJobs < 4 && posterQueue.length) {
     const job = posterQueue.shift();
     if (!job.thumbnail?.isConnected) continue;
     activePosterJobs += 1;
@@ -116,7 +115,11 @@ function pumpPosterQueue() {
       .then((poster) => {
         if (!poster?.ok || !poster.output || !job.thumbnail.isConnected) return;
         const url = bridge.pathToMediaUrl(poster.output, Number.isFinite(poster.mtime) ? String(poster.mtime) : undefined);
-        posterCache.set(`${job.item.id}:${job.item.contentIdentity}`, url);
+        const cacheKey = `${job.item.id}:${job.item.contentIdentity}`;
+        if (!posterCache.has(cacheKey) && posterCache.size >= 250) {
+          forgetPosterUrl(posterCache.keys().next().value);
+        }
+        posterCache.set(cacheKey, url);
         const image = document.createElement("img");
         image.alt = "";
         image.loading = "lazy";
@@ -133,13 +136,17 @@ function pumpPosterQueue() {
   }
 }
 
-function posterCacheKey(item, thumbnail) {
+function posterCacheKey(item, thumbnail, measuredWidth = 0) {
   const identity = `${item.id}:${item.contentIdentity}`;
   if (item.kind !== "presentation") return identity;
-  return pptxBitmapKey(identity, 0, Math.max(180, Math.round(thumbnail.clientWidth || 240)));
+  const rawWidth = measuredWidth > 0 ? measuredWidth : thumbnail.clientWidth;
+  return `${identity}:${Math.max(180, Math.round(rawWidth || 240))}`;
 }
 
 function rememberPosterUrl(key, url) {
+  if (!posterCache.has(key) && posterCache.size >= 250) {
+    forgetPosterUrl(posterCache.keys().next().value);
+  }
   const previous = posterCache.get(key);
   if (previous && previous !== url && typeof previous === "string" && previous.startsWith("blob:") && typeof URL !== "undefined") {
     try { URL.revokeObjectURL(previous); } catch {}
@@ -169,11 +176,15 @@ function paintLibraryPoster(thumbnail, url) {
   if (!image) {
     image = document.createElement("img");
     image.alt = "";
+    image.decoding = "async";
     image.loading = "lazy";
     image.className = "media-library__pptx-card-slide";
     image.addEventListener("error", () => {
       const key = thumbnail.dataset.posterKey;
-      if (key && posterCache.get(key) === image.src) forgetPosterUrl(key);
+      const currentSrc = image.getAttribute("src");
+      if (key && (posterCache.get(key) === currentSrc || posterCache.get(key) === image.src)) {
+        forgetPosterUrl(key);
+      }
       image.remove();
       if (!thumbnail.querySelector("svg")) thumbnail.insertAdjacentHTML("afterbegin", kindIcon("presentation"));
     }, { once: true });
@@ -182,11 +193,13 @@ function paintLibraryPoster(thumbnail, url) {
     else thumbnail.insertBefore(image, thumbnail.querySelector(".media-library__kind-badge"));
   }
   if (image.getAttribute("src") !== url) image.src = url;
+  return image;
 }
 
-async function renderPresentationCardThumbnail({ thumbnail, item }, signal) {
+async function renderPresentationCardThumbnail({ thumbnail, item, width = 0 }, signal) {
   if (!thumbnail?.isConnected || !item?.localPath) return;
-  const cacheKey = posterCacheKey(item, thumbnail);
+  const rawWidth = width > 0 ? width : thumbnail.clientWidth;
+  const cacheKey = posterCacheKey(item, thumbnail, rawWidth);
   thumbnail.dataset.posterKey = cacheKey;
   const cached = posterCache.get(cacheKey);
   if (cached) {
@@ -195,46 +208,39 @@ async function renderPresentationCardThumbnail({ thumbnail, item }, signal) {
   }
   const token = (Number(thumbnail.dataset.posterToken) || 0) + 1;
   thumbnail.dataset.posterToken = String(token);
-  const cssWidth = Math.max(180, Math.round(thumbnail.clientWidth || 240));
+  const cssWidth = Math.max(180, Math.round(rawWidth || 240));
   const stillThisCard = () => !signal?.aborted && thumbnail.isConnected && thumbnail.dataset.posterToken === String(token);
-  let source;
+  let mediaUrl;
   try {
-    if (typeof window !== "undefined" && typeof window.electron?.connectPptxThumbnailService === "function") {
-      const url = await bridge.invoke("powerpoint-url", item.localPath);
-      source = url ? createDeferredPowerPointUrlSource(url) : null;
-    } else {
-      source = await openPowerPointSource(bridge.invoke("powerpoint-url", item.localPath), signal);
-    }
+    mediaUrl = await bridge.invoke("powerpoint-url", item.localPath);
   } catch {
     return;
   }
-  if (!stillThisCard() || !source) return;
-  let png = null;
-  try {
-    png = await renderPptxSlidePng({
-      key: `${item.id}:${item.contentIdentity}`,
-      bytes: source, signal,
-      slideIndex: 0,
-      cssWidth,
-    });
-  } catch {
-    return;
-  }
-  if (!png?.bytes || !stillThisCard()) return;
+  if (!stillThisCard() || !mediaUrl) return;
+  const url = emsThumbnailUrlFromMediaUrl(mediaUrl, 0, {
+    width: cssWidth,
+    revision: item.contentIdentity,
+  });
+  if (!url || !stillThisCard()) return;
   const existing = posterCache.get(cacheKey);
   if (existing) {
     if (stillThisCard()) paintLibraryPoster(thumbnail, existing);
     return;
   }
-  const url = thumbnailDataUrl(png.bytes);
-  if (!stillThisCard()) {
-    if (typeof url === "string" && url.startsWith("blob:") && typeof URL !== "undefined") {
-      try { URL.revokeObjectURL(url); } catch {}
-    }
-    return;
-  }
   rememberPosterUrl(cacheKey, url);
-  paintLibraryPoster(thumbnail, url);
+  const image = paintLibraryPoster(thumbnail, url);
+  if (typeof image?.decode === "function") {
+    const cancelDecode = () => {
+      if (!stillThisCard()) image.src = "";
+    };
+    signal?.addEventListener("abort", cancelDecode, { once: true });
+    try {
+      await image.decode();
+    } catch {
+    } finally {
+      signal?.removeEventListener("abort", cancelDecode);
+    }
+  }
 }
 
 function observeMediaThumbnail(thumbnail, item) {
@@ -243,6 +249,7 @@ function observeMediaThumbnail(thumbnail, item) {
   if (cached) {
     const image = document.createElement("img");
     image.alt = "";
+    image.decoding = "async";
     image.loading = "lazy";
     image.src = cached;
     image.addEventListener("error", () => {
@@ -258,7 +265,14 @@ function observeMediaThumbnail(thumbnail, item) {
       if (!entry.isIntersecting) continue;
       posterObserver.unobserve(entry.target);
       const queuedItem = entry.target._mediaLibraryItem;
-      if (queuedItem) posterQueue.push({ thumbnail: entry.target, item: queuedItem });
+      delete entry.target._mediaLibraryItem;
+      if (queuedItem) {
+        posterQueue.push({
+          thumbnail: entry.target,
+          item: queuedItem,
+          width: entry.boundingClientRect?.width || 0,
+        });
+      }
     }
     pumpPosterQueue();
   }, { root: element("mediaLibraryItems"), rootMargin: "160px" });

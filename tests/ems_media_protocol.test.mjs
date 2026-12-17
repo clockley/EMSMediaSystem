@@ -173,14 +173,14 @@ test("readWholeFile refuses a file that no longer matches the stat it was opened
   );
 });
 
-test("scheme privileges allow streaming + CORS and are registered once", () => {
+test("scheme privileges register ems-media and ems-thumbnail once", () => {
   assert.equal(EMS_MEDIA_SCHEME_PRIVILEGES.stream, true);
   assert.equal(EMS_MEDIA_SCHEME_PRIVILEGES.corsEnabled, true);
   assert.equal(EMS_MEDIA_SCHEME_PRIVILEGES.standard, true);
   const calls = [];
   registerEmsMediaSchemePrivileges({ registerSchemesAsPrivileged: (schemes) => calls.push(schemes) });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0].scheme, "ems-media");
+  assert.deepEqual(calls[0].map((entry) => entry.scheme), ["ems-media", "ems-thumbnail"]);
 });
 
 test("installEmsMediaProtocol registers each session once", async () => {

@@ -42,6 +42,7 @@ func (s *Service) pollLoop(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	failures := 0
+	degraded := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -64,6 +65,18 @@ func (s *Service) pollLoop(ctx context.Context) {
 		switch {
 		case err == nil:
 			failures = 0
+			if degraded {
+				s.mu.Lock()
+				warning := s.storageWarning
+				s.mu.Unlock()
+				params := map[string]any{"state": "running"}
+				if warning != "" {
+					params = map[string]any{"state": "degraded", "message": warning}
+				}
+				if s.cfg.Main.Notify("remote.statusChanged", params) == nil {
+					degraded = false
+				}
+			}
 			if st.PairingActive || hasPending(st) {
 				interval = s.cfg.PollActive
 			}
@@ -91,8 +104,10 @@ func (s *Service) pollLoop(ctx context.Context) {
 			return
 		default:
 			failures++
-			if failures == 3 {
-				s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "degraded", "message": "Cannot reach the remote service. Retrying."})
+			if failures >= 3 && !degraded {
+				if s.cfg.Main.Notify("remote.statusChanged", map[string]any{"state": "degraded", "message": "Cannot reach the remote service. Retrying."}) == nil {
+					degraded = true
+				}
 			}
 			interval = min(30*time.Second, s.cfg.PollIdle*time.Duration(min(failures, 6)))
 		}
@@ -116,10 +131,8 @@ func hasPending(st pairing.SessionStatus) bool {
 }
 
 func sessionGone(err error) bool {
-	if api, ok := err.(*pairing.APIError); ok {
-		return api.Status == 401 || api.Status == 403 || api.Status == 404 || api.Status == 410
-	}
-	return false
+	var api *pairing.APIError
+	return errors.As(err, &api) && (api.Status == 401 || api.Status == 403 || api.Status == 404 || api.Status == 410)
 }
 
 func (s *Service) applyStatus(st pairing.SessionStatus) {

@@ -78,9 +78,7 @@ self.onmessage = ({data: {port}}) => {
   const blobUrls = [];
   const active = new Set();
   const controller = new AbortController();
-  const pendingImages = new Map();
   const slideOwners = new Map();
-  let thumbnail = false;
   let playbackOwner;
   const createUrl = (bytes, mimeType = "image/png") => {
     const url = URL.createObjectURL(new Blob([bytes], {type: mimeType}));
@@ -142,12 +140,11 @@ self.onmessage = ({data: {port}}) => {
         import("ooxml-core/pptx"), import("./pptx-slide-parser.mjs"),
       ]);
       if (closed) throw deckClosed;
-      const {playbackLoadOptions, thumbnailLoadOptions} = parser;
+      const {playbackLoadOptions} = parser;
       parseDeckSlide = parser.parseDeckSlide;
       handler = new PptxHandler();
-      thumbnail = data.purpose === "thumbnail";
-      const hasInitialSlide = !thumbnail && Number.isInteger(data.initialSlide);
-      const options = {...(thumbnail ? thumbnailLoadOptions : playbackLoadOptions)};
+      const hasInitialSlide = Number.isInteger(data.initialSlide);
+      const options = {...playbackLoadOptions};
       if (hasInitialSlide) options.slideIndices = [Math.max(0, data.initialSlide)];
       options.metafilePreviewSize = data.metafilePreviewSize;
       options.readSelectedEntry = (entry, alreadyRead, limits) => {
@@ -167,38 +164,6 @@ self.onmessage = ({data: {port}}) => {
       if (documentError) throw documentError;
       const ranged = Boolean(archive);
       const byteLength = archive?.byteLength ?? buffer.byteLength;
-      if (thumbnail) {
-        if (handler.thumbnailNeedsDocument?.()) {
-          throw new Error("PowerPoint thumbnail needs a document");
-        }
-        const {resolveTableStyleImageUrls} = await import("ooxml-ui/pptx/loader");
-        const tableStyleMap = await resolveTableStyleImageUrls(
-          parsed.tableStyleMap,
-          path => handler.getImageData(path),
-        );
-        if (closed) throw deckClosed;
-        if (documentError) throw documentError;
-        return {
-          ready: true,
-          ranged,
-          inputBytes: byteLength,
-          deck: {
-            totalSlideCount: parsed.totalSlideCount ?? parsed.slides?.length ?? 0,
-            canvasSize: {
-              width: parsed.width ?? 960,
-              height: parsed.height ?? 540,
-            },
-            headerFooter: parsed.headerFooter ?? {},
-            customProperties: parsed.customProperties ?? [],
-            firstSlideNumber: parsed.firstSlideNumber,
-            theme: parsed.theme,
-            colorScheme: parsed.theme?.colorScheme,
-            fontScheme: parsed.theme?.fontScheme,
-            formatScheme: parsed.theme?.formatScheme,
-            tableStyleMap,
-          },
-        };
-      }
       if (!hasInitialSlide) return {ready: true, ranged, inputBytes: byteLength};
       const totalSlideCount = parsed.totalSlideCount ?? parsed.slides?.length ?? 0;
       let actualSlide = Math.max(0, data.initialSlide);
@@ -309,14 +274,9 @@ self.onmessage = ({data: {port}}) => {
     const owner = {signal: controller.signal, priority: data.priority ?? 0, createUrl};
     slideOwners.set(key, owner);
     // Playback parses one slide at a time. Its queued pictures share the slide priority.
-    if (!thumbnail) playbackOwner = owner;
+    playbackOwner = owner;
     try {
-      const replay = thumbnail && {
-        pending: pendingImages,
-        owner, render,
-        prepared() { if (!closed) port.postMessage({id: data.id, prepared: true}); },
-      };
-      const loaded = await parseDeckSlide(handler, data.index, blobUrls, data.width, replay);
+      const loaded = await parseDeckSlide(handler, data.index, blobUrls, data.width);
       if (documentError) throw documentError;
       return {loaded};
     } finally {

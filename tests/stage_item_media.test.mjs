@@ -125,7 +125,7 @@ test("PowerPoint descriptors establish one opaque deck allow-list key", () => {
 });
 
 test("stage markup and styles provide thumbnail and audio panels", () => {
-  assert.match(html, /img-src 'self' file: data: blob:/);
+  assert.match(html, /img-src 'self' file: ems-thumbnail: data: blob:/);
   assert.match(html, /worker-src 'self' blob:/);
   assert.match(html, /id="stageNextMedia"/);
   assert.match(html, /id="stageNextPptx"/);
@@ -140,7 +140,7 @@ test("stage renderer only accepts file thumbnails and reuses one parsed deck", (
   assert.match(renderer, /parsed\.protocol === "file:"/);
   assert.match(renderer, /new PptxPlayback\(viewport\)/);
   assert.match(renderer, /viewer\.renderSlide\(slideIndex, 0, false, \[\], isCurrent\)/);
-  assert.match(renderer, /pptxSlideBitmap\(\{/);
+  assert.match(renderer, /emsThumbnailUrlFromMediaUrl\(/);
   assert.doesNotMatch(renderer, /pptx-renderer/);
   assert.match(renderer, /const key = `\$\{media\.deckKey\}:\$\{media\.revision \|\| ""\}`/);
   assert.match(renderer, /const media = content\.nextMedia \|\| null/);
@@ -153,7 +153,7 @@ test("control and main wire schedule thumbnails through guarded IPC", () => {
   assert.match(liveOutputs, /invoke\("stage-item-thumbnail", \{ kind, path: filePath, revision \}\)/);
   assert.match(liveOutputs, /kind === "image" \|\| kind === "video"/);
   assert.match(main, /assertControlSender\(event\);\s+if \(request\?\.kind !== "video" && request\?\.kind !== "image"\)/);
-  assert.match(main, /pptxThumbnailService\.renderStageImage\(pathToFileURL\(localPath\)\.href\)/);
+  assert.match(main, /pptxThumbnailService\.renderStageImage\(localPath\)/);
   assert.match(main, /STAGE_IMAGE_THUMBNAIL_CACHE_LIMIT = 200/);
   assert.match(main, /rm\(entry\.filePath, \{ force: true \}\)/);
   assert.match(main, /event\.sender !== stageWindow\.webContents/);
@@ -195,9 +195,8 @@ test("stage countdown ticks are finite and carry cue identity every time", () =>
   assert.match(operatorChrome, /!Number\.isFinite\(currentTime\)/);
 });
 
-test("media-library PowerPoint cards cache a single-slide bitmap", () => {
-  assert.match(mediaLibrary, /renderPptxSlidePng\(\{/);
-  assert.match(mediaLibrary, /thumbnailDataUrl\(png.bytes\)/);
+test("media-library PowerPoint cards cache a single-slide thumbnail URL", () => {
+  assert.match(mediaLibrary, /emsThumbnailUrlFromMediaUrl\(mediaUrl,\s*0,/);
   assert.match(mediaLibrary, /rememberPosterUrl\(cacheKey, url\)/);
-  assert.doesNotMatch(mediaLibrary, /pptx-renderer|renderPptxFirstSlideThumbnail/);
+  assert.doesNotMatch(mediaLibrary, /pptx-renderer|renderPptxFirstSlideThumbnail|renderPptxSlidePng/);
 });

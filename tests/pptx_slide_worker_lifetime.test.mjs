@@ -29,10 +29,10 @@ test("a failed channel handoff releases the listener and a fresh worker can open
     if (instance === 1) throw new Error("worker unavailable");
     port.onmessage = ({data}) => port.postMessage({id: data.id, ready: true});
   });
-  assert.throws(() => openSlideWorker(new Uint8Array(4), null, "thumbnail"), /worker unavailable/);
+  assert.throws(() => openSlideWorker(new Uint8Array(4), null, "playback"), /worker unavailable/);
   assert.equal(getEventListeners(instances[0], "error").length, 0);
   assert.equal(instances[0].terminated, true);
-  const replacement = openSlideWorker(new Uint8Array(4), null, "thumbnail");
+  const replacement = openSlideWorker(new Uint8Array(4), null, "playback");
   return replacement.ready.finally(() => replacement.dispose());
 });
 
@@ -46,8 +46,8 @@ test("a lost session port immediately releases its reader and preserves the othe
       if (data.type === "parse" && !first) port.postMessage({id: data.id, loaded: {slide: {name: "live"}}});
     };
   });
-  const first = openSlideWorker(new Uint8Array(4), null, "thumbnail");
-  const second = openSlideWorker(new Uint8Array(4), null, "thumbnail");
+  const first = openSlideWorker(new Uint8Array(4), null, "playback");
+  const second = openSlideWorker(new Uint8Array(4), null, "playback");
   try {
     await Promise.all([first.ready, second.ready]);
     await assert.rejects(first.parse(0, 208), /closed/i);
@@ -84,7 +84,7 @@ test("a timeout wakes sibling requests and an old deck cannot retire the replace
     };
   });
   t.mock.timers.enable({apis: ["setTimeout"]});
-  const deck = () => openSlideWorker(new Uint8Array(4), null, "thumbnail");
+  const deck = () => openSlideWorker(new Uint8Array(4), null, "playback");
   const first = deck(), second = deck();
   let next;
   try {
@@ -127,7 +127,7 @@ test("concurrent range reads leave the archive's cached ArrayBuffer intact", asy
       for (const id of [1, 2]) range.postMessage({id, name: "shared.emf"});
     };
   });
-  const worker = openSlideWorker(undefined, {read: () => cached, parts: [], byteLength: 2}, "thumbnail");
+  const worker = openSlideWorker(undefined, {read: () => cached, parts: [], byteLength: 2}, "playback");
   try {
     await worker.ready;
     assert.deepEqual(received, [[17, 42], [17, 42]]);
