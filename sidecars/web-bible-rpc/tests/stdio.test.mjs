@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { once } from "node:events";
+import http from "node:http";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { WebBibleRpcClient } from "../../../src/main-process/web_bible_rpc_client.mjs";
+
+const devRoot = fileURLToPath(new URL("../../../derived/", import.meta.url));
+const deviceId = "123e4567-e89b-42d3-a456-426614174000";
+const token = "LegacySecretThatMustNeverAppearInErrors1234";
+const privateText = "PrivateServerDetailsMustNotAppearInErrors";
+
+function rejects(code) {
+  return (error) => {
+    assert.equal(error.code, code);
+    for (const secret of [deviceId, token, privateText]) assert.ok(!error.message.includes(secret));
+    return true;
+  };
+}
+
+async function setup(t) {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks));
+    requests.push({ path: req.url, headers: req.headers, body });
+    const reply = state.reply(req.url, body);
+    res.writeHead(reply.status ?? 200, { "Content-Type": "application/json", ...reply.headers });
+    if (reply.chunked) res.write("");
+    res.end(reply.raw ?? JSON.stringify(reply.data));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const client = new WebBibleRpcClient({ devRoot, allowLoopbackHttp: true });
+  t.after(() => {
+    client.close();
+    server.close();
+    server.closeAllConnections();
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const call = (method, ...args) => client.call(method, args);
+  const state = { call, requests, origin, enroll: (options = { origin }) => call("webBible.enrollProvider", "apibible", options) };
+  return state;
+}
+
+test("stdio fails closed without a profile, redacts errors and continues after malformed JSON", () => {
+  const client = new WebBibleRpcClient({ devRoot });
+  const lines = ["get", "set", "delete"].map((op, id) => JSON.stringify({
+    method: `webBible.credentials.${op}`, id,
+    params: ["apibible", deviceId, ...(op === "set" ? [{ origin: "https://ems.church", token }] : [])],
+  }));
+  lines.push("", `{"token":"${token}"`, JSON.stringify({ id: "ok", method: "bible.ready" }));
+  const result = spawnSync(client.binaryPath(), [], {
+    env: { ...process.env, EMS_BIBLE_PROFILE_DIR: "" }, encoding: "utf8", input: lines.join("\r\n"),
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.ok(!result.stdout.includes(token));
+  const responses = result.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual(responses.map(r => r.error?.code), [-32000, -32000, -32000, -32700, undefined]);
+  assert.deepEqual(responses.at(-1), { jsonrpc: "2.0", id: "ok", result: { ready: true } });
+});
+
+test("enrollment and renewal send only the intended headers and do not configure a connection", async t => {
+  const h = await setup(t);
+  const success = {
+    deviceId: deviceId.toUpperCase(), accessToken: "ems2_" + "A".repeat(75),
+    tokenType: "Bearer", expiresAt: Date.now() + 60_000, extra: privateText,
+  };
+  h.reply = () => ({ data: success, headers: { "Content-Type": "application/json; charset=utf-8" } });
+  for (const renewal of [false, true]) {
+    const options = { origin: h.origin + "/", ...(renewal && { token, deviceId: deviceId.toUpperCase() }) };
+    assert.deepEqual(await h.enroll(options), {
+      origin: h.origin, deviceId, token: success.accessToken, tokenType: "Bearer", expiresAt: success.expiresAt,
+    });
+    const request = h.requests.at(-1);
+    assert.equal(request.path, "/v1/enroll");
+    assert.deepEqual(request.body, {});
+    assert.equal(request.headers.authorization, renewal ? `Bearer ${token}` : undefined);
+    assert.equal(request.headers["x-ems-device"], renewal ? deviceId : undefined);
+    assert.equal(request.headers["cache-control"], "no-store");
+    const [status] = await h.call("webBible.listProviders");
+    assert.equal(status.connected, false);
+    assert.equal(status.deviceId, "");
+    assert.equal(status.lastError, undefined);
+  }
+});
+
+test("enrollment rejects malformed inputs before network access", async t => {
+  const h = await setup(t);
+  h.reply = () => ({ status: 500, data: {} });
+  const { origin } = h;
+  for (const options of [null, [], {}, { origin: 7 }, { origin, token }, { origin, deviceId },
+    { origin, deviceId: null, token: null }, { origin, token, deviceId: " " + deviceId },
+    { origin, token: token + "\r\nX-Test: 1", deviceId }, { origin, token: "X".repeat(129), deviceId },
+    { origin, extra: privateText }]) await assert.rejects(h.enroll(options), rejects(-32602));
+  for (const bad of ["", " ", "/", "https://example.com", "https://evil-ems.church", "https://ems.church.evil",
+    "http://ems.church", "https://secret@ems.church", "https://-test.ems.church", "https://b..ems.church",
+    "https://ems.church:0", "https://ems.church:65536", "https://ems.church//", "http://localhost:8788",
+    "http://127.0.0.2", "http://[::1]", origin + "/v1", origin + "?x", origin + "#x", "x".repeat(2049)])
+    await assert.rejects(h.enroll({ origin: bad }), rejects(-32602));
+  const locked = new WebBibleRpcClient({ devRoot });
+  t.after(() => locked.close());
+  await assert.rejects(locked.call("webBible.enrollProvider", ["apibible", { origin }]), rejects(-32602));
+  assert.equal(h.requests.length, 0);
+});
+
+test("enrollment validates response shape, expiry, size, redirects and sanitized errors", async t => {
+  const h = await setup(t);
+  const valid = { deviceId, accessToken: token, tokenType: "Bearer", expiresAt: Date.now() + 60_000 };
+  const renew = () => h.enroll({ origin: h.origin, deviceId, token });
+  const boundary = JSON.stringify(valid).padEnd(4096);
+  h.reply = () => ({ raw: boundary });
+  assert.equal((await renew()).token, token);
+  for (const reply of [
+    { raw: "bad JSON" }, { data: null }, { data: [] }, { data: {} },
+    { raw: `{"deviceId":"${privateText}",${JSON.stringify(valid).slice(1)}` },
+    { raw: boundary + " ", chunked: true }, { raw: boundary + " ", headers: { "Content-Length": 4097 } },
+    { data: valid, headers: { "Content-Type": "text/plain" } },
+  ]) {
+    h.reply = () => reply;
+    await assert.rejects(renew(), rejects(-32000));
+  }
+  for (const [key, values] of Object.entries({
+    deviceId: [undefined, " " + deviceId, "abcdefab-1234-4567-890a-123456789abc"],
+    accessToken: [undefined, ".", 42, token + ".", "A".repeat(129)], tokenType: [undefined, "Basic", null],
+    expiresAt: [undefined, -1, null, Date.now() - 1000, "9999999999999", 9999999999999.5, 2 ** 53],
+  })) {
+    for (const value of values) {
+      h.reply = () => ({ data: { ...valid, [key]: value } });
+      await assert.rejects(renew(), rejects(-32000));
+    }
+  }
+  for (const status of [201, 204, 301, 302, 303, 307, 308, 400, 401, 403, 404, 429, 500, 502, 503]) {
+    h.reply = () => ({ status, headers: { Location: h.origin + "/redirect" }, data: { error: privateText + token } });
+    await assert.rejects(renew(), rejects(status === 401 ? -32001 : -32000));
+  }
+  assert.ok(h.requests.every(r => r.path === "/v1/enroll"));
+  assert.deepEqual(await h.call("webBible.ready"), { ready: true });
+});
+
+test("translation, passage, search, caching, view retries and deduplication share one process", async t => {
+  const h = await setup(t);
+  const { origin, call } = h;
+  const version = "apibible.test";
+  const book = { id: 43, code: "JHN", name: "John", title: "John", abbreviation: "Jhn", testament: "NT",
+    chapters: 21, numbers: [1, 3], aliases: ["Jn"] };
+  const rows = [{ verse: 16, verseNumber: 16, text: "First." }, { verse: 17, verseNumber: 17, verseEnd: 18, text: "Second." }];
+  const receipt = "private-receipt";
+  const data = {
+    "/v1/versions": { versions: [{ id: "test", abbreviation: "T", name: "Test", notice: "Notice", shortText: "T", infoUrl: "" }] },
+    "/v1/books": { books: [book] },
+    "/v1/chapter": { rows, receipt, maxAgeMs: 60_000, copyright: "chapter notice" },
+    "/v1/search": { receipt, maxAgeMs: 60_000, results: [
+      { bookCode: "JHN", chapter: 3, verse: 16, reference: "John 3:16", text: "First." },
+    ] },
+    "/v1/view": { accepted: true },
+  };
+  let offline = false;
+  h.reply = route => route === "/v1/view" && offline ? { status: 503, data: {} } : { data: data[route] };
+  const status = () => call("webBible.listProviders").then(s => s[0]);
+  assert.deepEqual(await call("bible.getVersions"), []);
+  await call("webBible.configureProvider", "apibible", { origin, token, deviceId });
+  const [meta] = await call("bible.getVersions");
+  assert.equal(meta.abbreviation, version);
+  assert.equal(meta.attribution.abbreviation, "T");
+  assert.equal(meta.attribution.requiresAttribution, true);
+  assert.deepEqual((await call("bible.getBookMetadata", version)).books, [book]);
+  assert.equal(await call("bible.getBookInfo", version, "Jn"), 21);
+  assert.equal(await call("bible.getChapterInfo", version, "John", 3), 18);
+  assert.equal((await call("bible.resolveReference", version, "Jn 3 : 16")).reference, "John 3:16");
+  assert.equal((await call("bible.suggestReferences", version, "Joh")).suggestions[0].label, "John 1");
+  assert.equal((await call("bible.getPassage", version, "John 3:15")).error, "Verse unavailable.");
+  const passage = await call("bible.getPassage", version, "JHN 3:16-18");
+  assert.equal(passage.text, "16. First.\n17. Second.");
+  assert.deepEqual(passage.verses, rows);
+  assert.deepEqual(passage.selectedVerses, [16, 17]);
+  assert.equal(passage.attribution.copyright, "chapter notice");
+  assert.ok(!JSON.stringify(passage).includes(receipt));
+  const text = await call("bible.getText", version, "John", "3:18");
+  assert.deepEqual(text.verseRows, [rows[1]]);
+  assert.notEqual(passage.attribution.viewId, text.attribution.viewId);
+  assert.equal((await status()).cacheEntries, 1);
+  assert.deepEqual(h.requests.map(r => r.path), ["/v1/versions", "/v1/books", "/v1/chapter"]);
+  const search = await call("bible.searchText", version, " first ", { limit: 100, offset: 501 });
+  assert.deepEqual(h.requests.at(-1).body, { id: "test", query: "first", limit: 50, offset: 500 });
+  assert.equal(search.results[0].book, "John");
+  const event = { viewId: passage.attribution.viewId, reference: passage.reference, displayKind: "preview" };
+  offline = true;
+  assert.deepEqual(await call("bible.reportUsage", event), { accepted: true, queued: true, deduplicated: false });
+  assert.equal((await status()).pendingViews, 1);
+  offline = false;
+  assert.equal((await call("bible.reportUsage", event)).deduplicated, true);
+  assert.equal((await call("bible.reportUsage", { ...event, version, displayKind: "live" })).deduplicated, false);
+  assert.equal((await status()).pendingViews, 0);
+  const views = h.requests.filter(r => r.path === "/v1/view");
+  assert.equal(views.length, 3);
+  for (const view of views) assert.deepEqual(view.body, { receipt, sessionId: views[0].body.sessionId });
+  await call("webBible.purgeCache", "apibible");
+  assert.equal((await status()).cacheEntries, 0);
+  await assert.rejects(call("bible.reportUsage", event), rejects(-32000));
+  h.reply = () => ({ status: 401, data: { error: token + privateText } });
+  await assert.rejects(call("bible.getPassage", version, "John 3"), rejects(-32001));
+  assert.ok(!(await status()).lastError.includes(token));
+  assert.equal((await call("webBible.configureProvider", "apibible", null)).connected, false);
+});

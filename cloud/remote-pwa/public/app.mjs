@@ -29,6 +29,16 @@ import {
   thumbnailGet,
 } from "./protocol.mjs";
 
+// The remote can display licensed Scripture on any tab.
+Object.defineProperty(window, "print", { value: () => {}, writable: false, configurable: false });
+window.addEventListener("keydown", (event) => {
+  const p = event.code === "KeyP" || event.key?.toLowerCase() === "p";
+  if (event.key === "Print" || (p && (event.ctrlKey || event.metaKey))) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
 const STORE_KEY = "ems-remote.device.v1";
 const NAME_KEY = "ems-remote.name";
 const BACKGROUND_PING_MS = 20_000;

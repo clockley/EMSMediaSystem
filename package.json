@@ -8,6 +8,7 @@
     "test": "make -j test",
     "test:js": "make test-js",
     "test:go": "make -j test-go",
+    "test:dotnet": "make test-dotnet",
     "test:rust": "make test-rust",
     "test:slides": "node --test tests/resolved_*.test.mjs tests/song_slide_order.test.mjs tests/video_poster.test.mjs",
     "test:slides:browser": "electron --headless --no-sandbox tests/browser/resolved-measurement.electron.cjs",

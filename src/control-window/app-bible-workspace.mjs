@@ -14,7 +14,12 @@ the Free Software Foundation, either version 3 of the License, or
  */
 
 import { adjacentBibleVerseEntry } from "../shared/bible-verse-navigation.mjs";
+import { createBibleVersionPicker } from "./bible-version-picker.mjs";
 import { bibleTextVerseRows, scriptureDisplayReference } from "../shared/app-bible-reference-utils.mjs";
+import {
+  isWebBibleVersion,
+  MAX_WEB_BIBLE_SELECTED_VERSES,
+} from "../shared/bible-providers.mjs";
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
 import { activateAudienceSlipstream } from "../shared/audience-playback-activation.mjs";
 import { createAsyncActionCoalescer } from "../shared/async-operation-ownership.mjs";
@@ -309,6 +314,7 @@ function confirmScriptureTake(revision, outputs) {
 }
 
 const bibleVersionMetadataByKey = new Map();
+let bibleVersionPicker;
 
 const projectScriptureOverrides = {
   fontFamily: "",
@@ -518,6 +524,31 @@ function levenshteinDistanceWithin(source, target, maxDistance) {
   return previous[targetLength];
 }
 
+function firstBibleBookReference(books) {
+  for (const book of books) {
+    const name = String(book?.name || "").trim();
+    if (!name) continue;
+    // Local Bibles report verse counts. Web Bibles list the chapter numbers
+    // directly, which can start after chapter one for a partial book.
+    let chapter = book.chapters > 0 ? 1 : 0;
+    if (book.verseCounts?.length) {
+      chapter = book.verseCounts.findIndex(count => count > 0) + 1;
+    } else if (book.numbers?.length) {
+      chapter = book.numbers.find(number => number > 0);
+    }
+    if (!chapter) continue;
+    return {
+      reference: `${name} ${chapter}:1`,
+      book: name,
+      bookAbbreviation: String(book.abbreviation || "").trim(),
+      chapter,
+      verse: 1,
+      verseEnd: 0,
+    };
+  }
+  return null;
+}
+
 async function bibleBookLookupForVersion(version) {
   const normalizedVersion = normalizedProjectBibleVersion(version || DEFAULT_BIBLE_VERSION);
   if (bibleBookLookupByVersion.has(normalizedVersion)) {
@@ -573,6 +604,7 @@ async function bibleBookLookupForVersion(version) {
         aliasToBook,
         aliasKeys: Array.from(aliasToBook.keys()),
         ambiguousAliases,
+        firstReference: firstBibleBookReference(metadata.books),
       };
       bibleBookLookupByVersion.set(normalizedVersion, lookup);
       return lookup;
@@ -601,15 +633,20 @@ function bibleVersionAliasMap() {
     map.set(key, normalizedVersion);
   };
 
+  const isWebKey = (val) =>
+    typeof isWebBibleVersion === "function" ? isWebBibleVersion(val) : false;
   addVersionAlias(DEFAULT_BIBLE_VERSION, DEFAULT_BIBLE_VERSION);
   const versionSelect = document.getElementById("bibleVersionSelect");
-  if (versionSelect) {
-    for (const option of Array.from(versionSelect.options)) {
+  for (const option of versionSelect ? Array.from(versionSelect.options) : []) {
+    if (!isWebKey(option.value)) {
       addVersionAlias(option.value, option.value);
       addVersionAlias(option.textContent || option.value, option.value);
     }
   }
-  for (const metadata of bibleVersionMetadataByKey.values()) {
+  const orderedMetadata = Array.from(bibleVersionMetadataByKey.values()).sort(
+    (a, b) => Number(isWebKey(a?.abbreviation)) - Number(isWebKey(b?.abbreviation)),
+  );
+  for (const metadata of orderedMetadata) {
     const abbreviation = normalizedProjectBibleVersion(metadata?.abbreviation || DEFAULT_BIBLE_VERSION);
     addVersionAlias(abbreviation, abbreviation);
     addVersionAlias(metadata?.version, abbreviation);
@@ -618,6 +655,12 @@ function bibleVersionAliasMap() {
     addVersionAlias(metadata?.attribution?.version, abbreviation);
     addVersionAlias(metadata?.attribution?.shortText, abbreviation);
     addVersionAlias(metadata?.attribution?.text, abbreviation);
+  }
+  if (versionSelect) {
+    for (const option of Array.from(versionSelect.options)) {
+      addVersionAlias(option.value, option.value);
+      addVersionAlias(option.textContent || option.value, option.value);
+    }
   }
   return map;
 }
@@ -727,7 +770,10 @@ async function parseBibleReferenceLookupInput(rawReference, options = {}) {
       version: fallbackVersion,
       explicitVersion: false,
     };
-  const version = normalizedProjectBibleVersion(withVersion.version || fallbackVersion);
+  let version = normalizedProjectBibleVersion(withVersion.version || fallbackVersion);
+  if (withVersion.explicitVersion && bibleVersionPicker) {
+    version = await bibleVersionPicker.preferredVersion(version);
+  }
   const reference = await normalizeBibleReferenceQueryForLookup(withVersion.reference, version);
   return {
     reference,
@@ -843,67 +889,40 @@ async function bibleReferenceAllBooks() {
 }
 
 async function firstBibleReferenceForVersion(version) {
-  try {
-    const metadata = await bibleAPI.getBookMetadata(version || DEFAULT_BIBLE_VERSION);
-    if (metadata?.error) return null;
-    const firstBook = (Array.isArray(metadata?.books) ? metadata.books : []).find(
-      (book) => String(book?.name || "").trim() && Number(book?.verseCounts?.[0]) > 0,
-    );
-    const book = String(firstBook?.name || "").trim();
-    if (!book) return null;
-    return {
-      reference: `${book} 1:1`,
-      book,
-      bookAbbreviation: String(firstBook.abbreviation || "").trim(),
-      chapter: 1,
-      verse: 1,
-      verseEnd: 0,
-    };
-  } catch {
-    return null;
-  }
+  const lookup = await bibleBookLookupForVersion(version);
+  return lookup?.firstReference || null;
 }
 
 async function selectFirstBibleReferenceForVersion(version) {
   const firstReference = await firstBibleReferenceForVersion(version);
   if (!firstReference) return false;
-  if (
-    normalizedProjectBibleVersion(bibleDesignerState.version) !==
-    normalizedProjectBibleVersion(version)
-  ) {
-    return false;
-  }
-  Object.assign(bibleDesignerState, firstReference, {
-    text: "",
-    selectedVerses: [],
-    verseRows: [],
-    verseSelector: "",
-    currentSlideId: null,
-    lowerThirdSegmentIndex: 0,
-    currentLowerThirdSlideId: null,
-  });
-  bibleVerseSelection.verses.clear();
-  bibleVerseSelection.anchor = 0;
-  const referenceInput = document.getElementById("bibleReferenceInput");
-  if (referenceInput) referenceInput.value = firstReference.reference;
-  return true;
+  return applyBibleVersionReference(version, firstReference);
 }
 
 async function selectBibleReferenceForVersion(version, preferredReference) {
-  const resolvedReference = normalizeScriptureReference(preferredReference || "")
+  // An existing book must match the new catalog directly. Typo correction
+  // used for typed searches could otherwise turn a missing book into another.
+  const reference = compactBibleReferenceSpacing(preferredReference);
+  const bookKey = normalizeBibleLookupToken(parseScriptureReference(reference).book);
+  const lookup = await bibleBookLookupForVersion(version);
+  const resolvedReference = reference && (!bookKey || !lookup || lookup.aliasToBook.has(bookKey))
     ? await normalizeBibleReferenceInput(preferredReference, version)
     : null;
+  if (!resolvedReference) {
+    return selectFirstBibleReferenceForVersion(version);
+  }
+  return applyBibleVersionReference(version, resolvedReference);
+}
+
+function applyBibleVersionReference(version, resolvedReference) {
   if (
     normalizedProjectBibleVersion(bibleDesignerState.version) !==
     normalizedProjectBibleVersion(version)
   ) {
     return false;
   }
-  if (!resolvedReference) {
-    return selectFirstBibleReferenceForVersion(version);
-  }
 
-  const selectedVerses = resolvedReference.selectedVerses.length > 0
+  const selectedVerses = resolvedReference.selectedVerses?.length > 0
     ? resolvedReference.selectedVerses
     : resolvedReference.verse > 0
       ? [resolvedReference.verse]
@@ -1073,20 +1092,13 @@ function isBibleReferenceSuggestionsOpen() {
   return Boolean(suggestionsEl && suggestionsEl.hidden === false);
 }
 
-// Schedule-list-only display label: swaps the full book name for its
-// abbreviation (falling back to the full reference when no abbreviation is
-// supplied by the backend) so long references like "1 Thessalonians 1:12"
-// fit the sidebar without a renderer-side metadata cache.
-function bibleQueueItemDisplayName(item) {
-  const fallback = item?.name || "";
-  const bible = item?.bible;
-  if (!bible) return fallback;
+function bibleQueueItemDisplayNames(item) {
+  const bible = item?.bible || {};
   // item.path is the identity of a scheduled scripture, so the reference it
   // encodes decides the label. Verse metadata stored on the entry can describe a
   // wider passage than this row, which would otherwise label sibling rows alike.
-  const reference = normalizeScriptureReference(
-    parseBibleQueuePath(item.path)?.reference || bible.reference || "",
-  );
+  const pathEntry = parseBibleQueuePath(item?.path);
+  const reference = normalizeScriptureReference(pathEntry?.reference || bible.reference);
   const parsedReference = parseScriptureReference(reference);
   const book = String(parsedReference.book || bible.book || "").trim();
   const chapter = Number.isFinite(parsedReference.chapter)
@@ -1094,21 +1106,36 @@ function bibleQueueItemDisplayName(item) {
     : Number.isFinite(bible.chapter)
       ? bible.chapter
       : null;
-  if (!book || !chapter) return fallback;
-  const abbreviation =
-    String(bible.book || "").trim().toLowerCase() === book.toLowerCase()
-      ? String(bible.bookAbbreviation || "").trim()
-      : "";
-  if (!abbreviation || abbreviation.toLowerCase() === book.toLowerCase()) return fallback;
-  const selectedVerses = parsedReference.verseSelector
-    ? verseNumbersFromSelector(parsedReference.verseSelector, 500)
-    : bibleSelectedVersesForEntry(bible);
-  const shortReference =
-    selectedVerses.length > 0
-      ? referenceForBibleVerseNumbers(abbreviation, chapter, selectedVerses)
-      : `${abbreviation} ${chapter}`;
-  const version = String(bible.version || "").trim();
-  return version ? `${shortReference} ${version}` : shortReference;
+  let fullReference = reference || "Bible";
+  if (book && chapter && !parsedReference.verseSelector) {
+    fullReference = referenceForBibleVerseNumbers(book, chapter, bibleSelectedVersesForEntry(bible));
+  }
+  // Keep short names like John readable and save space for longer books.
+  const abbreviation = String(bible.bookAbbreviation || "").trim();
+  const shortenBook = book.length > 8 && abbreviation && abbreviation.length < book.length &&
+    String(bible.book || "").trim().toLowerCase() === book.toLowerCase();
+  const shortReference = shortenBook
+    ? abbreviation + fullReference.slice(book.length)
+    : fullReference;
+
+  // Reopened projects store the version key only. Fresh entries can also
+  // supply their translation directly while the version list is loading.
+  const version = String(pathEntry?.version || bible.version || "").trim();
+  const metadata = bibleVersionMetadataByKey.get(version);
+  const saved = bible.version === version ? bible.attribution : null;
+  const official = [metadata?.attribution?.abbreviation, saved?.abbreviation]
+    .find(value => value && value !== version);
+  const name = [metadata?.version, saved?.version].find(value => value && value !== version);
+  const translation = isWebBibleVersion(version)
+    ? official || name || metadata?.providerLabel || "API.Bible"
+    : scriptureDisplayReference("", version, { abbreviation: official });
+  const fullTranslation = name && translation && name !== translation
+    ? `${name} (${translation})`
+    : translation;
+  return {
+    label: [shortReference, translation].filter(Boolean).join(" · "),
+    title: [fullReference, fullTranslation].filter(Boolean).join(" · "),
+  };
 }
 
 function isBiblePresentationActive() {
@@ -1264,6 +1291,14 @@ function buildBibleTextMessage(entry = bibleDesignerState, opts = {}) {
     : "";
   const fullBodyText = cleanBibleVerseTextForDisplay(entry.text);
   const attribution = biblePresentationAttribution(entry);
+  const requiresAttribution = Boolean(
+    attribution?.requiresAttribution ||
+      (isWebBibleVersion(entry.version) && attribution?.publicDomain !== true),
+  );
+  const attributionLine =
+    attribution?.publicDomain === true
+      ? ""
+      : String(attribution?.shortText || attribution?.text || "").trim();
   const referenceText = scriptureDisplayReference(entry.reference, entry.version, attribution);
   const referencePresentation = scriptureReferencePresentationForBackground(
     style.backgroundColor,
@@ -1287,7 +1322,8 @@ function buildBibleTextMessage(entry = bibleDesignerState, opts = {}) {
     chromaKeyColor: style.lowerThirdChromaKeyColor,
     referenceText,
     attribution,
-    attributionText: "",
+    attributionText: attributionLine,
+    requiresAttribution,
     referenceColor: referencePresentation.color,
     referenceTextShadow: referencePresentation.shadow,
     referenceFontSize: SCRIPTURE_REFERENCE_FONT_SIZE,
@@ -1743,6 +1779,7 @@ function applyBiblePreview(entry = bibleDesignerState, opts = {}) {
   applyOperatorSelectionContrast(audienceRender, audienceMessage);
   markAudiencePreviewTextSelection(audienceText, lowerThirdMessage?.bodyText);
   syncBibleOperatorPreviewState(audienceMessage);
+  reportWebBiblePreviewUsage(audienceMessage);
   if (lowerThirdEnabled && lowerThirdMessage) {
     const lowerThirdLive = Boolean(
       bibleLowerThirdOutputActive &&
@@ -2108,6 +2145,7 @@ function installBibleVerseNavigation() {
   bind("bibleVerseFollowLive", "change", cancelBibleVerseNavigation);
   bind("bibleReferenceInput", "input", cancelBibleVerseNavigation);
   bind("bibleVersionSelect", "change", cancelBibleVerseNavigation);
+  bind("bibleEditionSelect", "change", cancelBibleVerseNavigation);
   for (const id of ["bibleVerseList", "bibleSearchResults", "bibleReferenceSuggestions", "bibleRecentList"]) {
     bind(id, "click", cancelBibleVerseNavigation, true);
   }
@@ -2458,9 +2496,8 @@ function rememberRecentScripture(entry) {
 
 async function openRecentScripture(item) {
   const versionSelect = document.getElementById("bibleVersionSelect");
-  const versionAvailable = Array.from(versionSelect?.options || []).some(
-    (option) => option.value === item.version,
-  );
+  const versionAvailable = bibleVersionMetadataByKey.has(item.version) ||
+    Array.from(versionSelect?.options || []).some(option => option.value === item.version);
   if (!versionAvailable) {
     showGnomeToast(`${item.version} is not installed`);
     return false;
@@ -2680,12 +2717,7 @@ async function syncBibleStateFromControls() {
     resolvedReference?.version || nextVersion,
   );
   if (versionSelect && versionSelect.value !== effectiveVersion) {
-    const hasVersionOption = Array.from(versionSelect.options).some(
-      (option) => option.value === effectiveVersion,
-    );
-    if (hasVersionOption) {
-      versionSelect.value = effectiveVersion;
-    }
+    selectBibleVersion(versionSelect, effectiveVersion);
   }
   if (bibleDesignerState.version !== effectiveVersion) {
     bibleDesignerState.text = "";
@@ -5339,26 +5371,75 @@ function setBibleVersionMetadata(versions) {
   });
 }
 
+let bibleProvidersChangedUnsubscribe = null;
+const reportedPreviewWebBibleViews = new Set();
+
+function reportWebBiblePreviewUsage(message) {
+  const viewId = message?.attribution?.viewId;
+  if (!viewId || !String(message?.bodyText || message?.text || "").trim()) return;
+  const reference = String(message.reference || message.referenceText || "").trim();
+  const dedupKey = `${viewId}:preview:${reference}`;
+  if (reportedPreviewWebBibleViews.has(dedupKey)) return;
+  if (reportedPreviewWebBibleViews.size >= 512) reportedPreviewWebBibleViews.clear();
+  reportedPreviewWebBibleViews.add(dedupKey);
+  void bibleAPI
+    ?.reportUsage?.({
+      version: String(message.version || ""),
+      viewId: String(viewId),
+      displayKind: "preview",
+      reference,
+    })
+    ?.catch?.(() => {});
+}
+
+function ensureBibleProvidersChangedSubscription() {
+  if (bibleProvidersChangedUnsubscribe || typeof bibleAPI?.onProvidersChanged !== "function") {
+    return;
+  }
+  bibleProvidersChangedUnsubscribe = bibleAPI.onProvidersChanged(() => {
+    void loadBibleVersionMetadataFromSidecar().catch((err) => {
+      console.warn("Could not refresh Bible providers:", err);
+    });
+  });
+}
+
 async function loadBibleVersionMetadataFromSidecar() {
+  ensureBibleProvidersChangedSubscription();
   const rawVersions = await bibleAPI.getVersions();
   const versions = normalizedBibleVersions(rawVersions)
     .map(normalizeBibleVersionMetadata)
-    .sort((left, right) => left.abbreviation.localeCompare(right.abbreviation));
+    .sort((left, right) => {
+      const leftWeb = isWebBibleVersion(left.abbreviation);
+      const rightWeb = isWebBibleVersion(right.abbreviation);
+      if (leftWeb !== rightWeb) return Number(leftWeb) - Number(rightWeb);
+      const leftLabel = String(left.attribution?.abbreviation || left.abbreviation);
+      const rightLabel = String(right.attribution?.abbreviation || right.abbreviation);
+      return leftLabel.localeCompare(rightLabel);
+    });
   setBibleVersionMetadata(versions);
+  if (mediaQueue.some(isQueueItemBible)) renderQueue();
   renderRecentScriptures();
   const select = document.getElementById("bibleVersionSelect");
-  if (select) {
-    const selected = select.value;
-    const options = (versions.length ? versions : [normalizeBibleVersionMetadata("KJV")])
-      .map((metadata) => {
-        const option = new Option(metadata.abbreviation, metadata.abbreviation);
-        option.title = metadata.version;
-        return option;
-      });
-    select.replaceChildren(...options);
-    if (options.some((option) => option.value === selected)) select.value = selected;
+  const editions = document.getElementById("bibleEditionSelect");
+  if (select && editions) {
+    bibleVersionPicker ??= createBibleVersionPicker(
+      select, editions, version => bibleAPI.getBookMetadata(version),
+    );
+    await bibleVersionPicker.setVersions(
+      versions.length ? versions : [normalizeBibleVersionMetadata("KJV")],
+      select.value || bibleDesignerState.version,
+    );
   }
   return versions;
+}
+
+function selectBibleVersion(select, version) {
+  if (bibleVersionPicker) bibleVersionPicker.selectVersion(version);
+  else select.value = version;
+}
+
+function chooseBibleVersion(control) {
+  return bibleVersionPicker ? bibleVersionPicker.chooseVersion(control) : control.value;
 }
 
 function bibleVersionMetadata(version = bibleDesignerState.version) {
@@ -5377,12 +5458,16 @@ function biblePresentationAttribution(entry) {
   if (saved?.abbreviation === entry.version && current?.abbreviation &&
       entry.version === `${current.abbreviation}-EW`) {
     return {
+      ...current,
       ...saved,
       abbreviation: current.abbreviation,
       shortText: saved.shortText === entry.version ? current.shortText : saved.shortText,
     };
   }
-  return saved || current;
+  if (saved && typeof saved === "object") {
+    return current && typeof current === "object" ? { ...current, ...saved } : saved;
+  }
+  return current;
 }
 
 async function readStoredBibleVersion() {
@@ -5405,7 +5490,9 @@ async function resolveStoredBibleVersion(availableVersions = []) {
       availableVersions.length === 0 ||
       bibleVersionIsInstalled(stored, availableVersions))
   ) {
-    return stored;
+    return bibleVersionPicker
+      ? bibleVersionPicker.preferredVersion(stored, { preserveDistinct: true })
+      : stored;
   }
   return DEFAULT_BIBLE_VERSION;
 }
@@ -5520,20 +5607,73 @@ function bibleAttributionForResult(result) {
 function syncBibleVersionAttributionDisplay() {
   const attributionEl = document.getElementById("bibleVersionAttribution");
   if (!attributionEl) return;
-  const metadata = bibleVersionMetadata(bibleDesignerState.version);
+  const activeVersion = bibleDesignerState.version;
+  const metadata = bibleVersionMetadata(activeVersion);
   const { attribution } = metadata;
   const isPlugin = metadata.source === "ewb";
+  const isWeb =
+    (typeof isWebBibleVersion === "function" && isWebBibleVersion(activeVersion)) ||
+    metadata.source === "api.bible";
   const text = isPlugin
     ? [
         metadata.copyright && `Copyright\n${metadata.copyright}`,
         metadata.license && `License\n${metadata.license}`,
       ].filter(Boolean).join("\n\n")
-    : bibleAttributionText(attribution, bibleDesignerState.version);
-  attributionEl.classList.toggle("bible-publisher-notices", isPlugin);
-  attributionEl.textContent = text;
-  attributionEl.title = isPlugin ? "" : text;
-  attributionEl.hidden = !text;
-  bibleDesignerState.attribution = attribution;
+    : bibleAttributionText(attribution, activeVersion);
+  attributionEl.classList.toggle("bible-publisher-notices", isPlugin || isWeb);
+
+  const links = [];
+  if (isWeb && typeof attribution?.infoUrl === "string" && /^https:\/\//i.test(attribution.infoUrl)) {
+    links.push({ label: "Copyright & Publisher", url: attribution.infoUrl });
+  }
+  if (isWeb && typeof attribution?.apiBibleUrl === "string" && /^https:\/\//i.test(attribution.apiBibleUrl)) {
+    links.push({ label: "API.Bible", url: attribution.apiBibleUrl });
+  }
+
+  if (
+    links.length > 0 &&
+    typeof bibleAPI?.openAttributionUrl === "function" &&
+    typeof attributionEl.replaceChildren === "function"
+  ) {
+    attributionEl.replaceChildren();
+    if (text) {
+      const noticeNode = document.createElement("div");
+      noticeNode.textContent = text;
+      attributionEl.appendChild(noticeNode);
+    }
+    const linkBar = document.createElement("div");
+    linkBar.style.display = "flex";
+    linkBar.style.flexWrap = "wrap";
+    linkBar.style.gap = "8px";
+    linkBar.style.marginTop = "6px";
+    for (const item of links) {
+      const linkBtn = document.createElement("button");
+      linkBtn.type = "button";
+      linkBtn.className = "pill-button";
+      linkBtn.style.fontSize = "11px";
+      linkBtn.style.padding = "2px 8px";
+      linkBtn.style.minHeight = "24px";
+      linkBtn.textContent = item.label;
+      linkBtn.title = item.url;
+      linkBtn.addEventListener("click", () => {
+        void bibleAPI.openAttributionUrl(activeVersion, item.url).catch((err) => {
+          console.warn("Could not open Bible attribution link:", err);
+        });
+      });
+      linkBar.appendChild(linkBtn);
+    }
+    attributionEl.appendChild(linkBar);
+  } else {
+    attributionEl.textContent = text;
+  }
+
+  attributionEl.title = isPlugin || isWeb ? "" : text;
+  attributionEl.hidden = !text && links.length === 0;
+  const previous = bibleDesignerState.attribution;
+  bibleDesignerState.attribution =
+    previous?.viewId && previous?.abbreviation === attribution?.abbreviation
+      ? { ...attribution, viewId: previous.viewId, expiresAt: previous.expiresAt }
+      : attribution;
 }
 
 function syncBibleSelectorsFromState() {
@@ -5542,7 +5682,7 @@ function syncBibleSelectorsFromState() {
   if (bibleVerseNavigationBoundary !== null && (
     versionSelect?.value !== bibleDesignerState.version || referenceInput?.value !== bibleDesignerState.reference
   )) cancelBibleVerseNavigation();
-  if (versionSelect) versionSelect.value = bibleDesignerState.version;
+  if (versionSelect) selectBibleVersion(versionSelect, bibleDesignerState.version);
   if (referenceInput) referenceInput.value = bibleDesignerState.reference;
   syncBibleVersionAttributionDisplay();
 }
@@ -5896,16 +6036,25 @@ async function renderBibleVerseList() {
         const verseNumber = Number(button.dataset.verse);
         const toggleSelection = event.ctrlKey || event.metaKey;
         const extendSelection = event.shiftKey && bibleVerseSelection.anchor > 0;
+        const isWeb = isWebBibleVersion(bibleDesignerState.version);
+        const maxSelect = isWeb ? MAX_WEB_BIBLE_SELECTED_VERSES : Infinity;
+        let cappedSelection = false;
         if (extendSelection) {
           const rangeStart = Math.min(bibleVerseSelection.anchor, verseNumber);
           const rangeEnd = Math.max(bibleVerseSelection.anchor, verseNumber);
           if (!toggleSelection) bibleVerseSelection.verses.clear();
           for (let v = rangeStart; v <= rangeEnd; v += 1) {
+            if (bibleVerseSelection.verses.size >= maxSelect) {
+              cappedSelection = true;
+              break;
+            }
             bibleVerseSelection.verses.add(v);
           }
         } else if (toggleSelection) {
           if (bibleVerseSelection.verses.has(verseNumber)) {
             bibleVerseSelection.verses.delete(verseNumber);
+          } else if (bibleVerseSelection.verses.size >= maxSelect) {
+            cappedSelection = true;
           } else {
             bibleVerseSelection.verses.add(verseNumber);
           }
@@ -5914,6 +6063,9 @@ async function renderBibleVerseList() {
           bibleVerseSelection.verses.clear();
           bibleVerseSelection.verses.add(verseNumber);
           bibleVerseSelection.anchor = verseNumber;
+        }
+        if (cappedSelection) {
+          showGnomeToast(`Web Bibles limit selection to ${MAX_WEB_BIBLE_SELECTED_VERSES} verses`);
         }
 
         const selectedVerses = selectedBibleVerseNumbers();
@@ -6073,6 +6225,7 @@ async function refreshBibleBrowser() {
   if (!(await syncBibleStateFromControls())) return false;
   syncBibleSelectorsFromState();
   await renderBibleVerseList();
+  scrollBibleViewerToCurrentVerse();
   return true;
 }
 
@@ -6107,12 +6260,7 @@ async function jumpBibleReferenceToBrowser({ previewChapter = false } = {}) {
     syncBibleVersionAttributionDisplay();
   }
   if (versionSelect && versionSelect.value !== nextVersion) {
-    const hasVersionOption = Array.from(versionSelect.options).some(
-      (option) => option.value === nextVersion,
-    );
-    if (hasVersionOption) {
-      versionSelect.value = nextVersion;
-    }
+    selectBibleVersion(versionSelect, nextVersion);
   }
   const referenceChanged =
     previousVersion !== nextVersion ||
@@ -6141,10 +6289,6 @@ async function jumpBibleReferenceToBrowser({ previewChapter = false } = {}) {
       (referenceInput && referenceInput.value !== nextReference.reference) ||
       (versionSelect && versionSelect.value !== nextVersion)) return false;
   if (bibleDesignerState.verse > 0 || previewChapter) {
-    const row = document.querySelector(
-      `.bible-verse-row[data-verse="${bibleDesignerState.verse}"]`,
-    );
-    centerBibleVerseRowInList(row);
     return refreshBibleLookupPreview({ showMissing: true });
   }
   return true;
@@ -6678,7 +6822,7 @@ export {
   biblePreviewMirrorsLiveOutput,
   biblePreviewRenderToken,
   bibleQueueItemBaseEntry,
-  bibleQueueItemDisplayName,
+  bibleQueueItemDisplayNames,
   bibleRecentScriptures,
   bibleReferenceAllBooks,
   bibleReferenceSuggestionsForInput,
@@ -6796,6 +6940,7 @@ export {
   renderBibleSlideNavigator,
   renderBibleVerseList,
   renderRecentScriptures,
+  chooseBibleVersion,
   resolveBibleQueueItemEntry,
   resolveBibleQueueItemEntryShallow,
   resolveStoredBibleVersion,

@@ -134,6 +134,114 @@ async function loadPreferences() {
       : [],
   };
   applyDraftToForm();
+  await loadWebBibleProviderState();
+}
+
+function setWebBibleStatus(message, variant = "") {
+  const statusEl = document.getElementById("preferencesWebBibleStatus");
+  if (!statusEl) return;
+  const text = String(message || "");
+  statusEl.textContent = text;
+  statusEl.hidden = text === "";
+  statusEl.classList.toggle("is-error", variant === "error");
+  statusEl.classList.toggle("is-success", variant === "success");
+}
+
+function applyWebBibleProviderState(info) {
+  const deviceEl = document.getElementById("preferencesWebBibleDeviceId");
+  const originEl = document.getElementById("preferencesWebBibleOrigin");
+  const disconnectBtn = document.getElementById("preferencesDisconnectWebBibleBtn");
+  const connectBtn = document.getElementById("preferencesConnectWebBibleBtn");
+  const apiBible = Array.isArray(info?.providers)
+    ? info.providers.find((p) => p?.providerId === "apibible")
+    : null;
+
+  if (deviceEl) {
+    deviceEl.textContent = apiBible?.deviceId || info?.deviceId || "Unavailable";
+  }
+  if (originEl && !originEl.dataset.dirty) {
+    originEl.value = apiBible?.origin || info?.defaultOrigin || "https://bible-api.ems.church";
+  }
+  const connected = Boolean(apiBible?.connected);
+  const configured = Boolean(apiBible?.configured || connected);
+  if (disconnectBtn) disconnectBtn.hidden = Boolean(apiBible?.disabled);
+  if (connectBtn) connectBtn.textContent = configured ? "Reconnect" : "Connect";
+  if (apiBible?.lastError) {
+    setWebBibleStatus(apiBible.lastError, "error");
+  } else if (connected) {
+    const count = Number(apiBible?.versionCount) || 0;
+    const label = count === 1 ? "1 translation active" : `${count} translations active`;
+    setWebBibleStatus(`Connected to ${apiBible.origin} (${label}).`, "success");
+  } else if (configured) {
+    setWebBibleStatus("Saved credentials could not reach Worker. Click Reconnect to retry.", "error");
+  } else {
+    setWebBibleStatus(apiBible?.disabled ? "Automatic connection disabled. Click Connect to enable." : "Not connected. Click Connect to retry automatic registration.");
+  }
+}
+
+async function loadWebBibleProviderState() {
+  try {
+    const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.list", []);
+    applyWebBibleProviderState(info);
+  } catch (err) {
+    setWebBibleStatus(err?.message || "Could not query Web Bible sidecar.", "error");
+  }
+}
+
+async function connectWebBibleProvider() {
+  const originEl = document.getElementById("preferencesWebBibleOrigin");
+  const connectBtn = document.getElementById("preferencesConnectWebBibleBtn");
+  if (connectBtn?.disabled) return;
+  if (connectBtn) connectBtn.disabled = true;
+  setWebBibleStatus("Connecting to ems.church Bible Worker…");
+  try {
+    const origin = (originEl?.value || "https://bible-api.ems.church").trim();
+    const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.configure", [
+      "apibible",
+      { origin },
+    ]);
+    if (originEl) delete originEl.dataset.dirty;
+    applyWebBibleProviderState(info);
+  } catch (err) {
+    setWebBibleStatus(err?.message || "Could not connect to Bible Worker.", "error");
+  } finally {
+    if (connectBtn) connectBtn.disabled = false;
+  }
+}
+
+async function disconnectWebBibleProvider() {
+  const disconnectBtn = document.getElementById("preferencesDisconnectWebBibleBtn");
+  if (disconnectBtn?.disabled) return;
+  if (disconnectBtn) disconnectBtn.disabled = true;
+  try {
+    const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.configure", ["apibible", null]);
+    applyWebBibleProviderState(info);
+  } catch (err) {
+    setWebBibleStatus(err?.message || "Could not disconnect Bible Worker.", "error");
+  } finally {
+    if (disconnectBtn) disconnectBtn.disabled = false;
+  }
+}
+
+async function purgeWebBibleCache() {
+  try {
+    await ipcRenderer.invoke("bible-rpc", "bible.providers.purgeCache", ["apibible"]);
+    await loadWebBibleProviderState();
+    setWebBibleStatus("Cleared in-memory Web Bible cache.", "success");
+  } catch (err) {
+    setWebBibleStatus(err?.message || "Could not clear Web Bible cache.", "error");
+  }
+}
+
+async function copyWebBibleDeviceId() {
+  const text = document.getElementById("preferencesWebBibleDeviceId")?.textContent?.trim() || "";
+  if (!text || text === "Loading…" || text === "Unavailable") return;
+  try {
+    await navigator.clipboard.writeText(text);
+    setWebBibleStatus("Copied EMS Device ID to clipboard.", "success");
+  } catch {
+    setWebBibleStatus("Select the Device ID above and press Ctrl+C.", "");
+  }
 }
 
 async function closeDialog() {
@@ -353,6 +461,21 @@ function wirePreferencesDialog() {
   });
   document.getElementById("preferencesLowerThirdUiEnabled")?.addEventListener("change", () => {
     void savePreferences().catch(console.error);
+  });
+  document.getElementById("preferencesWebBibleOrigin")?.addEventListener("input", (event) => {
+    if (event.target) event.target.dataset.dirty = "1";
+  });
+  document.getElementById("preferencesConnectWebBibleBtn")?.addEventListener("click", () => {
+    void connectWebBibleProvider().catch(console.error);
+  });
+  document.getElementById("preferencesDisconnectWebBibleBtn")?.addEventListener("click", () => {
+    void disconnectWebBibleProvider().catch(console.error);
+  });
+  document.getElementById("preferencesPurgeWebBibleCacheBtn")?.addEventListener("click", () => {
+    void purgeWebBibleCache().catch(console.error);
+  });
+  document.getElementById("preferencesCopyWebBibleDeviceBtn")?.addEventListener("click", () => {
+    void copyWebBibleDeviceId().catch(console.error);
   });
   document.getElementById("preferencesAddAtemBtn")?.addEventListener("click", () => {
     void addSwitcherConnection();

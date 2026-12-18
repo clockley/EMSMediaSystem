@@ -14,6 +14,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+import { isWebBibleVersion } from "./bible-providers.mjs";
+
 export function parseScriptureReference(input) {
   const tokens = String(input || "").trim().split(/\s+/).filter(Boolean);
   let book = "";
@@ -43,7 +45,10 @@ export function parseScriptureReference(input) {
 
 export function scriptureDisplayReference(reference, version, attribution) {
   const abbreviation = attribution?.abbreviation;
-  const label = abbreviation && version === `${abbreviation}-EW` ? abbreviation : version;
+  const label =
+    abbreviation && (version === `${abbreviation}-EW` || isWebBibleVersion(version))
+      ? abbreviation
+      : version;
   return [reference, label].filter(Boolean).join(" ").trim();
 }
 

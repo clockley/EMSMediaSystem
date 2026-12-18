@@ -1,0 +1,309 @@
+using System.Text.Json;
+
+namespace WebBibleRpc;
+
+internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, IDisposable
+{
+    public string Id => "apibible";
+    private const long MetadataTtl = 5 * 60_000;
+    private const ulong MaxViewTtl = 6 * 60 * 60_000;
+    private readonly WorkerClient worker = new(allowLoopback);
+    private readonly string sessionId = Guid.NewGuid().ToString();
+    private Credential? connection;
+    private string deviceId = "";
+    private string? lastError;
+
+    private sealed record Cached<T>(T Value, long Expires);
+    private sealed record Chapter(string Id, string Code, Verse[] Rows, string Receipt, ulong MaxAgeMs, string Copyright);
+    private sealed record Receipt(string Value, long Expires);
+    private Cached<BibleVersion[]>? versions;
+    private readonly Dictionary<string, Cached<Book[]>> books = [];
+    private readonly List<Cached<Chapter>> chapters = [];
+    private readonly Dictionary<string, Receipt> receipts = [];
+    private readonly HashSet<(string View, string Kind, string Reference)> reported = [];
+    private readonly Queue<Receipt> pending = [];
+
+    public ProviderStatus Status => new(Id, "API.Bible (ems.church)", Validation.DefaultOrigin,
+        connection?.Origin ?? Validation.DefaultOrigin, deviceId, connection != null,
+        versions?.Value.Length ?? 0, chapters.Count, pending.Count, lastError);
+
+    public void Dispose()
+    {
+        connection?.Dispose();
+        worker.Dispose();
+    }
+
+    public Task<Credential> Enroll(JsonElement options) => worker.Enroll(options);
+
+    public void PurgeCache()
+    {
+        versions = null;
+        books.Clear();
+        chapters.Clear();
+        receipts.Clear();
+        reported.Clear();
+    }
+
+    public async Task<ProviderStatus> Configure(JsonElement config)
+    {
+        if (config.IsMissing())
+        {
+            connection?.Dispose();
+            connection = null;
+            lastError = null;
+            PurgeCache();
+            pending.Clear();
+            return Status;
+        }
+
+        var rawOrigin = config.Field("origin");
+        if (config.Field("deviceId").StringValue() is not string rawId ||
+            config.Field("token").ValueKind != JsonValueKind.String ||
+            !rawOrigin.IsMissing() && rawOrigin.ValueKind != JsonValueKind.String)
+            throw RpcError.Invalid("Invalid provider configuration");
+
+        var device = Validation.DeviceId(rawId.Trim()) ?? throw RpcError.Invalid("Invalid EMS device ID.");
+        var origin = Validation.Origin(rawOrigin.StringValue(), allowLoopback);
+        var token = SecretToken.Read(config.Field("token"), RpcError.Invalid("Invalid Worker access token."), trim: true);
+        var candidate = new Credential(origin, token, device);
+        try
+        {
+            // A failed probe leaves the previously verified connection in place.
+            var available = await Post("versions", new(), ReadVersions, candidate);
+            if (available.Length == 0) throw RpcError.Runtime("No enabled API.Bible translations for this device.");
+            if (connection?.Origin != origin || deviceId != device) pending.Clear();
+            connection?.Dispose();
+            connection = candidate;
+            deviceId = device;
+            lastError = null;
+            PurgeCache();
+            versions = new(available, Environment.TickCount64 + MetadataTtl);
+            return Status;
+        }
+        finally
+        {
+            if (connection != candidate) candidate.Dispose();
+        }
+    }
+
+    private async Task<T> Post<T>(string operation, WorkerRequest request, Func<JsonElement, T> parse, Credential? candidate = null)
+    {
+        var auth = candidate ?? connection ?? throw RpcError.Runtime("Connect the ems.church Bible Worker first.");
+        try { return await worker.Post(auth, operation, request, parse); }
+        catch (RpcError ex) when (ex.Code == -32001)
+        {
+            PurgeCache();
+            lastError = ex.Message;
+            throw;
+        }
+    }
+
+    private static string Required(JsonElement item, string key) => item.GetProperty(key).GetString() ?? throw new JsonException();
+    private static string Optional(JsonElement item, string key) => item.TryGetProperty(key, out _) ? Required(item, key) : "";
+    private static bool Flag(JsonElement item, string key) => item.TryGetProperty(key, out var value) && value.GetBoolean();
+    private static string? Nonempty(string text) => text.Length == 0 ? null : text;
+
+    private BibleVersion[] ReadVersions(JsonElement response) =>
+        response.GetProperty("versions").EnumerateArray().Select(item =>
+        {
+            string name = Required(item, "name");
+            string notice = Required(item, "notice");
+            string url = Required(item, "infoUrl");
+            string copyright = Optional(item, "copyright");
+            bool publicDomain = Flag(item, "publicDomain");
+            var attribution = new Attribution(Required(item, "abbreviation"), name, notice, Required(item, "shortText"),
+                publicDomain, Flag(item, "requiresAttribution") || !publicDomain, Id, Nonempty(copyright.Trim()),
+                notice, Nonempty(url.Trim()), Nonempty(Optional(item, "apiBibleUrl").Trim()));
+            return new BibleVersion($"{Id}.{Required(item, "id")}", name, "api.bible", Id, "API.Bible",
+                Nonempty(Optional(item, "language")), Nonempty(url), Nonempty(copyright), attribution);
+        }).ToArray();
+
+    public async Task<BibleVersion[]> Versions()
+    {
+        if (versions == null || versions.Expires <= Environment.TickCount64)
+        {
+            var available = await Post("versions", new(), ReadVersions);
+            versions = new(available, Environment.TickCount64 + MetadataTtl);
+            lastError = null;
+        }
+        return versions.Value;
+    }
+
+    private static Book ReadBook(JsonElement item)
+    {
+        var numbers = item.TryGetProperty("numbers", out var n) ? n.EnumerateArray().Select(x => x.GetUInt32()).ToArray() : null;
+        var aliases = item.TryGetProperty("aliases", out var a)
+            ? a.EnumerateArray().Select(x => x.GetString() ?? throw new JsonException()).ToArray() : null;
+        return new(item.GetProperty("id").GetUInt64(), Required(item, "code"), Required(item, "name"),
+            Required(item, "testament"), Nonempty(Required(item, "abbreviation")), Nonempty(Required(item, "title")),
+            item.GetProperty("chapters").GetUInt32(), numbers?.Length > 0 ? numbers : null, aliases?.Length > 0 ? aliases : null);
+    }
+
+    private async Task<Book[]> Books(string id)
+    {
+        if (books.TryGetValue(id, out var cached) && cached.Expires > Environment.TickCount64) return cached.Value;
+        var list = await Post("books", new(Id: id), r => r.GetProperty("books").EnumerateArray().Select(ReadBook).ToArray());
+        if (list.Length == 0) throw RpcError.Runtime("API.Bible returned no books for this translation.");
+        books[id] = new(list, Environment.TickCount64 + MetadataTtl);
+        return list;
+    }
+
+    private async Task<Chapter> LoadChapter(string id, string code)
+    {
+        long now = Environment.TickCount64;
+        chapters.RemoveAll(c => c.Expires <= now);
+        var index = chapters.FindIndex(c => c.Value.Id == id && c.Value.Code == code);
+        if (index >= 0)
+        {
+            var cached = chapters[index];
+            chapters.RemoveAt(index);
+            chapters.Add(cached);
+            return cached.Value;
+        }
+
+        await FlushPending();
+        var chapter = await Post("chapter", new(Id: id, Chapter: code), r =>
+        {
+            var rows = r.GetProperty("rows").EnumerateArray().Select(row => new Verse(
+                row.GetProperty("verseNumber").GetUInt32(), row.Field("verseEnd").IsMissing() ? null : row.GetProperty("verseEnd").GetUInt32(),
+                Required(row, "text"), row.GetProperty("verse").GetUInt32())).ToArray();
+            return new Chapter(id, code, rows, Required(r, "receipt"), r.GetProperty("maxAgeMs").GetUInt64(), Optional(r, "copyright"));
+        });
+        if (chapter.Rows.Length == 0 || string.IsNullOrWhiteSpace(chapter.Receipt) || chapter.MaxAgeMs is 0 or > MaxViewTtl)
+            throw RpcError.Runtime("Invalid Scripture chapter from Bible Worker.");
+        if (chapters.Count == 64) chapters.RemoveAt(0);
+        chapters.Add(new(chapter, Environment.TickCount64 + (long)chapter.MaxAgeMs));
+        return chapter;
+    }
+
+    public async Task<object> Lookup(Translation translation, string method, string input, string? chapter, JsonElement options)
+    {
+        var (version, id) = translation;
+        string mode = options.Field("mode").StringValue() ?? "words";
+        if (method == "bible.searchText" && string.IsNullOrWhiteSpace(input)) return new SearchResult(version, input, mode, []);
+
+        var meta = (await Versions()).FirstOrDefault(v => v.Abbreviation == version.Trim())
+            ?? throw RpcError.Runtime("API.Bible translation unavailable.");
+        var catalog = await Books(id);
+        switch (method)
+        {
+            case "bible.getBookMetadata": return new BookMetadata(version, meta.Attribution, catalog);
+            case "bible.getBookInfo": return References.Find(catalog, input)?.Chapters ?? 0u;
+            case "bible.getChapterInfo":
+                var book = References.Find(catalog, input);
+                if (book == null) return 0u;
+                var data = await LoadChapter(id, $"{book.Code}.{chapter}");
+                return data.Rows.Max(row => row.VerseEnd ?? row.VerseNumber);
+            case "bible.suggestReferences": return References.Suggest(version, catalog, input);
+            case "bible.searchText": return await Search(translation, meta, catalog, input.Trim(), mode, options);
+        }
+
+        bool getText = method == "bible.getText";
+        try
+        {
+            var resolved = References.Resolve(catalog, getText ? $"{input.Trim()} {chapter!.Trim()}" : input);
+            if (method == "bible.resolveReference")
+                return resolved.Result(version) with
+                {
+                    Input = Nonempty(input),
+                    ChapterCount = resolved.Book.Chapters == 0 ? null : resolved.Book.Chapters,
+                    SelectedVerses = resolved.Selected.Length == 0 ? null : resolved.Selected
+                };
+
+            var data = await LoadChapter(id, $"{resolved.Book.Code}.{resolved.Chapter}");
+            var rows = resolved.Filter(data.Rows);
+            var attribution = CreateView(meta.Attribution, data.Receipt, data.MaxAgeMs, data.Copyright);
+            string text = rows.Length == 1 ? rows[0].Text : string.Join("\n", rows.Select(r => $"{r.VerseNumber}. {r.Text}"));
+            if (getText)
+                return new TextResult(version, attribution, resolved.Chapter.ToString(), resolved.Selector, Nonempty(text), rows);
+            return resolved.Result(version) with
+            {
+                SelectedVerses = rows.Select(r => r.VerseNumber).ToArray(), Attribution = attribution, Verses = rows, Text = text
+            };
+        }
+        catch (ReferenceError ex)
+        {
+            // Missing Scripture is a result with an error field, not an RPC transport failure.
+            if (getText) return new TextResult(version, new(), chapter!, Error: ex.Message);
+            if (method == "bible.resolveReference") return new ReferenceResult(version, Input: Nonempty(input), Error: ex.Message);
+            return new ReferenceResult(version, SelectedVerses: [], Attribution: new(), Verses: [], Text: "", Error: ex.Message);
+        }
+    }
+
+    private async Task<SearchResult> Search(Translation translation, BibleVersion meta, Book[] catalog, string query, string mode, JsonElement options)
+    {
+        var (version, id) = translation;
+        ulong Read(string key, ulong fallback) => options.Field(key).IsMissing() ? fallback : options.GetProperty(key).GetUInt64();
+        var body = new WorkerRequest(Id: id, Query: query, Limit: Math.Clamp(Read("limit", 25), 1UL, 50UL),
+            Offset: Math.Min(Read("offset", 0), 500UL));
+        return await Post("search", body, r =>
+        {
+            var attribution = CreateView(meta.Attribution, Required(r, "receipt"), r.GetProperty("maxAgeMs").GetUInt64(), meta.Copyright);
+            var results = r.GetProperty("results").EnumerateArray().Select((item, index) =>
+            {
+                var code = Required(item, "bookCode");
+                var book = catalog.FirstOrDefault(b => b.Code == code);
+                return new SearchItem(version, attribution, Required(item, "reference"), book?.Name ?? code,
+                    book?.Id ?? 0, item.GetProperty("chapter").GetUInt32(), item.GetProperty("verse").GetUInt32(),
+                    Required(item, "text"), index + 1);
+            }).ToArray();
+            return new SearchResult(version, query, mode, results);
+        });
+    }
+
+    private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    private Attribution CreateView(Attribution basis, string receipt, ulong maxAge, string? copyright)
+    {
+        long now = Now;
+        long expires = now + (long)Math.Min(maxAge, MaxViewTtl);
+        string id = Guid.NewGuid().ToString();
+        foreach (var pair in receipts)
+            if (pair.Value.Expires <= now) receipts.Remove(pair.Key);
+        if (receipts.Count >= 256) receipts.Remove(receipts.MinBy(p => p.Value.Expires).Key);
+        receipts.Add(id, new(receipt, expires));
+        return basis with { ViewId = id, ExpiresAt = expires, Copyright = string.IsNullOrEmpty(copyright) ? basis.Copyright : copyright };
+    }
+
+    private Task<bool> SendView(Receipt receipt) =>
+        Post("view", new(Receipt: receipt.Value, SessionId: sessionId), r => r.GetProperty("accepted").GetBoolean());
+
+    private async Task FlushPending()
+    {
+        for (int remaining = pending.Count; remaining > 0; remaining--)
+        {
+            var receipt = pending.Dequeue();
+            if (receipt.Expires <= Now) continue;
+            try { if (await SendView(receipt)) continue; }
+            catch (RpcError) { /* Retry on a later cache miss or report. */ }
+            pending.Enqueue(receipt);
+        }
+    }
+
+    public async Task<UsageResult> ReportUsage(UsageEvent usage)
+    {
+        if (connection == null) throw RpcError.Runtime("Connect the ems.church Bible Worker first.");
+        string viewId = usage.ViewId.Trim();
+        if (!receipts.TryGetValue(viewId, out var receipt) || receipt.Expires <= Now)
+            throw RpcError.Runtime("Bible view expired.");
+        var key = (viewId, usage.DisplayKind.Trim(), usage.Reference.Trim());
+        if (reported.Contains(key)) return new(true, true, false);
+
+        await FlushPending();
+        bool accepted;
+        try { accepted = await SendView(receipt); }
+        catch (RpcError)
+        {
+            if (pending.Count < 64)
+            {
+                pending.Enqueue(receipt);
+                reported.Add(key);
+            }
+            return new(true, false, true);
+        }
+        if (!accepted) throw RpcError.Runtime("Bible view was not accepted.");
+        if (reported.Count >= 1024) reported.Clear();
+        reported.Add(key);
+        return new(true, false, false);
+    }
+}

@@ -1,0 +1,125 @@
+# Web Bible RPC
+
+C# JSON-RPC sidecar targeting .NET 8 for remote Bible providers. Requests and responses are
+newline-delimited JSON on stdin/stdout. Diagnostics must never include tokens.
+The executable includes its .NET runtime. Electron uses the existing binary
+names and JSON-RPC methods. Saved credentials retain their native service,
+account, and UTF-8 JSON payload.
+
+The `apibible` provider uses the EMS Worker for enrollment, translation and
+book metadata, chapters, search, and usage reports. Version and book metadata
+stay in memory for five minutes. The process keeps up to 64 chapters, subject
+to the Worker expiry, and keeps view receipts and pending reports in memory.
+The 100-verse limit applies to explicit selections. Whole chapters remain
+available for browsing.
+
+## Native credentials
+
+Set `EMS_BIBLE_PROFILE_DIR` to the **absolute path of an existing profile
+directory** before starting the sidecar. Credential operations fail closed if it
+is unset, empty, relative, inaccessible, or not a directory. Other RPCs, including
+`webBible.ready`, do not require a credential store or profile directory.
+
+The sidecar captures the profile scope at startup. A versioned service name
+contains the SHA-256 digest of the canonical directory's native path bytes;
+symlink aliases resolve to the same scope. The account is the provider ID plus
+the normalized device UUID. Profiles, providers, and devices do not share
+entries. Moving a profile changes its scope; remove old credentials before
+moving it. This is namespacing, not an access boundary against other programs
+running as the same OS user. No credential files are written to the profile.
+
+| Method | Positional params | Result |
+| --- | --- | --- |
+| `webBible.credentials.get` | `[providerId, deviceId]` | `{ "origin": "...", "token": "..." }`, or `null` if no entry exists |
+| `webBible.credentials.set` | `[providerId, deviceId, {origin, token}]` | `{ "saved": true }` |
+| `webBible.credentials.delete` | `[providerId, deviceId]` | `{ "deleted": true }`, including when already absent |
+
+`providerId` must identify a registered provider (currently `apibible`).
+`deviceId` must be a UUID string; it is normalized to lowercase. The payload
+must contain exactly the two string fields `origin` and `token`. The origin
+must be nonempty, at most 2048 bytes, and pass the existing EMS HTTPS-origin
+policy. `--allow-loopback-http` also permits `http://127.0.0.1[:port]` for local
+development. Tokens must be 32-128 ASCII letters, digits, `_`, or `-`, without
+whitespace. Extra positional parameters and payload fields are rejected.
+
+Set replaces the complete stored payload. Get revalidates stored data before
+returning it. Delete works even if a stored payload is corrupt. These operations
+do not connect/configure a provider, perform network requests, or modify its
+in-memory configuration/cache. Deleting a saved credential does not disconnect
+an already-configured provider; use `webBible.configureProvider` separately.
+
+Example get request (the result contains a secret, so do not log it):
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"webBible.credentials.get","params":["apibible","123e4567-e89b-12d3-a456-426614174000"]}
+```
+
+## Backends and security
+
+- Linux uses `libsecret-1.so.0` and an encrypted Secret Service session over
+  D-Bus. Install `libsecret-1-0` on Debian or Ubuntu and use a desktop keyring
+  such as GNOME Keyring.
+- macOS: native Keychain.
+- Windows: native Credential Manager.
+- Unsupported platforms fail closed. There is no plaintext, file, in-memory,
+  or mock fallback in production. Headless/locked keyrings can fail or prompt
+  according to the OS backend's policy.
+
+Invalid arguments use JSON-RPC error `-32602`. Missing/invalid profile scope,
+unavailable/denied native storage, and corrupt stored entries use `-32000` with
+fixed messages. Only a native `NoEntry` is treated as missing. Backend error
+details, paths, stored values, and tokens are never interpolated into these
+errors or logged.
+
+The sidecar clears the input and output buffers, serialized credentials,
+enrollment response bytes, and owned token bytes after use. It retains the
+active token until disconnect, replacement, or shutdown. Clearing memory is
+best effort. Managed HTTP header strings, runtime copies, OS buffers, native
+libraries, and caller-owned data can outlive those buffers. Get intentionally
+transmits the token to the trusted parent over stdout.
+
+The desktop launcher supplies `EMS_BIBLE_PROFILE_DIR` from Electron's `userData`
+directory. The main-process Bible service uses these RPCs to save and restore
+credentials, migrating existing Electron `safeStorage` records when readable.
+New connections do not depend on Electron's encryption backend.
+
+## Automatic enrollment
+
+`webBible.enrollProvider` takes `[providerId, {origin, token?, deviceId?}]` and
+returns `{origin, token, deviceId, tokenType, expiresAt}`. Omit both optional
+fields for initial registration; include both for authenticated renewal.
+Enrollment validates the origin, disables redirects, caps response bodies at
+4 KiB, and never persists credentials by itself. HTTP 401 maps to RPC `-32001`;
+other network failures use sanitized errors without returning upstream bodies.
+
+The desktop registers automatically when Web Bibles are first loaded, stores
+the secret in the native keyring, and keeps only non-secret metadata in settings.
+Its stable local installation UUID scopes storage; the server-issued device UUID
+identifies requests. Active use renews credentials in their final five minutes.
+Expired credentials or a rejected signature trigger bounded re-enrollment.
+Disconnect deletes the saved credential and disables automatic connection until
+the operator clicks Connect again. No per-user `EMS_DEVICES` setup is required.
+
+## Build and test
+
+Use the .NET 8 SDK and Node.js. From the repository root, run the following
+commands to publish the host executable, run the unit and process tests, and
+exercise the desktop client against the local Worker test harness.
+
+```sh
+yarn test:dotnet
+node --test tests/api_bible_multi_provider.test.mjs tests/api_bible_worker.test.mjs
+```
+
+To publish both self-contained distribution binaries from the repository root,
+run the following command.
+
+```sh
+make -j2 derived/bin/web-bible-rpc-linux-x64 derived/bin/web-bible-rpc-win32-x64.exe
+```
+
+For development in this directory, `dotnet run` starts the stdio server and
+`dotnet test tests/WebBibleRpc.Tests.csproj` runs the .NET unit tests. The test
+suite uses an injected keyring or omits the profile. No tests require access to
+your desktop credentials. Check native storage and OS prompts on each desktop
+platform before release.

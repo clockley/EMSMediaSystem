@@ -1,0 +1,646 @@
+/*
+Copyright (C) 2026 Christian Lockley
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+*/
+
+import { randomUUID } from "node:crypto";
+import {
+  API_BIBLE_PROVIDER_ID,
+  DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
+  LOCAL_BIBLE_PROVIDER_ID,
+  normalizeEmsBibleWorkerOrigin,
+  parseBibleProviderVersion,
+  registerKnownWebBibleProviderId,
+} from "../shared/bible-providers.mjs";
+
+export const WEB_BIBLE_SETTINGS_KEY = "webBibleProviders";
+const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
+
+// Unverified metadata is only used for renewal scheduling and routing; the Worker verifies the signature.
+function signedTokenMetadata(token) {
+  if (!/^ems2_[A-Za-z0-9_-]{75}$/.test(token)) return null;
+  const bytes = Buffer.from(token.slice(5), "base64url");
+  if (bytes.length !== 56) return null;
+  const hex = bytes.subarray(0, 16).toString("hex");
+  const deviceId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const expiresAt = Number(bytes.readBigUInt64BE(16)) * 1000;
+  return Number.isSafeInteger(expiresAt) ? { deviceId, expiresAt } : null;
+}
+
+const READ_RPC_METHODS = new Set([
+  "bible.ready",
+  "bible.getVersions",
+  "bible.hasEasyWorshipInstallation",
+  "bible.getText",
+  "bible.getBookInfo",
+  "bible.getChapterInfo",
+  "bible.resolveReference",
+  "bible.getPassage",
+  "bible.getBookMetadata",
+  "bible.searchText",
+  "bible.suggestReferences",
+]);
+
+const CONTROL_RPC_METHODS = new Set([
+  "bible.reportUsage",
+  "bible.openAttributionUrl",
+  "bible.providers.list",
+  "bible.providers.configure",
+  "bible.providers.purgeCache",
+]);
+
+export function createLocalBibleProvider(bibleRpcClient) {
+  return {
+    id: LOCAL_BIBLE_PROVIDER_ID,
+    kind: "local",
+    displayName: "Installed & Bundled Bibles",
+    async ready() {
+      return bibleRpcClient.call("bible.ready");
+    },
+    async getVersions() {
+      const raw = await bibleRpcClient.call("bible.getVersions");
+      if (Array.isArray(raw)) return raw;
+      if (raw && typeof raw === "object") return Object.values(raw);
+      return [];
+    },
+    async status() {
+      return {
+        providerId: LOCAL_BIBLE_PROVIDER_ID,
+        kind: "local",
+        displayName: "Installed & Bundled Bibles",
+        connected: true,
+      };
+    },
+    async call(method, params = []) {
+      return bibleRpcClient.call(method, params);
+    },
+    close() {
+      bibleRpcClient?.close?.();
+    },
+  };
+}
+
+export function createSidecarWebBibleProvider({
+  providerId = API_BIBLE_PROVIDER_ID,
+  displayName = "API.Bible (ems.church)",
+  defaultOrigin = DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
+  webBibleRpcClient,
+}) {
+  registerKnownWebBibleProviderId(providerId);
+  return {
+    id: providerId,
+    kind: "web",
+    nativeCredentials: true,
+    displayName,
+    defaultOrigin,
+    async ready() {
+      if (!webBibleRpcClient?.isAvailable?.()) return { ready: false };
+      return webBibleRpcClient.ready();
+    },
+    async getVersions({ isConfigured }) {
+      if (!isConfigured || !webBibleRpcClient?.isAvailable?.()) return [];
+      const list = await webBibleRpcClient.call("bible.getVersions", []);
+      return Array.isArray(list) ? list.filter((v) => v?.provider === providerId) : [];
+    },
+    async status({ deviceId, isConfigured, savedOrigin }) {
+      if (!webBibleRpcClient?.isAvailable?.()) {
+        return {
+          providerId,
+          kind: "web",
+          displayName,
+          defaultOrigin,
+          origin: savedOrigin || defaultOrigin,
+          deviceId,
+          connected: false,
+          configured: Boolean(isConfigured),
+          sidecarAvailable: false,
+          versionCount: 0,
+          cacheEntries: 0,
+          pendingViews: 0,
+          lastError: "Web Bible sidecar binary is not built.",
+        };
+      }
+      if (!isConfigured) {
+        return {
+          providerId,
+          kind: "web",
+          displayName,
+          defaultOrigin,
+          origin: savedOrigin || defaultOrigin,
+          deviceId,
+          connected: false,
+          configured: false,
+          sidecarAvailable: true,
+          versionCount: 0,
+          cacheEntries: 0,
+          pendingViews: 0,
+        };
+      }
+      const statuses = await webBibleRpcClient.call("webBible.listProviders", []);
+      const match = Array.isArray(statuses)
+        ? statuses.find((entry) => entry?.providerId === providerId)
+        : null;
+      return {
+        providerId,
+        kind: "web",
+        displayName,
+        defaultOrigin,
+        origin: match?.origin || savedOrigin || defaultOrigin,
+        deviceId,
+        connected: Boolean(match?.connected),
+        configured: true,
+        sidecarAvailable: true,
+        versionCount: Number(match?.versionCount) || 0,
+        cacheEntries: Number(match?.cacheEntries) || 0,
+        pendingViews: Number(match?.pendingViews) || 0,
+        ...(match?.lastError ? { lastError: String(match.lastError) } : {}),
+      };
+    },
+    async configure(runtimeConfigOrNull, rawCall = null) {
+      const invoke = rawCall || ((method, params) => webBibleRpcClient.call(method, params, { skipSeed: true }));
+      return invoke("webBible.configureProvider", [providerId, runtimeConfigOrNull]);
+    },
+    async purgeCache() {
+      if (!webBibleRpcClient?.isAvailable?.()) return { purged: false };
+      return webBibleRpcClient.call("webBible.purgeCache", [providerId]);
+    },
+    async reportUsage(event) {
+      return webBibleRpcClient.call("bible.reportUsage", [event]);
+    },
+    async call(method, params = []) {
+      return webBibleRpcClient.call(method, params);
+    },
+    close() {
+      // Lifecycle owned by webBibleRpcClient across all web providers.
+    },
+  };
+}
+
+export class BibleService {
+  constructor({
+    bibleRpcClient,
+    webBibleRpcClient = null,
+    readSettings = () => ({}),
+    writeSettings = async () => {},
+    safeStorage = null,
+    openExternal = async () => {},
+    onProvidersChanged = () => {},
+    allowLoopbackHttp = false,
+    platform = process.platform,
+  }) {
+    this.bibleRpcClient = bibleRpcClient;
+    this.webBibleRpcClient = webBibleRpcClient;
+    this.readSettings = readSettings;
+    this.writeSettings = writeSettings;
+    this.safeStorage = safeStorage;
+    this.openExternal = openExternal;
+    this.onProvidersChanged = onProvidersChanged;
+    this.allowLoopbackHttp = Boolean(allowLoopbackHttp);
+    this.platform = platform;
+    this.providers = new Map();
+    this.allowedAttributionUrls = new Map();
+    this.connectionErrors = new Map();
+    this.retryAfter = new Map();
+    this.providerOperation = Promise.resolve();
+
+    if (this.webBibleRpcClient && !this.webBibleRpcClient.onSessionStart) {
+      this.webBibleRpcClient.onSessionStart = (rawCall) => this.seedWebProviders(rawCall);
+    }
+
+    if (bibleRpcClient) {
+      this.registerProvider(createLocalBibleProvider(bibleRpcClient));
+    }
+    if (webBibleRpcClient) {
+      this.registerProvider(
+        createSidecarWebBibleProvider({
+          providerId: API_BIBLE_PROVIDER_ID,
+          webBibleRpcClient,
+        }),
+      );
+    }
+  }
+
+  registerProvider(provider) {
+    if (!provider?.id) throw new TypeError("Bible provider requires an id");
+    if (provider.kind === "web") registerKnownWebBibleProviderId(provider.id);
+    this.providers.set(provider.id, provider);
+    return this;
+  }
+
+  readStoredWebSettings() {
+    const all = this.readSettings() || {};
+    const raw = all[WEB_BIBLE_SETTINGS_KEY];
+    return raw && typeof raw === "object" ? raw : {};
+  }
+
+  async ensureDeviceId() {
+    const current = this.readStoredWebSettings();
+    if (typeof current.deviceId === "string" && UUID_PATTERN.test(current.deviceId)) {
+      return current.deviceId.toLowerCase();
+    }
+    const deviceId = randomUUID().toLowerCase();
+    await this.writeSettings({
+      [WEB_BIBLE_SETTINGS_KEY]: {
+        ...current,
+        deviceId,
+        providers: current.providers && typeof current.providers === "object" ? current.providers : {},
+      },
+    });
+    return deviceId;
+  }
+
+  isSecureStorageAvailable() {
+    if (!this.safeStorage) return false;
+    try {
+      const available =
+        typeof this.safeStorage.isEncryptionAvailable === "function"
+          ? this.safeStorage.isEncryptionAvailable()
+          : false;
+      if (!available) return false;
+      if (
+        this.platform === "linux" &&
+        typeof this.safeStorage.getSelectedStorageBackend === "function" &&
+        this.safeStorage.getSelectedStorageBackend() === "basic_text"
+      ) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  decryptSecretObject(encoded) {
+    if (!this.isSecureStorageAvailable()) {
+      throw new Error("Unlock the OS keyring to migrate previously saved Web Bible credentials.");
+    }
+    const plain = this.safeStorage.decryptString(Buffer.from(encoded, "base64"));
+    return JSON.parse(plain);
+  }
+
+  async seedWebProviders(rawCall) {
+    await this.serializeProviderOperation(async () => {
+      for (const provider of this.providers.values()) {
+        if (!provider.nativeCredentials || this.readStoredWebSettings().providers?.[provider.id]?.disabled) continue;
+        await this.connectWebProvider(provider, {}, rawCall).catch(() => {});
+      }
+    });
+  }
+
+  serializeProviderOperation(operation) {
+    const task = this.providerOperation.then(operation);
+    this.providerOperation = task.catch(() => {});
+    return task;
+  }
+
+  async saveProviderRecord(providerId, record) {
+    const stored = this.readStoredWebSettings();
+    await this.writeSettings({
+      [WEB_BIBLE_SETTINGS_KEY]: {
+        ...stored,
+        providers: { ...stored.providers, [providerId]: record },
+      },
+    });
+  }
+
+  async connectWebProvider(provider, input, rawCall) {
+    const invoke = rawCall || ((method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true }));
+    try {
+      // The local ID scopes keyring entries; the server-issued ID identifies API requests.
+      const localId = await this.ensureDeviceId();
+      const record = this.readStoredWebSettings().providers?.[provider.id] || {};
+      const origin = normalizeEmsBibleWorkerOrigin(input.origin || record.origin || provider.defaultOrigin, {
+        allowLoopbackHttp: this.allowLoopbackHttp,
+      });
+      const saved = record.encrypted
+        ? this.decryptSecretObject(record.encrypted)
+        : await invoke("webBible.credentials.get", [provider.id, localId]);
+      let token = typeof input.token === "string" ? input.token.trim() : "";
+      const suppliedToken = Boolean(token);
+      if (!token && saved?.origin === origin) token = saved.token;
+      const signed = signedTokenMetadata(token);
+      let deviceId = signed?.deviceId || record.deviceId || localId;
+      let expiresAt = signed?.expiresAt || 0;
+      let changed = suppliedToken || Boolean(record.encrypted);
+
+      if (!token || (expiresAt && expiresAt <= Date.now() + 5 * 60_000)) {
+        const renewal = token && expiresAt > Date.now() ? { token, deviceId } : {};
+        let enrolled;
+        try {
+          enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin, ...renewal }]);
+        } catch (error) {
+          if (error.code !== -32001 || !renewal.token) throw error;
+          enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin }]);
+        }
+        token = enrolled.token;
+        deviceId = enrolled.deviceId;
+        expiresAt = enrolled.expiresAt;
+        changed = true;
+      }
+      if (!TOKEN_PATTERN.test(token) || !UUID_PATTERN.test(deviceId)) {
+        throw new Error("Invalid Web Bible device credentials.");
+      }
+      // Preserve enrolled credentials even if translations are not enabled yet.
+      if (suppliedToken) await provider.configure({ origin, token, deviceId }, invoke);
+      if (changed) await invoke("webBible.credentials.set", [provider.id, localId, { origin, token }]);
+      await this.saveProviderRecord(provider.id, { origin, keyring: true, deviceId, expiresAt });
+      if (!suppliedToken) {
+        try {
+          await provider.configure({ origin, token, deviceId }, invoke);
+        } catch (error) {
+          if (error.code !== -32001 || !token.startsWith("ems2_")) throw error;
+          // A signing-key rotation invalidates otherwise unexpired credentials.
+          const enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin }]);
+          await invoke("webBible.credentials.set", [provider.id, localId, { origin, token: enrolled.token }]);
+          await this.saveProviderRecord(provider.id, {
+            origin, keyring: true, deviceId: enrolled.deviceId, expiresAt: enrolled.expiresAt,
+          });
+          await provider.configure({ origin, token: enrolled.token, deviceId: enrolled.deviceId }, invoke);
+        }
+      }
+      this.connectionErrors.delete(provider.id);
+      this.retryAfter.delete(provider.id);
+    } catch (error) {
+      this.connectionErrors.set(provider.id, error?.message || "Could not connect to Web Bible.");
+      this.retryAfter.set(provider.id, Date.now() + 60_000);
+      await provider.configure(null, invoke).catch(() => {});
+      throw error;
+    }
+  }
+
+  async prepareWebProviders() {
+    if (!this.webBibleRpcClient?.isAvailable?.()) return;
+    await this.webBibleRpcClient.ready();
+    await this.serializeProviderOperation(async () => {
+      for (const provider of this.providers.values()) {
+        const record = this.readStoredWebSettings().providers?.[provider.id];
+        if (!provider.nativeCredentials || record?.disabled) continue;
+        if ((this.retryAfter.get(provider.id) || 0) > Date.now()) continue;
+        if (!record?.keyring || this.connectionErrors.has(provider.id) ||
+            (record.expiresAt && record.expiresAt <= Date.now() + 5 * 60_000)) {
+          await this.connectWebProvider(provider, {}).catch(() => {});
+        }
+      }
+    });
+  }
+
+  rememberVersionAttributionUrls(versions) {
+    for (const entry of versions) {
+      if (!entry || typeof entry !== "object") continue;
+      const key = String(entry.abbreviation || "").trim();
+      if (!key) continue;
+      const urls = new Set();
+      for (const candidate of [
+        entry.infoUrl,
+        entry.attribution?.infoUrl,
+        entry.attribution?.apiBibleUrl,
+      ]) {
+        if (typeof candidate === "string" && /^https:\/\/[^\s]+$/i.test(candidate.trim())) {
+          urls.add(candidate.trim());
+        }
+      }
+      if (entry.source === "api.bible" || entry.provider === API_BIBLE_PROVIDER_ID) {
+        urls.add("https://api.bible");
+      }
+      if (urls.size > 0) {
+        this.allowedAttributionUrls.set(key, urls);
+      }
+    }
+  }
+
+  async getVersions() {
+    const localProvider = this.providers.get(LOCAL_BIBLE_PROVIDER_ID);
+    const localVersions = localProvider ? await localProvider.getVersions() : [];
+    await this.prepareWebProviders().catch(() => {});
+    const stored = this.readStoredWebSettings();
+    const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
+
+    const webVersionLists = await Promise.all(
+      [...this.providers.values()]
+        .filter((p) => p.kind === "web")
+        .map(async (provider) => {
+          const isConfigured = Boolean(providerRecords[provider.id]?.keyring || providerRecords[provider.id]?.encrypted);
+          try {
+            return await provider.getVersions({ isConfigured });
+          } catch (err) {
+            console.warn(`[bible-service] Failed to load versions from ${provider.id}:`, err?.message || err);
+            return [];
+          }
+        }),
+    );
+
+    const combined = [...localVersions];
+    const seenKeys = new Set(
+      localVersions.map((v) => String(typeof v === "string" ? v : v?.abbreviation || "").trim()),
+    );
+    for (const list of webVersionLists) {
+      for (const version of list) {
+        const key = String(version?.abbreviation || "").trim();
+        if (!key || seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        combined.push(version);
+      }
+    }
+    this.rememberVersionAttributionUrls(combined);
+    return combined;
+  }
+
+  async listProviders() {
+    await this.prepareWebProviders().catch(() => {});
+    const deviceId = await this.ensureDeviceId();
+    const stored = this.readStoredWebSettings();
+    const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
+
+    const statuses = [];
+    for (const provider of this.providers.values()) {
+      const record = providerRecords[provider.id];
+      const isConfigured = Boolean(record?.keyring || record?.encrypted);
+      const savedOrigin = typeof record?.origin === "string" ? record.origin : "";
+      try {
+        statuses.push(
+          { ...await provider.status({
+            deviceId: record?.deviceId || deviceId,
+            isConfigured,
+            savedOrigin,
+          }),
+            disabled: Boolean(record?.disabled),
+            ...(this.connectionErrors.has(provider.id) ? { lastError: this.connectionErrors.get(provider.id) } : {}),
+          },
+        );
+      } catch (err) {
+        statuses.push({
+          providerId: provider.id,
+          kind: provider.kind,
+          displayName: provider.displayName,
+          defaultOrigin: provider.defaultOrigin || DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
+          origin: savedOrigin || provider.defaultOrigin || DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
+          deviceId,
+          connected: false,
+          configured: isConfigured,
+          disabled: Boolean(record?.disabled),
+          lastError: err?.message || "Could not read provider status.",
+        });
+      }
+    }
+    return {
+      deviceId,
+      defaultOrigin: DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
+      providers: statuses,
+    };
+  }
+
+  async configureProvider(providerId, input) {
+    const provider = this.providers.get(providerId);
+    if (!provider || provider.kind !== "web") {
+      throw new Error(`Unknown web Bible provider: ${providerId}`);
+    }
+    if (input !== null && (!input || typeof input !== "object")) {
+      throw new Error("Invalid Web Bible configuration.");
+    }
+    // Finish startup outside the mutation queue to avoid a seed/mutation deadlock.
+    await this.webBibleRpcClient.ready();
+    await this.serializeProviderOperation(async () => {
+      if (input === null) {
+        const localId = await this.ensureDeviceId();
+        const record = this.readStoredWebSettings().providers?.[providerId];
+        await this.webBibleRpcClient.call("webBible.credentials.delete", [providerId, localId], { skipSeed: true });
+        await provider.configure(null);
+        await this.saveProviderRecord(providerId, { origin: record?.origin || provider.defaultOrigin, disabled: true });
+        this.connectionErrors.delete(providerId);
+        this.retryAfter.delete(providerId);
+      } else {
+        await this.connectWebProvider(provider, input);
+      }
+    });
+    this.onProvidersChanged();
+    return this.listProviders();
+  }
+
+  async purgeProviderCache(providerId = API_BIBLE_PROVIDER_ID) {
+    if (!providerId) {
+      for (const provider of this.providers.values()) {
+        if (provider.kind === "web") await provider.purgeCache?.();
+      }
+      return { purged: true };
+    }
+    const provider = this.providers.get(providerId);
+    if (!provider || provider.kind !== "web") {
+      throw new Error(`Unknown web Bible provider: ${providerId}`);
+    }
+    return provider.purgeCache();
+  }
+
+  async reportUsage(payload) {
+    if (!payload || typeof payload !== "object") return { accepted: false };
+    const viewId = typeof payload.viewId === "string" ? payload.viewId.trim() : "";
+    if (!viewId) return { accepted: false };
+    const version = typeof payload.version === "string" ? payload.version.trim() : "";
+    const parsed = parseBibleProviderVersion(version);
+    if (!parsed.isWeb) return { accepted: false };
+    const provider = this.providers.get(parsed.providerId);
+    if (!provider || typeof provider.reportUsage !== "function") {
+      return { accepted: false };
+    }
+    return provider.reportUsage({
+      version,
+      viewId,
+      displayKind: typeof payload.displayKind === "string" ? payload.displayKind.slice(0, 32) : "live",
+      reference: typeof payload.reference === "string" ? payload.reference.slice(0, 160) : "",
+    });
+  }
+
+  async openAttributionUrl(version, rawUrl) {
+    const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    if (!/^https:\/\/[^\s]+$/i.test(url)) {
+      throw new Error("Invalid attribution URL.");
+    }
+    if (this.allowedAttributionUrls.size === 0) {
+      await this.getVersions().catch(() => []);
+    }
+    const versionKey = typeof version === "string" ? version.trim() : "";
+    const allowedForVersion = this.allowedAttributionUrls.get(versionKey);
+    const allowedAnywhere =
+      url === "https://api.bible" ||
+      url === "https://api.bible/" ||
+      Boolean(allowedForVersion?.has(url)) ||
+      [...this.allowedAttributionUrls.values()].some((set) => set.has(url));
+    if (!allowedAnywhere) {
+      throw new Error("Attribution URL does not match any active Bible translation.");
+    }
+    await this.openExternal(url);
+    return { opened: true };
+  }
+
+  resolveProviderForVersion(version) {
+    const parsed = parseBibleProviderVersion(version);
+    const provider = this.providers.get(parsed.providerId);
+    if (!provider) {
+      throw new Error(`Bible provider unavailable: ${parsed.providerId}`);
+    }
+    return { provider, parsed };
+  }
+
+  async handleRpc(method, params = [], { isPrivilegedSender = false } = {}) {
+    if (typeof method !== "string" || (!READ_RPC_METHODS.has(method) && !CONTROL_RPC_METHODS.has(method))) {
+      throw new Error("Invalid Bible RPC method");
+    }
+    if (!Array.isArray(params)) {
+      throw new Error("Invalid Bible RPC params");
+    }
+    if (CONTROL_RPC_METHODS.has(method) && !isPrivilegedSender) {
+      throw new Error("Bible provider management requires the operator window");
+    }
+
+    switch (method) {
+      case "bible.ready":
+        return this.providers.get(LOCAL_BIBLE_PROVIDER_ID)?.ready() ?? { ready: true };
+      case "bible.hasEasyWorshipInstallation":
+        return this.providers.get(LOCAL_BIBLE_PROVIDER_ID)?.call(method, []) ?? false;
+      case "bible.getVersions":
+        return this.getVersions();
+      case "bible.providers.list":
+        return this.listProviders();
+      case "bible.providers.configure":
+        return this.configureProvider(String(params[0] || API_BIBLE_PROVIDER_ID), params[1] ?? null);
+      case "bible.providers.purgeCache":
+        return this.purgeProviderCache(params[0] ? String(params[0]) : "");
+      case "bible.reportUsage":
+        return this.reportUsage(params[0]);
+      case "bible.openAttributionUrl":
+        return this.openAttributionUrl(params[0], params[1]);
+      case "bible.suggestReferences": {
+        const version = params.length > 1 ? String(params[0] || "KJV") : "KJV";
+        const { provider } = this.resolveProviderForVersion(version);
+        if (provider.nativeCredentials) await this.prepareWebProviders();
+        return provider.call(method, params.length > 1 ? params : [version, params[0] ?? ""]);
+      }
+      case "bible.searchText": {
+        const scopeVersion = String(params[0] || "*");
+        if (scopeVersion === "*" || scopeVersion === "" || scopeVersion.toUpperCase() === "ALL") {
+          return this.providers.get(LOCAL_BIBLE_PROVIDER_ID).call(method, params);
+        }
+        const { provider } = this.resolveProviderForVersion(scopeVersion);
+        if (provider.nativeCredentials) await this.prepareWebProviders();
+        return provider.call(method, params);
+      }
+      default: {
+        const version = String(params[0] || "KJV");
+        const { provider } = this.resolveProviderForVersion(version);
+        if (provider.nativeCredentials) await this.prepareWebProviders();
+        return provider.call(method, params);
+      }
+    }
+  }
+
+  close() {
+    for (const provider of this.providers.values()) {
+      provider.close?.();
+    }
+    this.webBibleRpcClient?.close?.();
+  }
+}

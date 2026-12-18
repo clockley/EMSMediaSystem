@@ -1,7 +1,7 @@
 # Copyright (C) 2025 Christian Lockley
 # Licensed under GNU General Public License v3
 #TODO: Add derived file path fixups for css, html, js and mjs files. This is needed to prevent refrencing the derived files in the source code.
-.PHONY: all all-paid dev dev-paid app app-dev bible bible-paid check-deps clean help js-minify rebuild status FORCE test test-js test-go test-rust test-go-songs test-go-bible test-go-media-library test-go-media-watcher test-go-remote test-songs-import
+.PHONY: all all-paid dev dev-paid app app-dev bible bible-paid check-deps clean help js-minify rebuild status FORCE test test-js test-go test-rust test-dotnet dotnet-sdk test-go-songs test-go-bible test-go-media-library test-go-media-watcher test-go-remote test-songs-import
 
 # If any recipe step fails, remove the target instead of leaving a half-written (or empty) file.
 .DELETE_ON_ERROR:
@@ -87,6 +87,7 @@ MEDIA_LIBRARY_RPC_ROOT = sidecars/media-library-rpc
 SONGS_RPC_ROOT = sidecars/songs-rpc
 REMOTE_RPC_ROOT = sidecars/remote-rpc
 PPTX_THUMBNAIL_RPC_ROOT = sidecars/pptx-thumbnail-rpc
+WEB_BIBLE_RPC_ROOT = sidecars/web-bible-rpc
 ATEM_RPC_ROOT = sidecars/atem-rpc
 ATEM_RPC_SOURCE = $(ATEM_RPC_ROOT)/main.mjs
 ATEM_RPC_SHIM = $(ATEM_RPC_ROOT)/freetype2-shim.cjs
@@ -125,14 +126,16 @@ override GOAMD64_BASELINE := v1
 # .NET 8 SDK. Override with `make DOTNET=/path/to/dotnet`.
 # A mixed Microsoft SDK + Ubuntu runtime install leaves /usr/bin/dotnet unable
 # to start; fall back to a standalone SDK in $HOME/.dotnet and bootstrap it
-# when the Windows video poster is published.
+# once for all .NET sidecars.
 DOTNET_STANDALONE_DIR = $(HOME)/.dotnet
 DOTNET_STANDALONE = $(DOTNET_STANDALONE_DIR)/dotnet
-ifeq ($(origin DOTNET), undefined)
+ifeq ($(WINDOWS), 1)
+  DOTNET ?= dotnet
+else ifeq ($(origin DOTNET), undefined)
   DOTNET := $(shell \
-    if [ -x "$(DOTNET_STANDALONE)" ] && "$(DOTNET_STANDALONE)" --list-runtimes >/dev/null 2>&1; then \
+    if [ -x "$(DOTNET_STANDALONE)" ] && "$(DOTNET_STANDALONE)" --version >/dev/null 2>&1; then \
       echo "$(DOTNET_STANDALONE)"; \
-    elif command -v dotnet >/dev/null 2>&1 && dotnet --list-runtimes >/dev/null 2>&1; then \
+    elif command -v dotnet >/dev/null 2>&1 && dotnet --version >/dev/null 2>&1; then \
       command -v dotnet; \
     else \
       echo "$(DOTNET_STANDALONE)"; \
@@ -147,6 +150,8 @@ MEDIA_LIBRARY_RPC_GO_SOURCES = $(wildcard $(MEDIA_LIBRARY_RPC_ROOT)/*.go) $(MEDI
 SONGS_RPC_GO_SOURCES = $(wildcard $(SONGS_RPC_ROOT)/*.go) $(wildcard $(SONGS_RPC_ROOT)/internal/*/*.go) $(SONG_MODEL_MANIFEST) $(SONGS_RPC_ROOT)/go.mod $(SONGS_RPC_ROOT)/go.sum
 REMOTE_RPC_GO_SOURCES = $(wildcard $(REMOTE_RPC_ROOT)/*.go) $(wildcard $(REMOTE_RPC_ROOT)/internal/*/*.go) $(REMOTE_RPC_ROOT)/go.mod $(REMOTE_RPC_ROOT)/go.sum
 PPTX_THUMBNAIL_RPC_SOURCES = $(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.lock) $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/src/*.rs) $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/src/*/*.rs)
+WEB_BIBLE_RPC_PROJECT = $(WEB_BIBLE_RPC_ROOT)/WebBibleRpc.csproj
+WEB_BIBLE_RPC_SOURCES = $(WEB_BIBLE_RPC_PROJECT) $(wildcard $(WEB_BIBLE_RPC_ROOT)/src/*.cs)
 PARADOX_HELPER_ROOT = $(SONGS_RPC_ROOT)/helpers/paradox
 PARADOX_HELPER_MAIN = $(PARADOX_HELPER_ROOT)/paradox_probe.pas
 PARADOX_HELPER_VENDOR = $(PARADOX_HELPER_ROOT)/vendor
@@ -180,6 +185,7 @@ MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-linux-x64 $(DERIV
 SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-linux-x64 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
 REMOTE_RPC_BINS := $(DERIVED_DIR)/bin/remote-rpc-linux-x64 $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe
 PPTX_THUMBNAIL_RPC_BINS := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe
+WEB_BIBLE_RPC_BINS := $(DERIVED_DIR)/bin/web-bible-rpc-linux-x64 $(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe
 PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-linux-x64 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOARCH_T := amd64
@@ -207,6 +213,8 @@ $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64: RUST_IS_WIN_T := 0
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_TARGET_T := x86_64-pc-windows-gnu
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_BIN_NAME_T := pptx-thumbnail-rpc.exe
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_IS_WIN_T := 1
+$(DERIVED_DIR)/bin/web-bible-rpc-linux-x64: WEB_BIBLE_RID := linux-x64
+$(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe: WEB_BIBLE_RID := win-x64
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_OS_T := linux
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_CPU_T := x86_64
 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe: PARADOX_OS_T := win64
@@ -223,6 +231,7 @@ ifneq ($(WINDOWS), 1)
   REMOTE_RPC_HOST_BIN := $(DERIVED_DIR)/bin/remote-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   SONGS_HOST_BIN := $(DERIVED_DIR)/bin/songs-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   PPTX_THUMBNAIL_RPC_HOST_BIN := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
+  WEB_BIBLE_RPC_HOST_BIN := $(DERIVED_DIR)/bin/web-bible-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   PARADOX_HOST_BIN := $(DERIVED_DIR)/bin/ems-paradox-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   ifeq ($(filter $(HOST_BIN),$(BIBLE_SIDECAR_BINS)),)
     BIBLE_SIDECAR_BINS += $(HOST_BIN)
@@ -260,6 +269,10 @@ ifneq ($(WINDOWS), 1)
     $(PPTX_THUMBNAIL_RPC_HOST_BIN): RUST_BIN_NAME_T := pptx-thumbnail-rpc$(if $(filter windows,$(HOST_GOOS)),.exe,)
     $(PPTX_THUMBNAIL_RPC_HOST_BIN): RUST_IS_WIN_T := $(if $(filter windows,$(HOST_GOOS)),1,0)
   endif
+  ifeq ($(filter $(WEB_BIBLE_RPC_HOST_BIN),$(WEB_BIBLE_RPC_BINS)),)
+    WEB_BIBLE_RPC_BINS += $(WEB_BIBLE_RPC_HOST_BIN)
+    $(WEB_BIBLE_RPC_HOST_BIN): WEB_BIBLE_RID := $(subst darwin,osx,$(subst win32,win,$(HOST_BIN_PLATFORM)))-$(HOST_BIN_ARCH)
+  endif
 endif
 
 ifeq ($(WINDOWS), 1)
@@ -269,6 +282,7 @@ ifeq ($(WINDOWS), 1)
   DEV_SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
   DEV_REMOTE_RPC_BINS := $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe
   DEV_PPTX_THUMBNAIL_RPC_BINS := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe
+  DEV_WEB_BIBLE_RPC_BINS := $(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe
   DEV_PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 else
   DEV_BIBLE_SIDECAR_BINS := $(HOST_BIN)
@@ -277,6 +291,7 @@ else
   DEV_SONGS_SIDECAR_BINS := $(SONGS_HOST_BIN)
   DEV_REMOTE_RPC_BINS := $(REMOTE_RPC_HOST_BIN)
   DEV_PPTX_THUMBNAIL_RPC_BINS := $(PPTX_THUMBNAIL_RPC_HOST_BIN)
+  DEV_WEB_BIBLE_RPC_BINS := $(WEB_BIBLE_RPC_HOST_BIN)
   DEV_PARADOX_HELPER_BINS := $(PARADOX_HOST_BIN)
 endif
 
@@ -286,8 +301,8 @@ IMAGE_DEST := $(patsubst ./%,$(DERIVED_DIR)/%,$(IMAGE_SRC))
 DERIVED_RESOURCES = $(IMAGE_DEST) # Includes all copied binary/static resources
 SONG_MODEL_MANIFEST = $(SONGS_RPC_ROOT)/internal/embedding/assets.json
 SONG_MODEL_FILES = models/model_int8.onnx models/tokenizer.json models/LICENSE
-APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
-APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(WEB_BIBLE_RPC_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
 BIBLE_RESOURCES = $(BIBLE_DB_OUT) $(BIBLE_CACHE_OUT)
 
 ifeq ($(NO_COLOR), 1)
@@ -716,6 +731,32 @@ else
 endif
 	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
 
+# Publish one self-contained executable per target. Keep restore files separate
+# so a parallel Windows and Linux build cannot overwrite project.assets.json.
+dotnet-sdk:
+ifeq ($(WINDOWS), 1)
+	@"$(DOTNET)" --version
+else
+	@if ! "$(DOTNET)" --version >/dev/null 2>&1; then \
+		echo "$(COLOR_YELLOW)Installing .NET 8 SDK to $(DOTNET_STANDALONE_DIR)$(COLOR_RESET)"; \
+		curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0 --install-dir "$(DOTNET_STANDALONE_DIR)"; \
+		"$(DOTNET)" --version; \
+	fi
+endif
+
+WEB_BIBLE_PUBLISH_DIR = $(WEB_BIBLE_RPC_ROOT)/bin/publish/$(WEB_BIBLE_RID)
+$(WEB_BIBLE_RPC_BINS): $(WEB_BIBLE_RPC_SOURCES) | $(DERIVED_DIR) dotnet-sdk
+	@echo "$(COLOR_YELLOW)Publishing Web Bible RPC sidecar ($(WEB_BIBLE_RID)) -> $@$(COLOR_RESET)"
+	@"$(DOTNET)" publish "$(WEB_BIBLE_RPC_PROJECT)" -c Release -r $(WEB_BIBLE_RID) --self-contained true \
+		-p:BaseIntermediateOutputPath=obj/$(WEB_BIBLE_RID)/ -o "$(WEB_BIBLE_PUBLISH_DIR)"
+ifeq ($(WINDOWS), 1)
+	@powershell -NoProfile -c "$$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Force -Path '$(dir $@)' | Out-Null; Move-Item -Force '$(WEB_BIBLE_PUBLISH_DIR)/web-bible-rpc$(suffix $@)' '$@'"
+else
+	@mkdir -p "$(dir $@)"
+	@mv -f "$(WEB_BIBLE_PUBLISH_DIR)/web-bible-rpc$(suffix $@)" "$@"
+endif
+	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
+
 # Bundle the ATEM JSON-RPC service and all npm dependencies into one portable
 # Node script. Electron launches it with ELECTRON_RUN_AS_NODE in production.
 $(ATEM_RPC_OUT): $(ATEM_RPC_SOURCE) $(ATEM_RPC_SHIM) package.json yarn.lock | $(DERIVED_DIR)
@@ -738,26 +779,14 @@ else
 	@chmod 755 "$@"
 endif
 
-$(WINDOWS_VIDEO_POSTER_OUT): $(WINDOWS_VIDEO_POSTER_SOURCES) | $(DERIVED_DIR)
+$(WINDOWS_VIDEO_POSTER_OUT): $(WINDOWS_VIDEO_POSTER_SOURCES) | $(DERIVED_DIR) dotnet-sdk
 	@echo "$(COLOR_YELLOW)Cross-publishing Windows video poster sidecar -> $@$(COLOR_RESET)"
 ifeq ($(WINDOWS), 1)
 	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
 else
 	@mkdir -p $(dir $@)
 endif
-	@DOTNET_BIN="$(DOTNET)"; \
-	if ! "$$DOTNET_BIN" --list-runtimes >/dev/null 2>&1; then \
-		echo "$(COLOR_YELLOW)System dotnet has no Microsoft.NETCore.App runtime; installing .NET 8 SDK to $(DOTNET_STANDALONE_DIR)$(COLOR_RESET)"; \
-		curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 8.0 --install-dir "$(DOTNET_STANDALONE_DIR)"; \
-		DOTNET_BIN="$(DOTNET_STANDALONE)"; \
-	fi; \
-	if [ ! -x "$$DOTNET_BIN" ]; then \
-		echo "$(COLOR_RED)Error: .NET 8 SDK is required to cross-publish the Windows video poster$(COLOR_RESET)" >&2; \
-		exit 1; \
-	fi; \
-	DOTNET_ROOT="$$(cd "$$(dirname "$$DOTNET_BIN")" && pwd)"; \
-	export DOTNET_ROOT; \
-	"$$DOTNET_BIN" publish "$(WINDOWS_VIDEO_POSTER_PROJECT)" \
+	@"$(DOTNET)" publish "$(WINDOWS_VIDEO_POSTER_PROJECT)" \
 		-c Release \
 		-r $(WINDOWS_VIDEO_POSTER_RID) \
 		--self-contained true \
@@ -769,15 +798,20 @@ endif
 # JavaScript files and Go modules do not share fixtures, ports, or databases.
 # `make -j test` (what `yarn test` runs) overlaps them. `make test` without -j
 # still runs the same targets, one after another.
-test: test-js test-go test-rust
-	@echo "$(COLOR_GREEN)$(TICK) JavaScript, Go, and Rust tests passed$(COLOR_RESET)"
+test: test-js test-go test-rust test-dotnet
+	@echo "$(COLOR_GREEN)$(TICK) JavaScript, Go, Rust, and .NET tests passed$(COLOR_RESET)"
 
 test-rust:
 	@echo "$(COLOR_YELLOW)Running PPTX thumbnail Rust tests$(COLOR_RESET)"
 	@"$(CARGO)" test --manifest-path "$(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml"
 	@echo "$(COLOR_GREEN)$(TICK) PPTX thumbnail Rust tests passed$(COLOR_RESET)"
 
-test-js:
+test-dotnet: $(DEV_WEB_BIBLE_RPC_BINS) | dotnet-sdk
+	@echo "$(COLOR_YELLOW)Running Web Bible .NET tests$(COLOR_RESET)"
+	@"$(DOTNET)" test "$(WEB_BIBLE_RPC_ROOT)/tests/WebBibleRpc.Tests.csproj"
+	@$(NODE) --test $(WEB_BIBLE_RPC_ROOT)/tests/*.test.mjs
+
+test-js: $(DEV_WEB_BIBLE_RPC_BINS)
 	@echo "$(COLOR_YELLOW)Running JavaScript tests$(COLOR_RESET)"
 	@$(NODE) --test tests/*.test.mjs
 	@echo "$(COLOR_GREEN)$(TICK) JavaScript tests passed$(COLOR_RESET)"
@@ -854,7 +888,7 @@ check-deps:
 	@test -f node_modules/html-minifier-terser/cli.js || { echo "$(COLOR_RED)Error: html-minifier-terser not found in node_modules. Run: yarn install$(COLOR_RESET)" >&2; exit 1; }
 	@test -f node_modules/csso/package.json || { echo "$(COLOR_RED)Error: csso module required. Run: yarn install$(COLOR_RESET)" >&2; exit 1; }
 	@command -v sqlite3 >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: sqlite3 is required$(COLOR_RESET)" >&2; exit 1; }
-	@"$(DOTNET)" --list-runtimes >/dev/null 2>&1 || test -x "$(DOTNET_STANDALONE)" || command -v curl >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: .NET 8 SDK is required to cross-publish the Windows video poster$(COLOR_RESET)" >&2; exit 1; }
+	@"$(DOTNET)" --version >/dev/null 2>&1 || test -x "$(DOTNET_STANDALONE)" || command -v curl >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: .NET 8 SDK is required to publish the Web Bible and Windows video poster sidecars$(COLOR_RESET)" >&2; exit 1; }
 	@$(NODE) -e "const {spawnSync}=require('node:child_process'); const m=String(spawnSync(process.argv[1]||'go',['version'],{encoding:'utf8'}).stdout||'').match(/go(\\d+)\\.(\\d+)/); process.exit(m&&(Number(m[1])>1||Number(m[2])>=27)?0:1);" "$(GO)" || { echo "$(COLOR_RED)Error: configured Go command '$(GO)' must be version 1.27+$(COLOR_RESET)" >&2; exit 1; }
 	@command -v "$(CARGO)" >/dev/null 2>&1 || { echo "$(COLOR_RED)Error: Rust cargo ('$(CARGO)') is required$(COLOR_RESET)" >&2; exit 1; }
 
@@ -884,6 +918,7 @@ js-minify: $(MINIFIED_JS_FILES)
 
 # Pattern rule to minify .js files
 $(APP_BUNDLE_OUT): src/shared/autosave-stream.mjs src/shared/schedule-item-availability.mjs
+$(APP_BUNDLE_OUT): src/control-window/bible-version-picker.mjs src/shared/bible-providers.mjs
 $(APP_BUNDLE_OUT): src/control-window/app-remote-bridge.mjs src/control-window/remote-stop.mjs src/shared/qr.mjs src/shared/remote-schedule.mjs src/shared/remote-scripture-view.mjs
 $(APP_BUNDLE_OUT): src/shared/pptx-playback.mjs src/shared/pptx-range-reader.mjs src/control-window/app-ccli-report.mjs src/shared/ccli-report.mjs src/shared/media-element-forwarding-suppression.mjs src/control-window/app-background-audio.mjs src/shared/bible-verse-navigation.mjs
 $(APP_BUNDLE_OUT): $(APP_BUNDLE_SRC) src/control-window/app-renderer.mjs src/control-window/app-song-slides-workspace.mjs src/control-window/app-bible-workspace.mjs src/control-window/app-confidence-monitor.mjs src/control-window/app-network-preview.mjs src/control-window/app-preview-controller.mjs src/control-window/app-project-session.mjs src/control-window/app-schedule-controller.mjs src/control-window/app-presentation-playback.mjs src/control-window/app-live-outputs.mjs src/control-window/app-logo-hold.mjs src/control-window/app-media-loop.mjs src/control-window/app-preview-surfaces.mjs src/control-window/app-operator-chrome.mjs src/control-window/app-media-runtime.mjs src/control-window/app-workspace-shell.mjs src/control-window/app-media-library-workspace.mjs src/shared/async-operation-ownership.mjs src/shared/app-media-utils.mjs src/shared/media-watch-identity.mjs src/shared/preview-audio-tracks.mjs src/shared/ems-media-url.mjs src/shared/app-bible-reference-utils.mjs src/shared/app-bible-scripture-render.mjs src/shared/scripture-presentation-state.mjs src/shared/lower-third-theme.mjs src/shared/app-countdown.mjs src/shared/app-pptx-utils.mjs src/shared/local-video-relay.mjs src/shared/app-controls-utils.mjs src/shared/app-media-loading-utils.mjs src/shared/app-toasts.mjs src/shared/app-output-hold.mjs src/shared/app-ui-templates.mjs src/shared/app-song-utils.mjs src/shared/app-slide-utils.mjs src/shared/playback-transition-coordinator.mjs src/shared/output-compositor.mjs src/shared/output-roles.mjs src/shared/global-navigation-state.mjs src/shared/schedule-item-notes.mjs src/shared/stage-content.mjs src/schemas/ems-slide.types.mjs Makefile | $(DERIVED_DIR)
@@ -988,8 +1023,9 @@ help:
 	@echo "  $(COLOR_GREEN)clean$(COLOR_RESET)     - Remove all build artifacts"
 	@echo "  $(COLOR_GREEN)rebuild$(COLOR_RESET)   - Clean and build all artifacts"
 	@echo "  $(COLOR_GREEN)status$(COLOR_RESET)    - Show build status"
-	@echo "  $(COLOR_GREEN)test$(COLOR_RESET)      - Run JavaScript and Go tests (use -j to overlap them)"
+	@echo "  $(COLOR_GREEN)test$(COLOR_RESET)      - Run JavaScript, Go, Rust, and .NET tests"
 	@echo "  $(COLOR_GREEN)test-js$(COLOR_RESET)   - Run the JavaScript test suite"
+	@echo "  $(COLOR_GREEN)test-dotnet$(COLOR_RESET) - Run Web Bible sidecar tests"
 	@echo "  $(COLOR_GREEN)test-go$(COLOR_RESET)   - Run every Go sidecar test module"
 	@echo "  $(COLOR_GREEN)help$(COLOR_RESET)      - Show this help message"
 

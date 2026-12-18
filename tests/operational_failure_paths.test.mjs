@@ -31,10 +31,11 @@ function closeHarness(dialogResponses = []) {
   let nextRequest = 0;
   const window = new EventEmitter();
   window.destroyed = false;
-  window.webContents = {
+  window.webContents = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
     send: (...args) => sends.push(args),
-  };
+  });
+  window.isClosable = () => true;
   window.isDestroyed = () => window.destroyed;
   window.close = () => {
     let prevented = false;
@@ -67,6 +68,34 @@ function closeHarness(dialogResponses = []) {
 async function settle() {
   await new Promise((resolve) => setImmediate(resolve));
 }
+
+test("Alt+F4 closes only the receiving window and waits for project autosave", async () => {
+  const app = new EventEmitter();
+  const shortcut = functionSlice(mainSource, 'app.on("browser-window-created",', "const gotSingleInstanceLock");
+  vm.runInNewContext(shortcut, { app });
+  const main = closeHarness();
+  const other = closeHarness();
+  for (const { window } of [main, other]) app.emit("browser-window-created", {}, window);
+  const press = (overrides = {}) => {
+    let prevented = false;
+    main.window.webContents.emit("before-input-event",
+      { preventDefault() { prevented = true; } },
+      { type: "keyDown", alt: true, key: "F4", ...overrides });
+    return prevented;
+  };
+  for (const input of [{ alt: false }, { control: true }, { shift: true }, { meta: true }, { type: "keyUp" }, { key: "F1" }]) {
+    assert.equal(press(input), false);
+  }
+  assert.equal(press({ isAutoRepeat: true }), true);
+  assert.equal(main.sends.length, 0);
+  assert.equal(press(), true);
+  assert.deepEqual(main.sends, [["app-close-autosave-requested", "request-1"]]);
+  assert.equal(main.window.destroyed, false);
+  main.ipcMain.emit("app-close-autosave-complete", { sender: main.window.webContents }, { requestId: "request-1", ok: true });
+  await settle();
+  assert.equal(main.window.destroyed, true);
+  assert.equal(other.sends.length, 0);
+});
 
 test("a failed close autosave keeps the project open and allows a later retry", async () => {
   const harness = closeHarness([1]);

@@ -41,6 +41,7 @@ import {
   bulkScheduleSelectedSongs,
   changeBibleLowerThirdSegment,
   chooseSlideObjectImage,
+  chooseBibleVersion,
   clearAudienceAlert,
   clearPrivateStageMessage,
   clearRecentScriptures,
@@ -1723,29 +1724,33 @@ function installBibleMediaControls() {
   ["biblePreviewText", "biblePreviewReference"].forEach((id) => {
     document.getElementById(id)?.addEventListener("contextmenu", showBibleTextContextMenu);
   });
-  versionSelect.addEventListener("change", () => {
+  versionSelect.addEventListener("change", onBibleVersionChange);
+  document.getElementById("bibleEditionSelect")?.addEventListener("change", onBibleVersionChange);
+  function onBibleVersionChange(event) {
     void (async () => {
+      hideBibleReferenceSuggestions();
+      const version = await chooseBibleVersion(event.currentTarget);
+      if (!version || versionSelect.value !== version) return;
       const preferredReference = referenceInput?.value || bibleDesignerState.reference;
-      const selectedVersion = setBibleDesignerVersion(versionSelect.value, {
+      const selectedVersion = setBibleDesignerVersion(version, {
         syncControls: false,
       });
-      hideBibleReferenceSuggestions();
       syncBibleVersionAttributionDisplay();
-      await selectBibleReferenceForVersion(selectedVersion, preferredReference);
       if (
+        !(await selectBibleReferenceForVersion(selectedVersion, preferredReference)) ||
         bibleDesignerState.version !== selectedVersion ||
         versionSelect.value !== selectedVersion
       ) {
         return;
       }
-      await refreshBibleBrowser();
+      if (!(await refreshBibleBrowser())) return;
       if (bibleSearchState.active && bibleSearchState.scope === "current") {
         scheduleBibleSearch(0);
       }
       await refreshBibleLookupPreview();
       await syncShowNowBiblePresentation();
     })().catch(console.error);
-  });
+  }
   document.getElementById("bibleBrowseModeBtn")?.addEventListener("click", () => {
     setBibleNavigatorMode("browse", { runSearch: false });
     void reconcileBibleBrowseView().catch(console.error);

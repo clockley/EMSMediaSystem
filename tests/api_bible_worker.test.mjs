@@ -1,0 +1,1050 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import test from "node:test";
+import { deliverViews, serve } from "../cloud/bible-api/src/index.mjs";
+import { chapterRows } from "../cloud/bible-api/src/content.mjs";
+
+const DEVICE_A = "123e4567-e89b-12d3-a456-426614174000";
+const DEVICE_B = "223e4567-e89b-12d3-a456-426614174999";
+const TOKEN_A = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+const TOKEN_B = "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2";
+const SESSION_ID = "987e6543-e21b-12d3-a456-426614174111";
+const KJV_ID = "de4e12af7f28f599-02";
+const CSB_ID = "a556c5305ee15c3f-01";
+const CATALOG_TTL = 30 * 60_000;
+const CONTENT_TTL = 6 * 60 * 60_000;
+
+function sha256(value) {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function createMemoryCache() {
+  const store = new Map();
+  return {
+    store,
+    async match(req) {
+      const hit = store.get(req.url);
+      return hit ? hit.clone() : undefined;
+    },
+    async put(req, res) {
+      store.set(req.url, res.clone());
+    },
+    async delete(req) {
+      return store.delete(req.url);
+    },
+  };
+}
+
+function createEnv(overrides = {}) {
+  const queued = [];
+  return {
+    queued,
+    env: {
+      WORKER_DOMAIN: "bible-api.ems.church",
+      PLAN_KIND: "commercial",
+      CACHE_REVISION: "1",
+      API_BIBLE_KEY: "commercial-api-bible-secret-key",
+      EMS_DEVICES: JSON.stringify({
+        [DEVICE_A]: sha256(TOKEN_A),
+        [DEVICE_B]: sha256(TOKEN_B),
+      }),
+      LIMITER: { async limit() { return { success: true }; } },
+      SEARCH_LIMITER: { async limit() { return { success: true }; } },
+      VIEWS: { async send(msg) { queued.push(msg); } },
+      ...overrides,
+    },
+  };
+}
+
+function makeWorkerRequest(path, body, { device = DEVICE_A, token = TOKEN_A, country = "US", method = "POST", ip = "192.0.2.1" } = {}) {
+  const req = new Request(`https://bible-api.ems.church${path}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(device ? { "X-EMS-Device": device } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(ip ? { "CF-Connecting-IP": ip } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  Object.defineProperty(req, "cf", { value: { country }, enumerable: true });
+  return req;
+}
+
+function createUpstreamMock() {
+  const calls = [];
+  const catalog = [
+    {
+      id: KJV_ID,
+      type: "text",
+      abbreviation: "KJV",
+      name: "King James (Authorized) Version",
+      language: { name: "English" },
+      countries: [{ id: "US" }, { id: "GB" }],
+      copyright: "Crown Copyright in UK",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+    {
+      id: CSB_ID,
+      type: "text",
+      abbreviation: "CSB",
+      name: "Christian Standard Bible",
+      language: { name: "English" },
+      countries: [{ id: "US" }, { id: "GB" }],
+      copyright: "Copyright © 2017 by Holman Bible Publishers",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+  const fetchMock = async (url, init) => {
+    calls.push({ url, apiKey: init?.headers?.["api-key"] });
+    if (url.includes("?include-full-details=true")) {
+      return Response.json({ data: catalog });
+    }
+    if (url.endsWith("/books?include-chapters=true")) {
+      return Response.json({
+        data: [
+          {
+            id: "JHN",
+            name: "John",
+            nameLong: "The Gospel According to John",
+            abbreviation: "Jhn",
+            chapters: [
+              { id: "JHN.intro", number: "intro" },
+              { id: "JHN.1", number: "1" },
+              { id: "JHN.2", number: "2" },
+              { id: "JHN.3", number: "3" },
+            ],
+          },
+        ],
+      });
+    }
+    if (url.includes("/chapters/JHN.3")) {
+      return Response.json({
+        data: {
+          id: "JHN.3",
+          bibleId: "a556c5305ee15c3f-01",
+          copyright: "CSB © 2017 Holman Bible Publishers",
+          content: [
+            {
+              name: "para",
+              type: "tag",
+              items: [
+                { name: "verse", type: "tag", attrs: { number: "16", sid: "JHN.3.16" } },
+                { type: "text", text: "For God loved the world in this way: ", attrs: { verseId: "JHN.3.16" } },
+                { type: "text", text: "he gave his one and only Son.", attrs: { verseId: "JHN.3.16" } },
+                { name: "verse", type: "tag", attrs: { number: "17", sid: "JHN.3.17" } },
+                { type: "text", text: "For God did not send his Son into the world to condemn the world.", attrs: { verseId: "JHN.3.17" } },
+              ],
+            },
+          ],
+        },
+        meta: { fumsToken: "fums-secret-token-jhn-3" },
+      });
+    }
+    if (url.includes("/search?")) {
+      return Response.json({
+        data: {
+          total: 1,
+          verses: [
+            {
+              id: "JHN.3.16",
+              chapterId: "JHN.3",
+              reference: "John 3:16",
+              text: "For God loved the world in this way: he gave his one and only Son.",
+            },
+          ],
+        },
+        meta: { fumsToken: "fums-secret-token-search" },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+  return { calls, fetchMock, catalog };
+}
+
+const CONTENT_REQUESTS = [
+  ["/v1/books", { id: CSB_ID }, "books"],
+  ["/v1/chapter", { id: CSB_ID, chapter: "JHN.3" }, "rows"],
+  ["/v1/search", { id: CSB_ID, query: "love" }, "results"],
+];
+
+function createCatalogHarness(overrides = {}) {
+  const { env } = createEnv(overrides);
+  const upstream = createUpstreamMock();
+  const cache = createMemoryCache();
+  const clock = { now: 1_700_000_000_000 };
+  const runtime = { fetch: upstream.fetchMock, cache, now: () => clock.now };
+  return {
+    env, upstream, cache, clock, runtime,
+    request(path = "/v1/versions", body = {}, options = {}) {
+      return serve(makeWorkerRequest(path, body, options), env, runtime);
+    },
+    get catalogCalls() {
+      return upstream.calls.filter(({ url }) => url.endsWith("?include-full-details=true")).length;
+    },
+    get contentCalls() {
+      return upstream.calls.length - this.catalogCalls;
+    },
+  };
+}
+
+function translationPolicy(overrides = {}) {
+  return {
+    id: CSB_ID,
+    shortText: "CSB publisher attribution",
+    notice: "Christian Standard Bible publisher notice.",
+    infoUrl: "https://bhpublishinggroup.com",
+    countries: ["*"],
+    publicDomain: false,
+    ...overrides,
+  };
+}
+
+async function expectContent(harness, options = {}) {
+  for (const [path, body, field] of CONTENT_REQUESTS) {
+    const response = await harness.request(path, body, options);
+    assert.equal(response.status, 200, path);
+    const result = await response.json();
+    assert.ok(result[field].length, path);
+    if (field !== "books") {
+      assert.ok(result.receipt);
+      assert.equal(result.maxAgeMs, CONTENT_TTL);
+    }
+  }
+}
+
+test("automatic catalog discovery shares encrypted metadata across countries/devices and expires at 30 minutes", async () => {
+  const h = createCatalogHarness();
+  assert.equal(Object.hasOwn(h.env, "BIBLES"), false);
+  for (const [options, ids] of [
+    [{}, [KJV_ID, CSB_ID]],
+    [{ device: DEVICE_B, token: TOKEN_B }, [KJV_ID, CSB_ID]],
+    [{ country: "GB", device: DEVICE_B, token: TOKEN_B }, [CSB_ID]],
+  ]) {
+    const response = await h.request("/v1/versions", {}, options);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.deepEqual((await response.json()).versions.map(({ id }) => id), ids);
+  }
+  assert.equal(h.catalogCalls, 1);
+  assert.equal(h.cache.store.size, 1);
+  const [cacheKey, cached] = [...h.cache.store][0];
+  assert.equal(cached.headers.get("Cache-Control"), "public, max-age=1800");
+  const raw = await cached.clone().text();
+  for (const secret of [h.env.API_BIBLE_KEY, TOKEN_A, TOKEN_B, DEVICE_A, DEVICE_B, CSB_ID, "Holman"]) {
+    assert.ok(!raw.includes(secret));
+    assert.ok(!cacheKey.includes(secret));
+  }
+  assert.equal(typeof JSON.parse(raw).ciphertext, "string");
+
+  h.upstream.catalog[1].name = "Updated catalog name";
+  h.clock.now += CATALOG_TTL - 1;
+  assert.equal((await (await h.request()).json()).versions[1].name, "Christian Standard Bible");
+  assert.equal(h.catalogCalls, 1);
+  h.clock.now += 1;
+  assert.equal((await (await h.request()).json()).versions[1].name, "Updated catalog name");
+  assert.equal(h.catalogCalls, 2);
+  assert.equal(h.cache.store.size, 1);
+  h.clock.now += CATALOG_TTL - 1;
+  assert.equal((await h.request()).status, 200);
+  assert.equal(h.catalogCalls, 2, "Reads must not extend the catalog lifetime");
+  h.clock.now += 1;
+  assert.equal((await h.request()).status, 200);
+  assert.equal(h.catalogCalls, 3);
+});
+
+test("catalog expiry is separate from six-hour books, chapter, and search caches", async () => {
+  const h = createCatalogHarness();
+  const start = h.clock.now;
+  await expectContent(h);
+  assert.equal(h.catalogCalls, 1);
+  assert.equal(h.contentCalls, 3);
+  assert.deepEqual([...h.cache.store.values()].map((r) => r.headers.get("Cache-Control")).sort(), [
+    "public, max-age=1800", ...Array(3).fill("public, max-age=21600"),
+  ]);
+  h.clock.now = start + CATALOG_TTL;
+  await expectContent(h, { device: DEVICE_B, token: TOKEN_B });
+  assert.equal(h.catalogCalls, 2);
+  assert.equal(h.contentCalls, 3);
+  h.clock.now = start + CONTENT_TTL - 1;
+  await expectContent(h);
+  assert.equal(h.catalogCalls, 3);
+  assert.equal(h.contentCalls, 3);
+  h.clock.now += 1;
+  await expectContent(h);
+  assert.equal(h.catalogCalls, 3);
+  assert.equal(h.contentCalls, 6);
+});
+
+test("content caches isolate country, plan, and optional policy while reusing the shared catalog", async () => {
+  const h = createCatalogHarness();
+  await expectContent(h);
+  await expectContent(h, { device: DEVICE_B, token: TOKEN_B });
+  assert.equal(h.contentCalls, 3);
+  await expectContent(h, { country: "GB" });
+  assert.equal(h.contentCalls, 6);
+  h.env.PLAN_KIND = "starter";
+  await expectContent(h);
+  assert.equal(h.contentCalls, 9);
+  h.env.BIBLES = [translationPolicy()];
+  await expectContent(h);
+  assert.equal(h.contentCalls, 12);
+  assert.equal(h.catalogCalls, 1);
+});
+
+test("catalog revocations block every warm content cache at the refresh boundary", async (t) => {
+  for (const [name, revoke] of [
+    ["removed translation", (catalog) => catalog.splice(1, 1)],
+    ["revoked country", (catalog) => { catalog[1].countries = [{ id: "GB" }]; }],
+    ["missing copyright", (catalog) => { delete catalog[1].copyright; }],
+    ["non-text translation", (catalog) => { catalog[1].type = "audio"; }],
+  ]) {
+    await t.test(name, async () => {
+      const h = createCatalogHarness();
+      await expectContent(h);
+      revoke(h.upstream.catalog);
+      h.clock.now += CATALOG_TTL - 1;
+      await expectContent(h);
+      assert.equal(h.catalogCalls, 1);
+      h.clock.now += 1;
+      for (const [path, body] of CONTENT_REQUESTS) {
+        const response = await h.request(path, body);
+        assert.equal(response.status, 403, path);
+        assert.equal(response.headers.get("Cache-Control"), "no-store");
+        assert.deepEqual(await response.json(), { error: "Translation unavailable." });
+      }
+      assert.deepEqual((await (await h.request()).json()).versions.map(({ id }) => id), [KJV_ID]);
+      assert.equal(h.catalogCalls, 2);
+      assert.equal(h.contentCalls, 3, "Revocation must not fetch or return cached content");
+    });
+  }
+});
+
+test("API key and cache revision independently isolate catalog and all content entries", async (t) => {
+  for (const binding of ["API_BIBLE_KEY", "CACHE_REVISION"]) {
+    await t.test(binding, async () => {
+      const h = createCatalogHarness();
+      await expectContent(h);
+      const oldKeys = new Set(h.cache.store.keys());
+      h.env[binding] += "-rotated";
+      h.upstream.catalog[1].copyright = "New account or revision notice";
+      await expectContent(h);
+      assert.equal(h.catalogCalls, 2);
+      assert.equal(h.contentCalls, 6);
+      assert.equal(h.cache.store.size, 8);
+      assert.ok([...oldKeys].every((key) => h.cache.store.has(key)));
+      assert.equal((await (await h.request()).json()).versions[1].notice, "New account or revision notice");
+      assert.ok(h.upstream.calls.slice(4).every(({ apiKey }) => apiKey === h.env.API_BIBLE_KEY));
+
+      h.env[binding] += "-revoked";
+      h.upstream.catalog.splice(1, 1);
+      for (const [path, body] of CONTENT_REQUESTS) {
+        assert.equal((await h.request(path, body)).status, 403);
+      }
+      assert.equal(h.catalogCalls, 3);
+      assert.equal(h.contentCalls, 6);
+    });
+  }
+});
+
+test("a refreshed catalog updatedAt invalidates content before its six-hour expiry", async () => {
+  const h = createCatalogHarness();
+  await expectContent(h);
+  h.upstream.catalog[1].updatedAt = "2026-12-19T00:00:00.000Z";
+  h.clock.now += CATALOG_TTL;
+  await expectContent(h);
+  assert.equal(h.catalogCalls, 2);
+  assert.equal(h.contentCalls, 6);
+});
+
+test("automatic attribution retains copyright and does not infer public-domain status", async () => {
+  const h = createCatalogHarness();
+  Object.assign(h.upstream.catalog[1], {
+    abbreviationLocal: "CSB local", nameLocal: "Localized Bible", language: { id: "eng" },
+    copyright: "  Public Domain  ", publicDomain: true,
+  });
+  const { versions } = await (await h.request()).json();
+  assert.deepEqual(versions[1], {
+    id: CSB_ID, updatedAt: "2026-12-01T00:00:00.000Z",
+    abbreviation: "CSB local", name: "Localized Bible", language: "eng",
+    copyright: "Public Domain", notice: "Public Domain", shortText: "Public Domain",
+    infoUrl: "https://api.bible", publicDomain: false, requiresAttribution: true, apiBibleUrl: "",
+  });
+  h.env.PLAN_KIND = "starter";
+  const starter = await (await h.request()).json();
+  assert.equal(starter.planKind, "starter");
+  assert.equal(starter.versions[1].apiBibleUrl, "https://api.bible");
+  assert.equal(starter.versions[1].requiresAttribution, true);
+  assert.equal(h.catalogCalls, 1);
+});
+
+test("incomplete or unsupported catalog metadata fails closed without hiding valid translations", async (t) => {
+  for (const [name, change] of [
+    ["missing type", { type: undefined }], ["audio", { type: "audio" }],
+    ["invalid ID", { id: "not-a-bible-id" }],
+    ["missing abbreviation", { abbreviation: undefined }], ["blank name", { name: " " }],
+    ["missing copyright", { copyright: undefined }], ["blank copyright", { copyright: " " }],
+    ["non-string copyright", { copyright: 123 }],
+    ["missing countries", { countries: undefined }], ["empty countries", { countries: [] }],
+    ["string countries", { countries: ["US"] }], ["wildcard country", { countries: [{ id: "*" }] }],
+    ["missing country IDs", { countries: [{ name: "United States" }] }],
+    ["non-string country ID", { countries: [{ id: 123 }] }],
+    ["unavailable country", { countries: [{ id: "GB" }] }],
+  ]) {
+    await t.test(name, async () => {
+      const h = createCatalogHarness();
+      Object.assign(h.upstream.catalog[0], change);
+      const response = await h.request();
+      assert.equal(response.status, 200);
+      assert.deepEqual((await response.json()).versions.map(({ id }) => id), [CSB_ID]);
+      for (const [path, body] of CONTENT_REQUESTS) {
+        assert.equal((await h.request(path, { ...body, id: h.upstream.catalog[0].id })).status, 403);
+      }
+      assert.equal(h.contentCalls, 0);
+    });
+  }
+});
+
+test("unknown request countries fail closed and KJV restrictions survive catalog availability", async () => {
+  const h = createCatalogHarness();
+  const restricted = "GB IM JE GG AI BM IO VG KY FK GI MS PN SH GS TC".split(" ");
+  h.upstream.catalog[0].countries.push(...restricted.map((id) => ({ id })));
+  h.upstream.catalog[1].countries.push(...restricted.map((id) => ({ id })));
+  for (const country of [undefined, "", "XX", "T1", "USA"]) {
+    // Explicitly remove cf metadata for the undefined case (the request helper defaults to US).
+    const request = country === undefined
+      ? new Request(makeWorkerRequest("/v1/versions", {}))
+      : makeWorkerRequest("/v1/versions", {}, { country });
+    const response = await serve(request, h.env, h.runtime);
+    assert.equal(response.status, 403);
+  }
+  for (const country of restricted) {
+    const response = await h.request("/v1/versions", {}, { country });
+    assert.deepEqual((await response.json()).versions.map(({ id }) => id), [CSB_ID]);
+    assert.equal((await h.request("/v1/books", { id: KJV_ID }, { country })).status, 403);
+  }
+  h.env.DEV_COUNTRY = "US";
+  assert.equal((await h.request("/v1/versions", {}, { country: "XX" })).status, 200);
+  assert.deepEqual((await (await h.request("/v1/versions", {}, { country: "GB" })).json()).versions.map(({ id }) => id), [CSB_ID]);
+  assert.equal(h.catalogCalls, 1);
+});
+
+test("catalog refresh failures never fall back to stale permissions or warm content", async (t) => {
+  for (const [name, reply, status] of [
+    ["invalid catalog shape", () => Response.json({ data: {} }), 502],
+    ["missing catalog", () => Response.json({}), 502],
+    ["empty catalog", () => Response.json({ data: [] }), 403],
+    ["upstream revocation", () => new Response(null, { status: 403 }), 403],
+    ["upstream outage", () => new Response(null, { status: 503 }), 502],
+    ["upstream throttle", () => new Response(null, { status: 429 }), 429],
+  ]) {
+    await t.test(name, async () => {
+      const h = createCatalogHarness();
+      await expectContent(h);
+      h.clock.now += CATALOG_TTL;
+      let attempts = 0;
+      h.runtime.fetch = async (url) => {
+        assert.ok(url.endsWith("?include-full-details=true"));
+        attempts += 1;
+        return reply();
+      };
+      for (const [path, body] of [["/v1/versions", {}], ...CONTENT_REQUESTS]) {
+        const response = await h.request(path, body);
+        assert.equal(response.status, status);
+        assert.equal(response.headers.get("Cache-Control"), "no-store");
+        assert.deepEqual(Object.keys(await response.json()), ["error"]);
+      }
+      assert.equal(attempts, name === "empty catalog" ? 1 : 4);
+      assert.equal(h.contentCalls, 3);
+    });
+  }
+});
+
+test("upstream transport and response failures have actionable errors without leaking details", async (t) => {
+  for (const [name, fetchReply, status, message] of [
+    ["timeout", () => { throw new DOMException("secret upstream URL", "TimeoutError"); }, 504, "API.Bible request timed out. Please try again."],
+    ["network", () => { throw new TypeError("secret api-key"); }, 502, "Could not reach API.Bible. Please try again."],
+    ["invalid JSON", () => new Response("<html>secret response</html>"), 502, "API.Bible returned an invalid or oversized response."],
+    ["oversized body", () => new Response("{}", { headers: { "Content-Length": String(9 * 1024 * 1024) } }), 502, "API.Bible returned an invalid or oversized response."],
+  ]) {
+    await t.test(name, async (t) => {
+      const log = t.mock.method(console, "error", () => {});
+      const h = createCatalogHarness();
+      await expectContent(h);
+      h.clock.now += CATALOG_TTL;
+      h.runtime.fetch = fetchReply;
+      const response = await h.request("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" });
+      assert.equal(response.status, status);
+      assert.deepEqual(await response.json(), { error: message });
+      assert.equal(h.contentCalls, 3, "stale permissions cannot authorize cached Scripture");
+      assert.deepEqual(log.mock.calls[0].arguments, [{ event: "bible_request_failed", operation: "chapter", status, category: message }]);
+      assert.ok(!JSON.stringify(log.mock.calls).includes("secret"));
+    });
+  }
+});
+
+test("Bible upstream requests use compatible redirect handling and never follow credential-bearing redirects", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const h = createCatalogHarness();
+  const upstream = h.runtime.fetch;
+  h.runtime.fetch = async (url, init) => {
+    assert.equal(init.redirect, "manual");
+    return upstream(url, init);
+  };
+  await expectContent(h);
+  h.clock.now += CATALOG_TTL;
+  let requests = 0;
+  h.runtime.fetch = async (url, init) => {
+    assert.ok(url.startsWith("https://rest.api.bible/"));
+    assert.equal(init.redirect, "manual");
+    requests++;
+    return new Response(null, { status: 302, headers: { Location: "https://other.example/" } });
+  };
+  const response = await h.request();
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "API.Bible returned an unexpected redirect." });
+  assert.equal(requests, 1);
+});
+
+test("FUMS delivery uses manual redirects and retries rather than forwarding view tokens", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  let acknowledged = false;
+  let retried = false;
+  await deliverViews({ messages: [{ body: { t: "private-view-token" }, attempts: 1,
+    ack() { acknowledged = true; }, retry() { retried = true; } }] }, async (url, init) => {
+    assert.equal(new URL(url).hostname, "fums.api.bible");
+    assert.equal(init.redirect, "manual");
+    return new Response(null, { status: 302, headers: { Location: "https://other.example/" } });
+  });
+  assert.equal(acknowledged, false);
+  assert.equal(retried, true);
+});
+
+test("optional cache failures do not block freshly authorized Bible results", async (t) => {
+  for (const operation of ["match", "delete", "put"]) {
+    await t.test(operation, async (t) => {
+      const log = t.mock.method(console, "warn", () => {});
+      const h = createCatalogHarness();
+      if (operation === "delete") {
+        h.cache.match = async () => Response.json({ ciphertext: "invalid" });
+      }
+      h.cache[operation] = async () => { throw new Error("secret cache detail"); };
+      assert.equal((await h.request()).status, 200);
+      await expectContent(h);
+      assert.ok(log.mock.calls.length > 0);
+      assert.deepEqual(log.mock.calls[0].arguments, [{ event: "bible_cache_failed", operation }]);
+      assert.ok(!JSON.stringify(log.mock.calls).includes("secret"));
+    });
+  }
+});
+
+test("optional policies allow automatic discovery when absent, null, or empty", async () => {
+  const h = createCatalogHarness();
+  for (const value of [undefined, null, [], "[]"]) {
+    h.env.BIBLES = value;
+    const response = await h.request();
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).versions.map(({ id }) => id), [KJV_ID, CSB_ID]);
+  }
+  assert.equal(h.catalogCalls, 1);
+});
+
+test("optional policies narrow cached discovery and override attribution without granting catalog access", async () => {
+  const h = createCatalogHarness();
+  await expectContent(h);
+  const policy = translationPolicy({ publicDomain: true });
+  h.env.BIBLES = JSON.stringify([policy]);
+  const { versions } = await (await h.request()).json();
+  assert.equal(versions.length, 1);
+  assert.equal(versions[0].id, CSB_ID);
+  for (const field of ["notice", "shortText", "infoUrl", "publicDomain"]) {
+    assert.equal(versions[0][field], policy[field]);
+  }
+  assert.equal(versions[0].requiresAttribution, false);
+  assert.equal(versions[0].copyright, h.upstream.catalog[1].copyright);
+  assert.equal((await h.request("/v1/books", { id: KJV_ID })).status, 403);
+  h.env.BIBLES = [translationPolicy({ countries: ["GB"] })];
+  for (const [path, body] of CONTENT_REQUESTS) assert.equal((await h.request(path, body)).status, 403);
+  assert.equal((await h.request("/v1/versions", {}, { country: "GB" })).status, 200);
+  h.env.BIBLES = [translationPolicy({ excludedCountries: ["US"] })];
+  assert.equal((await h.request()).status, 403);
+  h.env.BIBLES = [translationPolicy({ countries: ["CA"] })];
+  assert.equal((await h.request("/v1/versions", {}, { country: "CA" })).status, 403);
+  h.env.BIBLES = [translationPolicy({ id: KJV_ID })];
+  assert.equal((await h.request("/v1/versions", {}, { country: "GB" })).status, 403);
+  h.env.BIBLES = [translationPolicy({ id: "aaaaaaaaaaaaaaaa-01" })];
+  assert.equal((await h.request("/v1/books", { id: "aaaaaaaaaaaaaaaa-01" })).status, 403);
+  assert.equal(h.catalogCalls, 1);
+  assert.equal(h.contentCalls, 3);
+});
+
+test("malformed optional policies fail before catalog or content access", async () => {
+  for (const policies of [
+    "not-json", "null", {}, [null], Array(51).fill(translationPolicy()),
+    ...[
+      { id: "invalid" }, { notice: " " }, { shortText: "" }, { infoUrl: "http://publisher.example" },
+      { countries: [] }, { countries: ["us"] }, { countries: "US" },
+    ].map((change) => [translationPolicy(change)]),
+  ]) {
+    const { env } = createEnv({ BIBLES: policies });
+    const response = await serve(makeWorkerRequest("/v1/versions", {}), env, noContentRuntime());
+    assert.equal(response.status, 503, JSON.stringify(policies));
+    assert.deepEqual(await response.json(), { error: "Invalid optional Worker translation policy." });
+  }
+});
+
+const SIGNING_SECRET = "test-only-device-signing-secret-32-bytes-minimum";
+const ENROLLMENT_TIME = 1_700_000_000_000;
+const DAY = 86_400_000;
+
+function createPublicEnv(overrides = {}) {
+  return createEnv({
+    EMS_DEVICES: undefined,
+    DEVICE_TOKEN_SECRET: SIGNING_SECRET,
+    IP_LIMITER: { async limit() { return { success: true }; } },
+    ENROLLMENT_LIMITER: { async limit() { return { success: true }; } },
+    ...overrides,
+  });
+}
+
+function noContentRuntime(now = ENROLLMENT_TIME) {
+  return {
+    now: () => now,
+    fetch: async () => { throw new Error("Unexpected upstream fetch"); },
+    cache: {
+      async match() { throw new Error("Unexpected cache read"); },
+      async put() { throw new Error("Unexpected cache write"); },
+    },
+  };
+}
+
+async function enroll(env, options = {}, now = ENROLLMENT_TIME) {
+  const res = await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "", ...options }), env, noContentRuntime(now));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("Cache-Control"), "no-store");
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body).sort(), ["accessToken", "deviceId", "expiresAt", "tokenType"]);
+  assert.match(body.deviceId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  assert.match(body.accessToken, /^[A-Za-z0-9_-]{32,128}$/); // Desktop keyring contract.
+  assert.equal(body.accessToken.length, 80);
+  assert.match(body.accessToken, /^ems2_[A-Za-z0-9_-]{75}$/);
+  const record = Buffer.from(body.accessToken.slice(5), "base64url");
+  assert.equal(record.length, 56);
+  assert.equal(record.subarray(0, 16).toString("hex"), body.deviceId.replaceAll("-", ""));
+  assert.equal(record.readBigUInt64BE(16), BigInt(body.expiresAt / 1000));
+  assert.deepEqual(record.subarray(24), createHmac("sha256", env.DEVICE_TOKEN_SECRET)
+    .update("EMS:ems-bible-api:device:ems2:").update(record.subarray(0, 24)).digest());
+  assert.equal(body.tokenType, "Bearer");
+  assert.equal(body.expiresAt, Math.floor(now / 1000) * 1000 + DAY);
+  assert.ok(!JSON.stringify(body).includes(SIGNING_SECRET));
+  assert.ok(!JSON.stringify(body).includes(env.API_BIBLE_KEY));
+  return body;
+}
+
+test("public enrollment works without a registry, authorizes all routes, and renews device-bound views", async () => {
+  const { env, queued } = createPublicEnv();
+  const credential = await enroll(env);
+  const other = await enroll(env);
+  assert.notEqual(other.deviceId, credential.deviceId);
+  const auth = { device: credential.deviceId.toUpperCase(), token: credential.accessToken };
+  const upstream = createUpstreamMock();
+  const cache = createMemoryCache();
+  const runtime = { fetch: upstream.fetchMock, cache, now: () => ENROLLMENT_TIME + 1000 };
+  const id = "a556c5305ee15c3f-01";
+  for (const [path, body, field] of [
+    ["/v1/versions", {}, "versions"],
+    ["/v1/books", { id }, "books"],
+    ["/v1/search", { id, query: "love" }, "results"],
+  ]) {
+    const res = await serve(makeWorkerRequest(path, body, auth), env, runtime);
+    assert.equal(res.status, 200);
+    assert.ok((await res.json())[field].length);
+  }
+  const chapter = await serve(makeWorkerRequest("/v1/chapter", { id, chapter: "JHN.3" }, auth), env, runtime);
+  assert.equal(chapter.status, 200);
+  const { receipt } = await chapter.json();
+  const renewed = await enroll(env, auth, ENROLLMENT_TIME + 60_000);
+  assert.equal(renewed.deviceId, credential.deviceId);
+  assert.notEqual(renewed.accessToken, credential.accessToken);
+  runtime.now = () => ENROLLMENT_TIME + 61_000;
+  const view = { receipt, sessionId: SESSION_ID };
+  const forged = await serve(makeWorkerRequest("/v1/view", view, { device: other.deviceId, token: other.accessToken }), env, runtime);
+  assert.equal(forged.status, 400);
+  const accepted = await serve(makeWorkerRequest("/v1/view", view, { device: renewed.deviceId, token: renewed.accessToken }), env, runtime);
+  assert.equal(accepted.status, 202);
+  assert.equal(queued[0].dId, credential.deviceId);
+  const gb = await serve(makeWorkerRequest("/v1/versions", {}, { ...auth, country: "GB" }), env, runtime);
+  assert.deepEqual((await gb.json()).versions.map((b) => b.abbreviation), ["CSB"]);
+  for (const entry of cache.store.values()) {
+    const text = await entry.clone().text();
+    assert.ok(!text.includes("For God loved the world"));
+    assert.ok(!text.includes(credential.accessToken));
+  }
+  const expired = await serve(makeWorkerRequest("/v1/versions", {}, auth), env, { ...runtime, now: () => credential.expiresAt });
+  assert.equal(expired.status, 401); // Authentication still precedes a warm cache.
+});
+
+test("compact credentials reject tampering, wrong device, malformed records, expiry, and key rotation", async () => {
+  const { env } = createPublicEnv();
+  const credential = await enroll(env);
+  const auth = { device: credential.deviceId, token: credential.accessToken };
+  const record = Buffer.from(credential.accessToken.slice(5), "base64url");
+  const signRecord = (expiry, context = "EMS:ems-bible-api:device:ems2:") => {
+    const payload = Buffer.from(record.subarray(0, 24));
+    payload.writeBigUInt64BE(expiry, 16);
+    const signature = createHmac("sha256", SIGNING_SECRET).update(context).update(payload).digest();
+    return `ems2_${Buffer.concat([payload, signature]).toString("base64url")}`;
+  };
+  const tamper = (offset) => {
+    const copy = Buffer.from(record);
+    copy[offset] ^= 1;
+    return `ems2_${copy.toString("base64url")}`;
+  };
+  const alteredUuid = Buffer.from(record);
+  Buffer.from(DEVICE_A.replaceAll("-", ""), "hex").copy(alteredUuid, 0);
+  const exp = BigInt(credential.expiresAt / 1000);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const noncanonical = credential.accessToken.slice(0, -1) + alphabet[alphabet.indexOf(credential.accessToken.at(-1)) + 1];
+  assert.deepEqual(Buffer.from(noncanonical.slice(5), "base64url"), record);
+  const cases = [
+    { token: `ems2_${alteredUuid.toString("base64url")}`, device: DEVICE_A },
+    ...[0, 15, 16, 23, 24, 55].map((offset) => ({ token: tamper(offset) })),
+    { device: DEVICE_B },
+    { device: "invalid" },
+    { token: "ems1.invalid.invalid" },
+    { token: "ems3_" + credential.accessToken.slice(5) },
+    { token: credential.accessToken.slice(0, -1) },
+    { token: credential.accessToken + "A" },
+    { token: credential.accessToken + "=" },
+    { token: noncanonical },
+    { token: "x".repeat(129) },
+    { token: "x".repeat(31) },
+    { token: "" },
+    { token: signRecord(exp, "EMS:another-service:device:ems2:") },
+    { token: signRecord(exp, "EMS:ems-bible-api:device:ems3:") },
+    ...[0n, 86_399n, exp + 1n, exp + 86_400n, 0xffffffffffffffffn]
+      .map((value) => ({ token: signRecord(value) })),
+  ];
+  for (const change of cases) {
+    const res = await serve(makeWorkerRequest("/v1/versions", {}, { ...auth, ...change }), env, noContentRuntime());
+    assert.equal(res.status, 401, JSON.stringify(change));
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+  }
+  for (const path of ["/v1/versions", "/v1/enroll", "/v1/view"]) {
+    const res = await serve(makeWorkerRequest(path, {}, auth), env, noContentRuntime(credential.expiresAt));
+    assert.equal(res.status, 401);
+  }
+  // Even a registered hash cannot turn an expired signed token into a static token.
+  const registered = { ...env, EMS_DEVICES: JSON.stringify({ [credential.deviceId]: sha256(credential.accessToken) }) };
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}, auth), registered, noContentRuntime(credential.expiresAt))).status, 401);
+  const rotated = { ...env, DEVICE_TOKEN_SECRET: SIGNING_SECRET + "rotated" };
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}, auth), rotated, noContentRuntime())).status, 401);
+  const upstream = createUpstreamMock();
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}, auth), env, {
+    fetch: upstream.fetchMock, cache: createMemoryCache(), now: () => credential.expiresAt - 1,
+  })).status, 200);
+});
+
+test("compact expiry encoding works beyond 32-bit Unix time and rounds to seconds", async () => {
+  const { env } = createPublicEnv();
+  const clock = 0x1_0000_0000 * 1000 + 999;
+  const credential = await enroll(env, {}, clock);
+  const renewed = await enroll(env, { device: credential.deviceId, token: credential.accessToken }, clock + 1000);
+  assert.equal(renewed.deviceId, credential.deviceId);
+  assert.equal(renewed.expiresAt, credential.expiresAt + 1000);
+});
+
+test("legacy-only and mixed deployments preserve static tokens and support authenticated migration", async () => {
+  const { env: legacy } = createEnv();
+  assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), legacy, noContentRuntime())).status, 503);
+  const { env } = createPublicEnv({ EMS_DEVICES: legacy.EMS_DEVICES });
+  const upstream = createUpstreamMock();
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}, { device: DEVICE_A.toUpperCase() }), env, {
+    fetch: upstream.fetchMock, cache: createMemoryCache(), now: () => ENROLLMENT_TIME,
+  })).status, 200);
+  assert.equal((await enroll(env, { device: DEVICE_A, token: TOKEN_A })).deviceId, DEVICE_A);
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}, { token: TOKEN_B }), env, noContentRuntime())).status, 401);
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}), { ...env, EMS_DEVICES: "{}" }, noContentRuntime())).status, 401);
+  // Registry corruption must not affect independently verified signed credentials.
+  const signed = await enroll({ ...env, EMS_DEVICES: "not-json" });
+  await enroll({ ...env, EMS_DEVICES: "not-json" }, { device: signed.deviceId, token: signed.accessToken });
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}), { ...env, EMS_DEVICES: "not-json" }, noContentRuntime())).status, 503);
+});
+
+test("enrollment validates bounded empty JSON and never silently replaces supplied invalid credentials", async () => {
+  const { env } = createPublicEnv();
+  for (const body of [null, [], "text", { deviceId: DEVICE_A }, { extra: "x".repeat(1024) }, undefined]) {
+    const res = await serve(makeWorkerRequest("/v1/enroll", body, { device: "", token: "" }), env, noContentRuntime());
+    assert.equal(res.status, 400);
+  }
+  for (const raw of ["{", " ".repeat(1025) + "{}"] ) {
+    const request = new Request("https://bible-api.ems.church/v1/enroll", { method: "POST", body: raw });
+    assert.equal((await serve(request, env, noContentRuntime())).status, 400);
+  }
+  for (const options of [{ device: DEVICE_A, token: "" }, { device: "", token: TOKEN_A }, { device: DEVICE_A, token: TOKEN_A }]) {
+    assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, options), env, noContentRuntime())).status, 401);
+  }
+  for (const [path, method, body] of [["/v1/enroll", "GET", undefined], ["/v1/enroll?device=x", "POST", {}]]) {
+    assert.equal((await serve(makeWorkerRequest(path, body, { method }), env, noContentRuntime())).status, 404);
+  }
+});
+
+test("IP throttling precedes authentication and shares an allowance across devices and routes", async () => {
+  const keys = [];
+  const { env, queued } = createPublicEnv({ IP_LIMITER: { async limit({ key }) { keys.push(key); return { success: false }; } } });
+  for (const [path, device] of [["/v1/enroll", ""], ["/v1/versions", DEVICE_A], ["/v1/search", DEVICE_B], ["/v1/view", DEVICE_A]]) {
+    const request = makeWorkerRequest(path, {}, { device, token: "invalid" });
+    request.headers.set("X-Forwarded-For", device || "203.0.113.1");
+    const res = await serve(request, env, noContentRuntime());
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("Retry-After"), "60");
+  }
+  assert.equal(new Set(keys).size, 1);
+  assert.equal(keys[0], `ip:${sha256("192.0.2.1")}`);
+  await serve(makeWorkerRequest("/v1/enroll", {}, { ip: "192.0.2.2" }), env, noContentRuntime());
+  assert.notEqual(keys[4], keys[0]);
+  await serve(makeWorkerRequest("/v1/enroll", {}, { ip: "" }), env, noContentRuntime());
+  assert.equal(keys[5], `ip:${sha256("unknown")}`);
+  assert.equal(queued.length, 0);
+});
+
+test("enrollment, device, and search limits reject before upstream/cache work and fail closed", async () => {
+  const counts = new Map();
+  const { env } = createPublicEnv({ ENROLLMENT_LIMITER: { async limit({ key }) {
+    counts.set(key, (counts.get(key) || 0) + 1);
+    return { success: counts.get(key) <= 1 };
+  } } });
+  const credential = await enroll(env);
+  const auth = { device: credential.deviceId, token: credential.accessToken };
+  for (const options of [{ device: "", token: "" }, auth]) {
+    const res = await serve(makeWorkerRequest("/v1/enroll", {}, options), env, noContentRuntime());
+    assert.equal(res.status, 429);
+    assert.equal(res.headers.get("Retry-After"), "60");
+  }
+  await enroll(env, { ip: "192.0.2.2" });
+  for (const [binding, path] of [["LIMITER", "/v1/versions"], ["SEARCH_LIMITER", "/v1/search"]]) {
+    const limited = { ...env, [binding]: { async limit({ key }) {
+      assert.equal(key, credential.deviceId);
+      return { success: false };
+    } } };
+    assert.equal((await serve(makeWorkerRequest(path, {}, auth), limited, noContentRuntime())).status, 429);
+  }
+  for (const binding of ["IP_LIMITER", "ENROLLMENT_LIMITER", "LIMITER", "SEARCH_LIMITER"]) {
+    const missing = { ...env, [binding]: undefined };
+    assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), missing, noContentRuntime())).status, 503);
+  }
+  const broken = { ...env, IP_LIMITER: { async limit() { throw new Error("unavailable"); } } };
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}, auth), broken, noContentRuntime())).status, 503);
+  for (const secret of [undefined, "short"]) {
+    const { env: unconfigured } = createPublicEnv({ DEVICE_TOKEN_SECRET: secret });
+    assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), unconfigured, noContentRuntime())).status, 503);
+  }
+});
+
+test("Worker health endpoint identifies bible-api.ems.church and commercial plan", async () => {
+  const { env } = createEnv();
+  const res = await serve(
+    makeWorkerRequest("/v1/health", undefined, { method: "GET", device: "", token: "" }),
+    env,
+    { fetch: async () => new Response(), cache: createMemoryCache(), now: () => 1_000_000 },
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.domain, "bible-api.ems.church");
+  assert.equal(body.planKind, "commercial");
+});
+
+test("Worker encrypts edge cache, enforces KJV UK Crown Copyright territory, and queues FUMS views", async () => {
+  const { env, queued } = createEnv();
+  const cache = createMemoryCache();
+  const upstream = createUpstreamMock();
+  let clock = 1_700_000_000_000;
+
+  // US request sees both KJV and CSB; GB request filters out KJV per Section 9.8.
+  const usVersionsRes = await serve(
+    makeWorkerRequest("/v1/versions", {}, { country: "US" }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock },
+  );
+  assert.equal(usVersionsRes.status, 200);
+  const usVersions = (await usVersionsRes.json()).versions;
+  assert.deepEqual(usVersions.map((v) => v.abbreviation), ["KJV", "CSB"]);
+  assert.equal(usVersions[1].apiBibleUrl, "");
+
+  const gbVersionsRes = await serve(
+    makeWorkerRequest("/v1/versions", {}, { country: "GB" }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock },
+  );
+  const gbVersions = (await gbVersionsRes.json()).versions;
+  assert.deepEqual(gbVersions.map((v) => v.abbreviation), ["CSB"]);
+
+  // Chapter fetch populates encrypted cache and returns device-bound receipt.
+  const chap1 = await serve(
+    makeWorkerRequest("/v1/chapter", { id: "a556c5305ee15c3f-01", chapter: "JHN.3" }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock },
+  );
+  assert.equal(chap1.status, 200);
+  const chapData = await chap1.json();
+  assert.equal(chapData.rows.length, 2);
+  assert.equal(chapData.rows[0].verseNumber, 16);
+  assert.ok(chapData.receipt);
+
+  // Verify no plaintext Scripture or FUMS token sits in Cloudflare PoP cache storage.
+  for (const cachedResp of cache.store.values()) {
+    const rawCachedText = await cachedResp.clone().text();
+    assert.ok(!rawCachedText.includes("For God loved the world"));
+    assert.ok(!rawCachedText.includes("fums-secret-token-jhn-3"));
+  }
+
+  // Repeat chapter call hits encrypted cache without calling rest.api.bible again.
+  const beforeCalls = upstream.calls.length;
+  const chap2 = await serve(
+    makeWorkerRequest("/v1/chapter", { id: "a556c5305ee15c3f-01", chapter: "JHN.3" }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock + 60_000 },
+  );
+  assert.equal(chap2.status, 200);
+  assert.equal(upstream.calls.length, beforeCalls);
+
+  // Bumping CACHE_REVISION invalidates old PoP cache entries immediately.
+  env.CACHE_REVISION = "2";
+  const chap3 = await serve(
+    makeWorkerRequest("/v1/chapter", { id: "a556c5305ee15c3f-01", chapter: "JHN.3" }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock + 60_000 },
+  );
+  assert.equal(chap3.status, 200);
+  assert.ok(upstream.calls.length > beforeCalls);
+
+  // Device B cannot submit Device A's FUMS view receipt.
+  const forgedView = await serve(
+    makeWorkerRequest(
+      "/v1/view",
+      { receipt: chapData.receipt, sessionId: SESSION_ID },
+      { device: DEVICE_B, token: TOKEN_B },
+    ),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock + 1000 },
+  );
+  assert.equal(forgedView.status, 400);
+  assert.equal(queued.length, 0);
+
+  // Device A's legitimate FUMS view enqueues and delivers to https://fums.api.bible/f3.
+  const validView = await serve(
+    makeWorkerRequest("/v1/view", { receipt: chapData.receipt, sessionId: SESSION_ID }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock + 1000 },
+  );
+  assert.equal(validView.status, 202);
+  assert.equal(queued.length, 1);
+  assert.deepEqual(queued[0], {
+    t: "fums-secret-token-jhn-3",
+    dId: DEVICE_A,
+    sId: SESSION_ID,
+  });
+
+  const fumsDeliveries = [];
+  let acked = 0;
+  await deliverViews(
+    {
+      messages: [
+        {
+          body: queued[0],
+          attempts: 1,
+          ack() { acked += 1; },
+          retry() { throw new Error("unexpected retry"); },
+        },
+      ],
+    },
+    async (fumsUrl) => {
+      fumsDeliveries.push(fumsUrl);
+      return new Response("", { status: 200 });
+    },
+  );
+  assert.equal(acked, 1);
+  assert.equal(fumsDeliveries.length, 1);
+  const parsedFums = new URL(fumsDeliveries[0]);
+  assert.equal(parsedFums.origin + parsedFums.pathname, "https://fums.api.bible/f3");
+  assert.equal(parsedFums.searchParams.get("t"), "fums-secret-token-jhn-3");
+  assert.equal(parsedFums.searchParams.get("dId"), DEVICE_A);
+  assert.equal(parsedFums.searchParams.get("sId"), SESSION_ID);
+});
+
+test("chapterRows matches USX start markers to dotted text IDs and skips displayed verse numbers", () => {
+  const content = [{
+    type: "tag", name: "para", items: [
+      { type: "tag", name: "verse", attrs: { number: "1", style: "v", sid: "GEN 1:1" },
+        items: [{ type: "text", text: "1" }] },
+      { type: "text", text: "First ", attrs: { verseId: "GEN.1.1" } },
+      { type: "tag", name: "char", items: [{ type: "text", text: "verse." }] },
+      { type: "tag", name: "verse", attrs: { number: "2-3", sid: "GEN 1:2-3" } },
+      { type: "text", text: "Merged.", attrs: { verseId: "GEN.1.2-GEN.1.3" } },
+    ],
+  }];
+  assert.deepEqual(chapterRows({ id: "GEN.1", content }, "GEN.1"), [
+    { verse: 1, verseNumber: 1, text: "First verse." },
+    { verse: 2, verseNumber: 2, verseEnd: 3, text: "Merged." },
+  ]);
+});
+
+test("chapter requests reject mismatched verse markers without logging upstream content", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const h = createCatalogHarness();
+  const upstream = h.runtime.fetch;
+  h.runtime.fetch = async (url, init) => {
+    if (!url.includes("/chapters/")) return upstream(url, init);
+    return Response.json({
+      data: { bibleId: CSB_ID, id: "JHN.3", content: [
+        { name: "verse", attrs: { sid: "JHN 4:16", number: "16" } },
+        { type: "text", text: "private chapter text" },
+      ] },
+      meta: { fumsToken: "private receipt" },
+    });
+  };
+  const response = await h.request("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "API.Bible returned invalid chapter content." });
+  assert.ok(!JSON.stringify(log.mock.calls).includes("private"));
+  assert.equal(h.cache.store.size, 1, "Only the catalog should be cached");
+});
+
+test("chapterRows preserves combined verse bridges verbatim without altering Scripture text", () => {
+  const rows = chapterRows(
+    {
+      id: "GEN.1",
+      content: [
+        {
+          name: "para",
+          type: "tag",
+          items: [
+            { name: "verse", type: "tag", attrs: { sid: "GEN.1.1-GEN.1.2" } },
+            {
+              type: "text",
+              text: "In the beginning, when God created the universe, the earth was formless and desolate.",
+              attrs: { verseId: "GEN.1.1-GEN.1.2" },
+            },
+            { name: "verse", type: "tag", attrs: { number: "3" } },
+            { type: "text", text: "Then God commanded, Let there be light." },
+          ],
+        },
+      ],
+    },
+    "GEN.1",
+  );
+  assert.deepEqual(rows, [
+    {
+      verse: 1,
+      verseNumber: 1,
+      verseEnd: 2,
+      text: "In the beginning, when God created the universe, the earth was formless and desolate.",
+    },
+    {
+      verse: 3,
+      verseNumber: 3,
+      text: "Then God commanded, Let there be light.",
+    },
+  ]);
+});

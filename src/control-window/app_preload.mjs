@@ -237,6 +237,19 @@ const bibleAPI = {
     input === undefined
       ? callBible("bible.suggestReferences", [version])
       : callBible("bible.suggestReferences", [version, input]),
+  reportUsage: (event) => callBible("bible.reportUsage", [event]),
+  openAttributionUrl: (version, url) => callBible("bible.openAttributionUrl", [version, url]),
+  listProviders: () => callBible("bible.providers.list", []),
+  configureProvider: (providerId, config) =>
+    callBible("bible.providers.configure", [providerId, config]),
+  purgeProviderCache: (providerId = "") =>
+    callBible("bible.providers.purgeCache", providerId ? [providerId] : []),
+  onProvidersChanged: (listener) => {
+    if (typeof listener !== "function") return () => {};
+    const wrapped = () => listener();
+    ipcRenderer.on("bible-providers-changed", wrapped);
+    return () => ipcRenderer.removeListener("bible-providers-changed", wrapped);
+  },
 };
 
 const songsAPI = {

@@ -37,7 +37,7 @@ import {
   MEDIAPLAYER,
   activeMediaWindowContentType,
   approvePendingMediaUpdate,
-  bibleQueueItemDisplayName,
+  bibleQueueItemDisplayNames,
   bibleUiEnabled,
   bibleVerseDragPayload,
   bibleVerseDragPayloadFromDataTransfer,
@@ -236,10 +236,9 @@ function scheduleNotePreviewMarkup(item, index) {
   return `<button type="button" class="queue-item-note${onStage ? " queue-item-note--stage" : ""}" draggable="false" data-queue-note-edit="${index}" title="${escapeHtml(text)}" aria-label="Edit note: ${escapeHtml(preview.text)}">${SCHEDULE_NOTE_ICON}<span class="queue-item-note__text">${escapeHtml(preview.text)}</span>${moreMarkup}${stageMarkup}</button>`;
 }
 
-function scheduleNoteAddButtonMarkup(item, index) {
+function scheduleNoteAddButtonMarkup(item, index, name) {
   if (scheduleItemHasNote(item)) return "";
-  const name = isQueueItemBible(item) ? bibleQueueItemDisplayName(item) : item?.name || "item";
-  return `<button type="button" class="queue-note-add-btn" draggable="false" data-queue-note-edit="${index}" title="Add note (N)" aria-label="Add note to ${escapeHtml(name)}">${SCHEDULE_NOTE_ADD_ICON}</button>`;
+  return `<button type="button" class="queue-note-add-btn" draggable="false" data-queue-note-edit="${index}" title="Add note (N)" aria-label="Add note to ${escapeHtml(name || "item")}">${SCHEDULE_NOTE_ADD_ICON}</button>`;
 }
 
 function noteEditorElements() {
@@ -1001,17 +1000,20 @@ function renderQueue() {
         const liveRemainingMarkup = isLive
           ? '<span class="queue-live-remaining" aria-label="Live item remaining"></span>'
           : "";
+        const { label, title } = isQueueItemBible(item)
+          ? bibleQueueItemDisplayNames(item)
+          : { label: item.name, title: item.name };
         return `<div class="${classes}" role="listitem" data-queue-index="${index}" draggable="true" ${isSelected ? 'data-selected="true"' : ""} ${isLive ? 'data-live="true"' : ""} ${isCued ? 'data-cued="true"' : ""}>
       <span class="item-icon">${queueTypeIconMarkup(item)}</span>
       <span class="item-text">
-        <span class="item-label" title="${escapeHtml(item.name)}">${escapeHtml(isQueueItemBible(item) ? bibleQueueItemDisplayName(item) : item.name)}</span>
+        <span class="item-label" title="${escapeHtml(title)}">${escapeHtml(label)}</span>
         ${secondaryMarkup}
         ${scheduleNotePreviewMarkup(item, index)}
       </span>
       <span class="queue-item-trailing-actions">
       ${liveRemainingMarkup}
       ${autoStartBadgeMarkup}
-      ${scheduleNoteAddButtonMarkup(item, index)}
+      ${scheduleNoteAddButtonMarkup(item, index, title)}
       ${inSection ? `<button type="button" class="queue-ungroup-btn" draggable="false" data-queue-ungroup="${index}" title="Move out of group" aria-label="Move out of group"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.25 3.25 2.5 7l3.75 3.75M3 7h6.25a3.25 3.25 0 0 1 3.25 3.25v2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></button>` : ""}
       <button type="button" class="remove-btn" draggable="false" data-queue-remove="${index}" title="Remove from schedule" aria-label="Remove from schedule">✕</button>
       </span>

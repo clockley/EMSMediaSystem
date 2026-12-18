@@ -1429,13 +1429,18 @@ function liveThemeFields(resolved) {
 function themedAudienceMessage(message, resolved) {
   if (!message) return null;
   const fields = liveThemeFields(resolved);
+  const mustShowAttribution = message.requiresAttribution === true;
   return {
     ...message,
     ...fields,
     ...resolvedFontFamilyFields(message, resolved),
     ...resolvedAudienceBackgroundFields(message, resolved),
-    referenceText: resolved.reference?.visible === false ? "" : message.referenceText,
-    attributionText: resolved.attribution?.visible === false ? "" : message.attributionText,
+    referenceText:
+      !mustShowAttribution && resolved.reference?.visible === false ? "" : message.referenceText,
+    attributionText:
+      !mustShowAttribution && resolved.attribution?.visible === false
+        ? ""
+        : message.attributionText,
     copyrightText: resolved.copyright?.visible === false ? "" : message.copyrightText,
   };
 }

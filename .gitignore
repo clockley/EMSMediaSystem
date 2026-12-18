@@ -24,3 +24,7 @@ cloud/remote-api/.wrangler/
 cloud/bible-api/.dev.vars*
 cloud/bible-api/.env*
 cloud/bible-api/.wrangler/
+/sidecars/web-bible-rpc/bin/
+/sidecars/web-bible-rpc/obj/
+/sidecars/web-bible-rpc/tests/bin/
+/sidecars/web-bible-rpc/tests/obj/

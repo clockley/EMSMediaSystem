@@ -33,6 +33,7 @@ import {
   screen,
   powerSaveBlocker,
   protocol,
+  safeStorage,
   session,
   shell,
   utilityProcess,
@@ -63,6 +64,9 @@ import {
   storedFileHashFromRecord,
 } from "../shared/media-file-hash.min.mjs";
 import { BibleRpcClient } from "./bible_rpc_client.min.mjs";
+import { WebBibleRpcClient } from "./web_bible_rpc_client.min.mjs";
+import { BibleService } from "./bible_service.min.mjs";
+import { disablePrinting } from "./print-protection.min.mjs";
 import { projectionReportCsv } from "../shared/ccli-report.min.mjs";
 import writeFileAtomic from "write-file-atomic";
 import { SongsRpcClient } from "./songs_rpc_client.min.mjs";
@@ -269,6 +273,25 @@ const bibleRpcClient = new BibleRpcClient({
   includeInstalledEasyWorship: () => readSettings()[USE_INSTALLED_EASYWORSHIP_KEY] === true,
   app,
   devRoot: derivedRoot,
+});
+const webBibleRpcClient = new WebBibleRpcClient({
+  app,
+  devRoot: derivedRoot,
+  allowLoopbackHttp: !app.isPackaged,
+});
+const bibleService = new BibleService({
+  bibleRpcClient,
+  webBibleRpcClient,
+  readSettings: () => readSettings(),
+  writeSettings: (patch) => writeSettings(patch),
+  safeStorage,
+  openExternal: (url) => shell.openExternal(url),
+  allowLoopbackHttp: !app.isPackaged,
+  onProvidersChanged: () => {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send("bible-providers-changed");
+    }
+  },
 });
 const remoteRpcClient = new RemoteRpcClient({ app, devRoot: derivedRoot });
 // The control window restores the operator’s local Mobile Remote preference.
@@ -6489,14 +6512,13 @@ async function requestInstalledEasyWorshipBibles(event) {
   return easyWorshipPrompt;
 }
 
-async function handleBibleRPC(_event, method, params = []) {
-  if (typeof method !== "string" || !method.startsWith("bible.") || method === "bible.loadInstalledEasyWorship") {
-    throw new Error("Invalid Bible RPC method");
-  }
-  if (!Array.isArray(params)) {
-    throw new Error("Invalid Bible RPC params");
-  }
-  return bibleRpcClient.call(method, params);
+async function handleBibleRPC(event, method, params = []) {
+  const isMainFrame = Boolean(event?.senderFrame && event.senderFrame === event?.sender?.mainFrame);
+  const isPrivilegedSender =
+    isMainFrame &&
+    ((win && !win.isDestroyed() && event.sender === win.webContents) ||
+      (preferencesWindow && !preferencesWindow.isDestroyed() && event.sender === preferencesWindow.webContents));
+  return bibleService.handleRpc(method, params, { isPrivilegedSender });
 }
 // Song files are parsed and written one at a time by the sidecar (see
 // songs-rpc/main.go), so a batch of N files can legitimately take much longer
@@ -7327,6 +7349,17 @@ function setIPC() {
 
 app.once("browser-window-created", setIPC);
 
+// Some desktops pass Alt+F4 through to Electron instead of requesting a
+// native close. Close only the receiving window, including its save checks.
+app.on("browser-window-created", (_event, browserWindow) => {
+  browserWindow.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || !input.alt || input.control || input.meta || input.shift) return;
+    if (input.key !== "F4" && input.code !== "F4") return;
+    event.preventDefault();
+    if (!input.isAutoRepeat && browserWindow.isClosable()) browserWindow.close();
+  });
+});
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.isQuitting = true;
@@ -7369,6 +7402,7 @@ app.on("before-quit", (event) => {
   quitCleanupStarted = true;
   pptxThumbnailService?.destroy();
   bibleRpcClient.close();
+  if (typeof webBibleRpcClient !== "undefined") webBibleRpcClient?.close();
   const remoteShutdown = remoteService.close();
   atemService.stop();
   mediaWatcher.closeAll();
@@ -7416,6 +7450,11 @@ app.whenReady().then(async () => {
   mediaPresentationSession = session.fromPartition(
     "persist:ems-media-presentation",
   );
+
+  // Scripture can appear in the operator, stage, confidence and presentation
+  // windows. Cover both sessions before any of their pages start running.
+  disablePrinting(app, [session.defaultSession, mediaPresentationSession],
+    path.join(derivedSrcDir, "shared", "disable-printing.min.js"));
 
   // One handler (and analysis cache) shared by the control window's
   // defaultSession and the presentation session.

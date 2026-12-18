@@ -7140,10 +7140,18 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 }
 
 .bible-workspace__selectors {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
+}
+
+.bible-workspace__selectors .display-select {
+    flex: 1 1 166px;
+}
+
+.bible-workspace__selectors .display-select + .display-select {
+    flex-basis: 140px;
 }
 
 .bible-workspace .display-select,

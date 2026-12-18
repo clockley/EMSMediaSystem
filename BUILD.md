@@ -8,6 +8,8 @@ This guide explains how to build the EMS Media System from source code on differ
 
 - **Go 1.27 or newer** builds the songs sidecar with its pure-Go embedding runtime.
 - Make uses `curl` to download missing multilingual E5-small weights and tokenizer files into `models/` and verifies their SHA-256 checksums against `sidecars/songs-rpc/internal/embedding/assets.json`. Both files are Git-ignored. The installer includes them for offline search. [Model source](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)
+- **.NET 8 SDK** builds the Web Bible RPC sidecar and Windows video poster. The Web Bible executable includes its runtime. Set `DOTNET` to override the SDK path.
+- **Rust and Cargo** build the PPTX thumbnail sidecar.
 - **Node.js** (v20 or higher) - [Download from nodejs.org](https://nodejs.org/)
 - **Yarn** package manager - [Install instructions](https://yarnpkg.com/getting-started/install)
 
@@ -21,6 +23,7 @@ This guide explains how to build the EMS Media System from source code on differ
   - Download from [GnuWin32 project page](http://gnuwin32.sourceforge.net/packages/make.htm)
 
 ### Linux
+- Web Bible credentials require `libsecret-1.so.0` (Ubuntu/Debian package `libsecret-1-0`) and a Secret Service session such as GNOME Keyring.
 - **Make** - Usually pre-installed. If not:
   - **Ubuntu/Debian**: `sudo apt install build-essential`
   - **CentOS/RHEL**: `sudo yum groupinstall "Development Tools"`
@@ -114,6 +117,10 @@ The project uses a custom Makefile-based build system accessed through Yarn scri
 3. **JavaScript Processing**: Minifies `.js` and `.mjs` files with source maps
 4. **Sidecar Processing**: Builds host sidecars for `yarn start` and packaged sidecars for distribution
 5. **Electron Packaging**: Uses `electron-builder` for distribution
+
+### Web Bible sidecar
+
+Run `yarn test:dotnet` to publish the host executable and run the credential, reference, and JSON-RPC tests. See the [sidecar guide](sidecars/web-bible-rpc/README.md) for the runtime dependencies and individual build targets.
 
 ### Build Artifacts
 - `derived/` - Minified and processed files

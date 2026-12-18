@@ -80,6 +80,7 @@ function harness(overrides = {}) {
   };
   const context = vm.createContext({
     bibleAPI: api,
+    bibleVerseSelection: { verses: new Set(), anchor: 0 },
     normalizeScriptureReference,
     parseScriptureReference,
     document: {
@@ -94,13 +95,14 @@ function harness(overrides = {}) {
     const DEFAULT_BIBLE_VERSION = "KJV";
     const bibleDesignerState = { version: "KJV" };
     const bibleVersionMetadataByKey = new Map();
+    let bibleVersionPicker;
     let bibleReferenceSuggestionIndex = -1;
     function normalizedProjectBibleVersion(version) { return version || "KJV"; }
     function bibleVersionValue(version) { return version; }
     function setSharedRendererState(patch) {
       bibleReferenceSuggestionIndex = patch.bibleReferenceSuggestionIndex;
     }
-    ${section("const BIBLE_REFERENCE_VERSION_SUFFIX_MAX_WORDS", "async function firstBibleReferenceForVersion")}
+    ${section("const BIBLE_REFERENCE_VERSION_SUFFIX_MAX_WORDS", "function positionBibleReferenceSuggestionsOverlay")}
     ${section("function hideBibleReferenceSuggestions()", "async function applyBibleReferenceSuggestion")}
     ${section("async function renderBibleReferenceSuggestions", "function isBibleReferenceSuggestionsOpen")}
     globalThis.state = bibleDesignerState;
@@ -138,6 +140,78 @@ test("API aliases, book-name typos and translation suffixes remain supported", a
     assert.equal(result.version, version);
     assert.equal(result.explicitVersion, true);
   }
+});
+
+test("a typed translation uses its preferred edition while an unsuffixed passage keeps the active one", async () => {
+  const { context: c } = harness();
+  vm.runInContext(`
+    bibleVersionMetadataByKey.set("apibible.small", {
+      abbreviation: "apibible.small", attribution: { abbreviation: "WEBU" },
+    });
+    bibleVersionPicker = {
+      preferredVersion: async key => key === "apibible.small" ? "apibible.large" : key,
+    };
+  `, c);
+  const options = { allowVersionSuffix: true, version: "apibible.greek" };
+  assert.equal((await c.parseBibleReferenceLookupInput("jn3:16 webu", options)).version, "apibible.large");
+  assert.equal((await c.parseBibleReferenceLookupInput("jn3:16", options)).version, "apibible.greek");
+});
+
+test("changing Bibles selects the first available chapter when the old book is absent", async () => {
+  for (const [version, previous, catalog, expected] of [
+    ["apibible.newtestament", "Job 3:16", [
+      { name: "Matthew", abbreviation: "Mat", numbers: [1, 2], chapters: 2 },
+      { name: "John", abbreviation: "Jhn", chapters: 21 },
+    ], "Matthew 1:1"],
+    ["apibible.webu", "Daniel (Greek) 14:1", [
+      { name: "Genesis", chapters: 50 }, { name: "Daniel", chapters: 12 },
+    ], "Genesis 1:1"],
+    ["apibible.partial", "Genesis 1:1", [
+      { name: "Psalms", numbers: [3, 4], chapters: 4 },
+    ], "Psalms 3:1"],
+    ["KJV", "Tobit 2:3", [
+      { name: "Empty", verseCounts: [0] }, { name: "Genesis", verseCounts: [31, 25] },
+    ], "Genesis 1:1"],
+  ]) {
+    let attempts = 0;
+    const { context: c, input } = harness({
+      async getBookMetadata() { return { version, books: catalog }; },
+      async resolveReference() { attempts++; return { reference: "John 3:16" }; },
+    });
+    Object.assign(c.state, { version, reference: previous, text: "Previous verse", currentSlideId: "old" });
+    input.value = previous;
+    c.bibleVerseSelection.verses.add(16);
+    assert.equal(await c.selectBibleReferenceForVersion(version, previous), true);
+    assert.equal(attempts, 0, "a missing book should not be guessed from a similar name");
+    assert.equal(c.state.reference, expected);
+    assert.equal(input.value, expected);
+    assert.equal(c.state.text, "");
+    assert.equal(c.state.currentSlideId, null);
+    assert.deepEqual([...c.bibleVerseSelection.verses], [1]);
+    assert.equal(c.bibleVerseSelection.anchor, 1);
+  }
+});
+
+test("changing Bibles keeps a shared passage and its selected verses", async () => {
+  const { context: c, input } = harness({
+    async resolveReference(version, reference) {
+      return { version, reference, book: "John", chapter: 3, verse: 16, selectedVerses: [16, 18] };
+    },
+  });
+  assert.equal(await c.selectBibleReferenceForVersion("KJV", "Jn 3:16,18"), true);
+  assert.equal(input.value, "John 3:16,18");
+  assert.deepEqual([...c.bibleVerseSelection.verses], [16, 18]);
+});
+
+test("a late first-book lookup cannot overwrite a newer version selection", async () => {
+  const pending = deferred();
+  const { context: c, input } = harness({ getBookMetadata: () => pending.promise });
+  const change = c.selectBibleReferenceForVersion("KJV", "Tobit 1:1");
+  c.state.version = "NIV";
+  input.value = "Matthew 2:3";
+  pending.resolve({ version: "KJV", books: [{ name: "Genesis", chapters: 50 }] });
+  assert.equal(await change, false);
+  assert.equal(input.value, "Matthew 2:3");
 });
 
 test("space-separated chapter and verse work in lookups and realtime suggestions", async () => {

@@ -480,7 +480,7 @@ import {
   applyBibleStyleToScheduledText,
   beginScriptureTake,
   bibleDesignerState,
-  bibleQueueItemDisplayName,
+  bibleQueueItemDisplayNames,
   bibleSearchState,
   bibleStyleDirtyState,
   bibleVerseDragPayload,
@@ -523,6 +523,7 @@ import {
   refreshBibleLookupPreview,
   renderBibleReferenceSuggestions,
   renderRecentScriptures,
+  chooseBibleVersion,
   resolvedBibleEntryForItem,
   resolvedBibleStyleDefaults,
   restoreBibleVersionFromSettings,
@@ -1308,7 +1309,7 @@ function firstPlayableQueueIndex() {
 function queueItemStageLabel(item) {
   if (!item) return "";
   return String(
-    isQueueItemBible(item) ? bibleQueueItemDisplayName(item) : item.name || "",
+    isQueueItemBible(item) ? bibleQueueItemDisplayNames(item).label : item.name || "",
   ).trim();
 }
 
@@ -2709,11 +2710,34 @@ function dataTransferHasType(dataTransfer, mimeType) {
  * it in legacy/non-media modes instead of leaving a dead control.
  */
 
+const reportedLiveWebBibleViews = new Set();
+
+function reportLiveWebBibleUsage(type, payload) {
+  const viewId = payload?.attribution?.viewId;
+  if (!viewId || !String(payload?.bodyText || payload?.text || "").trim()) return;
+  const displayKind = type === "lower-third" ? "lower-third" : "live";
+  const reference = String(payload.reference || payload.referenceText || "").trim();
+  const dedupKey = `${viewId}:${displayKind}:${reference}`;
+  if (reportedLiveWebBibleViews.has(dedupKey)) return;
+  if (reportedLiveWebBibleViews.size >= 512) reportedLiveWebBibleViews.clear();
+  reportedLiveWebBibleViews.add(dedupKey);
+  void bibleAPI
+    ?.reportUsage?.({
+      version: String(payload.version || ""),
+      viewId: String(viewId),
+      displayKind,
+      reference,
+    })
+    ?.catch?.(() => {});
+}
+
 function audienceTextMessageForSend(type, message, options = {}) {
   if (!message || typeof message !== "object") return message;
-  return shouldApplyLiveTextClearState(type, options)
+  const outgoing = shouldApplyLiveTextClearState(type, options)
     ? clearTextFromPresentationMessage(message)
     : message;
+  reportLiveWebBibleUsage(type, outgoing);
+  return outgoing;
 }
 
 function alertQueueRow(alert, live = false, nursery = false) {
@@ -4638,7 +4662,7 @@ export {
   applyBibleStyleToCurrentText,
   applyBibleStyleToScheduledText,
   beginScriptureTake,
-  bibleQueueItemDisplayName,
+  bibleQueueItemDisplayNames,
   bibleSearchState,
   bibleStyleDirtyState,
   bibleVerseDragPayload,
@@ -4681,6 +4705,7 @@ export {
   refreshBibleLookupPreview,
   renderBibleReferenceSuggestions,
   renderRecentScriptures,
+  chooseBibleVersion,
   resolvedBibleEntryForItem,
   resolvedBibleStyleDefaults,
   restoreBibleVersionFromSettings,

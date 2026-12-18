@@ -871,6 +871,7 @@ export function generateMediaFormHTML() {
           <div class="bible-workspace__heading">Bible</div>
           <div class="bible-workspace__selectors">
             <select id="bibleVersionSelect" class="display-select" aria-label="Bible version"></select>
+            <select id="bibleEditionSelect" class="display-select" aria-label="Bible edition" hidden></select>
           </div>
           <div id="bibleVersionAttribution" class="bible-version-attribution" role="note"></div>
           <div class="bible-reference-field">

@@ -3,6 +3,11 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import {
+  normalizeScriptureReference, parseScriptureReference, scriptureDisplayReference,
+} from "../src/shared/app-bible-reference-utils.mjs";
+import { bibleQueuePath, bibleUriPrefix, isBiblePath } from "../src/shared/app-media-utils.mjs";
+import { isWebBibleVersion } from "../src/shared/bible-providers.mjs";
 
 const bibleWorkspace = await readFile(
   new URL("../src/control-window/app-bible-workspace.mjs", import.meta.url),
@@ -289,11 +294,48 @@ test("the renderer keeps no Bible metadata cache", () => {
   assert.doesNotMatch(bibleWorkspace, /bibleBookAbbreviationCache/);
   const displayName = functionSource(
     bibleWorkspace,
-    "function bibleQueueItemDisplayName",
+    "function bibleQueueItemDisplayNames",
     "function isBiblePresentationActive",
   );
   assert.match(displayName, /bible\.bookAbbreviation/);
   assert.doesNotMatch(displayName, /getBookMetadata|new Map/);
+});
+
+test("scheduled Scripture uses the row's verse and human-readable translation in both labels", () => {
+  const bibleVersionMetadataByKey = new Map();
+  const context = vm.createContext({
+    bibleUriPrefix, isBiblePath, bibleVersionMetadataByKey, isWebBibleVersion,
+    normalizeScriptureReference, parseScriptureReference, scriptureDisplayReference,
+  });
+  for (const name of [
+    "parseBibleQueuePath", "bibleQueueItemDisplayNames", "referenceForBibleVerseNumbers",
+    "bibleSelectedVersesForEntry", "normalizedProjectBibleSelectedVerses",
+  ]) {
+    vm.runInContext(bibleWorkspace.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+  }
+  const labels = item => ({ ...context.bibleQueueItemDisplayNames(item) });
+  const version = "apibible.a556c5305ee15c3f-01";
+  const attribution = { abbreviation: "CSB", version: "Christian Standard Bible" };
+  const item = {
+    path: bibleQueuePath("John 3:3", version),
+    name: `John 3:3 ${version}`,
+    bible: {
+      version, attribution, book: "John", bookAbbreviation: "Jhn",
+      reference: "John 3:1-4", selectedVerses: [1, 2, 3, 4],
+    },
+  };
+  const expected = { label: "John 3:3 · CSB", title: "John 3:3 · Christian Standard Bible (CSB)" };
+  assert.deepEqual(labels(item), expected);
+
+  // Restored schedules can render before the translation catalog arrives.
+  const restored = { path: item.path, name: item.name };
+  assert.deepEqual(labels(restored), { label: "John 3:3 · API.Bible", title: "John 3:3 · API.Bible" });
+  bibleVersionMetadataByKey.set(version, { attribution, version: attribution.version });
+  assert.deepEqual(labels(restored), expected);
+  assert.deepEqual(labels({
+    path: bibleQueuePath("1 Thessalonians 1", "KJV"),
+    bible: { book: "1 Thessalonians", bookAbbreviation: "1 Thess", selectedVerses: [1, 2, 4] },
+  }), { label: "1 Thess 1:1-2,4 · KJV", title: "1 Thessalonians 1:1-2,4 · KJV" });
 });
 
 test("startup applies the remembered Bible version over a restored schedule item and keeps its passage valid", async () => {

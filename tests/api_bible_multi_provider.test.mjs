@@ -1,0 +1,867 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+import { serve } from "../cloud/bible-api/src/index.mjs";
+import { BibleService, WEB_BIBLE_SETTINGS_KEY } from "../src/main-process/bible_service.mjs";
+import { WebBibleRpcClient } from "../src/main-process/web_bible_rpc_client.mjs";
+import { loadEmprojSnapshot, saveEmprojSnapshot } from "../src/main-process/emproj.mjs";
+import { scriptureDisplayReference } from "../src/shared/app-bible-reference-utils.mjs";
+import {
+  bibleVersionOptionLabel,
+  normalizeEmsBibleWorkerOrigin,
+  parseBibleProviderVersion,
+  registerKnownWebBibleProviderId,
+} from "../src/shared/bible-providers.mjs";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DERIVED_ROOT = path.join(REPO_ROOT, "derived");
+const OPERATOR = { isPrivilegedSender: true };
+const LOCAL_DEVICE_ID = "123e4567-e89b-42d3-a456-426614174000";
+const LEGACY_TOKEN = "C1o2M3m4E5r6C7i8A9l0T1o2K3e4N5p6Q7r8S9t0";
+const DAY = 86_400_000;
+const NATIVE_STORAGE_ERROR = "Native credential storage is unavailable or access was denied.";
+
+function sha256(value) {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function createFakeSafeStorage({ backend = "gnome_libsecret", available = true } = {}) {
+  return {
+    isEncryptionAvailable: () => available,
+    getSelectedStorageBackend: () => backend,
+    encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+    decryptString: (buf) => {
+      const text = Buffer.from(buf).toString("utf8");
+      if (!text.startsWith("enc:")) throw new Error("Decryption failed");
+      return text.slice(4);
+    },
+  };
+}
+
+test("ems.church Worker origin validator and multi-provider version helpers", () => {
+  assert.equal(normalizeEmsBibleWorkerOrigin(""), "https://bible-api.ems.church");
+  assert.equal(
+    normalizeEmsBibleWorkerOrigin("https://bible-api.ems.church/"),
+    "https://bible-api.ems.church",
+  );
+  assert.equal(
+    normalizeEmsBibleWorkerOrigin("https://eu-bible.ems.church"),
+    "https://eu-bible.ems.church",
+  );
+  assert.throws(() => normalizeEmsBibleWorkerOrigin("https://api.example.org"), /ems\.church/);
+  assert.throws(() => normalizeEmsBibleWorkerOrigin("http://bible-api.ems.church"), /HTTPS/);
+
+  assert.deepEqual(parseBibleProviderVersion("KJV"), {
+    providerId: "local",
+    remoteVersionId: "KJV",
+    rawVersion: "KJV",
+    isWeb: false,
+  });
+  assert.deepEqual(parseBibleProviderVersion("apibible.a556c5305ee15c3f-01"), {
+    providerId: "apibible",
+    remoteVersionId: "a556c5305ee15c3f-01",
+    rawVersion: "apibible.a556c5305ee15c3f-01",
+    isWeb: true,
+  });
+
+  // Slide/lower-third display reference must use official API.Bible abbreviation, not internal key.
+  assert.equal(
+    scriptureDisplayReference("John 3:16", "apibible.a556c5305ee15c3f-01", {
+      abbreviation: "CSB",
+    }),
+    "John 3:16 CSB",
+  );
+  assert.equal(
+    bibleVersionOptionLabel(
+      {
+        abbreviation: "apibible.de4e12af7f28f599-02",
+        providerLabel: "API.Bible",
+        attribution: { abbreviation: "KJV" },
+      },
+      new Set(["KJV"]),
+    ),
+    "KJV (API.Bible)",
+  );
+});
+
+async function createHarness(t, { safeStorage = null } = {}) {
+  const queuedViews = [];
+  const openedUrls = [];
+  const requests = [];
+  const issued = [];
+  const serverErrors = [];
+  const credentials = { entries: new Map(), calls: [], fail: null };
+
+  const workerEnv = {
+    WORKER_DOMAIN: "bible-api.ems.church",
+    PLAN_KIND: "commercial",
+    CACHE_REVISION: "1",
+    API_BIBLE_KEY: "commercial-key",
+    DEVICE_TOKEN_SECRET: "test-only-device-signing-secret-32-bytes-minimum",
+    IP_LIMITER: { async limit() { return { success: true }; } },
+    ENROLLMENT_LIMITER: { async limit() { return { success: true }; } },
+    LIMITER: { async limit() { return { success: true }; } },
+    SEARCH_LIMITER: { async limit() { return { success: true }; } },
+    VIEWS: { async send(msg) { queuedViews.push(msg); } },
+  };
+  const catalog = [
+    {
+      id: "a556c5305ee15c3f-01",
+      type: "text",
+      abbreviation: "CSB",
+      name: "Christian Standard Bible",
+      language: { name: "English" },
+      countries: [{ id: "US" }],
+      copyright: "Copyright © 2017 Holman Bible Publishers",
+      updatedAt: "2026-12-18T00:00:00.000Z",
+    },
+  ];
+  const upstreamFetch = async (url) => {
+    if (url.includes("?include-full-details=true")) {
+      return Response.json({ data: catalog });
+    }
+    if (url.endsWith("/books?include-chapters=true")) {
+      return Response.json({
+        data: [
+          {
+            id: "JHN",
+            name: "John",
+            nameLong: "The Gospel According to John",
+            abbreviation: "Jhn",
+            chapters: [{ id: "JHN.3", number: "3" }],
+          },
+        ],
+      });
+    }
+    if (url.includes("/chapters/JHN.3")) {
+      return Response.json({
+        data: {
+          id: "JHN.3",
+          bibleId: "a556c5305ee15c3f-01",
+          copyright: "CSB © 2017 Holman Bible Publishers",
+          content: [
+            {
+              name: "para",
+              type: "tag",
+              items: [
+                { name: "verse", type: "tag", attrs: { number: "16", style: "v", sid: "JHN 3:16" },
+                  items: [{ type: "text", text: "16" }] },
+                {
+                  type: "text",
+                  text: "For God loved the world in this way: he gave his one and only Son.",
+                  attrs: { verseId: "JHN.3.16" },
+                },
+              ],
+            },
+          ],
+        },
+        meta: { fumsToken: "fums-live-sidecar-token" },
+      });
+    }
+    if (url.includes("/search?")) {
+      return Response.json({
+        data: {
+          total: 1,
+          verses: [
+            {
+              id: "JHN.3.16",
+              chapterId: "JHN.3",
+              reference: "John 3:16",
+              text: "For God loved the world in this way: he gave his one and only Son.",
+            },
+          ],
+        },
+        meta: { fumsToken: "fums-search-sidecar-token" },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const cfReq = new Request(`http://127.0.0.1${req.url}`, {
+        method: req.method,
+        headers: req.headers,
+        body: req.method === "POST" ? Buffer.concat(chunks) : undefined,
+      });
+      Object.defineProperty(cfReq, "cf", { value: { country: "US" } });
+      const cfRes = await serve(cfReq, workerEnv, {
+        fetch: upstreamFetch,
+        cache: null,
+        now: () => Date.now(),
+      });
+      requests.push({
+        path: req.url,
+        authorization: cfReq.headers.get("Authorization"),
+        deviceId: cfReq.headers.get("X-EMS-Device"),
+        status: cfRes.status,
+      });
+      const body = Buffer.from(await cfRes.arrayBuffer());
+      if (req.url === "/v1/enroll" && cfRes.status === 200) issued.push(JSON.parse(body));
+      res.writeHead(cfRes.status, Object.fromEntries(cfRes.headers.entries()));
+      res.end(body);
+    } catch (error) {
+      serverErrors.push(error);
+      res.writeHead(500);
+      res.end();
+    }
+  });
+
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    assert.deepEqual(serverErrors, []);
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  // Set only the test origin before startup; no token or device is provisioned.
+  const settingsState = { [WEB_BIBLE_SETTINGS_KEY]: { providers: { apibible: { origin } } } };
+  const settingsWrites = [];
+
+  const localClient = {
+    async call(method, params = []) {
+      if (method === "bible.ready") return { ready: true };
+      if (method === "bible.getVersions") {
+        return [
+          {
+            abbreviation: "KJV",
+            version: "King James Version",
+            attribution: { abbreviation: "KJV", publicDomain: true },
+          },
+        ];
+      }
+      if (method === "bible.getPassage") {
+        return {
+          version: params[0],
+          reference: params[1],
+          text: "Local KJV verse text",
+          verses: [{ verse: 16, text: "Local KJV verse text" }],
+        };
+      }
+      if (method === "bible.searchText") {
+        return { version: params[0], query: params[1], mode: "words", results: [] };
+      }
+      throw new Error(`Unexpected local call: ${method}`);
+    },
+    close() {},
+  };
+
+  let webClient;
+  let bibleService;
+  function startService() {
+    webClient = new WebBibleRpcClient({
+      app: { isPackaged: false },
+      devRoot: DERIVED_ROOT,
+      allowLoopbackHttp: true,
+    });
+    assert.ok(webClient.isAvailable(), "Build the native web-bible-rpc sidecar before running this test");
+    const realRequest = webClient.request.bind(webClient);
+    // Both startup rawCall and normal calls pass here. Only OS credential storage is replaced;
+    // enrollment, configuration, reads, and usage reporting execute in the real .NET process.
+    t.mock.method(webClient, "request", async (session, method, params = []) => {
+      if (!method.startsWith("webBible.credentials.")) return realRequest(session, method, params);
+      const operation = method.slice("webBible.credentials.".length);
+      credentials.calls.push({ operation, params: structuredClone(params) });
+      assert.ok(["get", "set", "delete"].includes(operation));
+      assert.equal(params.length, operation === "set" ? 3 : 2);
+      const [providerId, localId, payload] = params;
+      assert.equal(providerId, "apibible");
+      assert.equal(localId, settingsState[WEB_BIBLE_SETTINGS_KEY].deviceId);
+      if (credentials.fail === operation) {
+        throw Object.assign(new Error(NATIVE_STORAGE_ERROR), { code: -32000 });
+      }
+      const key = `${providerId}:${localId}`;
+      if (operation === "get") return structuredClone(credentials.entries.get(key) ?? null);
+      if (operation === "set") {
+        assert.deepEqual(Object.keys(payload).sort(), ["origin", "token"]);
+        credentials.entries.set(key, structuredClone(payload));
+        return { saved: true };
+      }
+      credentials.entries.delete(key);
+      return { deleted: true };
+    });
+    bibleService = new BibleService({
+      bibleRpcClient: localClient,
+      webBibleRpcClient: webClient,
+      readSettings: () => settingsState,
+      writeSettings: async (patch) => {
+        settingsWrites.push(structuredClone(patch));
+        Object.assign(settingsState, structuredClone(patch));
+      },
+      safeStorage,
+      openExternal: async (url) => { openedUrls.push(url); },
+      allowLoopbackHttp: true,
+      platform: "linux",
+    });
+    const service = bibleService;
+    t.after(async () => {
+      const child = service.webBibleRpcClient.child;
+      const closed = child ? once(child, "close") : Promise.resolve();
+      service.close();
+      await closed;
+    });
+  }
+  startService();
+  return {
+    get service() { return bibleService; },
+    get webClient() { return webClient; },
+    get record() { return settingsState[WEB_BIBLE_SETTINGS_KEY].providers.apibible; },
+    get localId() { return settingsState[WEB_BIBLE_SETTINGS_KEY].deviceId; },
+    get credential() { return credentials.entries.get(`apibible:${this.localId}`); },
+    origin, settingsState, settingsWrites, workerEnv, catalog, credentials, requests, issued, queuedViews, openedUrls,
+    async status() {
+      const result = await bibleService.handleRpc("bible.providers.list", [], OPERATOR);
+      return result.providers.find((provider) => provider.providerId === "apibible");
+    },
+    configure(input) {
+      return bibleService.handleRpc("bible.providers.configure", ["apibible", input], OPERATOR);
+    },
+    async restart({ application = false } = {}) {
+      const child = webClient.child;
+      const closed = child ? once(child, "close") : Promise.resolve();
+      if (application) bibleService.close();
+      else webClient.stop();
+      await closed;
+      if (application) startService();
+    },
+  };
+}
+
+function assertNoSecrets(harness, ...values) {
+  const serialized = JSON.stringify([harness.settingsState, harness.settingsWrites, ...values]);
+  for (const secret of [LEGACY_TOKEN, harness.workerEnv.API_BIBLE_KEY,
+    harness.workerEnv.DEVICE_TOKEN_SECRET, ...harness.issued.map((entry) => entry.accessToken)]) {
+    if (secret) assert.ok(!serialized.includes(secret), "Settings and public results must not expose secrets");
+  }
+}
+
+test("BibleService automatically enrolls and routes across local, API.Bible, and custom providers", async (t) => {
+  const harness = await createHarness(t, { safeStorage: createFakeSafeStorage({ backend: "basic_text" }) });
+  const { service: bibleService, queuedViews, openedUrls } = harness;
+
+  // Register a second custom web provider to verify multi-provider extensibility.
+  registerKnownWebBibleProviderId("customweb");
+  bibleService.registerProvider({
+    id: "customweb",
+    kind: "web",
+    displayName: "Custom Web Provider",
+    defaultOrigin: "https://custom-bible.ems.church",
+    async getVersions() {
+      return [
+        {
+          abbreviation: "customweb.WEB1",
+          version: "World English Bible (Web)",
+          provider: "customweb",
+          providerLabel: "CustomWeb",
+          attribution: { abbreviation: "WEB", publicDomain: true },
+        },
+      ];
+    },
+    async status({ deviceId }) {
+      return { providerId: "customweb", kind: "web", connected: true, deviceId };
+    },
+    async call(method, [version, reference]) {
+      return { version, reference, text: "Custom web provider passage" };
+    },
+  });
+
+  // Non-privileged renderer frames cannot mutate provider credentials.
+  await assert.rejects(
+    () =>
+      bibleService.handleRpc(
+        "bible.providers.configure",
+        ["apibible", { origin: harness.origin }],
+        { isPrivilegedSender: false },
+      ),
+    /operator window/,
+  );
+
+  assert.equal(harness.webClient.child, null);
+  assert.equal(harness.credentials.calls.length, 0);
+  assert.equal(harness.requests.length, 0);
+
+  // An ordinary renderer read enrolls automatically, without a configure RPC or static registry.
+  const [versions, initialProviders] = await Promise.all([
+    bibleService.handleRpc("bible.getVersions", []),
+    bibleService.handleRpc("bible.providers.list", [], OPERATOR),
+  ]);
+  assert.equal(initialProviders.defaultOrigin, "https://bible-api.ems.church");
+  const apiStatus = initialProviders.providers.find((p) => p.providerId === "apibible");
+  assert.equal(apiStatus.connected, true);
+  assert.equal(apiStatus.versionCount, 1);
+  assert.equal(harness.issued.length, 1);
+  const { deviceId, accessToken, expiresAt } = harness.issued[0];
+  assert.notEqual(initialProviders.deviceId, deviceId);
+  assert.equal(apiStatus.deviceId, deviceId);
+  assert.deepEqual(harness.record, { origin: harness.origin, keyring: true, deviceId, expiresAt });
+  assert.deepEqual(harness.credential, { origin: harness.origin, token: accessToken });
+  assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["get", "set"]);
+  assert.deepEqual(harness.requests[0], {
+    path: "/v1/enroll", authorization: null, deviceId: null, status: 200,
+  });
+  assertNoSecrets(harness, initialProviders, versions);
+
+  // Aggregated versions combine local, API.Bible Web Bible sidecar, and custom web provider.
+  assert.deepEqual(
+    versions.map((v) => v.abbreviation),
+    ["KJV", "apibible.a556c5305ee15c3f-01", "customweb.WEB1"],
+  );
+  assert.equal(harness.workerEnv.BIBLES, undefined);
+  const attribution = versions[1].attribution;
+  assert.equal(attribution.abbreviation, "CSB");
+  assert.equal(attribution.text, harness.catalog[0].copyright);
+  assert.equal(attribution.copyrightInfo, harness.catalog[0].copyright);
+  assert.equal(attribution.shortText, harness.catalog[0].copyright);
+  assert.equal(attribution.infoUrl, "https://api.bible");
+  assert.equal(attribution.publicDomain, false);
+  assert.equal(attribution.requiresAttribution, true);
+
+  // Routing works seamlessly across all three providers!
+  const localPassage = await bibleService.handleRpc("bible.getPassage", ["KJV", "John 3:16"]);
+  assert.equal(localPassage.text, "Local KJV verse text");
+
+  const customPassage = await bibleService.handleRpc("bible.getPassage", [
+    "customweb.WEB1",
+    "John 3:16",
+  ]);
+  assert.equal(customPassage.text, "Custom web provider passage");
+
+  // Simulate sidecar restart to prove automatic OS-keyring credential reseeding!
+  await harness.restart();
+
+  const apiPassage = await bibleService.handleRpc("bible.getPassage", [
+    "apibible.a556c5305ee15c3f-01",
+    "John 3:16",
+  ]);
+  assert.equal(
+    apiPassage.text,
+    "For God loved the world in this way: he gave his one and only Son.",
+  );
+  assert.ok(apiPassage.attribution?.viewId);
+  assert.equal(harness.issued.length, 1);
+  assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["get", "set", "get"]);
+
+  // Report actual live presentation usage -> Web Bible sidecar -> Cloudflare Worker -> FUMS queue!
+  const usageResult = await bibleService.handleRpc(
+    "bible.reportUsage",
+    [
+      {
+        version: "apibible.a556c5305ee15c3f-01",
+        viewId: apiPassage.attribution.viewId,
+        displayKind: "live",
+        reference: "John 3:16",
+      },
+    ],
+    { isPrivilegedSender: true },
+  );
+  assert.equal(usageResult.accepted, true);
+  assert.equal(queuedViews.length, 1);
+  assert.equal(queuedViews[0].t, "fums-live-sidecar-token");
+  assert.equal(queuedViews[0].dId, deviceId);
+  for (const request of harness.requests.filter((request) => request.path !== "/v1/enroll")) {
+    assert.equal(request.deviceId, deviceId);
+    assert.equal(request.authorization, `Bearer ${accessToken}`);
+    assert.ok(request.status < 300);
+  }
+
+  // Automatically discovered attribution URLs are allowlisted, not arbitrary URLs.
+  await bibleService.handleRpc(
+    "bible.openAttributionUrl",
+    ["apibible.a556c5305ee15c3f-01", "https://api.bible"],
+    { isPrivilegedSender: true },
+  );
+  assert.deepEqual(openedUrls, ["https://api.bible"]);
+  await assert.rejects(
+    () =>
+      bibleService.handleRpc(
+        "bible.openAttributionUrl",
+        ["apibible.a556c5305ee15c3f-01", "https://attacker.example.com"],
+        { isPrivilegedSender: true },
+      ),
+    /does not match/,
+  );
+});
+
+function seedLegacyCredentials(harness, safeStorage) {
+  const encrypted = safeStorage.encryptString(JSON.stringify({
+    origin: harness.origin, token: LEGACY_TOKEN,
+  })).toString("base64");
+  harness.settingsState[WEB_BIBLE_SETTINGS_KEY] = {
+    deviceId: LOCAL_DEVICE_ID,
+    providers: { apibible: { origin: harness.origin, encrypted } },
+  };
+  harness.workerEnv.EMS_DEVICES = JSON.stringify({ [LOCAL_DEVICE_ID]: sha256(LEGACY_TOKEN) });
+  return encrypted;
+}
+
+function useClock(t) {
+  const clock = { now: Date.now() };
+  t.mock.method(Date, "now", () => clock.now);
+  return clock;
+}
+
+test("legacy encrypted credentials migrate to native storage once and survive application restart", async (t) => {
+  const safeStorage = createFakeSafeStorage();
+  const harness = await createHarness(t, { safeStorage });
+  seedLegacyCredentials(harness, safeStorage);
+  const decrypt = t.mock.method(safeStorage, "decryptString");
+  const encrypt = t.mock.method(safeStorage, "encryptString");
+
+  const status = await harness.status();
+  assert.equal(status.connected, true);
+  assert.equal(status.deviceId, LOCAL_DEVICE_ID);
+  assert.deepEqual(harness.credential, { origin: harness.origin, token: LEGACY_TOKEN });
+  assert.deepEqual(harness.record, {
+    origin: harness.origin, keyring: true, deviceId: LOCAL_DEVICE_ID, expiresAt: 0,
+  });
+  assert.equal(harness.issued.length, 0);
+  assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["set"]);
+  assert.equal(decrypt.mock.callCount(), 1);
+  assert.equal(encrypt.mock.callCount(), 0);
+
+  await harness.restart({ application: true });
+  const restarted = await harness.status();
+  assert.equal(restarted.connected, true);
+  assert.equal(restarted.deviceId, LOCAL_DEVICE_ID);
+  assert.equal(decrypt.mock.callCount(), 1);
+  assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["set", "get"]);
+  assert.equal(harness.issued.length, 0);
+  assertNoSecrets(harness, status, restarted);
+});
+
+test("failed legacy migration preserves the encrypted record until a successful native write", async (t) => {
+  for (const failure of ["basic_text", "unavailable", "decrypt", "set"]) {
+    await t.test(failure, async (t) => {
+      const safeStorage = createFakeSafeStorage();
+      const harness = await createHarness(t, { safeStorage });
+      const encrypted = seedLegacyCredentials(harness, safeStorage);
+      let mock;
+      if (failure === "basic_text") mock = t.mock.method(safeStorage, "getSelectedStorageBackend", () => "basic_text");
+      if (failure === "unavailable") mock = t.mock.method(safeStorage, "isEncryptionAvailable", () => false);
+      if (failure === "decrypt") mock = t.mock.method(safeStorage, "decryptString", () => { throw new Error("Decryption failed"); });
+      if (failure === "set") harness.credentials.fail = "set";
+
+      const status = await harness.status();
+      assert.equal(status.connected, false);
+      assert.match(status.lastError, /keyring|Decryption failed|Native credential storage/);
+      assert.equal(harness.record.encrypted, encrypted);
+      assert.equal(harness.record.keyring, undefined);
+      assert.equal(harness.credentials.entries.size, 0);
+      assert.equal(harness.requests.length, 0);
+      const versions = await harness.service.handleRpc("bible.getVersions", []);
+      assert.deepEqual(versions.map((version) => version.abbreviation), ["KJV"]);
+      await assert.rejects(() => harness.configure({}), /keyring|Decryption failed|Native credential storage/);
+      assert.equal(harness.record.encrypted, encrypted);
+
+      mock?.mock.restore();
+      harness.credentials.fail = null;
+      await harness.configure({});
+      const recovered = await harness.status();
+      assert.equal(recovered.connected, true);
+      assert.equal(recovered.lastError, undefined);
+      assert.equal(harness.record.encrypted, undefined);
+      assert.equal(harness.credential.token, LEGACY_TOKEN);
+      assert.equal(harness.issued.length, 0);
+      assertNoSecrets(harness, status, recovered);
+    });
+  }
+});
+
+test("native storage read/write failures keep local Bibles available and back off automatic enrollment", async (t) => {
+  for (const operation of ["get", "set"]) {
+    await t.test(operation, async (t) => {
+      const clock = useClock(t);
+      const harness = await createHarness(t);
+      harness.credentials.fail = operation;
+      const versions = await harness.service.handleRpc("bible.getVersions", []);
+      assert.deepEqual(versions.map((version) => version.abbreviation), ["KJV"]);
+      const status = await harness.status();
+      assert.equal(status.connected, false);
+      assert.equal(status.configured, false);
+      assert.equal(status.lastError, NATIVE_STORAGE_ERROR);
+      assert.equal(harness.credentials.entries.size, 0);
+      assert.deepEqual(harness.record, { origin: harness.origin });
+      assert.equal(harness.issued.length, operation === "get" ? 0 : 1);
+      assert.ok(harness.requests.every((request) => request.path === "/v1/enroll"));
+      const callsBeforeRetry = harness.credentials.calls.length;
+      await harness.service.handleRpc("bible.getVersions", []);
+      assert.equal(harness.credentials.calls.length, callsBeforeRetry);
+      const passage = await harness.service.handleRpc("bible.getPassage", ["KJV", "John 3:16"]);
+      assert.equal(passage.text, "Local KJV verse text");
+
+      harness.credentials.fail = null;
+      clock.now += 60_001;
+      const recovered = await harness.status();
+      assert.equal(recovered.connected, true);
+      assert.equal(recovered.lastError, undefined);
+      assert.equal(harness.credential.token, harness.issued.at(-1).accessToken);
+      assertNoSecrets(harness, status, recovered, versions);
+    });
+  }
+});
+
+test("Worker enrollment failures surface sanitized errors and explicit retry bypasses backoff", async (t) => {
+  for (const httpStatus of [429, 503]) {
+    await t.test(`HTTP ${httpStatus}`, async (t) => {
+      const harness = await createHarness(t);
+      const secret = harness.workerEnv.DEVICE_TOKEN_SECRET;
+      if (httpStatus === 429) {
+        harness.workerEnv.ENROLLMENT_LIMITER = { async limit() { return { success: false }; } };
+      } else {
+        harness.workerEnv.DEVICE_TOKEN_SECRET = "";
+        harness.workerEnv.EMS_DEVICES = "{}";
+      }
+      const status = await harness.status();
+      assert.equal(status.connected, false);
+      assert.equal(status.lastError, `Bible Worker enrollment failed (HTTP ${httpStatus}).`);
+      assert.deepEqual(harness.requests.map((request) => [request.path, request.status]), [["/v1/enroll", httpStatus]]);
+      assert.equal(harness.credentials.entries.size, 0);
+      assert.deepEqual(harness.record, { origin: harness.origin });
+      assert.deepEqual((await harness.service.handleRpc("bible.getVersions", [])).map((version) => version.abbreviation), ["KJV"]);
+      assert.equal(harness.requests.length, 1);
+      await assert.rejects(() => harness.configure({}), new RegExp(`HTTP ${httpStatus}`));
+      assert.equal(harness.requests.length, 2);
+
+      harness.workerEnv.DEVICE_TOKEN_SECRET = secret;
+      harness.workerEnv.ENROLLMENT_LIMITER = { async limit() { return { success: true }; } };
+      await harness.configure({});
+      const recovered = await harness.status();
+      assert.equal(recovered.connected, true);
+      assert.equal(recovered.lastError, undefined);
+      assert.equal(harness.issued.length, 1);
+      assertNoSecrets(harness, status, recovered);
+    });
+  }
+});
+
+test("enrolled credentials survive missing translations and reconnect without another enrollment", async (t) => {
+  const clock = useClock(t);
+  const harness = await createHarness(t);
+  harness.catalog[0].countries = [{ id: "GB" }];
+  const status = await harness.status();
+  assert.equal(status.connected, false);
+  assert.equal(status.configured, true);
+  assert.equal(status.lastError, "No translations enabled here.");
+  assert.equal(harness.issued.length, 1);
+  const credential = structuredClone(harness.credential);
+  const record = structuredClone(harness.record);
+  assert.equal(credential.token, harness.issued[0].accessToken);
+  assert.deepEqual((await harness.service.handleRpc("bible.getVersions", [])).map((version) => version.abbreviation), ["KJV"]);
+
+  harness.catalog[0].countries = [{ id: "US" }];
+  clock.now += 60_001;
+  const recovered = await harness.status();
+  assert.equal(recovered.connected, true);
+  assert.equal(recovered.lastError, undefined);
+  assert.equal(recovered.versionCount, 1);
+  assert.deepEqual(harness.credential, credential);
+  assert.deepEqual(harness.record, record);
+  assert.equal(harness.issued.length, 1);
+  assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["get", "set", "get"]);
+  assertNoSecrets(harness, status, recovered);
+});
+
+test("signed credentials renew, expire, and recover from Worker signing-key rotation", async (t) => {
+  for (const scenario of ["renewal", "expired", "rejected renewal", "rotation on restart"]) {
+    await t.test(scenario, async (t) => {
+      const clock = useClock(t);
+      const harness = await createHarness(t);
+      assert.equal((await harness.status()).connected, true);
+      const initial = harness.issued[0];
+      const localId = harness.localId;
+      const previousChild = harness.webClient.child;
+      if (scenario === "expired") clock.now = initial.expiresAt;
+      else if (scenario !== "rotation on restart") clock.now = initial.expiresAt - 4 * 60_000;
+      if (scenario.includes("rotation") || scenario === "rejected renewal") {
+        harness.workerEnv.DEVICE_TOKEN_SECRET += "-rotated";
+      }
+      if (scenario === "rotation on restart") await harness.restart();
+
+      const versions = await harness.service.handleRpc("bible.getVersions", []);
+      assert.deepEqual(versions.map((version) => version.abbreviation), ["KJV", "apibible.a556c5305ee15c3f-01"]);
+      const status = await harness.status();
+      assert.equal(status.connected, true);
+      assert.equal(status.lastError, undefined);
+      assert.equal(harness.issued.length, 2);
+      const renewed = harness.issued[1];
+      assert.notEqual(renewed.accessToken, initial.accessToken);
+      assert.equal(renewed.expiresAt, Math.floor(clock.now / 1000) * 1000 + DAY);
+      assert.equal(harness.localId, localId);
+      assert.equal(status.deviceId, renewed.deviceId);
+      assert.equal(harness.credential.token, renewed.accessToken);
+      assert.deepEqual(harness.record, {
+        origin: harness.origin, keyring: true, deviceId: renewed.deviceId, expiresAt: renewed.expiresAt,
+      });
+      const enrollments = harness.requests.filter((request) => request.path === "/v1/enroll").slice(1);
+      if (scenario === "renewal") {
+        assert.equal(renewed.deviceId, initial.deviceId);
+        assert.ok(renewed.expiresAt > initial.expiresAt);
+        assert.deepEqual(enrollments, [{
+          path: "/v1/enroll", authorization: `Bearer ${initial.accessToken}`, deviceId: initial.deviceId, status: 200,
+        }]);
+      } else {
+        assert.notEqual(renewed.deviceId, initial.deviceId);
+        assert.deepEqual(enrollments.at(-1), {
+          path: "/v1/enroll", authorization: null, deviceId: null, status: 200,
+        });
+        if (scenario === "rejected renewal") {
+          assert.equal(enrollments.length, 2);
+          assert.deepEqual(enrollments[0], {
+            path: "/v1/enroll", authorization: `Bearer ${initial.accessToken}`, deviceId: initial.deviceId, status: 401,
+          });
+        } else {
+          assert.equal(enrollments.length, 1);
+        }
+        if (scenario === "rotation on restart") {
+          assert.notEqual(harness.webClient.child, previousChild);
+          assert.ok(harness.requests.some((request) => request.path === "/v1/versions" && request.status === 401));
+        }
+      }
+      assert.equal(harness.credentials.calls.filter((call) => call.operation === "set").length, 2);
+      assertNoSecrets(harness, status, versions);
+    });
+  }
+});
+
+test("a failed renewal preserves saved credentials and does not fall back to anonymous enrollment on 429", async (t) => {
+  const clock = useClock(t);
+  const harness = await createHarness(t);
+  await harness.status();
+  const initial = harness.issued[0];
+  const credential = structuredClone(harness.credential);
+  const record = structuredClone(harness.record);
+  clock.now = initial.expiresAt - 4 * 60_000;
+  harness.workerEnv.ENROLLMENT_LIMITER = { async limit() { return { success: false }; } };
+
+  const status = await harness.status();
+  assert.equal(status.connected, false);
+  assert.match(status.lastError, /HTTP 429/);
+  assert.deepEqual(harness.credential, credential);
+  assert.deepEqual(harness.record, record);
+  assert.deepEqual(harness.requests.filter((request) => request.path === "/v1/enroll").slice(1), [{
+    path: "/v1/enroll", authorization: `Bearer ${initial.accessToken}`, deviceId: initial.deviceId, status: 429,
+  }]);
+  await harness.status();
+  assert.equal(harness.requests.filter((request) => request.path === "/v1/enroll").length, 2);
+
+  harness.workerEnv.ENROLLMENT_LIMITER = { async limit() { return { success: true }; } };
+  await harness.configure({});
+  assert.equal((await harness.status()).connected, true);
+  assert.equal(harness.issued[1].deviceId, initial.deviceId);
+  assertNoSecrets(harness, status);
+});
+
+test("disabled providers stay disabled across sidecar and application restarts until explicitly enabled", async (t) => {
+  const harness = await createHarness(t);
+  await harness.status();
+  const initial = harness.issued[0];
+  const localId = harness.localId;
+  await harness.restart({ application: true });
+  assert.equal((await harness.status()).connected, true);
+  assert.equal(harness.issued.length, 1);
+  assert.equal(harness.credential.token, initial.accessToken);
+
+  await harness.configure(null);
+  assert.equal(harness.credentials.entries.size, 0);
+  assert.deepEqual(harness.record, { origin: harness.origin, disabled: true });
+  assert.equal(harness.credentials.calls.at(-1).operation, "delete");
+  const callsBeforeRestart = harness.credentials.calls.length;
+  const requestsBeforeRestart = harness.requests.length;
+  for (const application of [false, true]) {
+    await harness.restart({ application });
+    const status = await harness.status();
+    assert.equal(status.connected, false);
+    assert.equal(status.configured, false);
+    assert.equal(status.disabled, true);
+    assert.equal(status.lastError, undefined);
+    assert.deepEqual((await harness.service.handleRpc("bible.getVersions", [])).map((version) => version.abbreviation), ["KJV"]);
+    assert.equal(harness.credentials.calls.length, callsBeforeRestart);
+    assert.equal(harness.requests.length, requestsBeforeRestart);
+    assert.equal(harness.localId, localId);
+  }
+
+  await harness.configure({});
+  const enabled = await harness.status();
+  assert.equal(enabled.connected, true);
+  assert.equal(enabled.disabled, false);
+  assert.equal(harness.issued.length, 2);
+  assert.notEqual(enabled.deviceId, initial.deviceId);
+  assert.equal(harness.localId, localId);
+  assertNoSecrets(harness, enabled);
+});
+
+test("failed native credential deletion does not mark the provider disabled or erase its record", async (t) => {
+  const harness = await createHarness(t);
+  await harness.status();
+  const record = structuredClone(harness.record);
+  const credential = structuredClone(harness.credential);
+  harness.credentials.fail = "delete";
+  await assert.rejects(() => harness.configure(null), /Native credential storage/);
+  assert.deepEqual(harness.record, record);
+  assert.deepEqual(harness.credential, credential);
+  const status = await harness.status();
+  assert.equal(status.connected, true);
+  assert.equal(status.disabled, false);
+  harness.credentials.fail = null;
+  await harness.configure(null);
+  assert.equal(harness.credentials.entries.size, 0);
+  assert.equal(harness.record.disabled, true);
+  assertNoSecrets(harness, status);
+});
+
+test(".emproj project persistence stores reference-only metadata and never leaks API.Bible Scripture text", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-web-bible-emproj-"));
+  const projectPath = path.join(root, "service.emproj");
+  const secretVerseText = "UNIQUE_COPYRIGHTED_CSB_VERSE_TEXT_DO_NOT_PERSIST";
+  try {
+    await saveEmprojSnapshot(projectPath, {
+      project: { name: "Sunday Service" },
+      mediaQueue: [
+        {
+          id: "cue-web-bible-1",
+          type: "bible",
+          path: "bible://apibible.a556c5305ee15c3f-01%3AJohn%203%3A16",
+          name: "John 3:16 CSB",
+          bible: {
+            version: "apibible.a556c5305ee15c3f-01",
+            reference: "John 3:16",
+            book: "John",
+            bookAbbreviation: "Jhn",
+            chapter: 3,
+            verse: 16,
+            selectedVerses: [16],
+            text: secretVerseText,
+            verseRows: [{ verse: 16, verseNumber: 16, text: secretVerseText }],
+            attribution: {
+              abbreviation: "CSB",
+              shortText: "CSB © 2017 Holman",
+              viewId: "secret-view-id-not-persisted",
+            },
+          },
+        },
+      ],
+    });
+
+    const rawBytes = await readFile(projectPath);
+    assert.ok(!rawBytes.includes(Buffer.from(secretVerseText, "utf8")));
+    assert.ok(!rawBytes.includes(Buffer.from("secret-view-id-not-persisted", "utf8")));
+
+    const loaded = await loadEmprojSnapshot(projectPath);
+    const item = loaded.mediaQueue[0];
+    assert.equal(item.type, "bible");
+    assert.equal(item.bible.version, "apibible.a556c5305ee15c3f-01");
+    assert.equal(item.bible.reference, "John 3:16");
+    assert.equal(item.bible.text, undefined);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

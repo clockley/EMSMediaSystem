@@ -165,6 +165,7 @@
     .preferences-row select,
     .preferences-row input[type="color"],
     .preferences-row input[type="text"],
+    .preferences-row input[type="password"],
     .switcher-connection-fields input[type="text"] {
       width: 210px;
       min-height: 36px;
@@ -348,6 +349,42 @@
             </label>
             <p class="preferences-row__hint">Show lower-third controls and output settings. Disabling this closes an active lower-third output.</p>
           </div>
+          </div>
+        </section>
+
+        <section class="preferences-group" aria-labelledby="preferences-web-bible-title">
+          <h2 class="preferences-group__title" id="preferences-web-bible-title">Web Bible (API.Bible)</h2>
+          <p class="preferences-group__description">EMS automatically registers this installation with the Bible service. No account or access token is required.</p>
+          <div class="preferences-list">
+            <div class="preferences-row">
+              <div class="preferences-row__label">EMS Device ID</div>
+              <div class="preferences-logo-field">
+                <div id="preferencesWebBibleDeviceId" class="preferences-logo-path" style="font-family: monospace; user-select: all;">Loading…</div>
+                <div class="preferences-logo-actions">
+                  <button type="button" class="pill-button" id="preferencesCopyWebBibleDeviceBtn">Copy ID</button>
+                </div>
+              </div>
+              <p class="preferences-row__hint">Assigned automatically by the Bible service. Credentials are saved in your operating system keyring.</p>
+            </div>
+
+            <div class="preferences-row">
+              <label class="preferences-row__label" for="preferencesWebBibleOrigin">Worker URL</label>
+              <input type="text" id="preferencesWebBibleOrigin" value="https://bible-api.ems.church" placeholder="https://bible-api.ems.church" autocomplete="off" spellcheck="false" style="width: 260px;">
+              <p class="preferences-row__hint">HTTPS Cloudflare Worker origin on the <code>ems.church</code> domain.</p>
+            </div>
+
+            <div class="preferences-row">
+              <div class="preferences-row__label">Connection</div>
+              <div class="preferences-logo-field">
+                <div class="preferences-logo-actions">
+                  <button type="button" class="pill-button primary-action" id="preferencesConnectWebBibleBtn">Connect</button>
+                  <button type="button" class="pill-button" id="preferencesPurgeWebBibleCacheBtn">Clear Cache</button>
+                  <button type="button" class="pill-button destructive-action" id="preferencesDisconnectWebBibleBtn" hidden>Disconnect</button>
+                </div>
+                <div id="preferencesWebBibleStatus" class="preferences-clear-status" role="status" aria-live="polite"></div>
+              </div>
+              <p class="preferences-row__hint">Credentials renew automatically. Disconnect disables automatic connection until you click Connect again. Scripture usage is reported to API.Bible.</p>
+            </div>
           </div>
         </section>
 
