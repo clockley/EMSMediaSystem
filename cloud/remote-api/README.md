@@ -16,6 +16,14 @@ Cloudflare Worker + Durable Object pairing and short-lived Metered credential se
 | `GET /v1/sessions/:sid/devices/:did` | Phone (`Bearer deviceSecret`) | Poll approval status (`pending`, `approved`, `rejected`, `revoked`, `expired`) |
 | `POST /v1/sessions/:sid/credentials` | Desktop or approved phone | Mint a 5-minute HS256 Metered Realtime JWT (`{deviceId}` for phone, `{}` for host) |
 
+### Waiting for pairing and approval
+
+The desktop reads its roster once. When the response includes `longPoll: true`, the next GET can include `?since=<revision>`. A matching revision waits up to four seconds for a change, within the desktop's seven-second HTTP attempt timeout. A changed revision returns immediately. A pairing link or pending device reaching its expiry also ends the wait.
+
+The phone requests `GET /v1/sessions/:sid/devices/:did?wait=1` during approval. A pending request waits up to ten seconds. A successful approval includes `credentials` in the same format as the credentials POST. The Worker rechecks authorization and applies the same credential rate limit before issuing the token. A plain status GET never issues credentials.
+
+Each session allows up to four concurrent waits per caller. Closing the session releases all readers. The clients fall back to periodic status checks when the Worker omits `longPoll`.
+
 ## Security model
 
 - **Hashed secrets:** Host secrets, device secrets, and pairing tokens are SHA-256 hashed in the Worker before entering Durable Object storage; raw credentials are never stored and never returned again after creation.

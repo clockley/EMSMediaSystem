@@ -773,6 +773,34 @@ test("presentation-only publications preserve schedule items, sources and revisi
   assert.equal(Object.hasOwn(r.client.notifications.at(-1).params, "items"), false);
 });
 
+test("compact action replies apply before acknowledgement and keep private thumbnail sources", async () => {
+  const r = await connectedRig();
+  r.service.publishState(richSnapshot());
+  const tracker = r.service.tracker;
+  const { scheduleRevision, items, sources } = tracker;
+  const request = { deviceId: "dev1", itemId: "aud", scheduleRevision };
+  answerRenderer(r, ({ action }) => ({
+    ok: true,
+    snapshot: {
+      stateOnly: true, selectedItemId: "aud", liveItemId: action === "display" ? "aud" : "",
+      slides: null, scripture: null,
+    },
+  }));
+  for (const method of ["schedule.selectItem", "presentation.displayItem", "presentation.stopItem"]) {
+    const before = tracker.stateRevision;
+    const result = await r.client.fromSidecar(method, request);
+    assert.equal(result.selectedItemId, "aud");
+    assert.equal(result.liveItemId, method === "presentation.displayItem" ? "aud" : "");
+    assert.equal(result.stateRevision, before + 1);
+    const { params } = r.client.notifications.at(-1);
+    assert.equal(params.stateOnly, true);
+    assert.equal(params.scheduleRevision, scheduleRevision);
+    assert.equal(Object.hasOwn(params, "items"), false);
+    assert.equal(tracker.items, items);
+    assert.equal(tracker.sources, sources);
+  }
+});
+
 test("an expired slide reply cannot overwrite a newer presentation", async () => {
   const r = await connectedRig({ fakeTimers: true });
   const slides = {
@@ -892,4 +920,42 @@ test("PowerPoint requests return approved metadata without inline bytes", async 
   });
   await assert.rejects(r.client.fromSidecar("schedule.thumbnail", { ...req, index: 200 }),
     (err) => err.code === -32602);
+});
+
+test("a stale compact reply cannot acknowledge a command or overwrite a newer schedule", async () => {
+  const r = await connectedRig();
+  const request = { deviceId: "dev1", itemId: "song1", scheduleRevision: 1 };
+  const command = r.client.fromSidecar("schedule.selectItem", request);
+  const { requestId } = r.sent.at(-1).payload;
+  const next = snapshot({ selectedItemId: "verse" });
+  next.items = next.items.filter(item => item.id !== request.itemId);
+  r.service.publishState(next);
+  const revision = r.service.tracker.stateRevision;
+  const state = { stateOnly: true, selectedItemId: "song1", liveItemId: "", slides: null, scripture: null };
+  r.service.handleRendererResponse({ requestId, ok: true, snapshot: state });
+  await rejects(command, "stale_schedule");
+  assert.equal(r.service.tracker.stateRevision, revision);
+  assert.equal(r.service.tracker.selectedItemId, "verse");
+
+  // An already-applied, valid selection still succeeds without a new revision.
+  answerRenderer(r, () => ({ ok: true, snapshot: { ...state, selectedItemId: "verse" } }));
+  const reply = await r.client.fromSidecar("schedule.selectItem", { ...request, itemId: "verse", scheduleRevision: 2 });
+  assert.equal(reply.stateRevision, revision);
+});
+
+test("invalid compact responses cannot clear live state or acknowledge commands", async () => {
+  const r = await connectedRig();
+  r.service.publishState(snapshot({ liveItemId: "song1" }));
+  const revision = r.service.tracker.stateRevision;
+  const state = { stateOnly: true, selectedItemId: "verse", liveItemId: "song1", slides: null, scripture: null };
+  let reply;
+  answerRenderer(r, () => ({ ok: true, snapshot: reply }));
+  for (reply of [null, { stateOnly: true }, { ...state, liveItemId: "missing" },
+      { ...state, scripture: { source: "schedule", itemId: "missing", text: "wrong" } }]) {
+    await rejects(r.client.fromSidecar("schedule.selectItem", {
+      deviceId: "dev1", itemId: "verse", scheduleRevision: 1,
+    }), "unavailable");
+    assert.equal(r.service.tracker.stateRevision, revision);
+    assert.equal(r.service.tracker.liveItemId, "song1");
+  }
 });

@@ -1,6 +1,6 @@
 // Bump on shell changes. Never cache API or signaling traffic.
-const CACHE = "ems-remote-shell-v29";
-const SHELL = ["/", "/index.html", "/app.css", "/app.mjs", "/api.mjs", "/scanner.mjs", "/qr-worker.js", "/vendor/jsqr-1.4.0/jsQR.js", "/bible.mjs", "/connection.mjs", "/protocol.mjs", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png", "/icon-180.png"];
+const CACHE = "ems-remote-shell-v31";
+const SHELL = ["/", "/index.html", "/app.css", "/app.mjs", "/api.mjs", "/scanner.mjs", "/qr-worker.js", "/vendor/jsqr-1.4.0/jsQR.js", "/bible.mjs", "/connection.mjs", "/link-timing.mjs", "/protocol.mjs", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png", "/icon-180.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

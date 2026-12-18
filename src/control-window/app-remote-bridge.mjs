@@ -305,34 +305,41 @@ export function installMobileRemote({ invoke, on, send }) {
     const reply = (result) => {
       let snapshot = null;
       try {
-        if (result.ok && cachedItems === scheduleBefore && (payload.action === "slides.step" || payload.action === "bible.step")) {
-          const { liveItemId, selectedItemId, ...slideState } = currentPresentation();
-          if (liveItemId === payload.liveItemId && selectedItemId === payload.selectedItemId) {
-            if (slideState.slides && slideState.slides.itemId === payload.itemId) {
-              // Publish the current view independently if main has expired this request.
-              if (publishTimer) {
-                lastSlideState = "";
-                queuePublish();
-              }
-              send("remote:response", { requestId, slideState, ...result });
-              return;
-            }
-          }
-        }
         if (!readOnly) {
-          snapshot = currentRemoteSnapshot();
-          // Reconcile the publisher with a full reply, including replies to expired requests.
+          const state = currentPresentation();
+          const { liveItemId, selectedItemId, ...slideState } = state;
+          const step = payload.action === "slides.step" || payload.action === "bible.step";
+          const stable = result.ok && cachedItems && cachedItems === scheduleBefore && publishTimer;
+          // A queue render during any action (including a step) requires a
+          // comparison, even if it only repainted the live indicator.
+          const known = (id) => !id || cachedItems.some((item) => item.id === id);
+          let reuse = stable && known(selectedItemId) && known(liveItemId) &&
+            known(state.slides?.itemId) && known(state.scripture?.itemId);
+          if (!reuse || scheduleDirty) {
+            const items = currentScheduleItems();
+            const unchanged = cachedItems && JSON.stringify(items) === itemsKey;
+            reuse = reuse && unchanged;
+            if (!reuse) snapshot = { items, ...state };
+            if (!unchanged) cachedItems = null;
+            scheduleDirty = !unchanged;
+          }
+          if (reuse && step && liveItemId === payload.liveItemId && selectedItemId === payload.selectedItemId &&
+              slideState.slides && slideState.slides.itemId === payload.itemId) {
+            lastSlideState = "";
+            queuePublish();
+            send("remote:response", { requestId, slideState, ...result });
+            return;
+          }
+          if (reuse) snapshot = { stateOnly: true, ...state };
+          // Reconcile independently in case main has already expired this request.
           if (publishTimer) {
             lastSelection = "";
-            if (JSON.stringify(snapshot.items) !== itemsKey) {
-              cachedItems = null;
-              scheduleDirty = true;
-            }
             queuePublish();
           }
         }
       } catch {
-        // The reply still carries its result.
+        // Recover the publisher even if the command snapshot could not be built.
+        if (publishTimer) refreshSchedule();
       }
       send("remote:response", { requestId, snapshot, ...result });
     };

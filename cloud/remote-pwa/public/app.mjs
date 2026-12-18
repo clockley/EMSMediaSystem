@@ -10,6 +10,7 @@ import { setupScanner } from "./scanner.mjs";
 import { ApiError, createApi } from "./api.mjs";
 import { createBibleTab } from "./bible.mjs";
 import { RemoteConnection } from "./connection.mjs";
+import { LinkTiming } from "./link-timing.mjs";
 import {
   KIND_LABELS,
   action,
@@ -30,11 +31,8 @@ import {
 
 const STORE_KEY = "ems-remote.device.v1";
 const NAME_KEY = "ems-remote.name";
-const IDLE_PING_MS = 2_000;
-const REQUEST_PING_MS = 1_000;
 const BACKGROUND_PING_MS = 20_000;
 const PROBE_TIMEOUT_MS = 1_500;
-const MIN_WAKE_PROBE_MS = 800;
 const PREPARE_INTERVAL_MS = 15_000;
 const ACTION_TIMEOUT_MS = 25_000;
 const RETRY_MS = [1500, 3000, 6000, 12000, 20000];
@@ -96,7 +94,7 @@ let preparedCredentials = null;
 let lastPreparation = -Infinity;
 let unansweredSince = null;
 let probeStartedAt = 0;
-let wakeProbeMs = PROBE_TIMEOUT_MS;
+const linkTiming = new LinkTiming();
 let wakeLock = null;
 let generation = 0;
 let sessionAbort = new AbortController();
@@ -878,6 +876,7 @@ function perform(build, itemId = "", { soft = false, done = null } = {}) {
   }
   inflight = {
     id,
+    sentAt: performance.now(),
     itemId,
     soft,
     done,
@@ -1267,6 +1266,7 @@ function dropQueries() {
 // ---- Boot and pairing -------------------------------------------------------
 
 function showPairingForm(code) {
+  endSession();
   pairingCode = code;
   el.name.value = localStorage.getItem(NAME_KEY) || defaultName();
   el.submit.disabled = false;
@@ -1304,23 +1304,26 @@ function defaultName() {
 
 el.form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!pairingCode) return;
+  if (!pairingCode || el.submit.disabled) return;
+  const gen = generation;
   const name = sanitizeDeviceName(el.name.value, defaultName());
   try { localStorage.setItem(NAME_KEY, name); } catch { /* ignore */ }
   el.submit.disabled = true;
   $("scan-again").disabled = true;
   say("");
   try {
-    const res = await api.pair(pairingCode, name);
+    const res = await api.pair(pairingCode, name, sessionAbort.signal);
+    if (gen !== generation) return;
     pairingCode = null;
     saveDevice({ sessionId: res.sessionId, deviceId: res.deviceId, deviceSecret: res.deviceSecret, peerId: res.peerId, name });
-    await resume();
   } catch (error) {
-    console.error("Pairing failed:", error?.name, error?.message);
+    if (gen !== generation) return;
     el.submit.disabled = false;
     $("scan-again").disabled = false;
     say(pairErrorText(error), true);
+    return;
   }
+  await resume();
 });
 
 function pairErrorText(error) {
@@ -1339,11 +1342,11 @@ async function resume(checkStatus = false) {
   if (device.previouslyConnected && !checkStatus) return connect(gen);
   show(el.wait);
   el.waitName.textContent = device.name;
-  setConn("busy", "Checking…");
+  setConn("busy", "Waiting");
   for (;;) {
-    let status;
+    let response;
     try {
-      status = (await api.status(device, sessionAbort.signal)).status;
+      response = await api.status(device, sessionAbort.signal, { wait: true });
     } catch (error) {
       if (gen !== generation) return;
       if (error instanceof ApiError && (error.status === 401 || error.status === 404)) return lost("This phone is no longer paired. Open a new pairing link from EMS.");
@@ -1356,15 +1359,17 @@ async function resume(checkStatus = false) {
       continue;
     }
     if (gen !== generation) return;
+    const { status, credentials, longPoll } = response;
     if (status === "approved") {
       say("");
-      return connect(gen);
+      return connect(gen, credentials);
     }
     if (status === "pending") {
       show(el.wait);
       setConn("busy", "Waiting");
       say("");
-      await sleep(500);
+      // Older Workers ignore the wait flag and return immediately.
+      if (!longPoll) await sleep(500);
       if (gen !== generation) return;
       continue;
     }
@@ -1443,7 +1448,7 @@ async function connect(gen, pendingCredentials = null) {
     },
     onOpen: () => {
       if (conn !== connection) return;
-      wakeProbeMs = PROBE_TIMEOUT_MS;
+      linkTiming.reset();
       probeStartedAt = performance.now();
       if (!sendRequest(hello(nextId(), offeredSnapshot?.snapshotToken))) return conn.fail("connection_lost");
       void keepAwake();
@@ -1463,7 +1468,10 @@ async function connect(gen, pendingCredentials = null) {
     onClose: (reason, diag) => {
       if (conn !== connection) return;
       const helloedBeforeClose = helloed;
-      const pending = preparedCredentials;
+      // Transfer ownership only to an immediate reconnect. All other exits
+      // abort the speculative fetch in stopKeepalive().
+      const pending = helloedBeforeClose && navigator.onLine ? preparedCredentials?.request : null;
+      if (pending) preparedCredentials = null;
       if (conn.shouldSwitchRoute(reason)) relayOnly = !conn.relayOnly;
       stopKeepalive();
       releaseWake();
@@ -1571,14 +1579,14 @@ function nextId() {
 function onHost(msg) {
   // A late reply to a previous check must not cancel the current one.
   if (msg.type === "pong" && msg.requestId && timers.silence && !probeIds.has(msg.requestId)) return;
-  // On wake, allow four recent round trips, bounded by the usual grace period.
-  // Unsolicited state or thumbnails prove liveness but cannot measure latency.
+  // Only matched replies measure latency. Unsolicited updates still prove liveness.
   if (msg.type === "hello" || (msg.type === "pong" && timers.recheck)) {
-    const elapsed = performance.now() - probeStartedAt;
-    wakeProbeMs = Math.min(PROBE_TIMEOUT_MS, Math.max(MIN_WAKE_PROBE_MS, 4 * elapsed));
+    linkTiming.observe(performance.now() - probeStartedAt);
   } else if (timers.silence && !timers.recheck) {
     // A late reply cannot be attributed to one of the two pings.
-    wakeProbeMs = PROBE_TIMEOUT_MS;
+    linkTiming.reset();
+  } else if (msg.type === "ack" && inflight?.id === msg.requestId) {
+    linkTiming.observe(performance.now() - inflight.sentAt);
   }
   clearProbe();
   unansweredSince = null;
@@ -1663,6 +1671,7 @@ function clearProbe() {
   clearTimeout(timers.silence);
   timers.recheck = timers.silence = 0;
   probeIds.clear();
+  preparedCredentials?.controller.abort();
   preparedCredentials = null;
 }
 
@@ -1684,24 +1693,30 @@ function probeConnection(timeoutMs = PROBE_TIMEOUT_MS) {
   };
   probeStartedAt = performance.now();
   if (!sendProbe()) return owner.fail("connection_lost");
-  timers.recheck = setTimeout(() => {
+  const recheck = setTimeout(() => {
+    if (timers.recheck !== recheck) return;
     timers.recheck = 0;
     if (owner !== connection || document.visibilityState !== "visible") return;
     pauseCommands();
     if (!sendProbe()) return owner.fail("connection_lost");
     // Overlap authorization with the second check. Only start a replacement
     // peer if the existing link actually fails. Limit requests on slow links.
-    if (helloed && navigator.onLine && wakeProbeMs === MIN_WAKE_PROBE_MS &&
+    if (helloed && navigator.onLine && linkTiming.wakeMs < PROBE_TIMEOUT_MS &&
         performance.now() - lastPreparation >= PREPARE_INTERVAL_MS) {
       lastPreparation = performance.now();
-      preparedCredentials = api.credentials(device, sessionAbort.signal);
-      preparedCredentials.catch(() => {}); // connect handles failures if needed
+      const controller = new AbortController();
+      const request = api.credentials(device, sessionAbort.signal, controller.signal);
+      request.catch(() => {}); // connect handles failures if needed
+      preparedCredentials = { controller, request };
     }
   }, timeoutMs / 2);
-  timers.silence = setTimeout(() => {
+  timers.recheck = recheck;
+  const silence = setTimeout(() => {
+    if (timers.silence !== silence) return;
     timers.silence = 0;
     if (owner === connection && document.visibilityState === "visible") owner.fail("connection_lost");
   }, timeoutMs);
+  timers.silence = silence;
 }
 
 // A successful send gives EMS time to answer. Only incoming traffic can
@@ -1719,12 +1734,12 @@ function scheduleKeepalive() {
   clearTimeout(timers.ping);
   const owner = connection;
   if (!owner?.opened || timers.silence) return;
-  let delay = IDLE_PING_MS;
+  let delay = linkTiming.idleMs;
   if (document.visibilityState !== "visible") {
     delay = BACKGROUND_PING_MS;
   } else if (unansweredSince !== null) {
-    const remaining = IDLE_PING_MS - (performance.now() - unansweredSince);
-    delay = Math.max(0, Math.min(REQUEST_PING_MS, remaining));
+    const remaining = linkTiming.idleMs - (performance.now() - unansweredSince);
+    delay = Math.max(0, Math.min(linkTiming.requestMs, remaining));
   }
   timers.ping = setTimeout(() => {
     if (owner !== connection || !owner.opened) return;
@@ -1835,7 +1850,7 @@ document.addEventListener("visibilitychange", () => {
   if (!device) return;
   if (connection?.opened) {
     void keepAwake();
-    probeConnection(wakeProbeMs);
+    probeConnection(linkTiming.wakeMs);
   } else if (!connection && el.remote.hidden === false) {
     clearTimeout(timers.retry);
     attempt = 0;
@@ -1844,7 +1859,9 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", endSession);
 window.addEventListener("pageshow", (event) => {
-  if (event.persisted && device && !pairingCode) void resume();
+  if (!event.persisted) return;
+  if (pairingCode) showPairingForm(pairingCode);
+  else if (device) void resume();
 });
 function showOffline() {
   setConn("off", "Offline");

@@ -272,3 +272,55 @@ test('pairing stops reading an oversized chunked body', async () => {
   assert.equal(res.status, 400);
   assert.equal(canceled, true);
 });
+
+test('only an approved authenticated wait can mint credentials and it shares the POST limit', async () => {
+  const env = createFakeEnv({ CRED_LIMITER: makeLimiter(1) });
+  const s = await (await req(env, 'POST', '/v1/sessions')).json();
+  const d = await (await req(env, 'POST', '/v1/pair', {
+    body: { pairing: s.sessionId + '.' + s.pairingToken },
+  })).json();
+  const base = '/v1/sessions/' + s.sessionId;
+  const path = base + '/devices/' + d.deviceId;
+  const phone = { bearer: d.deviceSecret };
+  const host = { bearer: s.hostSecret };
+  const wait = () => req(env, 'GET', path + '?wait=1', phone);
+  assert.equal((await (await wait()).json()).credentials, undefined);
+  await req(env, 'POST', path + '/approve', host);
+  assert.equal((await req(env, 'GET', path + '?wait=1', host)).status, 401);
+  assert.equal((await (await req(env, 'GET', path, phone)).json()).credentials, undefined);
+  const response = await wait();
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const { credentials, status, longPoll } = await response.json();
+  assert.equal(status, 'approved');
+  assert.equal(longPoll, true);
+  assert.equal(credentials.selfId, d.peerId);
+  assert.equal(credentials.hostPeerId, s.hostPeerId);
+  assert.equal(credentials.role, 'remote');
+  assert.ok(credentials.token);
+  assert.equal((await wait()).status, 429);
+  assert.equal((await req(env, 'POST', base + '/credentials', { ...phone, body: { deviceId: d.deviceId } })).status, 429);
+  await req(env, 'POST', path + '/revoke', host);
+  const revoked = await (await wait()).json();
+  assert.equal(revoked.status, 'revoked');
+  assert.equal(revoked.credentials, undefined);
+});
+
+test('revocation while the approval response is rate limited prevents credentials from being issued', async () => {
+  const env = createFakeEnv();
+  const s = await (await req(env, 'POST', '/v1/sessions')).json();
+  const d = await (await req(env, 'POST', '/v1/pair', {
+    body: { pairing: s.sessionId + '.' + s.pairingToken },
+  })).json();
+  const path = '/v1/sessions/' + s.sessionId + '/devices/' + d.deviceId;
+  const host = { bearer: s.hostSecret };
+  assert.equal((await req(env, 'POST', path + '/approve', host)).status, 200);
+  env.CRED_LIMITER = {
+    async limit() {
+      assert.equal((await req(env, 'POST', path + '/revoke', host)).status, 200);
+      return { success: true };
+    },
+  };
+  const response = await req(env, 'GET', path + '?wait=1', { bearer: d.deviceSecret });
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: 'not_approved' });
+});

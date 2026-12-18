@@ -26,9 +26,13 @@ If EMS temporarily cannot supply a PowerPoint thumbnail, the phone retries that 
 
 The pairing link is `https://remote.ems.church/#pair=<sid>.<token>`. The fragment is removed from the address bar on load, never sent to a server, and the token is single use. After approval the phone keeps its device secret in `localStorage` (cleared by "Forget this phone", a revoke, or the session ending) so a reload or a dropped connection reconnects without a new link.
 
+The phone waits for approval with an authenticated long poll. The approved response includes fresh signaling credentials. A previously connected phone still requests credentials directly. Older Workers can return status alone and the phone will request credentials separately.
+
 After fresh authorization and a validated signaling welcome, the phone can send the WebRTC offer to the desktop ID from the Worker while it waits for the room roster. It holds ICE candidates until Metered acknowledges that offer or the desktop answers. If Metered reports `peer_not_found` for that offer, the phone waits for the desktop to join and retries the offer once on the same socket.
 
-The phone uses a one-shot timer for heartbeats. After two quiet seconds in the foreground it pings the desktop. Sending a command or query gives the desktop a second to answer, capped at two seconds from the first unanswered request. A valid reply or state update restarts the idle timer. In the background the phone waits 20 quiet seconds between checks and probes immediately when it becomes visible.
+The phone allows eight seconds for the signaling welcome, 15 seconds for the host to appear, six seconds for an answer, ten seconds for ICE (24 seconds on a relay-only attempt), then five seconds for the data channel. A timeout before the host answers keeps the current route policy.
+
+The phone starts with a two-second idle check and a one-second check after an unanswered request. After two quick replies, `public/link-timing.mjs` shortens those intervals to one second and half a second. A slow reply lengthens the intervals immediately. Repeated requests cannot postpone a check beyond one idle interval from the first unanswered request. A valid reply or state update restarts the idle timer. Foreground checks allow 1.5 seconds for two probes. In the background the phone waits 20 quiet seconds between checks and probes immediately on wake, allowing 0.8–1.5 seconds based on recent response times.
 
 During a network change the remote checks whether the computer still answers over the existing channel. While **Checking…** is shown, presentation commands are paused and queued actions are discarded. If the first check goes unanswered, a second check can run alongside a fresh credential request. A replacement connection starts only after the original channel fails. Thumbnails stay in memory across reconnects only when the desktop confirms the cached schedule.
 

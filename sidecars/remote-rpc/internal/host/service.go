@@ -24,6 +24,7 @@ import (
 type PairingAPI interface {
 	CreateSession(ctx context.Context) (*pairing.HostSession, error)
 	Status(ctx context.Context, s *pairing.HostSession) (pairing.SessionStatus, error)
+	WaitStatus(ctx context.Context, s *pairing.HostSession, since int) (pairing.SessionStatus, error)
 	RotatePairing(ctx context.Context, s *pairing.HostSession) (pairing.PairingInfo, error)
 	Approve(ctx context.Context, s *pairing.HostSession, deviceID string) (pairing.Device, error)
 	Reject(ctx context.Context, s *pairing.HostSession, deviceID string) (pairing.Device, error)
@@ -244,6 +245,12 @@ type livePeer struct {
 
 type cached struct{ reply []byte }
 
+// Distinguish successive approval attempts, even for the same phone.
+type approval struct {
+	deviceID  string
+	confirmed bool // guarded by Service.mu
+}
+
 // c returns the connection, waiting for acquisition to finish. Pion callbacks
 // may in principle fire before the factory returns.
 func (lp *livePeer) c() PeerConn {
@@ -269,6 +276,8 @@ type Service struct {
 	cancel         context.CancelFunc
 	wg             sync.WaitGroup
 	approvalEpoch  uint64                    // invalidates polls started before an approval completed
+	approving      map[string]*approval      // peer ID to in-progress local approval
+	cancelWait     context.CancelFunc        // interrupt a long poll for immediate reconciliation
 	devices        map[string]pairing.Device // by device ID
 	notified       map[string]bool           // pending devices already reported
 	revoked        map[string]bool           // peer IDs revoked locally
@@ -361,6 +370,7 @@ func (s *Service) start(ctx context.Context, baseURL, slot string) (StartResult,
 	renewal := &pairingRenewal{ctx: runCtx, api: api, session: sess, current: sess.Pairing, wake: make(chan struct{}, 1)}
 	s.renewal = renewal
 	s.devices = map[string]pairing.Device{}
+	s.approving = map[string]*approval{}
 	s.notified = map[string]bool{}
 	s.revoked = blocked
 	s.resumeStore = store
@@ -483,29 +493,43 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 func (s *Service) Approve(ctx context.Context, deviceID string) error {
 	s.lifecycle.RLock()
 	defer s.lifecycle.RUnlock()
-	sess, err := s.knownDevice(deviceID)
+	s.mu.Lock()
+	sess, err := s.knownDeviceLocked(deviceID)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	dev := s.devices[deviceID]
+	if dev.Status != "pending" || s.revoked[dev.PeerID] || s.approving[dev.PeerID] != nil {
+		s.mu.Unlock()
+		return rpc.NewError(rpc.CodeRejected, "device is not awaiting approval")
+	}
+	attempt := &approval{deviceID: deviceID}
+	s.approving[dev.PeerID] = attempt
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.approving, dev.PeerID)
+		s.mu.Unlock()
+		s.wakeSignal() // release or discard any early offer, including on failure
+	}()
 	approved, err := s.apiv().Approve(ctx, sess, deviceID)
 	if err != nil {
 		return rpc.NewError(rpc.CodeRejected, "approval failed: "+briefError(err))
 	}
-	// The Worker returns the approved device. Start signaling immediately,
-	// without waiting for a second round trip to retrieve the same decision.
+	// Apply the decision locally without waiting for the roster to catch up.
 	s.mu.Lock()
 	d, known := s.devices[deviceID]
-	confirmed := known && d.Status == "pending" && approved.Status == "approved" &&
-		approved.DeviceID == deviceID && approved.PeerID != "" && approved.PeerID == d.PeerID && !s.revoked[d.PeerID]
-	if confirmed {
+	attempt.confirmed = known && (d.Status == "pending" || d.Status == "approved") && approved.Status == "approved" &&
+		approved.DeviceID == deviceID && approved.PeerID != "" && approved.PeerID == dev.PeerID &&
+		approved.PeerID == d.PeerID && !s.revoked[d.PeerID]
+	if attempt.confirmed && d.Status == "pending" {
 		s.approvalEpoch++
 		s.devices[deviceID] = approved
 		s.cfg.Main.Notify("remote.devicesChanged", map[string]any{"devices": s.devicesLocked()})
 	}
 	s.mu.Unlock()
-	if confirmed {
-		s.wakeSignal()
-	} else {
+	if !attempt.confirmed {
 		s.pokePoll()
 	}
 	return nil
@@ -706,13 +730,13 @@ func (s *Service) sigWakeChan() chan struct{} {
 
 func (s *Service) pokePoll() {
 	s.mu.Lock()
-	k := s.kick
-	s.mu.Unlock()
-	if k == nil {
+	defer s.mu.Unlock()
+	if s.cancelWait != nil {
+		s.cancelWait()
 		return
 	}
 	select {
-	case k <- struct{}{}:
+	case s.kick <- struct{}{}:
 	default:
 	}
 }

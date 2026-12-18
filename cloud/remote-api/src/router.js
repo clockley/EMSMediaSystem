@@ -110,6 +110,34 @@ function pairUrl(env, sid, pairingToken) {
   return `${origin}/#pair=${sid}.${pairingToken}`;
 }
 
+async function credentialsPayload(env, res, issuedAt) {
+  const keyId = env.METERED_SECRET_KEY_ID;
+  const keySecret = env.METERED_SECRET_KEY;
+  if (!keyId || !keySecret) return null;
+
+  const minted = await mintMeteredToken({
+    keyId,
+    secret: keySecret,
+    sub: res.selfId,
+    room: res.room,
+    ttlSeconds: CREDENTIAL_TTL_SECONDS,
+    now: issuedAt,
+  });
+
+  const payload = {
+    token: minted.token,
+    expiresAt: minted.expiresAt,
+    room: res.room,
+    selfId: res.selfId,
+    hostPeerId: res.hostPeerId,
+    role: res.role,
+  };
+  if (res.role === 'host') {
+    payload.approvedPeers = res.approvedPeers;
+  }
+  return payload;
+}
+
 export async function handle(request, env, { now = Date.now } = {}) {
   const cors = corsHeaders(request, env);
   if (!cors.allowed) {
@@ -242,7 +270,8 @@ export async function handle(request, env, { now = Date.now } = {}) {
       if (!secret) {
         return respond(401, { error: 'unauthorized' });
       }
-      const res = await stub.hostView(await sha256Hex(secret));
+      const since = Number(url.searchParams.get('since'));
+      const res = await stub.hostView(await sha256Hex(secret), Number.isSafeInteger(since) && since > 0 ? since : 0);
       if (!res.ok) {
         return respond(res.status, { error: res.error });
       }
@@ -251,6 +280,7 @@ export async function handle(request, env, { now = Date.now } = {}) {
         pairing: res.pairing,
         devices: res.devices,
         revision: res.revision,
+        longPoll: true,
       });
     }
 
@@ -318,11 +348,25 @@ export async function handle(request, env, { now = Date.now } = {}) {
       if (!secret) {
         return respond(401, { error: 'unauthorized' });
       }
-      const res = await stub.deviceStatus(did, await sha256Hex(secret));
+      const wait = url.searchParams.get('wait') === '1';
+      const deviceSecretHash = await sha256Hex(secret);
+      const res = await stub.deviceStatus(did, deviceSecretHash, wait);
       if (!res.ok) {
         return respond(res.status, { error: res.error });
       }
+      let credentials;
+      if (wait && res.status === 'approved') {
+        if (!(await checkLimit(env.CRED_LIMITER, `${sid}:${did}`))) {
+          return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
+        }
+        // Recheck after waiting and rate limiting in case the host revoked access.
+        const auth = await stub.authorizeCredentials({ deviceId: did, deviceSecretHash });
+        if (!auth.ok) return respond(auth.status, { error: auth.error });
+        credentials = await credentialsPayload(env, auth, now());
+        if (!credentials) return respond(503, { error: 'provider_unconfigured' });
+      }
       return respond(200, {
+        ...(wait && { longPoll: true, credentials }),
         status: res.status,
         pendingExpiresAt: res.pendingExpiresAt,
       });
@@ -359,32 +403,8 @@ export async function handle(request, env, { now = Date.now } = {}) {
         return respond(res.status, { error: res.error });
       }
 
-      const keyId = env.METERED_SECRET_KEY_ID;
-      const keySecret = env.METERED_SECRET_KEY;
-      if (!keyId || !keySecret) {
-        return respond(503, { error: 'provider_unconfigured' });
-      }
-
-      const minted = await mintMeteredToken({
-        keyId,
-        secret: keySecret,
-        sub: res.selfId,
-        room: res.room,
-        ttlSeconds: CREDENTIAL_TTL_SECONDS,
-        now: now(),
-      });
-
-      const payload = {
-        token: minted.token,
-        expiresAt: minted.expiresAt,
-        room: res.room,
-        selfId: res.selfId,
-        hostPeerId: res.hostPeerId,
-        role: res.role,
-      };
-      if (res.role === 'host') {
-        payload.approvedPeers = res.approvedPeers;
-      }
+      const payload = await credentialsPayload(env, res, now());
+      if (!payload) return respond(503, { error: 'provider_unconfigured' });
       return respond(200, payload);
     }
 

@@ -42,12 +42,14 @@ func (s *Service) pollLoop(ctx context.Context) {
 	defer timer.Stop()
 	failures := 0
 	degraded := false
+	since := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		case <-s.kickChan():
+			since = 0
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -68,8 +70,34 @@ func (s *Service) pollLoop(ctx context.Context) {
 			s.invalidatePairingLocked(r)
 		}
 		observedLink := r.current.URL
-		s.mu.Unlock()
-		st, err := api.Status(ctx, sess)
+		var st pairing.SessionStatus
+		var err error
+		// A manual refresh can race a timer firing above.
+		select {
+		case <-s.kick:
+			since = 0
+		default:
+		}
+		if since > 0 {
+			waitCtx, cancel := context.WithCancel(ctx)
+			s.cancelWait = cancel
+			s.mu.Unlock()
+			st, err = api.WaitStatus(waitCtx, sess, since)
+			s.mu.Lock()
+			s.cancelWait = nil
+			s.mu.Unlock()
+			interrupted := waitCtx.Err() != nil
+			cancel()
+			if interrupted {
+				since = 0
+				timer.Reset(0)
+				continue
+			}
+		} else {
+			s.mu.Unlock()
+			st, err = api.Status(ctx, sess)
+		}
+		since = 0
 		interval := s.cfg.PollIdle
 		switch {
 		case err == nil:
@@ -86,11 +114,14 @@ func (s *Service) pollLoop(ctx context.Context) {
 					degraded = false
 				}
 			}
-			if observedLink != "" || st.PairingActive || hasPending(st) {
+			if st.LongPoll && st.Revision > 0 {
+				since, interval = st.Revision, 0
+			} else if observedLink != "" || st.PairingActive || hasPending(st) {
 				interval = s.cfg.PollActive
 			}
 			s.resumeStore.Contact(s.cfg.Now())
 			if !s.applyStatus(st, epoch, observedLink) {
+				since = 0
 				timer.Reset(0) // an approval overtook this poll
 				continue
 			}
@@ -170,9 +201,14 @@ func (s *Service) applyStatus(st pairing.SessionStatus, epoch uint64, observedLi
 	next := make(map[string]pairing.Device, len(st.Devices))
 	for _, d := range st.Devices {
 		next[d.DeviceID] = d
-		if d.Status == "pending" && !s.notified[d.DeviceID] {
+		if d.Status == "pending" && !s.revoked[d.PeerID] && !s.notified[d.DeviceID] {
 			s.notified[d.DeviceID] = true
 			notes = append(notes, pendingNote{d.DeviceID, protocol.SanitizeName(d.Name), d.PendingExpiresAt.UnixMilli()})
+		}
+	}
+	for id := range s.notified {
+		if next[id].Status != "pending" {
+			delete(s.notified, id)
 		}
 	}
 	for peerID, lp := range s.peers {
@@ -232,16 +268,30 @@ func (s *Service) wakeSignal() {
 	}
 }
 
-func (s *Service) approvedCount() int {
+func (s *Service) needsSignaling() bool {
+	needed, _ := s.signalingWindow()
+	return needed
+}
+
+// Bound warm-up even when the Worker becomes unreachable after pairing.
+// Approved phones keep signaling open independently of pending deadlines.
+func (s *Service) signalingWindow() (bool, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
+	var until time.Time
 	for _, d := range s.devices {
-		if d.Status == "approved" && !s.revoked[d.PeerID] {
-			n++
+		if s.revoked[d.PeerID] {
+			continue
+		}
+		if d.Status == "approved" || (d.Status == "pending" && d.PendingExpiresAt.IsZero()) {
+			return true, 0
+		}
+		if d.Status == "pending" && d.PendingExpiresAt.After(until) {
+			until = d.PendingExpiresAt
 		}
 	}
-	return n
+	remaining := until.Sub(s.cfg.Now())
+	return remaining > 0, remaining
 }
 
 // approvedPeer returns the device bound to peerID if it is currently authorized.
@@ -259,13 +309,13 @@ func (s *Service) approvedPeer(peerID string) (pairing.Device, bool) {
 	return pairing.Device{}, false
 }
 
-// signalLoop keeps one signaling session open while any device is approved.
+// Warm the host socket during approval. Only approved peers can negotiate.
 // Established peer connections survive signaling reconnects.
 func (s *Service) signalLoop(ctx context.Context) {
 	backoff := s.cfg.Backoff
 	var prepared *pairing.Credentials
 	for ctx.Err() == nil {
-		if s.approvedCount() == 0 {
+		if !s.needsSignaling() {
 			prepared = nil
 			select {
 			case <-ctx.Done():
@@ -279,7 +329,7 @@ func (s *Service) signalLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if uptime > 10*time.Second || s.approvedCount() == 0 {
+		if uptime > 10*time.Second || !s.needsSignaling() {
 			backoff = s.cfg.Backoff
 			continue // promptly replace a previously healthy signaling session
 		}
@@ -300,7 +350,7 @@ func (s *Service) runSignaling(ctx context.Context, creds *pairing.Credentials) 
 	api := s.apiv()
 	if creds == nil {
 		fresh, err := api.HostCredentials(ctx, sess)
-		if err != nil || ctx.Err() != nil || s.approvedCount() == 0 {
+		if err != nil || ctx.Err() != nil || !s.needsSignaling() {
 			return 0, nil
 		}
 		creds = &fresh
@@ -335,6 +385,20 @@ func (s *Service) runSignaling(ctx context.Context, creds *pairing.Credentials) 
 	}
 	var ready <-chan pairing.Credentials
 	var started time.Time
+	// Only this socket's event loop owns these frames. Disconnect drops them.
+	held := make(earlyOffers)
+	var expiry <-chan time.Time
+	checkWindow := func() bool {
+		needed, remaining := s.signalingWindow()
+		expiry = nil
+		if remaining > 0 {
+			expiry = time.After(remaining)
+		}
+		return needed
+	}
+	if !checkWindow() {
+		return 0, nil
+	}
 serve:
 	for {
 		select {
@@ -356,16 +420,23 @@ serve:
 					result <- fresh
 				}
 			})
-		case <-s.sigWakeChan():
-			if s.approvedCount() == 0 {
+		case <-expiry:
+			if !checkWindow() {
 				return 0, nil
+			}
+		case <-s.sigWakeChan():
+			if !checkWindow() {
+				return 0, nil
+			}
+			for id := range held {
+				s.routeDirect(conn, held, signaling.Event{PeerID: id})
 			}
 		case ev, ok := <-conn.Events():
 			if !ok {
 				break serve
 			}
 			if ev.Kind == signaling.EventDirect {
-				s.handleDirect(conn, ev)
+				s.routeDirect(conn, held, ev)
 			}
 		}
 	}
@@ -382,7 +453,83 @@ serve:
 	return now.Sub(connectedAt), nil
 }
 
+type earlyOffer struct {
+	attempt *approval
+	frames  []signaling.Event
+	size    int
+}
+
+type earlyOffers map[string]*earlyOffer
+
+func (held earlyOffers) buffer(attempt *approval, ev signaling.Event) {
+	if ev.Data == nil {
+		return
+	}
+	var head struct {
+		Kind string `json:"kind"`
+	}
+	if json.Unmarshal(ev.Data, &head) != nil {
+		return
+	}
+	q := held[ev.PeerID]
+	if head.Kind == "offer" {
+		q = &earlyOffer{attempt: attempt}
+		held[ev.PeerID] = q
+	} else if head.Kind != "ice" || q == nil {
+		return
+	}
+	// One offer plus at most 128 candidates, with a separate byte limit.
+	if len(q.frames) < 129 && q.size+len(ev.Data) <= 128*1024 {
+		q.frames = append(q.frames, ev)
+		q.size += len(ev.Data)
+	}
+}
+
+// The phone may get its credentials before the approval POST returns here.
+// Hold one offer and its ICE without stalling other phones. A wake passes
+// just a peer ID. Always drain older frames before a newly arrived one.
+func (s *Service) routeDirect(conn SignalConn, held earlyOffers, ev signaling.Event) {
+	id := ev.PeerID
+	q := held[id]
+	s.mu.Lock()
+	attempt := s.approving[id]
+	if q != nil && (q.attempt.confirmed || q.attempt == attempt) {
+		attempt = q.attempt
+	} else if q != nil {
+		delete(held, id)
+		q = nil
+	}
+	if attempt != nil {
+		d := s.devices[attempt.deviceID]
+		if !s.running || s.revoked[id] || d.PeerID != id || (d.Status != "pending" && d.Status != "approved") {
+			s.mu.Unlock()
+			delete(held, id)
+			return
+		}
+		if d.Status == "pending" {
+			s.mu.Unlock()
+			held.buffer(attempt, ev)
+			return
+		}
+	}
+	s.mu.Unlock()
+	if q != nil {
+		delete(held, id)
+		for _, frame := range q.frames {
+			s.handleDirect(conn, frame)
+		}
+	}
+	if ev.Data != nil {
+		s.handleDirect(conn, ev)
+	}
+}
+
 func (s *Service) handleDirect(conn SignalConn, ev signaling.Event) {
+	select {
+	case <-conn.Done():
+		return
+	default:
+	}
 	dev, ok := s.approvedPeer(ev.PeerID)
 	if !ok {
 		return // unknown, pending, revoked or expired peers are ignored silently
@@ -452,7 +599,7 @@ func (s *Service) acceptOffer(conn SignalConn, ev signaling.Event, dev pairing.D
 	s.mu.Lock()
 	old := s.peers[ev.PeerID]
 	current := s.devices[dev.DeviceID]
-	if !s.running || lp.ctx.Err() != nil || current.Status != "approved" || current.PeerID != ev.PeerID || s.revoked[ev.PeerID] {
+	if !s.running || s.sigConn != conn || lp.ctx.Err() != nil || current.Status != "approved" || current.PeerID != ev.PeerID || s.revoked[ev.PeerID] {
 		s.mu.Unlock()
 		cancel()
 		pc.Close()

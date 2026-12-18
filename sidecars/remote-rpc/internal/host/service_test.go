@@ -71,6 +71,9 @@ func (a *fakeAPI) Status(context.Context, *pairing.HostSession) (pairing.Session
 	}
 	return pairing.SessionStatus{PairingActive: a.pairing, Devices: append([]pairing.Device(nil), a.devices...)}, nil
 }
+func (a *fakeAPI) WaitStatus(ctx context.Context, s *pairing.HostSession, since int) (pairing.SessionStatus, error) {
+	return a.Status(ctx, s)
+}
 func (a *fakeAPI) RotatePairing(context.Context, *pairing.HostSession) (pairing.PairingInfo, error) {
 	a.record("rotate")
 	return pairing.PairingInfo{URL: "https://remote.ems.church/#pair=sess-1.tok2", ExpiresAt: time.Now().Add(5 * time.Minute)}, nil
@@ -467,11 +470,21 @@ func TestPendingDeviceIsReportedOnceAndNeverConnectsUntilApproved(t *testing.T) 
 	r.mu.Lock()
 	dialed := r.dialed
 	r.mu.Unlock()
-	if dialed != 0 {
-		t.Fatal("signaling must not start before any device is approved")
+	if dialed != 1 || !r.api.called("creds") {
+		t.Fatal("host signaling should be ready while approval is pending")
 	}
-	if r.api.called("creds") {
-		t.Fatal("credentials must not be minted before approval")
+	r.sig.offer("phone-1")
+	time.Sleep(20 * time.Millisecond)
+	if r.peer(0) != nil {
+		t.Fatal("a pending device negotiated a peer")
+	}
+	if err := r.svc.Reject(context.Background(), "dev-1"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.sig.Done():
+	case <-time.After(time.Second):
+		t.Fatal("signaling stayed open after the last pending device was rejected")
 	}
 }
 
@@ -1355,4 +1368,156 @@ func TestOpenPeerDetachesFromSignaling(t *testing.T) {
 	if len(r.sig.sent) != 0 || len(p.signals) != 1 {
 		t.Fatal("an open peer continued exchanging signaling traffic")
 	}
+}
+
+type waitingRoster struct {
+	*fakeAPI
+	reads, waits int
+	change       chan struct{}
+}
+
+func (a *waitingRoster) Status(ctx context.Context, sess *pairing.HostSession) (pairing.SessionStatus, error) {
+	a.reads++
+	st, err := a.fakeAPI.Status(ctx, sess)
+	st.LongPoll = true
+	st.Revision = 1 + len(st.Devices)
+	return st, err
+}
+
+func (a *waitingRoster) WaitStatus(ctx context.Context, sess *pairing.HostSession, since int) (pairing.SessionStatus, error) {
+	a.waits++
+	select {
+	case <-ctx.Done():
+		return pairing.SessionStatus{}, ctx.Err()
+	case <-a.change:
+		return a.Status(ctx, sess)
+	}
+}
+
+func TestLongPollWakesOnPairAndCanBeInterrupted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		api := &waitingRoster{fakeAPI: r.api, change: make(chan struct{}, 1)}
+		r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
+		ctx := context.Background()
+		if _, err := r.svc.Start(ctx, "https://example.test"); err != nil {
+			t.Fatal(err)
+		}
+		defer r.svc.Stop(ctx)
+		synctest.Wait()
+		if api.reads != 1 || api.waits != 1 || r.dialed != 0 {
+			t.Fatal("expected initial read followed immediately by a wait")
+		}
+		api.addDevice(pairing.Device{DeviceID: "dev", PeerID: "phone", Status: "pending"})
+		api.change <- struct{}{}
+		synctest.Wait()
+		if api.waits != 2 || r.dialed != 1 || r.main.count("remote.pairingRequested") != 1 {
+			t.Fatal("pairing did not immediately warm signaling and rearm wait")
+		}
+		if err := r.svc.Revoke(ctx, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if !r.api.called("revoke:dev") || api.waits != 3 {
+			t.Fatal("local revocation waited for long poll timeout")
+		}
+	})
+}
+
+type delayedApproval struct {
+	*fakeAPI
+	release chan struct{}
+	fail    bool
+}
+
+func (a *delayedApproval) Approve(ctx context.Context, sess *pairing.HostSession, id string) (pairing.Device, error) {
+	<-a.release
+	if a.fail {
+		return pairing.Device{}, errors.New("approval failed")
+	}
+	return a.fakeAPI.Approve(ctx, sess, id)
+}
+
+func TestEarlyOfferWaitsForLocalApproval(t *testing.T) {
+	for _, outcome := range []string{"success", "failure", "revoke", "disconnect"} {
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			api := &delayedApproval{fakeAPI: r.api, release: make(chan struct{}), fail: outcome == "failure"}
+			r.svc.cfg.NewAPI = func(string) (PairingAPI, error) { return api, nil }
+			api.addDevice(pairing.Device{DeviceID: "dev", PeerID: "phone", Status: "pending"})
+			api.addDevice(pairing.Device{DeviceID: "other", PeerID: "other-phone", Status: "approved"})
+			ctx := context.Background()
+			if _, err := r.svc.Start(ctx, "https://example.test"); err != nil {
+				t.Fatal(err)
+			}
+			defer r.svc.Stop(ctx)
+			synctest.Wait()
+			result := make(chan error, 1)
+			go func() { result <- r.svc.Approve(ctx, "dev") }()
+			synctest.Wait()
+			r.sig.offer("phone")
+			r.sig.events <- signaling.Event{Kind: signaling.EventDirect, PeerID: "phone", Data: json.RawMessage(`{"kind":"ice","candidate":null}`)}
+			synctest.Wait()
+			if r.peer(0) != nil {
+				t.Fatal("negotiated before decision")
+			}
+			r.sig.offer("other-phone")
+			synctest.Wait()
+			other := r.peer(0)
+			time.Sleep(1500 * time.Millisecond)
+			switch outcome {
+			case "revoke":
+				if err := r.svc.Revoke(ctx, "dev"); err != nil {
+					t.Error(err)
+				}
+			case "disconnect":
+				r.sig.Close()
+			}
+			synctest.Wait()
+			close(api.release)
+			synctest.Wait()
+			if err := <-result; (err != nil) != api.fail {
+				t.Fatalf("wrong approval result: %v", err)
+			}
+			if other == nil || len(other.signals) != 1 {
+				t.Fatal("one pending approval blocked an authorized phone")
+			}
+			p := r.peer(1)
+			if outcome != "success" && p != nil {
+				t.Fatalf("negotiated despite %s", outcome)
+			}
+			if outcome == "success" && (p == nil || len(p.signals) != 2 || !strings.Contains(p.signals[0], "offer")) {
+				t.Fatal("offer or ICE lost while approval in progress")
+			}
+		})
+	}
+}
+
+func TestWarmSocketExpiresWhenRosterUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.api.addDevice(pairing.Device{DeviceID: "dev", PeerID: "phone", Status: "pending", PendingExpiresAt: time.Now().Add(time.Second)})
+		ctx := context.Background()
+		if _, err := r.svc.Start(ctx, "https://example.test"); err != nil {
+			t.Fatal(err)
+		}
+		defer r.svc.Stop(ctx)
+		synctest.Wait()
+		if r.dialed != 1 {
+			t.Fatal("host socket did not warm up")
+		}
+		r.api.mu.Lock()
+		r.api.statusErr = errors.New("offline")
+		r.api.mu.Unlock()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		select {
+		case <-r.sig.Done():
+		default:
+			t.Fatal("pending phone kept signaling open past expiry")
+		}
+		if r.dialed != 1 {
+			t.Fatal("redialed after pending phone expired")
+		}
+	})
 }

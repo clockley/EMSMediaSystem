@@ -94,6 +94,18 @@ export class SessionCore {
     };
   }
 
+  // Only an authenticated reader with the current revision can wait. Expiry
+  // changes the effective roster without a write, so wake at that boundary.
+  hostWaitMs(hostSecretHash, since, now) {
+    if (!since || this._requireHost(hostSecretHash, now) || since !== this.state.revision) return 0;
+    let end = Math.min(now + 4000, this.state.expiresAt);
+    if (this.state.pairing?.expiresAt > now) end = Math.min(end, this.state.pairing.expiresAt);
+    for (const d of Object.values(this.state.devices)) {
+      if (effectiveStatus(d, now) === 'pending') end = Math.min(end, d.pendingExpiresAt);
+    }
+    return end - now;
+  }
+
   hostView(hostSecretHash, now) {
     const err = this._requireHost(hostSecretHash, now);
     if (err) {
@@ -140,8 +152,9 @@ export class SessionCore {
     const pairing = this.state.pairing;
     if (!pairing || now >= pairing.expiresAt || !safeEqual(pairing.tokenHash, pairingTokenHash)) {
       this.state.failedPairs += 1;
-      if (this.state.failedPairs >= LIMITS.maxFailedPairs) {
+      if (pairing && this.state.failedPairs >= LIMITS.maxFailedPairs) {
         this.state.pairing = null;
+        this.state.revision += 1;
       }
       this.dirty = true;
       return { ok: false, status: 404, error: 'pairing_invalid' };

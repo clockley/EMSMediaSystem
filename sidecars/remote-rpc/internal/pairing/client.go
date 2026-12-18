@@ -92,6 +92,7 @@ type SessionStatus struct {
 	PairingExpiresAt time.Time
 	Devices          []Device
 	Revision         int
+	LongPoll         bool
 }
 
 // Credentials holds a short-lived Metered Realtime JWT and peer metadata.
@@ -213,6 +214,12 @@ func (c *Client) CreateSession(ctx context.Context) (*HostSession, error) {
 }
 
 func (c *Client) Status(ctx context.Context, sess *HostSession) (SessionStatus, error) {
+	return c.WaitStatus(ctx, sess, 0)
+}
+
+// WaitStatus returns immediately for an initial read, or waits for a change
+// to the supplied revision. The Worker's wait fits inside one HTTP attempt.
+func (c *Client) WaitStatus(ctx context.Context, sess *HostSession, since int) (SessionStatus, error) {
 	if err := requireSession(sess); err != nil {
 		return SessionStatus{}, err
 	}
@@ -224,8 +231,12 @@ func (c *Client) Status(ctx context.Context, sess *HostSession) (SessionStatus, 
 		} `json:"pairing"`
 		Devices  []deviceJSON `json:"devices"`
 		Revision int          `json:"revision"`
+		LongPoll bool         `json:"longPoll"`
 	}
 	path := "/v1/sessions/" + url.PathEscape(sess.SessionID)
+	if since > 0 {
+		path += "?since=" + strconv.Itoa(since)
+	}
 	if err := c.doJSON(ctx, http.MethodGet, path, sess.secret, nil, &resp); err != nil {
 		return SessionStatus{}, err
 	}
@@ -243,6 +254,7 @@ func (c *Client) Status(ctx context.Context, sess *HostSession) (SessionStatus, 
 		PairingExpiresAt: pairingExp,
 		Devices:          devices,
 		Revision:         resp.Revision,
+		LongPoll:         resp.LongPoll,
 	}, nil
 }
 

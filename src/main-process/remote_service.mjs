@@ -355,19 +355,33 @@ export class RemoteService {
   /** Receive the control renderer's schedule snapshot. Invalid input is dropped. */
   publishState(raw) {
     if (this.state !== "on") return false;
-    const stateOnly = raw?.stateOnly === true;
-    let snapshot;
     try {
-      if (stateOnly) {
-        if (!this.tracker.hasState) return false;
-        const state = sanitizeRemotePresentation(raw, (id) => Boolean(this.tracker.item(id)));
-        snapshot = { items: this.tracker.items, sources: this.tracker.sources, ...state };
-      } else {
-        snapshot = sanitizeRemoteSnapshot(raw);
-      }
+      return this.applySnapshot(raw);
     } catch (error) {
       console.warn("[remote] Ignored an invalid schedule snapshot:", error.message);
       return false;
+    }
+  }
+
+  // Invalid command replies fail the RPC. Valid duplicates succeed silently.
+  applySnapshot(raw, { command = false } = {}) {
+    const stateOnly = raw?.stateOnly === true;
+    let snapshot;
+    if (stateOnly) {
+      if (!this.tracker.hasState) throw new TypeError("Missing remote schedule");
+      const state = sanitizeRemotePresentation(raw, (id) => Boolean(this.tracker.item(id)));
+      if (command) {
+        if (raw.selectedItemId !== state.selectedItemId || raw.liveItemId !== state.liveItemId ||
+            Object.hasOwn(raw, "items")) throw new TypeError("Invalid compact remote selection");
+        for (const key of ["slides", "scripture"]) {
+          if (raw[key] !== null && (!state[key] || (raw[key]?.itemId && raw[key].itemId !== state[key].itemId))) {
+            throw new TypeError("Invalid compact remote presentation");
+          }
+        }
+      }
+      snapshot = { items: this.tracker.items, sources: this.tracker.sources, ...state };
+    } else {
+      snapshot = sanitizeRemoteSnapshot(raw);
     }
     if (!this.tracker.update(snapshot, { stateOnly })) return false;
     this.pushState(stateOnly);
@@ -629,7 +643,7 @@ export class RemoteService {
       const timer = this.setTimer(() => {
         if (this.rendererRequests.delete(requestId)) resolve({ ok: false, timedOut: true });
       }, this.actionTimeoutMs);
-      this.rendererRequests.set(requestId, { resolve, timer, action, mutating });
+      this.rendererRequests.set(requestId, { resolve, timer, action, mutating, scheduleRevision: this.tracker.scheduleRevision });
       try {
         this.sendToRenderer(REMOTE_REQUEST_CHANNEL, { ...fields, requestId, action });
       } catch {
@@ -646,13 +660,21 @@ export class RemoteService {
     const pending = this.rendererRequests.get(payload.requestId);
     if (!pending) return false;
     // Apply the confirmed state in IPC arrival order, before resolving the RPC.
-    if (pending.mutating && payload.snapshot) {
-      this.publishState(payload.snapshot);
-    } else if (payload.ok === true && payload.slideState &&
-        (pending.action === "slides.step" || pending.action === "bible.step") &&
-        this.state === "on" && this.tracker.hasState) {
+    if (pending.mutating) {
+      const compact = payload.snapshot?.stateOnly === true || (!payload.snapshot && payload.slideState);
       try {
-        if (this.tracker.updateSlideState(payload.slideState)) this.pushState(true);
+        if (this.state !== "on") throw new Error("Remote access stopped");
+        if (compact && pending.scheduleRevision !== this.tracker.scheduleRevision) {
+          payload = { requestId: payload.requestId, ok: false, code: "stale_schedule" };
+        } else if (payload.snapshot) {
+          this.applySnapshot(payload.snapshot, { command: true });
+        } else if (payload.ok === true) {
+          if (!payload.slideState || !this.tracker.hasState ||
+              (pending.action !== "slides.step" && pending.action !== "bible.step")) {
+            throw new TypeError("Missing remote command state");
+          }
+          if (this.tracker.updateSlideState(payload.slideState)) this.pushState(true);
+        }
       } catch {
         payload = { requestId: payload.requestId, ok: false, code: "unavailable" };
       }

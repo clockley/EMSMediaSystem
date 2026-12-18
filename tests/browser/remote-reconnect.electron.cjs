@@ -18,13 +18,36 @@ async function main() {
   const root = path.resolve(__dirname, "../../cloud/remote-pwa");
   const assets = pathToFileURL(path.join(root, "public/"));
   const demo = pathToFileURL(path.join(root, "scripts/demo/"));
+  const run = (code) => win.webContents.executeJavaScript(code);
+
+  // An already received pairing reply can finish parsing after pagehide.
+  // Returning to the page must not install that abandoned identity.
+  await win.loadFile(path.join(root, "public/index.html"), {
+    hash: "pair=" + "a".repeat(64) + "." + "b".repeat(43),
+  });
+  const abandoned = await run(`(async () => {
+    const late = Promise.withResolvers();
+    const calls = [];
+    window.fetch = (url, { signal }) => {
+      calls.push(signal);
+      return late.promise;
+    };
+    const submit = document.querySelector("#pair-submit");
+    submit.click();
+    window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    late.resolve({ ok: true, json: async () => ({ sessionId: "old", deviceId: "old", peerId: "old", deviceSecret: "old" }) });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return [calls.length, calls[0]?.aborted, submit.disabled, localStorage.getItem("ems-remote.device.v1") !== null];
+  })()`);
+  assert.deepEqual(abandoned, [1, true, false, false]);
+
   const urls = ["api.mjs", "connection.mjs"].map((name) => new URL(name, assets).href);
   win.webContents.session.webRequest.onBeforeRequest({ urls }, ({ url }, respond) => {
     respond({ redirectURL: new URL(path.basename(url), demo).href });
   });
   await win.loadFile(path.join(root, "public/index.html"), { query: { latency: "10" } });
 
-  const run = (code) => win.webContents.executeJavaScript(code);
   async function waitFor(selector) {
     const deadline = Date.now() + 5000;
     while (!(await run(`!!document.querySelector(${JSON.stringify(selector)})`))) {
@@ -77,10 +100,10 @@ async function main() {
     try {
       for (const button of ["#step-prev", "#step-next"]) {
         document.querySelector(button).click();
-        await new Promise(resolve => setTimeout(resolve, 1300));
+        await new Promise(resolve => setTimeout(resolve, 650));
       }
       const activePings = pings;
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      await new Promise(resolve => setTimeout(resolve, 800));
       return { steps, activePings, totalPings: pings };
     } finally {
       RemoteConnection.prototype.send = send;

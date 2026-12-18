@@ -10,11 +10,15 @@ asks main to act, and main asks the control renderer. The phone is authorized
 only by the Worker's device status (approved and not locally revoked); peer IDs
 are server-stamped in signaling.
 
-The host can start signaling from a successful Worker approval response that
-matches the pending device and peer IDs. It refreshes any status poll that
-started before that approval. Local revocation always wins.
+The desktop keeps an authenticated roster request open with the last known
+revision on Workers that advertise long polling. A pending device warms the
+host signaling socket. Peer negotiation requires confirmed approval and a
+matching peer ID. If an offer races the local approval request, the host buffers
+one offer and up to 128 ICE candidates (128 KiB total) for that approval on the
+current socket. It rechecks authorization before delivery. Local revocation
+always wins. Other phones can negotiate while the decision is pending.
 
-While phones are approved, the host keeps one signaling socket open and
+While phones are pending or approved, the host keeps one signaling socket open and
 requests its next token five seconds before expiry. An established WebRTC
 connection survives socket replacement. The host checks the socket after
 five quiet seconds and allows three seconds for a pong. Only messages from
@@ -102,6 +106,14 @@ Stable action codes: `bad_request`, `stale_schedule`, `not_found`,
 - `remote:request` (main -> renderer): `{requestId, action: select|display|stop|bible.versions|bible.books|bible.chapter|bible.present|bible.step|bible.stop|slides.list|slides.step|slides.select, ...}`.
 - `remote:response` (renderer -> main): `{requestId, ok, code?, snapshot, data?}`.
 - `remote:status` (main -> renderer): service state, pairing link, devices.
+
+Successful commands can return a `snapshot` with `stateOnly: true`, selection,
+live item, scripture and slides when the schedule is unchanged. Main reuses
+its validated items and private thumbnail sources. Slide and verse steps
+can also return just `slideState` when the selected and live items are unchanged.
+Schedule edits trigger a full snapshot. Main rejects compact replies when the
+schedule revision has changed since dispatch, and requires a valid command
+state before acknowledging success. An unchanged state is a valid result.
 
 Any playable item (song, scripture, audio, video, image, slides) can be shown or
 stopped; sections and unknown items cannot. `display` goes through the

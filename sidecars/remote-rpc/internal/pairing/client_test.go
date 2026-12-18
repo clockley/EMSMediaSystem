@@ -73,6 +73,9 @@ func TestClientLifecycleAndRedaction(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions/"+sid:
 			requireBearer(t, r, hostSecret)
+			if (len(seen) == 2 && r.URL.RawQuery != "") || (len(seen) == 3 && r.URL.RawQuery != "since=2") {
+				t.Errorf("unexpected status query %q", r.URL.RawQuery)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"expiresAt": 1700001800000,
 				"pairing":   map[string]any{"active": true, "expiresAt": 1700000300000},
@@ -85,6 +88,7 @@ func TestClientLifecycleAndRedaction(t *testing.T) {
 					"pendingExpiresAt": 1700000121000,
 				}},
 				"revision": 2,
+				"longPoll": true,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/sessions/"+sid+"/pairing-token":
 			requireBearer(t, r, hostSecret)
@@ -143,8 +147,11 @@ func TestClientLifecycleAndRedaction(t *testing.T) {
 	assertRedacted(t, fmt.Sprintf("%v %+v %#v", sess.Pairing, sess.Pairing, sess.Pairing), pairToken1)
 
 	st, err := client.Status(ctx, sess)
-	if err != nil || !st.PairingActive || len(st.Devices) != 1 || st.Revision != 2 {
+	if err != nil || !st.PairingActive || len(st.Devices) != 1 || st.Revision != 2 || !st.LongPoll {
 		t.Fatalf("Status: %+v, err=%v", st, err)
+	}
+	if _, err := client.WaitStatus(ctx, sess, st.Revision); err != nil {
+		t.Fatal(err)
 	}
 
 	rot, err := client.RotatePairing(ctx, sess)
@@ -172,8 +179,8 @@ func TestClientLifecycleAndRedaction(t *testing.T) {
 	if err := client.Close(ctx, sess); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if len(seen) != 8 {
-		t.Fatalf("expected 8 calls, got %d: %v", len(seen), seen)
+	if len(seen) != 9 {
+		t.Fatalf("expected 9 calls, got %d: %v", len(seen), seen)
 	}
 }
 

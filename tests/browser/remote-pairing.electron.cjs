@@ -24,7 +24,36 @@ async function main() {
   await run(`(async () => {
     const { drawQr, encodeQr } = await import("data:text/javascript;base64,${Buffer.from(encoder).toString("base64")}");
     const localStorage = { getItem() { return ""; } };
-    const currentScheduleItems = () => [], currentPresentation = () => ({});
+    const mediaQueue = [{ id: "a" }, { id: "b" }];
+    window.scheduleBuilds = 0;
+    const currentScheduleItems = () => {
+      scheduleBuilds++;
+      return mediaQueue.map(item => ({...item}));
+    };
+    let selectedItemId = "", liveItemId = "";
+    let slideIndex = 0;
+    const currentQueueIndex = 1, queueIndexInRange = () => true;
+    const isQueueItemPptx = () => false, isQueueItemDeck = () => true;
+    const currentRemoteSlides = () => liveItemId ? { itemId: liveItemId, kind: "slides", index: slideIndex } : null;
+    const currentPresentation = () => ({ selectedItemId, liveItemId, slides: currentRemoteSlides(), scripture: null });
+    const remoteSongOrDeckStepSlide = async () => {
+      slideIndex++;
+      return { ok: true };
+    };
+    const READ_ONLY_REQUESTS = new Set();
+    const remoteItemIds = { indexOf: (items, id) => items.findIndex(item => item.id === id) };
+    const setSelectedQueueAnchor = index => { selectedItemId = mediaQueue[index].id; };
+    const updateQueueSelectionVisual = () => window.dispatchEvent(new Event("ems-schedule-selection-changed"));
+    const isRemoteDisplayable = () => true;
+    const switchQueueItemLiveWithConfirmation = async index => { liveItemId = mediaQueue[index].id; };
+    const queueIndexIsLiveForDisplay = index => mediaQueue[index].id === liveItemId;
+    const isPlaying = true, PRESENTATION_WAIT_MS = 100;
+    const playMedia = async () => { liveItemId = ""; };
+    const waitForPresentation = async check => check();
+    window.renameItem = name => {
+      mediaQueue[1].name = name;
+      window.dispatchEvent(new Event("ems-schedule-rendered"));
+    };
     const SCHEDULE_RECHECK_MS = 5000;
     const timers = new Map();
     let id = 0;
@@ -50,8 +79,13 @@ async function main() {
     window.calls = [];
     ${install}
     installMobileRemote({
-      send() {}, on(name, cb) { callbacks[name] = cb; },
+      send(channel, data) { if (channel === "remote:response") window.finish(data); },
+      on(name, cb) { callbacks[name] = cb; },
       invoke(method) { calls.push(method); return pending?.promise ?? Promise.resolve(latest); }
+    });
+    window.command = action => new Promise(resolve => {
+      window.finish = resolve;
+      callbacks["remote:request"](null, {requestId: ++id, action, itemId:"b", liveItemId, selectedItemId});
     });
     const get = id => document.getElementById(id);
     window.update = next => callbacks["remote:status"](null, latest = next);
@@ -68,6 +102,26 @@ async function main() {
     assert.deepEqual(await run("scan()"), [url, url, !url]);
   };
   await verify("a");
+  const builds = await run("scheduleBuilds");
+  for (const action of ["select", "display", "stop"]) {
+    const { ok, snapshot } = await run(`command("${action}")`);
+    assert.equal(ok, true);
+    assert.equal(snapshot.stateOnly, true);
+    assert.equal(snapshot.selectedItemId, "b");
+    assert.equal(snapshot.liveItemId, action === "display" ? "b" : "");
+    assert.equal(Object.hasOwn(snapshot, "items"), false);
+    assert.equal(await run("advance(0); scheduleBuilds"), builds);
+  }
+  await run('command("display")');
+  const step = await run('command("slides.step")');
+  assert.equal(step.slideState.slides.itemId, "b");
+  assert.equal(await run("advance(0); scheduleBuilds"), builds);
+  const edited = await run('(() => { const result = command("slides.step"); renameItem("Edited"); return result; })()');
+  assert.equal(edited.snapshot.items[1].name, "Edited");
+  await run('advance(0)');
+  const renamed = await run('renameItem("New name"); command("select")');
+  assert.equal(renamed.snapshot.items[1].name, "New name");
+  await run('advance(0)');
   await run("pending = Promise.withResolvers(); advance(300000)");
   await verify("");
   const callsDuringRead = await run("calls.length");

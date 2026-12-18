@@ -92,6 +92,8 @@ test("negotiates as the offerer once the host is present and opens the channel",
   r.pc.channel.readyState = "open";
   r.pc.channel.onopen();
   assert.equal(r.ws.closed, true);
+  assert.equal(r.conn.creds, null);
+  assert.equal(r.conn.localOffer, null);
   assert.deepEqual(r.events.at(-1), ["open"]);
   assert.equal(r.conn.send("hi"), true);
   assert.deepEqual(r.pc.channel.out, ["hi"]);
@@ -272,12 +274,50 @@ test("a relay-only attempt asks the browser for relay candidates only", () => {
   r.conn.start();
   r.ws.emit(welcome);
   assert.equal(r.pc.config.iceTransportPolicy, "relay");
-  assert.equal(r.timers[0].ms, 45_000);
   const direct = rig();
   direct.conn.start();
   direct.ws.emit(welcome);
   assert.equal(direct.pc.config.iceTransportPolicy, undefined);
-  assert.equal(direct.timers[0].ms, 25_000);
+});
+
+test("each negotiation stage gets its own deadline and late callbacks are harmless", async () => {
+  for (const relayOnly of [false, true]) {
+    const r = rig({ relayOnly });
+    r.conn.start();
+    const socket = r.timers[0];
+    assert.equal(socket.ms, 8000);
+    r.ws.emit(welcome);
+    const host = r.timers[r.conn.setupTimer - 1];
+    assert.equal(host.ms, 15000);
+    await tick();
+    const answer = r.timers.at(-1);
+    assert.equal(answer.ms, 6000);
+    r.ws.emit({ type: "direct", from: creds.hostPeerId, data: { kind: "answer", sdp: "answer" } });
+    const path = r.timers.at(-1);
+    assert.equal(path.ms, relayOnly ? 24000 : 10000);
+    r.pc.iceConnectionState = "connected";
+    r.pc.oniceconnectionstatechange();
+    const channel = r.timers.at(-1);
+    assert.equal(channel.ms, 5000);
+    r.pc.iceConnectionState = "completed";
+    r.pc.oniceconnectionstatechange();
+    assert.equal(r.timers.at(-1), channel);
+    for (const stale of [socket, host, answer, path]) stale.fn();
+    assert.equal(r.conn.closed, false);
+    channel.fn();
+    assert.deepEqual(r.events.at(-1), ["close", "setup_timeout"]);
+  }
+});
+
+test("an unanswered offer times out without forcing the relay", async () => {
+  const r = rig();
+  r.conn.start();
+  r.ws.emit(welcome);
+  await tick();
+  r.ws.emit({ type: "ack", requestId: r.ws.sent[1].requestId, ok: true });
+  r.timers.at(-1).fn();
+  assert.deepEqual(r.events.at(-1), ["close", "setup_timeout"]);
+  assert.equal(r.conn.shouldSwitchRoute("setup_timeout"), false);
 });
 
 test("losing signaling before the answer fails, but after the answer it does not", async () => {
@@ -318,7 +358,7 @@ test("diagnostics count candidate types and never include addresses", async () =
   assert.equal(last.ice, "checking");
   assert.equal(last.host, "present");
   assert.ok(!JSON.stringify(last).includes("203.0.113.9"));
-  r.timers[0].fn();
+  r.timers.at(-1).fn();
   const closed = r.events.at(-1);
   assert.equal(closed[0], "close");
 });
@@ -427,6 +467,8 @@ test("retry switches ICE policy only after a path attempt", async () => {
     r.ws.emit({ type: "presence", channel: creds.room, joined: [{ peerId: creds.hostPeerId }] });
     await tick();
     assert.equal(r.conn.shouldSwitchRoute("signaling_closed"), false);
+    assert.equal(r.conn.shouldSwitchRoute("setup_timeout"), false);
+    r.ws.emit({ type: "direct", from: creds.hostPeerId, data: { kind: "answer", sdp: "answer" } });
     assert.equal(r.conn.shouldSwitchRoute("setup_timeout"), true);
     assert.equal(r.conn.shouldSwitchRoute("connection_failed"), true);
     r.conn.channelOpen();
@@ -446,7 +488,7 @@ test("host leaving signaling while the answer is being applied keeps negotiation
   r.ws.emit({ type: "direct", from: creds.hostPeerId, data: { kind: "answer", sdp: "answer" } });
   r.ws.emit({ type: "presence", channel: creds.room, left: [{ peerId: creds.hostPeerId }] });
   assert.equal(r.conn.closed, false);
-  r.timers.at(-1).fn();
+  r.timers[r.conn.hostTimer - 1].fn();
   assert.equal(r.conn.hostPresent, false);
   assert.deepEqual(r.events.at(-1), ["status", "connecting"]);
   assert.equal(r.conn.shouldSwitchRoute("setup_timeout"), true);
@@ -467,4 +509,20 @@ test("closing during offer preparation suppresses late signaling", async () => {
   applied.resolve();
   await tick();
   assert.deepEqual(r.ws.sent.map((f) => f.type), ["subscribe"]);
+});
+
+test("synchronous channel creation failure cancels every setup timer", () => {
+  const active = new Set();
+  const r = rig();
+  r.conn.setTimer = (fn) => { active.add(fn); return fn; };
+  r.conn.clearTimer = (fn) => active.delete(fn);
+  r.conn.createPeer = () => ({
+    createDataChannel() { throw new Error("channel unavailable"); },
+    close() {},
+  });
+  r.conn.start();
+  r.ws.emit(welcome);
+  assert.deepEqual(r.events.at(-1), ["close", "negotiation_failed"]);
+  assert.equal(r.ws.closed, true);
+  assert.equal(active.size, 0);
 });

@@ -220,3 +220,23 @@ test('SessionCore failedPairs lockout, maxPending, maxApproved, maxDevices, and 
     { ok: false, status: 404, error: 'device_not_found' },
   );
 });
+
+test('host waits only at the current authorized revision and stop at expiry', () => {
+  const core = new SessionCore();
+  const now = 1000000;
+  core.init(BASE, now);
+  const hash = BASE.hostSecretHash;
+  const initial = core.hostView(hash, now).revision;
+  assert.equal(core.hostWaitMs('invalid', initial, now), 0);
+  assert.equal(core.hostWaitMs(hash, 0, now), 0);
+  assert.equal(core.hostWaitMs(hash, initial, now), 4000);
+  assert.equal(core.hostWaitMs(hash, initial, now + LIMITS.pairingTtlMs - 25), 25);
+  const device = core.pair({
+    pairingTokenHash: BASE.pairingTokenHash,
+    deviceId: 'd', deviceSecretHash: 'secret', peerId: 'peer', name: 'Phone',
+  }, now);
+  assert.equal(core.hostWaitMs(hash, initial, now), 0);
+  const revision = core.hostView(hash, now).revision;
+  assert.equal(core.hostWaitMs(hash, revision, device.pendingExpiresAt - 75), 75);
+  assert.equal(core.hostWaitMs(hash, revision, now + LIMITS.sessionIdleMs), 0);
+});
