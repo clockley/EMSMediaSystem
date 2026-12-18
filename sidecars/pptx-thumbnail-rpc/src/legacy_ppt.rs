@@ -39,6 +39,45 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
+// Some PPT writers put ENDOFCHAIN immediately after the last FAT sector ID.
+// cfb expects FREESECT in unused DIFAT slots. Only accept this marker in
+// otherwise empty padding, never in the declared IDs or a sector link.
+fn misplaced_difat_terminator(bytes: &mut [u8]) -> Option<&mut [u8]> {
+    const END_OF_CHAIN: u32 = 0xffff_fffe;
+    const FREE_SECTOR: u32 = 0xffff_ffff;
+    let version =
+        cfb::Version::from_number(u16::from_le_bytes(bytes.get(26..28)?.try_into().ok()?))?;
+    let size = version.sector_len();
+    let sectors = (bytes.len() / size).checked_sub(1)?;
+    let mut remaining = word(bytes, 44)? as usize;
+    let mut next = word(bytes, 68)?;
+    let count = word(bytes, 72)? as usize;
+    if count > sectors {
+        return None;
+    }
+
+    // The header holds 109 IDs. Each additional sector reserves its last
+    // word for the next sector ID, including the final chain terminator.
+    let mut entries = 76..512;
+    for _ in 0..count {
+        remaining = remaining.checked_sub(entries.len() / 4)?;
+        if next as usize >= sectors {
+            return None;
+        }
+        let start = (next as usize + 1) * size;
+        entries = start..start + size - 4;
+        next = word(bytes, entries.end)?;
+    }
+    if !matches!(next, END_OF_CHAIN | FREE_SECTOR) {
+        return None;
+    }
+    let padding = bytes
+        .get_mut(entries)?
+        .get_mut(remaining.checked_mul(4)?..)?;
+    let (marker, rest) = padding.split_at_mut_checked(4)?;
+    (word(marker, 0) == Some(END_OF_CHAIN) && rest.iter().all(|&b| b == 0xff)).then_some(marker)
+}
+
 fn child(record: Record<'_>, kind: u16) -> Option<Record<'_>> {
     records(record.data).find(|r| r.kind == kind)
 }
@@ -210,7 +249,10 @@ pub struct Deck {
 }
 
 impl Deck {
-    pub fn open(bytes: Vec<u8>) -> Result<Self, String> {
+    pub fn open(mut bytes: Vec<u8>) -> Result<Self, String> {
+        if let Some(marker) = misplaced_difat_terminator(&mut bytes) {
+            marker.fill(0xff);
+        }
         let layout = Layout::read(&bytes);
         let document = PptParser::from_bytes(bytes)
             .and_then(|mut p| p.parse())
@@ -338,5 +380,56 @@ impl Deck {
             gaps: Default::default(),
             substituted_text_runs: 0,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PPT: &[u8] = include_bytes!("../../../tests/fixtures/impress/builds.ppt");
+
+    #[test]
+    fn renders_ppt_with_end_marker_in_extended_difat_padding() {
+        // Grow the fixture past the header's 109 FAT slots without changing any slides.
+        let mut file = cfb::CompoundFile::open(Cursor::new(PPT.to_vec())).unwrap();
+        file.create_stream("/Padding")
+            .unwrap()
+            .set_len(8 * 1024 * 1024)
+            .unwrap();
+        let mut bytes = file.into_inner().into_inner();
+        assert_eq!(word(&bytes, 72), Some(1));
+        let sector = (word(&bytes, 68).unwrap() as usize + 1) * 512;
+        let unused = sector + (word(&bytes, 44).unwrap() as usize - 109) * 4;
+        assert_eq!(word(&bytes, unused), Some(0xffff_ffff));
+        // The writer puts ENDOFCHAIN just after the FAT IDs and FREESECT in the link.
+        bytes[unused..unused + 4].copy_from_slice(&0xffff_fffeu32.to_le_bytes());
+        bytes[sector + 508..sector + 512].fill(0xff);
+
+        let deck = Deck::open(bytes).unwrap();
+        let original = Deck::open(PPT.to_vec()).unwrap();
+        assert_eq!(
+            deck.document.sections.len(),
+            original.document.sections.len()
+        );
+        assert_eq!(deck.size_emu(), original.size_emu());
+        let options = SlideRasterOptions {
+            dpi: 20.,
+            ..Default::default()
+        };
+        assert_eq!(
+            deck.render_slide(0, &options).unwrap().rgba,
+            original.render_slide(0, &options).unwrap().rgba
+        );
+    }
+
+    #[test]
+    fn accepts_end_marker_only_after_declared_fat_entries() {
+        let mut bytes = PPT.to_vec();
+        let unused = 76 + word(&bytes, 44).unwrap() as usize * 4;
+        bytes[unused..unused + 4].copy_from_slice(&0xffff_fffeu32.to_le_bytes());
+        assert!(Deck::open(bytes.clone()).is_ok());
+        bytes[unused - 4..unused].copy_from_slice(&0xffff_fffeu32.to_le_bytes());
+        assert!(Deck::open(bytes).is_err());
     }
 }
