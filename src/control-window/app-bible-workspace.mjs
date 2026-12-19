@@ -151,6 +151,7 @@ import {
   renderQueue,
   renderScriptureForTarget,
   renderSongLowerThirdControls,
+  resetStageContentForProjectChange,
   resolveScriptureSlideForCursor,
   resolvedPreviewMessagesMatch,
   resolveThemeForTarget,
@@ -174,6 +175,8 @@ import {
   slideTransitionPayloadForQueueItem,
   songLowerThirdState,
   stopLowerThirdRendererPreviewCapture,
+  stopStreamRendererPreviewCapture,
+  stageContentCache,
   switchQueueItemLiveWithConfirmation,
   syncBiblePreviewOutputScale,
   syncConfidenceMonitorCarousel,
@@ -196,6 +199,7 @@ import {
 } from "./app-renderer.mjs";
 
 let bibleLowerThirdPreviewSourceKey = "";
+let biblePurgeGeneration = 0;
 
 let biblePreviewRenderToken = 0;
 let bibleAudienceOutputUpdateToken = 0;
@@ -606,6 +610,7 @@ async function bibleBookLookupForVersion(version) {
         ambiguousAliases,
         firstReference: firstBibleBookReference(metadata.books),
       };
+      if (bibleBookLookupRequestByVersion.get(normalizedVersion) !== request) return null;
       bibleBookLookupByVersion.set(normalizedVersion, lookup);
       return lookup;
     } catch {
@@ -2666,11 +2671,16 @@ async function lookupBibleReference(reference, version) {
 }
 
 async function bibleEntryWithLookupText(entry = bibleDesignerState, opts = {}) {
-  const fallbackEntry = opts.requireLookup === true ? null : entry;
+  const generation = biblePurgeGeneration;
+  const web = entry?.version?.startsWith("apibible.");
+  // A caller may still have a copy of a queue entry from before removal.
+  const fallbackEntry = opts.requireLookup === true ? null : web
+    ? { ...projectBibleReferenceOnlyEntry(entry), text: "", verseRows: [], attribution: null }
+    : entry;
   if (!entry?.reference) return fallbackEntry;
   try {
     const result = await lookupBibleReference(entry.reference, entry.version);
-    if (!result) return fallbackEntry;
+    if (!result || (web && generation !== biblePurgeGeneration)) return fallbackEntry;
     const selectedVerses = Array.isArray(result.selectedVerses)
       ? result.selectedVerses
       : [];
@@ -4409,7 +4419,9 @@ function syncBibleBackgroundLabel(filePath = bibleDesignerState.backgroundPath) 
 }
 
 async function loadBibleEntryIntoEditor(entry = bibleDesignerState, opts = {}) {
+  const generation = biblePurgeGeneration;
   const resolvedEntry = hydrateBibleEntryStyle(await bibleEntryWithLookupText(entry));
+  if (generation !== biblePurgeGeneration && resolvedEntry.version?.startsWith("apibible.")) return false;
   if (
     typeof opts?.previewLoadToken === "number" &&
     !isCurrentPreviewLoad(opts.previewLoadToken)
@@ -5374,6 +5386,106 @@ function setBibleVersionMetadata(versions) {
 let bibleProvidersChangedUnsubscribe = null;
 const reportedPreviewWebBibleViews = new Set();
 
+// A normal "clear text" retains the slide for Restore. A removal must also
+// discard the original messages, resolved slides, hidden DOM and queue copies.
+export async function purgeApiBibleWorkspace({ audience, lowerThird, stage }) {
+  const affected = version => String(version || "").startsWith("apibible.");
+  const editor = affected(bibleDesignerState.version);
+  const preview = affected(bibleLowerThirdPreviewSourceKey.split("\u0000", 1)[0]);
+  const source = scripturePresentation.state.source;
+  const taking = source?.id?.startsWith("show-now:apibible.") ||
+    affected(mediaQueue[source?.scheduleIndex]?.bible?.version);
+  biblePurgeGeneration++;
+  bibleAudienceOutputUpdateToken++;
+  reportedPreviewWebBibleViews.clear();
+  for (const map of [bibleBookLookupByVersion, bibleBookLookupRequestByVersion, bibleVersionMetadataByKey]) {
+    for (const key of map.keys()) if (affected(key)) map.delete(key);
+  }
+  if (audience || lowerThird || taking) {
+    scripturePresentation.dispatch({ type: "STOPPED" });
+    audiencePlaybackCoordinator.cancel();
+  }
+  if (audience || lowerThird || taking || editor || preview) nextLowerThirdOutputUpdateToken();
+  if (audience) {
+    audiencePlaybackCoordinator.deactivatePlayback();
+    stopStreamRendererPreviewCapture({ force: true });
+    setSharedRendererState({
+      activeMediaWindowContentType: null, isActiveMediaWindowCache: false,
+      isQueuePlaying: false, isPlaying: false, bibleShowNowModeActive: false,
+      pendingQueueSwitchIndex: null, liveTextClearActive: false,
+    });
+  }
+  if (lowerThird) {
+    stopLowerThirdRendererPreviewCapture();
+    setSharedRendererState({ activeLowerThirdContentType: null, bibleLowerThirdOutputActive: false });
+  }
+  if (audience || affected(lastAudienceBibleTextMessage?.version)) {
+    setSharedRendererState({ lastAudienceBibleTextMessage: null });
+  }
+  if (lowerThird || affected(lastLowerThirdBibleTextMessage?.version)) {
+    setSharedRendererState({ lastLowerThirdBibleTextMessage: null, bibleLowerThirdLiveCueKey: "" });
+  }
+  const stageReset = stage || audience || stageContentCache.apiBible
+    ? resetStageContentForProjectChange(stageContentCache.profile) : null;
+  for (const item of mediaQueue) {
+    if (!isQueueItemBible(item)) continue;
+    if (affected(item.bible?.version) || affected(parseBibleQueuePath(item.path)?.version)) {
+      item.bible = projectBibleReferenceEntryForQueueItem(item);
+    }
+  }
+  const list = document.getElementById("bibleVerseList");
+  if (affected(list?.dataset.version)) {
+    list.replaceChildren();
+    delete list.dataset.version;
+  }
+  if (editor || preview) {
+    nextPreviewLoadToken();
+    cancelBibleVerseNavigation();
+    cancelBibleVersePreviewSync();
+    biblePreviewRenderToken++;
+    bibleVerseListRequestId++;
+    bibleReferenceSuggestionsRequestId++;
+    bibleLowerThirdPreviewSourceKey = "";
+    bibleVerseDragPayload = null;
+    bibleVerseSelection.verses.clear();
+    bibleVerseSelection.anchor = 0;
+    if (editor) {
+      Object.assign(bibleDesignerState, {
+        text: "", verseRows: [], selectedVerses: [], attribution: null, reference: "",
+        currentSlideId: null, currentLowerThirdSlideId: null, lowerThirdSegmentIndex: 0,
+      });
+      const input = document.getElementById("bibleReferenceInput");
+      if (input) input.value = "";
+    }
+    hideBibleSlideNavigator();
+    hideBibleReferenceSuggestions();
+    for (const id of ["bibleVerseList", "bibleLowerThirdCueList", "bibleVersionAttribution",
+      "biblePreviewText", "biblePreviewReference", "biblePreviewAttribution",
+      "bibleLowerThirdPreviewText", "bibleLowerThirdPreviewReference", "bibleLowerThirdPreviewAttribution"]) {
+      document.getElementById(id)?.replaceChildren();
+    }
+  }
+  document.querySelector(".scripture-render-measure")?.remove();
+  document.getElementById("emsSharedTextMeasure")?.remove();
+  if (editor || bibleSearchState.results.some(item => affected(item.version))) {
+    clearBibleSearchTimer();
+    bibleSearchState.requestId++;
+    bibleSearchState.results = [];
+    bibleSearchState.query = "";
+    const input = document.getElementById("bibleSearchInput");
+    if (input) input.value = "";
+    document.getElementById("bibleSearchResults")?.replaceChildren();
+    setBibleSearchStatus("");
+  }
+  const remaining = [...bibleVersionMetadataByKey.values()];
+  if (editor) bibleDesignerState.version = remaining[0]?.abbreviation || DEFAULT_BIBLE_VERSION;
+  bibleVersionPicker?.setVersions(remaining, bibleDesignerState.version);
+  renderRecentScriptures();
+  updateDynUI();
+  syncConfidenceMonitorCarousel();
+  await stageReset;
+}
+
 function reportWebBiblePreviewUsage(message) {
   const viewId = message?.attribution?.viewId;
   if (!viewId || !String(message?.bodyText || message?.text || "").trim()) return;
@@ -5405,7 +5517,9 @@ function ensureBibleProvidersChangedSubscription() {
 
 async function loadBibleVersionMetadataFromSidecar() {
   ensureBibleProvidersChangedSubscription();
+  const generation = biblePurgeGeneration;
   const rawVersions = await bibleAPI.getVersions();
+  if (generation !== biblePurgeGeneration) return [];
   const versions = normalizedBibleVersions(rawVersions)
     .map(normalizeBibleVersionMetadata)
     .sort((left, right) => {
@@ -6160,6 +6274,7 @@ async function renderBibleVerseList() {
   }
 
   const requestId = bibleVerseListRequestId + 1;
+  const version = bibleDesignerState.version;
   bibleVerseListRequestId = requestId;
   cancelBibleVersePreviewSync();
 
@@ -6174,6 +6289,7 @@ async function renderBibleVerseList() {
     console.error("Failed to load Bible chapter:", err);
   }
   if (requestId !== bibleVerseListRequestId) return;
+  list.dataset.version = version;
   const verseRows = bibleTextVerseRows(textData);
 
   const existingButtons = Array.from(list.children);
@@ -6624,10 +6740,12 @@ async function applyRemoteBibleEntry(entry) {
 
 /** Show a passage that is not in the schedule. Resolves true once it is on the output. */
 async function remoteBiblePresent({ version, book, chapter, verses }) {
+  const generation = biblePurgeGeneration;
   const [text, metadata] = await Promise.all([
     bibleAPI.getText(version, book, String(chapter)),
     bibleAPI.getBookMetadata(version),
   ]);
+  if (generation !== biblePurgeGeneration) return false;
   if (!text || text.error) throw new Error(text?.error || "Could not load Bible chapter");
   if (!metadata || metadata.error || !Array.isArray(metadata.books)) {
     throw new Error(metadata?.error || "Could not load Bible books");
@@ -6649,6 +6767,7 @@ async function remoteBiblePresent({ version, book, chapter, verses }) {
     rows,
   );
   await applyRemoteBibleEntry(entry);
+  if (generation !== biblePurgeGeneration) return false;
   return isScripturePresentationLive()
     ? performShowBibleTextNow({ followLive: true })
     : showBibleTextNow();

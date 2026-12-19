@@ -225,9 +225,10 @@ async function disconnectWebBibleProvider() {
 
 async function purgeWebBibleCache() {
   try {
-    await ipcRenderer.invoke("bible-rpc", "bible.providers.purgeCache", ["apibible"]);
+    const result = await ipcRenderer.invoke("bible-rpc", "bible.providers.purgeCache", ["apibible"]);
+    if (!result?.purged) throw new Error("Web Bible purge was not confirmed.");
     await loadWebBibleProviderState();
-    setWebBibleStatus("Cleared in-memory Web Bible cache.", "success");
+    setWebBibleStatus("Cleared API.Bible content on this desktop. Verify paired phones and live displays.", "success");
   } catch (err) {
     setWebBibleStatus(err?.message || "Could not clear Web Bible cache.", "error");
   }

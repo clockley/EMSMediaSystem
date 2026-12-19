@@ -122,6 +122,8 @@ The project uses a custom Makefile-based build system accessed through Yarn scri
 
 Run `yarn test:dotnet` to publish the host executable and run the credential, reference, and JSON-RPC tests. See the [sidecar guide](sidecars/web-bible-rpc/README.md) for the runtime dependencies and individual build targets.
 
+The JavaScript integration tests import the Bible Worker. `yarn test:js` installs its locked dependencies if ALTCHA is missing. To run the Worker tests separately after building the sidecar, use `npm --prefix cloud/bible-api ci` followed by `npm --prefix cloud/bible-api test`.
+
 ### Build Artifacts
 - `derived/` - Minified and processed files
 - `dist/` - Final distribution packages

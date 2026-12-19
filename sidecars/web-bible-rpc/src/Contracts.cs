@@ -11,7 +11,8 @@ internal sealed class RpcError(int code, string message) : Exception(message)
 
 internal sealed record ProviderStatus(
     string ProviderId, string DisplayName, string DefaultOrigin, string Origin, string DeviceId,
-    bool Connected, int VersionCount, int CacheEntries, int PendingViews, string? LastError);
+    bool Connected, int VersionCount, int CacheEntries, int PendingViews, string? LastError,
+    string? PurgeRevision = null);
 
 internal sealed record Attribution(
     string Abbreviation = "", string Version = "", string Text = "", string ShortText = "",

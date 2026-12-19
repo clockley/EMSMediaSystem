@@ -210,6 +210,7 @@ type PairingResult struct {
 
 // StateUpdate is main's authoritative schedule and selection state.
 type StateUpdate struct {
+	PurgeBible       bool                `json:"purgeBible,omitempty"`
 	StateOnly        bool                `json:"stateOnly,omitempty"`
 	ScheduleRevision int64               `json:"scheduleRevision"`
 	StateRevision    int64               `json:"stateRevision"`
@@ -622,6 +623,11 @@ func (s *Service) devicesLocked() []DeviceInfo {
 
 // UpdateState stores main's authoritative state and pushes changes to phones.
 func (s *Service) UpdateState(u StateUpdate) error {
+	purge := u.PurgeBible
+	u.PurgeBible = false
+	if purge && u.StateOnly {
+		return rpc.NewError(rpc.CodeInvalidParams, "purge requires a full snapshot")
+	}
 	if !u.StateOnly {
 		items, err := protocol.ValidateItems(u.Items)
 		if err != nil {
@@ -662,7 +668,7 @@ func (s *Service) UpdateState(u StateUpdate) error {
 	targets := s.readyPeersLocked()
 	s.mu.Unlock()
 	stateChanged := !had || partial || prev.StateRevision != u.StateRevision
-	if !scheduleChanged && !stateChanged {
+	if !scheduleChanged && !stateChanged && !purge {
 		return nil
 	}
 	if len(targets) == 0 {
@@ -671,7 +677,10 @@ func (s *Service) UpdateState(u StateUpdate) error {
 
 	state := protocol.State(u.StateRevision, u.ScheduleRevision, u.SelectedItemID, u.LiveItemID, u.Scripture, u.Slides)
 	for _, lp := range targets {
-		if scheduleChanged {
+		if purge {
+			s.send(lp, []byte(`{"v":1,"type":"bible.purge"}`))
+		}
+		if scheduleChanged || purge {
 			s.send(lp, snapshot)
 		}
 		s.send(lp, state)

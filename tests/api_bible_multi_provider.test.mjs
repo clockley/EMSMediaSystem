@@ -8,6 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { newInstallation, nonceStore } from "./helpers/bible-signatures.mjs";
 import { serve } from "../cloud/bible-api/src/index.mjs";
 import { BibleService, WEB_BIBLE_SETTINGS_KEY } from "../src/main-process/bible_service.mjs";
 import { WebBibleRpcClient } from "../src/main-process/web_bible_rpc_client.mjs";
@@ -25,6 +26,9 @@ const DERIVED_ROOT = path.join(REPO_ROOT, "derived");
 const OPERATOR = { isPrivilegedSender: true };
 const LOCAL_DEVICE_ID = "123e4567-e89b-42d3-a456-426614174000";
 const LEGACY_TOKEN = "C1o2M3m4E5r6C7i8A9l0T1o2K3e4N5p6Q7r8S9t0";
+// Share a throwaway key across loopback-only child restarts, never the operator's keyring.
+const installation = newInstallation();
+process.env.EMS_BIBLE_LOOPBACK_TEST_KEY = installation.privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
 const DAY = 86_400_000;
 const NATIVE_STORAGE_ERROR = "Native credential storage is unavailable or access was denied.";
 
@@ -96,16 +100,19 @@ async function createHarness(t, { safeStorage = null } = {}) {
   const openedUrls = [];
   const requests = [];
   const issued = [];
+  const handshakes = [];
   const serverErrors = [];
   const credentials = { entries: new Map(), calls: [], fail: null };
 
   const workerEnv = {
+    REQUEST_NONCES: nonceStore(),
     WORKER_DOMAIN: "bible-api.ems.church",
     PLAN_KIND: "commercial",
     CACHE_REVISION: "1",
     API_BIBLE_KEY: "commercial-key",
     DEVICE_TOKEN_SECRET: "test-only-device-signing-secret-32-bytes-minimum",
     IP_LIMITER: { async limit() { return { success: true }; } },
+    ENROLLMENT_PRESSURE: { async limit() { return { success: true }; } },
     ENROLLMENT_LIMITER: { async limit() { return { success: true }; } },
     LIMITER: { async limit() { return { success: true }; } },
     SEARCH_LIMITER: { async limit() { return { success: true }; } },
@@ -188,7 +195,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const cfReq = new Request(`http://127.0.0.1${req.url}`, {
+      const cfReq = new Request(`http://${req.headers.host}${req.url}`, {
         method: req.method,
         headers: req.headers,
         body: req.method === "POST" ? Buffer.concat(chunks) : undefined,
@@ -198,8 +205,11 @@ async function createHarness(t, { safeStorage = null } = {}) {
         fetch: upstreamFetch,
         cache: null,
         now: () => Date.now(),
+        // Token-expiry scenarios advance the JS clock by a day, not the native process clock.
+        signatureNow: () => new Date().getTime(),
       });
-      requests.push({
+      if (cfRes.status === 428) handshakes.push(req.url);
+      else requests.push({
         path: req.url,
         authorization: cfReq.headers.get("Authorization"),
         deviceId: cfReq.headers.get("X-EMS-Device"),
@@ -298,6 +308,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
         Object.assign(settingsState, structuredClone(patch));
       },
       safeStorage,
+      onCachePurge: () => ({ operator: true, remote: true, live: true }),
       openExternal: async (url) => { openedUrls.push(url); },
       allowLoopbackHttp: true,
       platform: "linux",
@@ -317,7 +328,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
     get record() { return settingsState[WEB_BIBLE_SETTINGS_KEY].providers.apibible; },
     get localId() { return settingsState[WEB_BIBLE_SETTINGS_KEY].deviceId; },
     get credential() { return credentials.entries.get(`apibible:${this.localId}`); },
-    origin, settingsState, settingsWrites, workerEnv, catalog, credentials, requests, issued, queuedViews, openedUrls,
+    origin, settingsState, settingsWrites, workerEnv, catalog, credentials, requests, handshakes, issued, queuedViews, openedUrls,
     async status() {
       const result = await bibleService.handleRpc("bible.providers.list", [], OPERATOR);
       return result.providers.find((provider) => provider.providerId === "apibible");
@@ -405,6 +416,7 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
   assert.deepEqual(harness.record, { origin: harness.origin, keyring: true, deviceId, expiresAt });
   assert.deepEqual(harness.credential, { origin: harness.origin, token: accessToken });
   assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["get", "set"]);
+  assert.deepEqual(harness.handshakes, ["/v1/enroll"], "version discovery uses the prepared proof");
   assert.deepEqual(harness.requests[0], {
     path: "/v1/enroll", authorization: null, deviceId: null, status: 200,
   });
@@ -464,6 +476,7 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
     { isPrivilegedSender: true },
   );
   assert.equal(usageResult.accepted, true);
+  assert.ok(!harness.handshakes.includes("/v1/view"), "reporting a view never needs a proof");
   assert.equal(queuedViews.length, 1);
   assert.equal(queuedViews[0].t, "fums-live-sidecar-token");
   assert.equal(queuedViews[0].dId, deviceId);
@@ -499,7 +512,7 @@ function seedLegacyCredentials(harness, safeStorage) {
     deviceId: LOCAL_DEVICE_ID,
     providers: { apibible: { origin: harness.origin, encrypted } },
   };
-  harness.workerEnv.EMS_DEVICES = JSON.stringify({ [LOCAL_DEVICE_ID]: sha256(LEGACY_TOKEN) });
+  harness.workerEnv.EMS_DEVICES = JSON.stringify({ [LOCAL_DEVICE_ID]: { tokenHash: sha256(LEGACY_TOKEN), publicKey: installation.keyId } });
   return encrypted;
 }
 
@@ -508,6 +521,116 @@ function useClock(t) {
   t.mock.method(Date, "now", () => clock.now);
   return clock;
 }
+
+test("Worker removal reaches a warm desktop, revokes views and logs only the outcome", async t => {
+  const { service, workerEnv, status } = await createHarness(t);
+  const log = [];
+  let cleared = 0;
+  service.onCachePurge = () => { cleared++; return { operator: true, remote: true, live: true }; };
+  service.logPurge = entry => log.push(entry);
+  const version = "apibible.a556c5305ee15c3f-01";
+  const read = () => service.handleRpc("bible.getPassage", [version, "John 3:16"]);
+  await service.handleRpc("bible.getVersions");
+  const passage = await read();
+  assert.equal((await status()).cacheEntries, 1);
+  await service.checkWebCache();
+  assert.equal(cleared, 0);
+  workerEnv.REMOVED_BIBLES = [version.slice(9)];
+  await service.checkWebCache();
+  assert.equal(cleared, 1);
+  assert.equal((await status()).cacheEntries, 0);
+  assert.equal(service.allowedAttributionUrls.has(version), false);
+  await assert.rejects(service.reportUsage({ version, viewId: passage.attribution.viewId }), /expired/);
+  await assert.rejects(read);
+  assert.equal((await service.handleRpc("bible.getPassage", ["KJV", "John 3:16"])).text, "Local KJV verse text");
+  assert.equal(log.length, 1);
+  assert.deepEqual(Object.keys(log[0]).sort(), ["finishedAt", "live", "operator", "reason", "remote", "sidecar", "startedAt"]);
+  assert.ok(Date.parse(log[0].finishedAt) >= Date.parse(log[0].startedAt));
+  assert.equal(log[0].reason, "revision");
+  assert.ok(log[0].sidecar && log[0].operator && log[0].remote && log[0].live);
+
+  workerEnv.REMOVED_BIBLES = [];
+  await read();
+  workerEnv.REMOVED_BIBLES = "*";
+  await service.checkWebCache();
+  assert.equal(cleared, 2);
+  assert.equal(log[1].reason, "termination");
+  await assert.rejects(read);
+});
+
+test("offline expiry is fixed across cache hits and purges on resume without a network call", async t => {
+  const clock = useClock(t);
+  const { service, status } = await createHarness(t);
+  const log = [];
+  service.logPurge = entry => log.push(entry);
+  const read = () => service.handleRpc("bible.getText", ["apibible.a556c5305ee15c3f-01", "John", "3"]);
+  await read();
+  const offline = t.mock.method(globalThis, "fetch", async () => { throw new Error("offline"); });
+  clock.now += 6 * 60 * 60_000 - 1;
+  await read();
+  await service.checkWebCache();
+  assert.equal(log.length, 0);
+  assert.equal((await status()).cacheEntries, 1);
+  clock.now++;
+  await service.checkWebCache();
+  assert.equal(offline.mock.callCount(), 1);
+  assert.equal(log[0].reason, "expiry");
+  assert.equal((await status()).cacheEntries, 0);
+});
+
+test("only operators can purge, late reads are discarded and sidecar errors still blank outputs", async () => {
+  const read = Promise.withResolvers();
+  const log = [];
+  let displays = 0;
+  const service = new BibleService({
+    onCachePurge: () => { displays++; return { operator: true, remote: true, live: true }; },
+    logPurge: entry => log.push(entry),
+  });
+  service.registerProvider({
+    id: "apibible", kind: "web", call: () => read.promise,
+    purgeCache: async () => { throw new Error("private detail"); },
+  });
+  const pending = service.handleRpc("bible.getText", ["apibible.example", "John", "3"]);
+  await assert.rejects(service.handleRpc("bible.providers.purgeCache", []), /operator window/);
+  assert.equal(displays, 0);
+  await assert.rejects(service.handleRpc("bible.providers.purgeCache", [], OPERATOR), /incomplete/);
+  read.resolve({ text: "stale" });
+  await assert.rejects(pending, /cleared/);
+  assert.equal(displays, 1);
+  assert.equal(log[0].sidecar, false);
+  assert.equal(log[0].operator, true);
+  await assert.rejects(service.handleRpc("bible.getText", ["apibible.example", "John", "3"]), /being cleared/);
+  assert.ok(!JSON.stringify(log).includes("private detail"));
+  service.close();
+});
+
+test("a read waiting on configuration cannot reload the sidecar after removal", async t => {
+  const { service } = await createHarness(t);
+  const waiting = Promise.withResolvers();
+  service.prepareWebProviders = () => waiting.promise;
+  const pending = service.handleRpc("bible.getText", ["apibible.example", "John", "3"]);
+  await service.purgeProviderCache();
+  waiting.resolve();
+  await assert.rejects(pending, /cleared/);
+  assert.equal(service.webBibleRpcClient.child, null);
+});
+
+test("missing display confirmation blocks reads until retry without starting a cold sidecar", async t => {
+  const { service } = await createHarness(t);
+  const log = [];
+  service.logPurge = entry => log.push(entry);
+  service.onCachePurge = () => ({ operator: true, remote: true });
+  const purge = () => service.handleRpc("bible.providers.purgeCache", ["apibible"], OPERATOR);
+  await assert.rejects(purge, /incomplete/);
+  assert.equal(log[0].live, false);
+  assert.equal(service.webBibleRpcClient.child, null);
+  await assert.rejects(service.handleRpc("bible.getText", ["apibible.example", "John", "3"]), /being cleared/);
+  service.onCachePurge = () => ({ operator: true, remote: true, live: true });
+  assert.deepEqual(await purge(), { purged: true });
+  assert.equal(log[1].live, true);
+  assert.equal(service.purgeRetry, null);
+  assert.equal(service.webBibleRpcClient.child, null);
+});
 
 test("legacy encrypted credentials migrate to native storage once and survive application restart", async (t) => {
   const safeStorage = createFakeSafeStorage();
@@ -668,6 +791,26 @@ test("enrolled credentials survive missing translations and reconnect without an
   assert.equal(harness.issued.length, 1);
   assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["get", "set", "get"]);
   assertNoSecrets(harness, status, recovered);
+});
+
+test("a pre-signature desktop token is replaced once and the new credential survives restart", async (t) => {
+  const harness = await createHarness(t);
+  const record = Buffer.alloc(56);
+  Buffer.from(LOCAL_DEVICE_ID.replaceAll("-", ""), "hex").copy(record);
+  record.writeBigUInt64BE(BigInt(Math.floor((Date.now() + DAY) / 1000)), 16);
+  const token = "ems2_" + record.toString("base64url");
+  harness.settingsState[WEB_BIBLE_SETTINGS_KEY].deviceId = LOCAL_DEVICE_ID;
+  Object.assign(harness.record, { keyring: true, deviceId: LOCAL_DEVICE_ID, expiresAt: Date.now() + DAY });
+  harness.credentials.entries.set("apibible:" + LOCAL_DEVICE_ID, { origin: harness.origin, token });
+
+  assert.equal((await harness.status()).connected, true);
+  assert.equal(harness.requests[0].status, 401);
+  assert.match(harness.credential.token, /^ems3_/);
+  const upgraded = harness.credential.token;
+  await harness.restart({ application: true });
+  assert.equal((await harness.status()).connected, true);
+  assert.equal(harness.issued.length, 1);
+  assert.equal(harness.credential.token, upgraded);
 });
 
 test("signed credentials renew, expire, and recover from Worker signing-key rotation", async (t) => {

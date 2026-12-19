@@ -551,6 +551,10 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     /** Called when the connection drops or the host changes: forget everything loaded. */
     reset() {
       seq += 1;
+      liveText = "";
+      pickerBook = null;
+      els.books.replaceChildren();
+      els.chapters.replaceChildren();
       started = false;
       versions = null;
       fill(els.version, []);

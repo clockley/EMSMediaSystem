@@ -593,6 +593,7 @@ async function syncStageContentFromAudienceMessage(
       stageContentCache: {
         ...stageContentCache,
         ...payload,
+        apiBible: type === "bible" && String(message.version || "").startsWith("apibible."),
         ...nextContent,
         nextMedia,
       },
@@ -631,6 +632,7 @@ async function syncStageContentFromQueueItem(
     setSharedRendererState({
       stageContentCache: {
         ...stageContentCache,
+        apiBible: false,
         current: queueItemStageLabel(item) || "Live content",
         ...nextContent,
         nextMedia,

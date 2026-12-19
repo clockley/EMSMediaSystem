@@ -18,12 +18,14 @@ import {
 } from "../shared/bible-providers.mjs";
 
 export const WEB_BIBLE_SETTINGS_KEY = "webBibleProviders";
+const PURGE_CHECK_MS = 5 * 60_000;
+const MAX_RESIDENCE_MS = 6 * 60 * 60_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
 // Unverified metadata is only used for renewal scheduling and routing; the Worker verifies the signature.
 function signedTokenMetadata(token) {
-  if (!/^ems2_[A-Za-z0-9_-]{75}$/.test(token)) return null;
+  if (!/^ems[23]_[A-Za-z0-9_-]{75}$/.test(token)) return null;
   const bytes = Buffer.from(token.slice(5), "base64url");
   if (bytes.length !== 56) return null;
   const hex = bytes.subarray(0, 16).toString("hex");
@@ -166,8 +168,10 @@ export function createSidecarWebBibleProvider({
       return invoke("webBible.configureProvider", [providerId, runtimeConfigOrNull]);
     },
     async purgeCache() {
+      // An absent process has no cache. Starting a session would seed it again.
+      if (webBibleRpcClient?.child === null) return { purged: true };
       if (!webBibleRpcClient?.isAvailable?.()) return { purged: false };
-      return webBibleRpcClient.call("webBible.purgeCache", [providerId]);
+      return webBibleRpcClient.call("webBible.purgeCache", [providerId], { skipSeed: true });
     },
     async reportUsage(event) {
       return webBibleRpcClient.call("bible.reportUsage", [event]);
@@ -190,6 +194,8 @@ export class BibleService {
     safeStorage = null,
     openExternal = async () => {},
     onProvidersChanged = () => {},
+    onCachePurge = async () => {},
+    logPurge = async () => {},
     allowLoopbackHttp = false,
     platform = process.platform,
   }) {
@@ -200,6 +206,11 @@ export class BibleService {
     this.safeStorage = safeStorage;
     this.openExternal = openExternal;
     this.onProvidersChanged = onProvidersChanged;
+    this.onCachePurge = onCachePurge;
+    this.logPurge = logPurge;
+    this.purgeGeneration = 0;
+    this.purgeRevision = null;
+    this.purgeDeadline = 0;
     this.allowLoopbackHttp = Boolean(allowLoopbackHttp);
     this.platform = platform;
     this.providers = new Map();
@@ -346,22 +357,27 @@ export class BibleService {
         throw new Error("Invalid Web Bible device credentials.");
       }
       // Preserve enrolled credentials even if translations are not enabled yet.
-      if (suppliedToken) await provider.configure({ origin, token, deviceId }, invoke);
+      let status;
+      if (suppliedToken) status = await provider.configure({ origin, token, deviceId }, invoke);
       if (changed) await invoke("webBible.credentials.set", [provider.id, localId, { origin, token }]);
       await this.saveProviderRecord(provider.id, { origin, keyring: true, deviceId, expiresAt });
       if (!suppliedToken) {
         try {
-          await provider.configure({ origin, token, deviceId }, invoke);
+          status = await provider.configure({ origin, token, deviceId }, invoke);
         } catch (error) {
-          if (error.code !== -32001 || !token.startsWith("ems2_")) throw error;
-          // A signing-key rotation invalidates otherwise unexpired credentials.
+          if (error.code !== -32001 || !signedTokenMetadata(token)) throw error;
+          // Replace pre-signature tokens and tokens invalidated by a key change.
           const enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin }]);
           await invoke("webBible.credentials.set", [provider.id, localId, { origin, token: enrolled.token }]);
           await this.saveProviderRecord(provider.id, {
             origin, keyring: true, deviceId: enrolled.deviceId, expiresAt: enrolled.expiresAt,
           });
-          await provider.configure({ origin, token: enrolled.token, deviceId: enrolled.deviceId }, invoke);
+          status = await provider.configure({ origin, token: enrolled.token, deviceId: enrolled.deviceId }, invoke);
         }
+      }
+      if (provider.id === API_BIBLE_PROVIDER_ID) {
+        this.purgeRevision ??= status?.purgeRevision;
+        this.watchWebCache();
       }
       this.connectionErrors.delete(provider.id);
       this.retryAfter.delete(provider.id);
@@ -414,9 +430,12 @@ export class BibleService {
   }
 
   async getVersions() {
+    const generation = this.purgeGeneration;
     const localProvider = this.providers.get(LOCAL_BIBLE_PROVIDER_ID);
     const localVersions = localProvider ? await localProvider.getVersions() : [];
+    if (this.purging || this.purgeRetry) return localVersions;
     await this.prepareWebProviders().catch(() => {});
+    if (generation !== this.purgeGeneration || this.purging || this.purgeRetry) return localVersions;
     const stored = this.readStoredWebSettings();
     const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
 
@@ -439,11 +458,13 @@ export class BibleService {
       localVersions.map((v) => String(typeof v === "string" ? v : v?.abbreviation || "").trim()),
     );
     for (const list of webVersionLists) {
+      if (generation !== this.purgeGeneration || this.purging) break;
       for (const version of list) {
         const key = String(version?.abbreviation || "").trim();
         if (!key || seenKeys.has(key)) continue;
         seenKeys.add(key);
         combined.push(version);
+        if (version.provider === API_BIBLE_PROVIDER_ID) this.watchWebCache();
       }
     }
     this.rememberVersionAttributionUrls(combined);
@@ -517,22 +538,98 @@ export class BibleService {
         await this.connectWebProvider(provider, input);
       }
     });
+    if (input === null && providerId === API_BIBLE_PROVIDER_ID) {
+      await this.purgeProviderCache(providerId, "disconnect");
+    }
     this.onProvidersChanged();
     return this.listProviders();
   }
 
-  async purgeProviderCache(providerId = API_BIBLE_PROVIDER_ID) {
-    if (!providerId) {
-      for (const provider of this.providers.values()) {
-        if (provider.kind === "web") await provider.purgeCache?.();
+  // The first delivery starts a fixed window. Cache hits, health checks and
+  // credential renewals must never prolong already projected Scripture.
+  watchWebCache() {
+    if (this.purgeDeadline || this.purging || this.purgeRetry || this.closed) return;
+    this.purgeDeadline = Date.now() + MAX_RESIDENCE_MS;
+    this.purgeTimer = setInterval(() => this.checkWebCache(), PURGE_CHECK_MS);
+    this.purgeTimer.unref();
+  }
+
+  async checkWebCache() {
+    if (!this.purgeDeadline || this.closed) return;
+    const generation = this.purgeGeneration;
+    let reason = "expiry";
+    if (Date.now() < this.purgeDeadline) {
+      try {
+        const record = this.readStoredWebSettings().providers?.[API_BIBLE_PROVIDER_ID];
+        const origin = normalizeEmsBibleWorkerOrigin(record?.origin, { allowLoopbackHttp: this.allowLoopbackHttp });
+        const res = await fetch(origin + "/v1/health", {
+          cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000),
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (generation !== this.purgeGeneration || this.closed || !data.ok ||
+            !/^[a-f0-9]{64}$/.test(data.purgeRevision)) return;
+        if (!data.disabled && data.purgeRevision === this.purgeRevision) return;
+        this.purgeRevision = data.purgeRevision;
+        reason = data.disabled ? "termination" : "revision";
+      } catch {
+        return; // An outage cannot move the fixed deadline.
       }
-      return { purged: true };
     }
-    const provider = this.providers.get(providerId);
-    if (!provider || provider.kind !== "web") {
+    await this.purgeProviderCache(API_BIBLE_PROVIDER_ID, reason).catch(() => {
+      console.error("[bible-service] Web Bible purge incomplete. Check the removal log.");
+    });
+  }
+
+  async purgeProviderCache(providerId = API_BIBLE_PROVIDER_ID, reason = "operator") {
+    const targets = [...this.providers.values()].filter(p => p.kind === "web" && (!providerId || p.id === providerId));
+    if (!targets.length) {
       throw new Error(`Unknown web Bible provider: ${providerId}`);
     }
-    return provider.purgeCache();
+    if (this.purging) return this.purging;
+    const api = targets.some(p => p.id === API_BIBLE_PROVIDER_ID);
+    if (api) {
+      clearInterval(this.purgeTimer);
+      clearTimeout(this.purgeRetry);
+      this.purgeRetry = null;
+      this.purgeDeadline = 0;
+    }
+    this.purgeGeneration++;
+    for (const key of this.allowedAttributionUrls.keys()) {
+      if (targets.some(p => parseBibleProviderVersion(key).providerId === p.id)) this.allowedAttributionUrls.delete(key);
+    }
+    const startedAt = new Date().toISOString();
+    // Never wait for the sidecar (possibly stalled on network I/O) to blank displays.
+    this.purging = Promise.allSettled([
+      ...targets.map(async provider => {
+        // Finish any credential refresh before clearing the catalog it loaded.
+        const result = provider.nativeCredentials
+          ? await this.serializeProviderOperation(() => provider.purgeCache())
+          : await provider.purgeCache?.();
+        if (!result?.purged) throw new Error("Sidecar purge unconfirmed");
+      }),
+      ...(api ? [Promise.resolve().then(() => this.onCachePurge())] : []),
+    ]).then(async results => {
+      const sidecar = results.slice(0, targets.length).every(r => r.status === "fulfilled");
+      if (!sidecar) this.webBibleRpcClient?.stop?.();
+      const reply = api ? results.at(-1) : null;
+      const confirmed = surface => !api || (reply.status === "fulfilled" && reply.value?.[surface] === true);
+      const operator = confirmed("operator"), remote = confirmed("remote"), live = confirmed("live");
+      const complete = sidecar && operator && remote && live;
+      if (api && !complete && !this.closed) {
+        // Keep web reads locked until the failed cleanup has been retried.
+        this.purgeRetry = setTimeout(() => {
+          this.purgeProviderCache(API_BIBLE_PROVIDER_ID, "retry").catch(() => {
+            console.error("[bible-service] Web Bible purge retry incomplete.");
+          });
+        }, 60_000);
+        this.purgeRetry.unref();
+      }
+      await this.logPurge({ startedAt, finishedAt: new Date().toISOString(), reason, sidecar, operator, remote, live });
+      if (!complete) throw new Error("Web Bible purge incomplete. Check the removal log.");
+      return { purged: true };
+    }).finally(() => { this.purging = null; });
+    return this.purging;
   }
 
   async reportUsage(payload) {
@@ -585,7 +682,31 @@ export class BibleService {
     return { provider, parsed };
   }
 
-  async handleRpc(method, params = [], { isPrivilegedSender = false } = {}) {
+  async callVersionProvider(version, method, params) {
+    const { provider } = this.resolveProviderForVersion(version);
+    if (provider.nativeCredentials) {
+      const generation = this.purgeGeneration;
+      await this.prepareWebProviders();
+      // A read waiting for enrollment must not repopulate a freshly purged sidecar.
+      if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
+    }
+    return provider.call(method, params);
+  }
+
+  async handleRpc(method, params = [], options = {}) {
+    if (this.purgeDeadline && Date.now() >= this.purgeDeadline) await this.checkWebCache();
+    const webRead = READ_RPC_METHODS.has(method) && Array.isArray(params) &&
+      parseBibleProviderVersion(params[0]).providerId === API_BIBLE_PROVIDER_ID;
+    if (!webRead) return this.dispatchRpc(method, params, options);
+    if (this.purging || this.purgeRetry) throw new Error("Web Bible cache is being cleared.");
+    const generation = this.purgeGeneration;
+    const result = await this.dispatchRpc(method, params, options);
+    if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
+    this.watchWebCache();
+    return result;
+  }
+
+  async dispatchRpc(method, params, { isPrivilegedSender = false }) {
     if (typeof method !== "string" || (!READ_RPC_METHODS.has(method) && !CONTROL_RPC_METHODS.has(method))) {
       throw new Error("Invalid Bible RPC method");
     }
@@ -615,29 +736,26 @@ export class BibleService {
         return this.openAttributionUrl(params[0], params[1]);
       case "bible.suggestReferences": {
         const version = params.length > 1 ? String(params[0] || "KJV") : "KJV";
-        const { provider } = this.resolveProviderForVersion(version);
-        if (provider.nativeCredentials) await this.prepareWebProviders();
-        return provider.call(method, params.length > 1 ? params : [version, params[0] ?? ""]);
+        return this.callVersionProvider(version, method, params.length > 1 ? params : [version, params[0] ?? ""]);
       }
       case "bible.searchText": {
         const scopeVersion = String(params[0] || "*");
         if (scopeVersion === "*" || scopeVersion === "" || scopeVersion.toUpperCase() === "ALL") {
           return this.providers.get(LOCAL_BIBLE_PROVIDER_ID).call(method, params);
         }
-        const { provider } = this.resolveProviderForVersion(scopeVersion);
-        if (provider.nativeCredentials) await this.prepareWebProviders();
-        return provider.call(method, params);
+        return this.callVersionProvider(scopeVersion, method, params);
       }
       default: {
         const version = String(params[0] || "KJV");
-        const { provider } = this.resolveProviderForVersion(version);
-        if (provider.nativeCredentials) await this.prepareWebProviders();
-        return provider.call(method, params);
+        return this.callVersionProvider(version, method, params);
       }
     }
   }
 
   close() {
+    this.closed = true;
+    clearInterval(this.purgeTimer);
+    clearTimeout(this.purgeRetry);
     for (const provider of this.providers.values()) {
       provider.close?.();
     }

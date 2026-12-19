@@ -8,8 +8,23 @@ account, and UTF-8 JSON payload.
 
 The `apibible` provider uses the EMS Worker for enrollment, translation and
 book metadata, chapters, search, and usage reports. Version and book metadata
-stay in memory for five minutes. The process keeps up to 64 chapters, subject
-to the Worker expiry, and keeps view receipts and pending reports in memory.
+stay in memory for five minutes with a limit of 32 book lists. The process
+keeps up to 64 chapters, 256 view receipts and 64 pending reports. Reusing
+a cached chapter preserves its original expiry. A retry batch gets two
+seconds for up to four reports and stops on the first failed delivery.
+
+A successful configuration exposes the Worker’s `purgeRevision` in provider
+status. Electron checks health while the cache is active and coordinates
+[removal across displays and devices](../../cloud/bible-api/REMOVALS.md).
+`webBible.purgeCache` clears version, book and chapter data, view receipts,
+deduplication state and pending reports. Credentials stay configured until
+disconnect. Renewing the same installation preserves pending reports.
+
+The sidecar accepts JSON-RPC lines up to 64 KiB. It limits Worker responses
+to 8 MiB for translations, 2 MiB for books, chapters and search, and 4 KiB
+for enrollment, views and errors. The same limits apply to chunked responses.
+Only recognized Worker error messages can reach Electron.
+
 The 100-verse limit applies to explicit selections. Whole chapters remain
 available for browsing.
 
@@ -17,8 +32,8 @@ available for browsing.
 
 Set `EMS_BIBLE_PROFILE_DIR` to the **absolute path of an existing profile
 directory** before starting the sidecar. Credential operations fail closed if it
-is unset, empty, relative, inaccessible, or not a directory. Other RPCs, including
-`webBible.ready`, do not require a credential store or profile directory.
+is unset, empty, relative, inaccessible, or not a directory. HTTPS requests require this profile and working native key storage.
+`webBible.ready` and offline operations can run without a keyring.
 
 The sidecar captures the profile scope at startup. A versioned service name
 contains the SHA-256 digest of the canonical directory's native path bytes;
@@ -83,6 +98,41 @@ directory. The main-process Bible service uses these RPCs to save and restore
 credentials, migrating existing Electron `safeStorage` records when readable.
 New connections do not depend on Electron's encryption backend.
 
+## Signed requests
+
+The first HTTPS request loads or creates a P-256 signing key under the
+profile's native service in the separate account `request-signing-p256-v1`.
+The key stays out of Electron, project files and the credential RPCs.
+Disconnect removes the token and preserves the installation identity.
+A missing key triggers creation of a fresh identity. Corrupt or inaccessible
+keys fail closed. The optional `--signing-public-key` command prints only
+the public ID for manual provisioning.
+
+Every POST signs its method, absolute URI, exact body digest, timestamp,
+request ID and public key ID. Renewal and authenticated operations also sign
+both credential headers. The [Worker contract](../../cloud/bible-api/README.md#signing-requests)
+describes verification and replay protection. Synchronize the system clock
+to within two minutes. The sidecar uses an isolated test key for explicitly
+enabled HTTP loopback servers. Only these test requests can use the
+`EMS_BIBLE_LOOPBACK_TEST_KEY` fixture.
+
+## Proof of work
+
+Enrollment, renewal and content requests support the Worker's
+[probabilistic ALTCHA v2 challenges](../../cloud/bible-api/README.md#altcha-v2-proof-of-work).
+The .NET sidecar signs the proof header with the rest of the request.
+A `428` permits up to two retries with fresh request IDs within the same
+12-second deadline. Health checks and view reporting require no CPU work
+for ALTCHA. Previous Workers can still return success without a challenge.
+
+A successful response can start one background job for the next likely
+operation. One solver runs at a time with a six-second budget per job and
+a maximum cost of 8,000. The sidecar keeps at most three single-use jobs
+in memory, one per operation, for up to two minutes. It validates the
+algorithm, bounds, key ID, device and operation before starting work.
+It discards outstanding jobs on disconnect or shutdown. There is no
+polling, idle replenishment or persistent proof cache.
+
 ## Automatic enrollment
 
 `webBible.enrollProvider` takes `[providerId, {origin, token?, deviceId?}]` and
@@ -96,7 +146,8 @@ The desktop registers automatically when Web Bibles are first loaded, stores
 the secret in the native keyring, and keeps only non-secret metadata in settings.
 Its stable local installation UUID scopes storage; the server-issued device UUID
 identifies requests. Active use renews credentials in their final five minutes.
-Expired credentials or a rejected signature trigger bounded re-enrollment.
+Expired or rejected managed tokens trigger bounded re-enrollment. Invalid
+request signatures leave credentials in place.
 Disconnect deletes the saved credential and disables automatic connection until
 the operator clicks Connect again. No per-user `EMS_DEVICES` setup is required.
 
@@ -108,7 +159,8 @@ exercise the desktop client against the local Worker test harness.
 
 ```sh
 yarn test:dotnet
-node --test tests/api_bible_multi_provider.test.mjs tests/api_bible_worker.test.mjs
+npm --prefix cloud/bible-api ci
+npm --prefix cloud/bible-api test
 ```
 
 To publish both self-contained distribution binaries from the repository root,

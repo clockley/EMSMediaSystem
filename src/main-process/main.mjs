@@ -31,6 +31,7 @@ import {
   nativeTheme,
   net as electronNet,
   screen,
+  powerMonitor,
   powerSaveBlocker,
   protocol,
   safeStorage,
@@ -40,6 +41,7 @@ import {
 } from "electron/main";
 import { constants as fsConstants } from "fs";
 import {
+  appendFile,
   copyFile,
   mkdir,
   readdir,
@@ -279,6 +281,66 @@ const webBibleRpcClient = new WebBibleRpcClient({
   devRoot: derivedRoot,
   allowLoopbackHttp: !app.isPackaged,
 });
+const apiBibleOutputs = new WeakSet();
+let awaitingBiblePurgeAck = false;
+function isApiBibleMessage(message) {
+  return typeof message?.version === "string" && message.version.startsWith("apibible.");
+}
+
+function trackBibleOutput(target, message) {
+  if (isApiBibleMessage(message)) apiBibleOutputs.add(target);
+  else apiBibleOutputs.delete(target);
+}
+
+async function purgeWebBibleDisplays() {
+  // Ignore periodic schedule snapshots already in transit. The renderer sends
+  // a fresh snapshot immediately after acknowledging that its memory is clear.
+  awaitingBiblePurgeAck = true;
+  const audience = apiBibleOutputs.has(mediaWindow);
+  const lowerThird = apiBibleOutputs.has(lowerThirdWindow);
+  // A recreated stage session reuses the sanitized payload in a new command.
+  const stage = apiBibleOutputs.has(stageLayerCommands.get("content")?.payload);
+  // Main owns the windows. Blank them even if the control renderer is hung.
+  const tasks = [
+    async () => remoteService.purgeBible(),
+    async () => {
+      if (stage || audience) sendOutputLayer("stage", "content", null);
+    },
+    async () => {
+      if (!audience) return;
+      ++mediaWindowSlipstreamGeneration;
+      suppressNextMediaClosedNotification = true;
+      mediaWindow.destroy();
+      if (hasActiveAlerts()) await ensureAlertOverlayWindow();
+    },
+    async () => {
+      if (lowerThird) lowerThirdWindow.destroy();
+    },
+    () => new Promise((resolve, reject) => {
+      const requestId = randomUUID();
+      const finish = ok => {
+        clearTimeout(timer);
+        ipcMain.removeListener("bible-purge-complete", receive);
+        if (ok) {
+          awaitingBiblePurgeAck = false;
+          resolve();
+        } else reject(new Error("Bible purge was not acknowledged."));
+      };
+      const receive = (event, id, ok) => {
+        if (isControlSender(event) && id === requestId) finish(ok === true);
+      };
+      const timer = setTimeout(() => finish(false), 5000);
+      ipcMain.on("bible-purge-complete", receive);
+      try {
+        win.webContents.send("bible-purge", { requestId, audience, lowerThird, stage });
+      } catch { finish(false); }
+    }),
+  ];
+  const results = await Promise.allSettled(tasks.map(task => task()));
+  const [remote, stageClear, audienceClear, lowerClear, operator] = results.map(r => r.status === "fulfilled");
+  return { remote, live: stageClear && audienceClear && lowerClear, operator };
+}
+
 const bibleService = new BibleService({
   bibleRpcClient,
   webBibleRpcClient,
@@ -287,6 +349,9 @@ const bibleService = new BibleService({
   safeStorage,
   openExternal: (url) => shell.openExternal(url),
   allowLoopbackHttp: !app.isPackaged,
+  onCachePurge: purgeWebBibleDisplays,
+  logPurge: entry => appendFile(path.join(app.getPath("userData"), "bible-purge.jsonl"),
+    JSON.stringify(entry) + "\n", { mode: 0o600 }),
   onProvidersChanged: () => {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
       win.webContents.send("bible-providers-changed");
@@ -2366,7 +2431,7 @@ function registerRemoteIpc() {
   ipcMain.handle("remote:reject", control((deviceId) => remoteService.reject(deviceId)));
   ipcMain.handle("remote:revoke", control((deviceId) => remoteService.revoke(deviceId)));
   ipcMain.on("remote:publish-state", (event, snapshot) => {
-    if (isControlSender(event)) remoteService.publishState(snapshot);
+    if (!awaitingBiblePurgeAck && isControlSender(event)) remoteService.publishState(snapshot);
   });
   ipcMain.on("remote:response", (event, payload) => {
     if (isControlSender(event)) remoteService.handleRendererResponse(payload);
@@ -2648,6 +2713,10 @@ function handleStageOutputCommand(event, command) {
           payload: sanitizeAndStoreStageContentPayload(command.payload),
         }
       : command;
+  if (command.layer === "content" && command.payload?.apiBible === true) {
+    if (bibleService.purging || bibleService.purgeRetry) return { delivered: false, reason: "superseded" };
+    apiBibleOutputs.add(storedCommand.payload);
+  }
   if (command.layer === "content" && command.type === "layer.clear") {
     stageNextPptxKey = "";
     stageNextPptxPath = "";
@@ -6901,6 +6970,10 @@ function setIPC() {
             slipstreamPayload = { ...data, emsMediaUrl: preRegisteredUrl };
           }
         }
+        if (isApiBibleMessage(data?.textPayload)) {
+          if (bibleService.purging || bibleService.purgeRetry) return false;
+          apiBibleOutputs.add(targetMediaWindow);
+        }
         activation = await targetMediaWindow.webContents.executeJavaScript(
           `window.emsApplySlipstream(${JSON.stringify(slipstreamPayload)})`,
         );
@@ -6914,6 +6987,7 @@ function setIPC() {
         }
         if (!isLatestSlipstream()) return acknowledgedPlayback();
         if (!stillOwnsTargetWindow()) return false;
+        trackBibleOutput(targetMediaWindow, data?.textPayload);
         audienceContentKind = data?.isText === true
           ? String(
               data?.textPayload?.contentKind ||
@@ -6946,12 +7020,14 @@ function setIPC() {
   ipcMain.on("media-preview-rtc-to-media", handleMediaPreviewRtcToMedia);
   ipcMain.on("media-preview-rtc-to-control", handleMediaPreviewRtcToControl);
   ipcMain.on("update-text", (_event, message) => {
+    if (isApiBibleMessage(message) && (bibleService.purging || bibleService.purgeRetry)) return;
     audienceContentKind =
       message?.contentKind ||
       message?.type ||
       (audienceContentKind !== "none" ? audienceContentKind : "text");
     setAudienceWindowTransparent(audienceContentKind === "none");
     if (mediaWindow && !mediaWindow.isDestroyed()) {
+      trackBibleOutput(mediaWindow, message);
       mediaWindow.webContents.send("update-text", message);
     }
     sendOutputLayer("audience", "content", {
@@ -6966,7 +7042,9 @@ function setIPC() {
     sendOutputLayer("audience", "hold", payload);
   });
   ipcMain.on("update-lower-third-text", (_event, message) => {
+    if (isApiBibleMessage(message) && (bibleService.purging || bibleService.purgeRetry)) return;
     if (lowerThirdWindow && !lowerThirdWindow.isDestroyed()) {
+      trackBibleOutput(lowerThirdWindow, message);
       const chromaKeyColor =
         typeof message?.chromaKeyColor === "string" &&
         /^#[0-9a-f]{6}$/i.test(message.chromaKeyColor)
@@ -7401,8 +7479,7 @@ app.on("before-quit", (event) => {
   }
   quitCleanupStarted = true;
   pptxThumbnailService?.destroy();
-  bibleRpcClient.close();
-  if (typeof webBibleRpcClient !== "undefined") webBibleRpcClient?.close();
+  bibleService.close();
   const remoteShutdown = remoteService.close();
   atemService.stop();
   mediaWatcher.closeAll();
@@ -7430,6 +7507,7 @@ app.on("before-quit", (event) => {
 });
 
 app.whenReady().then(async () => {
+  powerMonitor.on("resume", () => void bibleService.checkWebCache());
   if (!gotSingleInstanceLock) return;
   await settingsReady;
   const disposeSystemAppearance = await installSystemAppearance({ nativeTheme });

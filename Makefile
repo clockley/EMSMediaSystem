@@ -811,7 +811,11 @@ test-dotnet: $(DEV_WEB_BIBLE_RPC_BINS) | dotnet-sdk
 	@"$(DOTNET)" test "$(WEB_BIBLE_RPC_ROOT)/tests/WebBibleRpc.Tests.csproj"
 	@$(NODE) --test $(WEB_BIBLE_RPC_ROOT)/tests/*.test.mjs
 
-test-js: $(DEV_WEB_BIBLE_RPC_BINS)
+# The integration tests import the Worker, which has its own npm lockfile.
+cloud/bible-api/node_modules/altcha-lib/package.json:
+	@npm --prefix cloud/bible-api ci --no-audit --no-fund --ignore-scripts
+
+test-js: $(DEV_WEB_BIBLE_RPC_BINS) cloud/bible-api/node_modules/altcha-lib/package.json
 	@echo "$(COLOR_YELLOW)Running JavaScript tests$(COLOR_RESET)"
 	@$(NODE) --test tests/*.test.mjs
 	@echo "$(COLOR_GREEN)$(TICK) JavaScript tests passed$(COLOR_RESET)"

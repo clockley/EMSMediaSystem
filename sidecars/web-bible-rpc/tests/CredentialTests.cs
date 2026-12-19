@@ -135,6 +135,41 @@ public sealed class CredentialTests : IDisposable
     }
 
     [Fact]
+    public void SigningKeyIsPersistentProfileScopedAndSeparateFromTokens()
+    {
+        using var first = Store().OpenSigningKey();
+        var id = RequestSigner.PublicKeyId(first);
+        Assert.Equal(87, id.Length);
+        Assert.All(keyring.LastBuffer!, b => Assert.Equal(0, b));
+        Assert.Null(Call(Store(), "get", "apibible", Device));
+        Set(Store());
+        Call(Store(), "delete", "apibible", Device);
+        using var reopened = Store().OpenSigningKey();
+        Assert.Equal(id, RequestSigner.PublicKeyId(reopened));
+        Assert.Single(keyring.Entries);
+        var other = new CredentialStore(profile.CreateSubdirectory("other").FullName, false, keyring);
+        using var separate = other.OpenSigningKey();
+        Assert.NotEqual(id, RequestSigner.PublicKeyId(separate));
+        Assert.Empty(profile.EnumerateFiles("*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public void SigningKeyFailuresAreClosedAndCorruptionNeverOverwritesTheKey()
+    {
+        using var first = Store().OpenSigningKey();
+        var entry = Assert.Single(keyring.Entries);
+        keyring.Entries[entry.Key] = [1, 2, 3];
+        Assert.Throws<RpcError>(() => Store().OpenSigningKey());
+        Assert.All(keyring.LastBuffer!, b => Assert.Equal(0, b));
+        Assert.Equal(new byte[] { 1, 2, 3 }, keyring.Entries[entry.Key]);
+        keyring.Fail = true;
+        var error = Assert.Throws<RpcError>(() => Store().OpenSigningKey());
+        Assert.DoesNotContain(Token, error.Message);
+        Assert.Throws<RpcError>(() => new CredentialStore(null, false, keyring).OpenSigningKey());
+        Assert.Throws<RpcError>(() => new CredentialStore(profile.FullName, false, null).OpenSigningKey());
+    }
+
+    [Fact]
     public void BackendErrorsAreSanitizedAndDoNotEraseCredentials()
     {
         Set(Store());

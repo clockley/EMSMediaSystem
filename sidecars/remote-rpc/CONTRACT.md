@@ -35,7 +35,7 @@ replies travel over WebRTC, which the phone checks independently.
 | `remote.createPairing` | `{pairingExpiresAt?}` | current link if the supplied expiry has already been replaced, otherwise newly rotated pairing info |
 | `remote.listDevices` | none | `{devices:[{deviceId,name,status,connected}]}` |
 | `remote.approveDevice` / `rejectDevice` / `revokeDevice` | `{deviceId}` | `{ok}` |
-| `remote.updateState` (notification) | `{scheduleRevision,stateRevision,items?,stateOnly?,selectedItemId,liveItemId,scripture,slides}` | none |
+| `remote.updateState` (notification) | `{scheduleRevision,stateRevision,items?,stateOnly?,purgeBible?,selectedItemId,liveItemId,scripture,slides}` | none |
 
 A presentation or selection update can send `stateOnly: true` and omit `items` for an already published schedule revision. Initial publication, schedule changes and resync send the complete item list.
 
@@ -147,6 +147,15 @@ Desktop -> phone: `hello` (capabilities), `pong`, `schedule.snapshot`
 `bible.result {requestId,op,data}` (at most 96 KiB),
 `slides.result {requestId,op,data}` (at most 96 KiB), `error
 {requestId, code, message}`.
+
+For a [Web Bible removal](../../cloud/bible-api/REMOVALS.md), main sends a
+full `remote.updateState` with `purgeBible: true`, Scripture text removed and
+the live Scripture state cleared. The host rejects a state-only purge. Even
+with unchanged revisions it broadcasts `{"v":1,"type":"bible.purge"}`, the
+replacement snapshot and the current presentation state in order. The phone
+forgets pending Bible and slide replies, Scripture displays, chapter data
+and its cached snapshot. This notification carries no passage or credentials.
+There is no per-phone acknowledgement. Verify each paired device separately.
 
 A full `schedule.snapshot` may include a 32-character hexadecimal `snapshotToken`.
 An approved phone holding that snapshot in memory may include its token in the

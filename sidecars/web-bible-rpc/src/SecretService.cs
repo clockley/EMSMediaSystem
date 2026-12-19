@@ -32,7 +32,8 @@ internal sealed class SecretService : IKeyring
 
             if (operation == Operation.Set)
             {
-                var value = secret_value_new(secret!, secret!.Length, "text/plain");
+                var contentType = account == CredentialStore.SigningAccount ? "application/octet-stream" : "text/plain";
+                var value = secret_value_new(secret!, secret!.Length, contentType);
                 if (value == 0) throw new IOException();
                 try
                 {

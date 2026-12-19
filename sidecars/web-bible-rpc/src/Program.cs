@@ -7,9 +7,23 @@ using WebBibleRpc;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 bool allowLoopback = args.Contains("--allow-loopback-http");
-using var provider = new ApiBibleProvider(allowLoopback);
 var credentials = new CredentialStore(Environment.GetEnvironmentVariable("EMS_BIBLE_PROFILE_DIR"),
     allowLoopback, NativeKeyring.Create());
+if (args is ["--signing-public-key"])
+{
+    try
+    {
+        using var key = credentials.OpenSigningKey();
+        Console.WriteLine(RequestSigner.PublicKeyId(key));
+    }
+    catch (RpcError error)
+    {
+        Console.Error.WriteLine(error.Message);
+        Environment.ExitCode = 1;
+    }
+    return;
+}
+using var provider = new ApiBibleProvider(allowLoopback, credentials);
 var server = new RpcServer(credentials, provider);
 using var input = Console.OpenStandardInput();
 using var output = Console.OpenStandardOutput();
@@ -24,9 +38,11 @@ namespace WebBibleRpc
         // changes, reads and usage reports never race each other.
         public async Task Run(Stream input, Stream output)
         {
+            const int maxRequestBytes = 64 * 1024;
             byte[] buffer = new byte[8192];
             var line = new ArrayBufferWriter<byte>(8192);
             var response = new ArrayBufferWriter<byte>(8192);
+            bool oversized = false;
             try
             {
                 while (true)
@@ -37,17 +53,23 @@ namespace WebBibleRpc
                     {
                         int end = Array.IndexOf(buffer, (byte)'\n', start, count - start);
                         int length = (end < 0 ? count : end) - start;
-                        line.Write(buffer.AsSpan(start, length));
+                        oversized |= line.WrittenCount + length > maxRequestBytes;
+                        if (!oversized) line.Write(buffer.AsSpan(start, length));
                         CryptographicOperations.ZeroMemory(buffer.AsSpan(start, length));
                         if (end < 0 && count != 0) break;
-                        if (line.WrittenSpan.IndexOfAnyExcept(" \t\r"u8) >= 0)
+                        if (oversized || line.WrittenSpan.IndexOfAnyExcept(" \t\r"u8) >= 0)
                         {
-                            await Respond(line.WrittenMemory, response);
+                            if (oversized)
+                                response.Write("""{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request too large"}}"""u8);
+                            else
+                                await Respond(line.WrittenMemory, response);
                             response.Write("\n"u8);
                             await output.WriteAsync(response.WrittenMemory);
                             await output.FlushAsync();
                             response.Clear();
+                            if (response.Capacity > 256 * 1024) response = new(8192);
                         }
+                        oversized = false;
                         line.Clear();
                         start = end + 1;
                     } while (start < count);
@@ -76,7 +98,17 @@ namespace WebBibleRpc
                 var protocol = request.Field("jsonrpc");
                 if (method == null || (!protocol.IsMissing() && protocol.ValueKind != JsonValueKind.String))
                     throw new JsonException();
-                id = request.Field("id");
+                var requestId = request.Field("id");
+                if (requestId.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or
+                    JsonValueKind.Number or JsonValueKind.String)) throw new RpcError(-32600, "Invalid request ID.");
+                // JsonDocument defers decoding escaped strings. Validate before
+                // dispatch so a malformed ID cannot throw during response writing.
+                if (requestId.ValueKind == JsonValueKind.String)
+                {
+                    try { _ = requestId.GetString(); }
+                    catch (InvalidOperationException) { throw new RpcError(-32600, "Invalid request ID."); }
+                }
+                id = requestId;
                 result = await Dispatch(method, request.Field("params"));
             }
             catch (JsonException) { error = new(-32700, "Parse error"); }

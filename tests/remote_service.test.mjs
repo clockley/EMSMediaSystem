@@ -484,6 +484,29 @@ test("Bible lookups are validated, forwarded to the renderer and the answers san
   await rejects(r.client.fromSidecar("bible.query", { deviceId: "nobody", op: "versions" }), "unauthorized");
 });
 
+test("Bible purge cancels pending queries and replaces cached remote snapshots and live slides", async () => {
+  const r = await connectedRig();
+  const scripture = { source: "schedule", itemId: "verse", reference: "John 3:16", version: "TEST",
+    text: "private fixture", index: 0, count: 1, canPrev: false, canNext: false };
+  const items = snapshot().items;
+  items.at(-1).text = scripture.text;
+  r.service.publishState(snapshot({ items, liveItemId: "verse", scripture, slides: { ...scripture, kind: "scripture" } }));
+  assert.match(JSON.stringify(r.service.tracker), /private fixture/);
+  const pending = r.client.fromSidecar("bible.query", { deviceId: "dev1", op: "versions" });
+  const requestId = r.sent.at(-1).payload.requestId;
+  r.service.purgeBible();
+  await rejects(pending, "unavailable");
+  assert.equal(r.service.handleRendererResponse({ requestId, ok: true, data: { text: scripture.text } }), false);
+  assert.doesNotMatch(JSON.stringify(r.service.tracker), /private fixture/);
+  const update = r.client.notifications.at(-1).params;
+  assert.equal(update.purgeBible, true);
+  assert.equal(update.items.at(-1).name, scripture.reference);
+  assert.equal(update.scripture, null);
+  assert.equal(update.slides, null);
+  assert.equal(update.liveItemId, "");
+  assert.equal(update.items[1].name, "Amazing Grace");
+});
+
 test("Bible lookups the renderer cannot answer surface as unavailable or not found", async () => {
   const r = await connectedRig();
   answerRenderer(r, () => ({ ok: false, code: "unavailable" }));

@@ -2,16 +2,17 @@ using System.Text.Json;
 
 namespace WebBibleRpc;
 
-internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, IDisposable
+internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore credentials) : IWebBibleProvider, IDisposable
 {
     public string Id => "apibible";
     private const long MetadataTtl = 5 * 60_000;
     private const ulong MaxViewTtl = 6 * 60 * 60_000;
-    private readonly WorkerClient worker = new(allowLoopback);
+    private readonly WorkerClient worker = new(allowLoopback, credentials);
     private readonly string sessionId = Guid.NewGuid().ToString();
     private Credential? connection;
     private string deviceId = "";
     private string? lastError;
+    private string? purgeRevision;
 
     private sealed record Cached<T>(T Value, long Expires);
     private sealed record Chapter(string Id, string Code, Verse[] Rows, string Receipt, ulong MaxAgeMs, string Copyright);
@@ -25,7 +26,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
 
     public ProviderStatus Status => new(Id, "API.Bible (ems.church)", Validation.DefaultOrigin,
         connection?.Origin ?? Validation.DefaultOrigin, deviceId, connection != null,
-        versions?.Value.Length ?? 0, chapters.Count, pending.Count, lastError);
+        versions?.Value.Length ?? 0, chapters.Count, pending.Count, lastError, purgeRevision);
 
     public void Dispose()
     {
@@ -36,6 +37,13 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
     public Task<Credential> Enroll(JsonElement options) => worker.Enroll(options);
 
     public void PurgeCache()
+    {
+        ClearContent();
+        pending.Clear();
+    }
+
+    // Credential renewal keeps pending FUMS retries for the same installation.
+    private void ClearContent()
     {
         versions = null;
         books.Clear();
@@ -50,9 +58,11 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
         {
             connection?.Dispose();
             connection = null;
+            deviceId = "";
+            worker.ClearProofs();
             lastError = null;
             PurgeCache();
-            pending.Clear();
+            purgeRevision = null;
             return Status;
         }
 
@@ -69,14 +79,16 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
         try
         {
             // A failed probe leaves the previously verified connection in place.
-            var available = await Post("versions", new(), ReadVersions, candidate);
+            var (available, revision) = await Post("versions", new(), r =>
+                (ReadVersions(r), Nonempty(Optional(r, "purgeRevision"))), candidate);
             if (available.Length == 0) throw RpcError.Runtime("No enabled API.Bible translations for this device.");
             if (connection?.Origin != origin || deviceId != device) pending.Clear();
             connection?.Dispose();
             connection = candidate;
             deviceId = device;
             lastError = null;
-            PurgeCache();
+            ClearContent();
+            purgeRevision = revision;
             versions = new(available, Environment.TickCount64 + MetadataTtl);
             return Status;
         }
@@ -86,12 +98,14 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
         }
     }
 
-    private async Task<T> Post<T>(string operation, WorkerRequest request, Func<JsonElement, T> parse, Credential? candidate = null)
+    private async Task<T> Post<T>(string operation, WorkerRequest request, Func<JsonElement, T> parse,
+        Credential? candidate = null, CancellationToken cancellation = default)
     {
         var auth = candidate ?? connection ?? throw RpcError.Runtime("Connect the ems.church Bible Worker first.");
-        try { return await worker.Post(auth, operation, request, parse); }
+        try { return await worker.Post(auth, operation, request, parse, cancellation); }
         catch (RpcError ex) when (ex.Code == -32001)
         {
+            worker.ClearProofs();
             PurgeCache();
             lastError = ex.Message;
             throw;
@@ -141,9 +155,13 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
 
     private async Task<Book[]> Books(string id)
     {
-        if (books.TryGetValue(id, out var cached) && cached.Expires > Environment.TickCount64) return cached.Value;
+        var now = Environment.TickCount64;
+        if (books.TryGetValue(id, out var cached) && cached.Expires > now) return cached.Value;
         var list = await Post("books", new(Id: id), r => r.GetProperty("books").EnumerateArray().Select(ReadBook).ToArray());
         if (list.Length == 0) throw RpcError.Runtime("API.Bible returned no books for this translation.");
+        foreach (var pair in books)
+            if (pair.Value.Expires <= now) books.Remove(pair.Key);
+        if (books.Count >= 32) books.Remove(books.MinBy(p => p.Value.Expires).Key);
         books[id] = new(list, Environment.TickCount64 + MetadataTtl);
         return list;
     }
@@ -158,7 +176,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
             var cached = chapters[index];
             chapters.RemoveAt(index);
             chapters.Add(cached);
-            return cached.Value;
+            return cached.Value with { MaxAgeMs = (ulong)(cached.Expires - now) };
         }
 
         await FlushPending();
@@ -265,18 +283,25 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
         return basis with { ViewId = id, ExpiresAt = expires, Copyright = string.IsNullOrEmpty(copyright) ? basis.Copyright : copyright };
     }
 
-    private Task<bool> SendView(Receipt receipt) =>
-        Post("view", new(Receipt: receipt.Value, SessionId: sessionId), r => r.GetProperty("accepted").GetBoolean());
+    private Task<bool> SendView(Receipt receipt, CancellationToken cancellation = default) =>
+        Post("view", new(Receipt: receipt.Value, SessionId: sessionId),
+            r => r.GetProperty("accepted").GetBoolean(), cancellation: cancellation);
 
     private async Task FlushPending()
     {
-        for (int remaining = pending.Count; remaining > 0; remaining--)
+        if (pending.Count == 0) return;
+        // A reporting outage must not consume the whole interactive RPC deadline.
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        int attempts = 0;
+        while (pending.Count > 0 && attempts < 4 && !budget.IsCancellationRequested)
         {
             var receipt = pending.Dequeue();
             if (receipt.Expires <= Now) continue;
-            try { if (await SendView(receipt)) continue; }
+            attempts++;
+            try { if (await SendView(receipt, budget.Token)) continue; }
             catch (RpcError) { /* Retry on a later cache miss or report. */ }
             pending.Enqueue(receipt);
+            break;
         }
     }
 
@@ -290,20 +315,20 @@ internal sealed class ApiBibleProvider(bool allowLoopback) : IWebBibleProvider, 
         if (reported.Contains(key)) return new(true, true, false);
 
         await FlushPending();
+        bool queued = false;
         bool accepted;
         try { accepted = await SendView(receipt); }
         catch (RpcError)
         {
-            if (pending.Count < 64)
-            {
-                pending.Enqueue(receipt);
-                reported.Add(key);
-            }
-            return new(true, false, true);
+            if (pending.Count >= 64) throw RpcError.Runtime("Bible view retry queue is full.");
+            pending.Enqueue(receipt);
+            queued = true;
+            accepted = true;
         }
         if (!accepted) throw RpcError.Runtime("Bible view was not accepted.");
-        if (reported.Count >= 1024) reported.Clear();
+        if (reported.Count >= 1024) reported.RemoveWhere(k => !receipts.ContainsKey(k.View));
+        if (reported.Count >= 1024) reported.Remove(reported.First());
         reported.Add(key);
-        return new(true, false, false);
+        return new(true, false, queued);
     }
 }

@@ -63,6 +63,55 @@ test("stdio fails closed without a profile, redacts errors and continues after m
   assert.deepEqual(responses.at(-1), { jsonrpc: "2.0", id: "ok", result: { ready: true } });
 });
 
+test("invalid Unicode IDs and oversized lines cannot crash the sidecar or desynchronize subsequent requests", () => {
+  const client = new WebBibleRpcClient({ devRoot });
+  const ready = id => JSON.stringify({ id, method: "bible.ready" });
+  const result = spawnSync(client.binaryPath(), [], {
+    encoding: "utf8",
+    input: [ready("\ud800"), ready(1), ready({ bad: true }), ready("x".repeat(1024 * 1024)), ready(2)].join("\n"),
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+  const replies = result.stdout.trim().split("\n").map(JSON.parse);
+  assert.deepEqual(replies.map(r => r.id), [null, 1, null, null, 2]);
+  assert.deepEqual(replies.map(r => r.error?.code ?? r.result.ready), [-32600, true, -32600, -32600, true]);
+});
+
+test("sidecar bounds challenge parameters and signs at most two retries", async t => {
+  const h = await setup(t);
+  const challenge = (overrides = {}) => {
+    const signature = h.requests.at(-1).headers["signature-input"];
+    const keyId = /keyid="([^"]+)"/.exec(signature)[1];
+    const parameters = {
+      algorithm: "PBKDF2/SHA-256", keyPrefix: "00", keyLength: 32, cost: 150,
+      salt: "1".repeat(32), nonce: "2".repeat(32), expiresAt: Math.floor(Date.now() / 1000) + 120,
+      data: { keyId, scope: "enroll", device: "" }, ...overrides,
+    };
+    return Buffer.from(JSON.stringify({ parameters, signature: "3".repeat(64) })).toString("base64");
+  };
+  const reject = encoded => ({ status: 428, headers: { "X-EMS-Altcha-Challenge": encoded }, raw: privateText });
+  for (const bad of [
+    () => "not-base64", () => "A".repeat(1600), () => challenge({ cost: 8001 }),
+    () => challenge({ expiresAt: 1 }), () => challenge({ keyLength: 99999999 }),
+    () => challenge({ algorithm: "unknown" }), () => challenge({ keyPrefix: "00000000" }),
+    () => challenge({ data: { keyId: "another", scope: "enroll", device: "" } }),
+  ]) {
+    const before = h.requests.length;
+    h.reply = () => reject(bad());
+    await assert.rejects(h.enroll(), rejects(-32000));
+    assert.equal(h.requests.length, before + 1, "invalid challenge cannot trigger a retry");
+  }
+  h.requests.length = 0;
+  h.reply = () => reject(challenge());
+  await assert.rejects(h.enroll(), rejects(-32000));
+  assert.equal(h.requests.length, 3);
+  const headers = h.requests.map(r => r.headers);
+  assert.equal(headers[0]["x-ems-altcha"], undefined);
+  assert.ok(headers.slice(1).every(h => h["x-ems-altcha"] && h["signature-input"].includes('"x-ems-altcha"')));
+  assert.equal(new Set(headers.map(h => h["signature-input"])).size, 3);
+  assert.deepEqual(await h.call("bible.ready"), { ready: true });
+});
+
 test("enrollment and renewal send only the intended headers and do not configure a connection", async t => {
   const h = await setup(t);
   const success = {
@@ -141,6 +190,22 @@ test("enrollment validates response shape, expiry, size, redirects and sanitized
   assert.deepEqual(await h.call("webBible.ready"), { ready: true });
 });
 
+test("content and error bodies have limits even when chunked and no arbitrary server errors reach IPC", async t => {
+  const h = await setup(t);
+  const configure = () => h.call("webBible.configureProvider", "apibible", { origin: h.origin, token, deviceId });
+  const data = { versions: [{ id: "test", abbreviation: "T", name: "Test", notice: "Notice", shortText: "T", infoUrl: "" }] };
+  for (const chunked of [true, false]) {
+    h.reply = () => ({ status: 502, chunked, data: { error: privateText } });
+    await assert.rejects(configure(), rejects(-32000));
+    h.reply = () => ({ chunked, raw: JSON.stringify(data).padEnd(8 * 1024 * 1024 + 1) });
+    await assert.rejects(configure(), rejects(-32000));
+  }
+  h.reply = () => ({ data });
+  assert.equal((await configure()).connected, true);
+  await assert.rejects(h.call("bible.getPassage", "apibible.test", "x".repeat(70_000)), rejects(-32600));
+  assert.deepEqual(await h.call("webBible.ready"), { ready: true });
+});
+
 test("translation, passage, search, caching, view retries and deduplication share one process", async t => {
   const h = await setup(t);
   const { origin, call } = h;
@@ -198,11 +263,29 @@ test("translation, passage, search, caching, view retries and deduplication shar
   const views = h.requests.filter(r => r.path === "/v1/view");
   assert.equal(views.length, 3);
   for (const view of views) assert.deepEqual(view.body, { receipt, sessionId: views[0].body.sessionId });
+  offline = true;
+  for (let i = 0; i < 6; i++) {
+    const result = await call("bible.reportUsage", { ...event, reference: "view " + i });
+    assert.equal(result.queued, true);
+  }
+  assert.equal((await status()).pendingViews, 6);
+  const before = h.requests.length;
+  await call("bible.getPassage", version, "John 1");
+  assert.deepEqual(h.requests.slice(before).map(r => r.path), ["/v1/view", "/v1/chapter"]);
+  assert.equal((await status()).pendingViews, 6);
+  offline = false;
+  await call("bible.reportUsage", { ...event, reference: "recovered" });
+  assert.equal((await status()).pendingViews, 2);
   await call("webBible.purgeCache", "apibible");
   assert.equal((await status()).cacheEntries, 0);
+  assert.equal((await status()).pendingViews, 0);
+  assert.equal((await status()).versionCount, 0);
   await assert.rejects(call("bible.reportUsage", event), rejects(-32000));
   h.reply = () => ({ status: 401, data: { error: token + privateText } });
   await assert.rejects(call("bible.getPassage", version, "John 3"), rejects(-32001));
   assert.ok(!(await status()).lastError.includes(token));
-  assert.equal((await call("webBible.configureProvider", "apibible", null)).connected, false);
+  const disconnected = await call("webBible.configureProvider", "apibible", null);
+  assert.equal(disconnected.connected, false);
+  assert.equal(disconnected.deviceId, "");
+  assert.equal(disconnected.pendingViews, 0);
 });

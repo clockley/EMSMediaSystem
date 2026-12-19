@@ -17,8 +17,34 @@ internal interface IKeyring
 
 internal sealed class CredentialStore(string? profile, bool allowLoopback, IKeyring? backend)
 {
+    internal const string SigningAccount = "request-signing-p256-v1";
     private readonly string? service = ProfileService(profile);
     private static RpcError Corrupt() => RpcError.Runtime("Stored credentials are invalid.");
+
+    internal ECDsa OpenSigningKey()
+    {
+        // Separate account namespace from provider:UUID. Credential RPCs cannot
+        // retrieve, overwrite or delete the installation key.
+        if (service == null || backend == null)
+            throw RpcError.Runtime("Native storage for the EMS signing key is unavailable.");
+        try
+        {
+            byte[]? stored = backend.Access(service, SigningAccount, Operation.Get, null);
+            if (stored == null)
+            {
+                using var generated = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                byte[] secret = generated.ExportPkcs8PrivateKey();
+                try { backend.Access(service, SigningAccount, Operation.Set, secret); }
+                finally { CryptographicOperations.ZeroMemory(secret); }
+                stored = backend.Access(service, SigningAccount, Operation.Get, null);
+            }
+            return RequestSigner.Import(stored ?? throw new CryptographicException());
+        }
+        catch (Exception)
+        {
+            throw RpcError.Runtime("Could not load or save the EMS signing key in native credential storage.");
+        }
+    }
 
     public object? Dispatch(string method, JsonElement[] args, bool registered)
     {

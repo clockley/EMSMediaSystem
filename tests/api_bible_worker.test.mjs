@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { deliverViews, serve } from "../cloud/bible-api/src/index.mjs";
+import { challengeFrom, solve } from "../cloud/bible-api/test/altcha-client.mjs";
+import { newInstallation, nonceStore, signRequest } from "./helpers/bible-signatures.mjs";
+import { deliverViews, serve as handleRequest } from "../cloud/bible-api/src/index.mjs";
 import { chapterRows } from "../cloud/bible-api/src/content.mjs";
 
 const DEVICE_A = "123e4567-e89b-12d3-a456-426614174000";
@@ -13,6 +15,20 @@ const KJV_ID = "de4e12af7f28f599-02";
 const CSB_ID = "a556c5305ee15c3f-01";
 const CATALOG_TTL = 30 * 60_000;
 const CONTENT_TTL = 6 * 60 * 60_000;
+
+const installation = newInstallation();
+
+async function serve(request, env, runtime) {
+  if (request.method === "POST") await signRequest(request, installation, runtime.now());
+  // Drain the clone before the Worker can cancel an oversized request stream.
+  const body = request.body ? await request.clone().arrayBuffer() : null;
+  const response = await handleRequest(request, env, runtime);
+  if (response.status !== 428) return response;
+  const retry = new Request(request.url, { method: request.method, headers: request.headers, body });
+  Object.defineProperty(retry, "cf", { value: request.cf });
+  retry.headers.set("X-EMS-Altcha", await solve(response));
+  return handleRequest(await signRequest(retry, installation, runtime.now()), env, runtime);
+}
 
 function sha256(value) {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -44,9 +60,12 @@ function createEnv(overrides = {}) {
       PLAN_KIND: "commercial",
       CACHE_REVISION: "1",
       API_BIBLE_KEY: "commercial-api-bible-secret-key",
+      REQUEST_NONCES: nonceStore(),
+      ALTCHA_SECRET: "test-only-ems-altcha-challenge-signing-secret",
+      ENROLLMENT_PRESSURE: { async limit() { return { success: true }; } },
       EMS_DEVICES: JSON.stringify({
-        [DEVICE_A]: sha256(TOKEN_A),
-        [DEVICE_B]: sha256(TOKEN_B),
+        [DEVICE_A]: { tokenHash: sha256(TOKEN_A), publicKey: installation.keyId },
+        [DEVICE_B]: { tokenHash: sha256(TOKEN_B), publicKey: installation.keyId },
       }),
       LIMITER: { async limit() { return { success: true }; } },
       SEARCH_LIMITER: { async limit() { return { success: true }; } },
@@ -235,7 +254,7 @@ test("automatic catalog discovery shares encrypted metadata across countries/dev
     assert.ok(!raw.includes(secret));
     assert.ok(!cacheKey.includes(secret));
   }
-  assert.equal(typeof JSON.parse(raw).ciphertext, "string");
+  assert.equal(cached.headers.get("content-type"), "application/octet-stream");
 
   h.upstream.catalog[1].name = "Updated catalog name";
   h.clock.now += CATALOG_TTL - 1;
@@ -251,6 +270,49 @@ test("automatic catalog discovery shares encrypted metadata across countries/dev
   h.clock.now += 1;
   assert.equal((await h.request()).status, 200);
   assert.equal(h.catalogCalls, 3);
+});
+
+test("encrypted catalog excludes unused upstream fields and keeps country grants isolated", async () => {
+  const h = createCatalogHarness();
+  const bible = h.upstream.catalog[1];
+  bible.description = "ignored".repeat(100_000);
+  bible.countries = [{ id: "us" }, { id: "US" }, { id: "CA" }, { id: "CA GB" }];
+  const versions = async country => {
+    const response = await h.request("/v1/versions", {}, { country });
+    return (await response.json()).versions?.map(v => v.id) || [];
+  };
+  assert.ok((await versions("US")).includes(CSB_ID));
+  const [entry] = h.cache.store.values();
+  assert.ok((await entry.clone().arrayBuffer()).byteLength < 2048);
+  assert.ok((await versions("CA")).includes(CSB_ID));
+  for (const country of ["SC", "GB", "XX"]) assert.ok(!(await versions(country)).includes(CSB_ID));
+  assert.equal(h.catalogCalls, 1);
+});
+
+test("cache entries are bound to their slots, bounded on read and authenticated before reuse", async () => {
+  const h = createCatalogHarness();
+  const books = () => h.request("/v1/books", { id: CSB_ID });
+  assert.equal((await books()).status, 200);
+  const [[catalogKey, catalog], [bookKey, metadata]] = h.cache.store;
+  // A valid ciphertext from a different cache slot must fail authentication.
+  h.cache.store.set(bookKey, catalog.clone());
+  assert.ok((await (await books()).json()).books[0].code);
+  assert.equal(h.contentCalls, 2);
+  const corrupted = new Uint8Array(await metadata.arrayBuffer());
+  corrupted[corrupted.length - 1] ^= 1;
+  h.cache.store.set(bookKey, new Response(corrupted));
+  assert.equal((await books()).status, 200);
+  assert.equal(h.contentCalls, 3);
+  let cancelled = false;
+  const match = h.cache.match;
+  h.cache.match = req => req.url === catalogKey ? match(req) : new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(64 * 1024)); },
+    cancel() { cancelled = true; },
+  }));
+  assert.equal((await books()).status, 200);
+  assert.equal(cancelled, true);
+  assert.equal(h.contentCalls, 4);
+  assert.equal(h.catalogCalls, 1);
 });
 
 test("catalog expiry is separate from six-hour books, chapter, and search caches", async () => {
@@ -318,6 +380,42 @@ test("catalog revocations block every warm content cache at the refresh boundary
       assert.equal(h.contentCalls, 3, "Revocation must not fetch or return cached content");
     });
   }
+});
+
+test("takedown denies warm entries before cache access and termination closes every POST", async (t) => {
+  const h = createCatalogHarness();
+  const health = async () => {
+    const res = await handleRequest(new Request("https://bible-api.ems.church/v1/health"), h.env, h.runtime);
+    assert.equal(res.headers.get("Cache-Control"), "no-store");
+    return res.json();
+  };
+  const before = await health();
+  assert.equal(before.disabled, false);
+  assert.equal((await (await h.request()).json()).purgeRevision, before.purgeRevision);
+  await expectContent(h);
+  for (const res of h.cache.store.values()) assert.equal(res.headers.get("Cache-Tag"), "ems-bible");
+  h.env.REMOVED_BIBLES = [CSB_ID];
+  assert.notEqual((await health()).purgeRevision, before.purgeRevision);
+  const reads = t.mock.method(h.cache, "match");
+  for (const [path, body] of CONTENT_REQUESTS) {
+    const response = await h.request(path, body);
+    assert.equal(response.status, 403);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+  }
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(h.contentCalls, 3);
+  assert.deepEqual((await (await h.request()).json()).versions.map(v => v.id), [KJV_ID]);
+  h.env.BIBLES = [translationPolicy()];
+  assert.equal((await h.request()).status, 403);
+  h.env.REMOVED_BIBLES = "*";
+  assert.equal((await health()).disabled, true);
+  const count = h.upstream.calls.length;
+  for (const path of ["versions", "enroll", "books", "chapter", "search", "view"]) {
+    assert.equal((await h.request("/v1/" + path, {})).status, 403);
+  }
+  assert.equal(h.upstream.calls.length, count);
+  h.env.REMOVED_BIBLES = ["bad-id"];
+  assert.equal((await h.request()).status, 503);
 });
 
 test("API key and cache revision independently isolate catalog and all content entries", async (t) => {
@@ -627,13 +725,13 @@ async function enroll(env, options = {}, now = ENROLLMENT_TIME) {
   assert.match(body.deviceId, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
   assert.match(body.accessToken, /^[A-Za-z0-9_-]{32,128}$/); // Desktop keyring contract.
   assert.equal(body.accessToken.length, 80);
-  assert.match(body.accessToken, /^ems2_[A-Za-z0-9_-]{75}$/);
+  assert.match(body.accessToken, /^ems3_[A-Za-z0-9_-]{75}$/);
   const record = Buffer.from(body.accessToken.slice(5), "base64url");
   assert.equal(record.length, 56);
   assert.equal(record.subarray(0, 16).toString("hex"), body.deviceId.replaceAll("-", ""));
   assert.equal(record.readBigUInt64BE(16), BigInt(body.expiresAt / 1000));
   assert.deepEqual(record.subarray(24), createHmac("sha256", env.DEVICE_TOKEN_SECRET)
-    .update("EMS:ems-bible-api:device:ems2:").update(record.subarray(0, 24)).digest());
+    .update("EMS:ems-bible-api:device:ems3:").update(installation.keyId).update(record.subarray(0, 24)).digest());
   assert.equal(body.tokenType, "Bearer");
   assert.equal(body.expiresAt, Math.floor(now / 1000) * 1000 + DAY);
   assert.ok(!JSON.stringify(body).includes(SIGNING_SECRET));
@@ -689,16 +787,16 @@ test("compact credentials reject tampering, wrong device, malformed records, exp
   const credential = await enroll(env);
   const auth = { device: credential.deviceId, token: credential.accessToken };
   const record = Buffer.from(credential.accessToken.slice(5), "base64url");
-  const signRecord = (expiry, context = "EMS:ems-bible-api:device:ems2:") => {
+  const signRecord = (expiry, context = "EMS:ems-bible-api:device:ems3:") => {
     const payload = Buffer.from(record.subarray(0, 24));
     payload.writeBigUInt64BE(expiry, 16);
-    const signature = createHmac("sha256", SIGNING_SECRET).update(context).update(payload).digest();
-    return `ems2_${Buffer.concat([payload, signature]).toString("base64url")}`;
+    const signature = createHmac("sha256", SIGNING_SECRET).update(context).update(installation.keyId).update(payload).digest();
+    return `ems3_${Buffer.concat([payload, signature]).toString("base64url")}`;
   };
   const tamper = (offset) => {
     const copy = Buffer.from(record);
     copy[offset] ^= 1;
-    return `ems2_${copy.toString("base64url")}`;
+    return `ems3_${copy.toString("base64url")}`;
   };
   const alteredUuid = Buffer.from(record);
   Buffer.from(DEVICE_A.replaceAll("-", ""), "hex").copy(alteredUuid, 0);
@@ -707,12 +805,12 @@ test("compact credentials reject tampering, wrong device, malformed records, exp
   const noncanonical = credential.accessToken.slice(0, -1) + alphabet[alphabet.indexOf(credential.accessToken.at(-1)) + 1];
   assert.deepEqual(Buffer.from(noncanonical.slice(5), "base64url"), record);
   const cases = [
-    { token: `ems2_${alteredUuid.toString("base64url")}`, device: DEVICE_A },
+    { token: `ems3_${alteredUuid.toString("base64url")}`, device: DEVICE_A },
     ...[0, 15, 16, 23, 24, 55].map((offset) => ({ token: tamper(offset) })),
     { device: DEVICE_B },
     { device: "invalid" },
     { token: "ems1.invalid.invalid" },
-    { token: "ems3_" + credential.accessToken.slice(5) },
+    { token: "ems2_" + credential.accessToken.slice(5) },
     { token: credential.accessToken.slice(0, -1) },
     { token: credential.accessToken + "A" },
     { token: credential.accessToken + "=" },
@@ -720,8 +818,8 @@ test("compact credentials reject tampering, wrong device, malformed records, exp
     { token: "x".repeat(129) },
     { token: "x".repeat(31) },
     { token: "" },
-    { token: signRecord(exp, "EMS:another-service:device:ems2:") },
-    { token: signRecord(exp, "EMS:ems-bible-api:device:ems3:") },
+    { token: signRecord(exp, "EMS:another-service:device:ems3:") },
+    { token: signRecord(exp, "EMS:ems-bible-api:device:ems2:") },
     ...[0n, 86_399n, exp + 1n, exp + 86_400n, 0xffffffffffffffffn]
       .map((value) => ({ token: signRecord(value) })),
   ];
@@ -754,7 +852,7 @@ test("compact expiry encoding works beyond 32-bit Unix time and rounds to second
   assert.equal(renewed.expiresAt, credential.expiresAt + 1000);
 });
 
-test("legacy-only and mixed deployments preserve static tokens and support authenticated migration", async () => {
+test("registry-only and mixed deployments require pinned keys on static tokens and support authenticated migration", async () => {
   const { env: legacy } = createEnv();
   assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), legacy, noContentRuntime())).status, 503);
   const { env } = createPublicEnv({ EMS_DEVICES: legacy.EMS_DEVICES });
@@ -812,9 +910,10 @@ test("enrollment, device, and search limits reject before upstream/cache work an
   const counts = new Map();
   const { env } = createPublicEnv({ ENROLLMENT_LIMITER: { async limit({ key }) {
     counts.set(key, (counts.get(key) || 0) + 1);
-    return { success: counts.get(key) <= 1 };
+    return { success: counts.get(key) <= 2 };
   } } });
   const credential = await enroll(env);
+  assert.deepEqual([...counts.values()], [2], "both the challenge and the signed solution count");
   const auth = { device: credential.deviceId, token: credential.accessToken };
   for (const options of [{ device: "", token: "" }, auth]) {
     const res = await serve(makeWorkerRequest("/v1/enroll", {}, options), env, noContentRuntime());
@@ -829,7 +928,7 @@ test("enrollment, device, and search limits reject before upstream/cache work an
     } } };
     assert.equal((await serve(makeWorkerRequest(path, {}, auth), limited, noContentRuntime())).status, 429);
   }
-  for (const binding of ["IP_LIMITER", "ENROLLMENT_LIMITER", "LIMITER", "SEARCH_LIMITER"]) {
+  for (const binding of ["IP_LIMITER", "ENROLLMENT_LIMITER", "ENROLLMENT_PRESSURE", "LIMITER", "SEARCH_LIMITER"]) {
     const missing = { ...env, [binding]: undefined };
     assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), missing, noContentRuntime())).status, 503);
   }
@@ -1047,4 +1146,124 @@ test("chapterRows preserves combined verse bridges verbatim without altering Scr
       text: "Then God commanded, Let there be light.",
     },
   ]);
+});
+
+test("every private route requires a fresh signature over the exact URI, headers and body", async () => {
+  const { env, queued } = createPublicEnv();
+  const runtime = noContentRuntime();
+  const credential = await enroll(env);
+  const auth = { device: credential.deviceId, token: credential.accessToken };
+  const send = req => handleRequest(req, env, runtime);
+  const signed = (path, opts = auth, ms = ENROLLMENT_TIME) =>
+    signRequest(makeWorkerRequest(path, {}, opts), installation, ms);
+  for (const path of ["/v1/enroll", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"]) {
+    assert.equal((await send(makeWorkerRequest(path, {}, auth))).status, 403);
+    const stolen = await signRequest(makeWorkerRequest(path, {}, auth), newInstallation(), ENROLLMENT_TIME);
+    assert.equal((await send(stolen)).status, 401);
+  }
+  assert.equal((await send(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }))).status, 403);
+  for (const skew of [-121_000, 121_000]) {
+    const req = await signed("/v1/enroll", { device: "", token: "" }, ENROLLMENT_TIME + skew);
+    assert.equal((await send(req)).status, 403);
+  }
+  const original = await signed("/v1/enroll");
+  const mutate = (url, body, edit = () => {}) => {
+    const headers = new Headers(original.headers);
+    edit(headers);
+    return new Request(url, { method: "POST", headers, body });
+  };
+  for (const request of [
+    mutate(original.url.replace("/enroll", "/versions"), "{}"),
+    mutate(original.url.replace("bible-api.", "other."), "{}"),
+    mutate(original.url, "{ }"),
+    mutate(original.url, "{ }", headers => headers.set("content-digest",
+      "sha-256=:" + createHash("sha256").update("{ }").digest("base64") + ":")),
+    mutate(original.url, "{}", headers => headers.set("authorization", "Bearer " + TOKEN_B)),
+    mutate(original.url, "{}", headers => headers.set("x-ems-device", DEVICE_B)),
+    mutate(original.url, "{}", headers => { headers.delete("authorization"); headers.delete("x-ems-device"); }),
+    mutate(original.url, "{}", headers => headers.append("signature", headers.get("signature"))),
+    mutate(original.url, "{}", headers => headers.set("signature", "ems=:" + Buffer.alloc(64).toString("base64") + ":")),
+    mutate(original.url, "{}", headers => headers.set("signature-input", headers.get("signature-input").replace("ecdsa-p256-sha256", "none"))),
+  ]) assert.equal((await send(request)).status, 403);
+  assert.equal((await send(original)).status, 428, "invalid requests must not consume valid nonces");
+  assert.equal(queued.length, 0);
+});
+
+test("expired, malformed, tampered and misdirected ALTCHA proofs never reach content", async t => {
+  const { env } = createEnv();
+  const runtime = noContentRuntime();
+  const submit = async (proof, path = "/v1/versions", options) => {
+    const request = makeWorkerRequest(path, {}, options);
+    if (proof) request.headers.set("X-EMS-Altcha", proof);
+    return handleRequest(await signRequest(request, installation, runtime.now()), env, runtime);
+  };
+  const start = await submit();
+  assert.equal(start.status, 428);
+  assert.equal(start.headers.get("cache-control"), "no-store");
+  const proof = await solve(start);
+  const edit = apply => {
+    const value = JSON.parse(Buffer.from(proof, "base64").toString());
+    apply(value);
+    return Buffer.from(JSON.stringify(value)).toString("base64");
+  };
+  for (const bad of [
+    "not-base64", btoa("{}"),
+    edit(p => { p.challenge.signature = "0".repeat(64); }),
+    edit(p => { p.challenge.parameters.cost++; }),
+    edit(p => { p.challenge.parameters.cost = 99999999; }),
+    edit(p => { p.solution.derivedKey = "0".repeat(64); }),
+    edit(p => { p.solution.derivedKey = [p.solution.derivedKey]; }),
+  ]) assert.equal((await submit(bad)).status, 428);
+  assert.equal((await submit(proof, "/v1/books")).status, 428);
+  assert.equal((await submit(proof, "/v1/versions", { device: DEVICE_B, token: TOKEN_B })).status, 428);
+  const expires = challengeFrom(start).parameters.expiresAt * 1000;
+  t.mock.method(Date, "now", () => expires);
+  assert.equal((await submit(proof)).status, 428);
+  delete env.ALTCHA_SECRET;
+  assert.equal((await submit()).status, 503, "static deployments require a challenge secret");
+});
+
+test("nonce redemption is once per installation, including enrollment, renewals and view reports", async () => {
+  const { env, queued } = createPublicEnv();
+  const runtime = noContentRuntime();
+  const start = makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" });
+  const first = await signRequest(start, installation, ENROLLMENT_TIME);
+  const submit = request => handleRequest(request, env, runtime);
+  const challenge = await submit(first.clone());
+  assert.equal(challenge.status, 428);
+  first.headers.set("X-EMS-Altcha", await solve(challenge));
+  await signRequest(first, installation, ENROLLMENT_TIME);
+  const pair = await Promise.all([submit(first.clone()), submit(first.clone())]);
+  assert.deepEqual(pair.map(r => r.status).sort(), [200, 409]);
+  const credential = await pair.find(r => r.ok).json();
+  const auth = { device: credential.deviceId, token: credential.accessToken };
+  const nonce = /nonce="([^"]+)"/.exec(first.headers.get("signature-input"))[1];
+  const reused = await signRequest(makeWorkerRequest("/v1/enroll", {}, auth), installation, ENROLLMENT_TIME, nonce);
+  assert.equal((await submit(reused)).status, 409);
+  const another = await signRequest(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), newInstallation(), ENROLLMENT_TIME, nonce);
+  assert.equal((await submit(another)).status, 428);
+  const upstream = createUpstreamMock();
+  const res = await serve(makeWorkerRequest("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" }, auth), env,
+    { ...runtime, fetch: upstream.fetchMock, cache: createMemoryCache() });
+  const { receipt } = await res.json();
+  const view = await signRequest(makeWorkerRequest("/v1/view", { receipt, sessionId: SESSION_ID }, auth), installation, ENROLLMENT_TIME);
+  // Reporting is independent of the challenge service, including a configuration outage.
+  const reporting = { ...env, ALTCHA_SECRET: "invalid", ENROLLMENT_PRESSURE: undefined };
+  const accepted = await handleRequest(view.clone(), reporting, runtime);
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.headers.has("X-EMS-Altcha-Challenge"), false);
+  assert.equal((await submit(view)).status, 409);
+  assert.equal(queued.length, 1);
+  for (const binding of [undefined, { getByName() { throw new Error("offline"); } }]) {
+    env.REQUEST_NONCES = binding;
+    assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, auth), env, runtime)).status, 503);
+  }
+});
+
+test("static tokens are rejected without the registered installation key", async () => {
+  const { env } = createEnv();
+  const req = await signRequest(makeWorkerRequest("/v1/versions", {}), newInstallation(), ENROLLMENT_TIME);
+  assert.equal((await handleRequest(req, env, noContentRuntime())).status, 401);
+  env.EMS_DEVICES = JSON.stringify({ [DEVICE_A]: sha256(TOKEN_A) });
+  assert.equal((await serve(makeWorkerRequest("/v1/versions", {}), env, noContentRuntime())).status, 401);
 });

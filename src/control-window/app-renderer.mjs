@@ -490,6 +490,7 @@ import {
   cleanBibleVerseTextForDisplay,
   clearBibleVerseDragVisualState,
   clearLiveBibleText,
+  purgeApiBibleWorkspace,
   clearRecentScriptures,
   closeBibleLowerThirdOutput,
   commitBibleDesignerRenderState,
@@ -979,6 +980,22 @@ function attachElectronBridge() {
   send = ipcRenderer.send;
   invoke = ipcRenderer.invoke;
   on = ipcRenderer.on;
+  on("bible-purge", async (_event, request) => {
+    let ok = false;
+    try {
+      reportedLiveWebBibleViews.clear();
+      if (queueClearUndoSnapshot?.items.some(item => item.bible?.version?.startsWith("apibible."))) {
+        invalidateQueueUndoToastAfterMutation();
+      }
+      await purgeApiBibleWorkspace(request);
+      ok = true;
+    } catch {
+      console.error("Web Bible workspace purge failed.");
+    } finally {
+      send("bible-purge-complete", request.requestId, ok);
+      if (ok) window.dispatchEvent(new Event("ems-bible-purged"));
+    }
+  });
   on("songs-installed-import-finished", async () => {
     await refreshSongFolders();
     const search = document.getElementById("songsSearchInput");

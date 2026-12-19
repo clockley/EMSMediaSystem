@@ -12,6 +12,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 const RPC_TIMEOUT_MS = 25000;
+const MAX_REQUEST_BYTES = 64 * 1024;
 
 const WEB_BIBLE_RPC_BINARIES = Object.freeze({
   linux: Object.freeze({
@@ -157,8 +158,9 @@ export class WebBibleRpcClient {
     let message;
     try {
       message = JSON.parse(line);
-    } catch (err) {
-      console.error("[web-bible-rpc] Failed to parse response:", err);
+    } catch {
+      // JSON parser errors can include fragments of credentials or Scripture.
+      console.error("[web-bible-rpc] Failed to parse response");
       return;
     }
 
@@ -184,6 +186,9 @@ export class WebBibleRpcClient {
       method,
       params: Array.isArray(params) ? params : [],
     });
+    if (Buffer.byteLength(payload) > MAX_REQUEST_BYTES) {
+      return Promise.reject(Object.assign(new Error("Web Bible request too large"), { code: -32600 }));
+    }
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

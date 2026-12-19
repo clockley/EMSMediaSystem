@@ -1042,6 +1042,7 @@ function sendPptxSlideToMediaWindow(
   setSharedRendererState({
     stageContentCache: {
       ...stageContentCache,
+      apiBible: false,
       current: `Slide ${Math.max(1, (Number(slideIndex) || 0) + 1)}`,
       ...nextContent,
       serviceItem: queueItemStageLabel(livePptxItem) || "",

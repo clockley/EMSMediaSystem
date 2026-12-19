@@ -1,5 +1,7 @@
+import { challengeHeader, challengeSecret, nextScope, verifyWork } from "./altcha.mjs";
 import { b64urlEncode, json, safeEqual, sha256Hex } from "../../remote-api/src/util.js";
-import { availableBibles, bookMetadata, chapterRows, searchRows } from "./content.mjs";
+import { verifyRequestSignature } from "./request-signature.mjs";
+import { availableBibles, bookMetadata, chapterRows, compactCatalog, searchRows } from "./content.mjs";
 
 const API = "https://rest.api.bible/v1/bibles";
 // 6 hours: well under API.Bible's 24-hour emergency takedown and 30-day recency limits.
@@ -8,7 +10,7 @@ const CATALOG_MAX_AGE = 30 * 60 * 1000;
 const DEVICE_TOKEN_TTL = 24 * 60 * 60; // Seconds; response expiry is Unix milliseconds.
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
-const DEVICE_TOKEN_CONTEXT = encoder.encode("EMS:ems-bible-api:device:ems2:");
+const DEVICE_TOKEN_CONTEXT = "EMS:ems-bible-api:device:ems3:";
 
 class Failure extends Error {
   constructor(status, message, retryAfter) {
@@ -35,34 +37,58 @@ async function optionalCache(operation, task) {
   }
 }
 
-async function readJson(message, limit) {
+async function* boundedBody(message, limit) {
   if (!message.body) throw new Error();
   if (Number(message.headers.get("Content-Length")) > limit) {
     await message.body.cancel().catch(() => {});
     throw new Error();
   }
   const reader = message.body.getReader();
-  const decoder = new TextDecoder();
   let size = 0;
-  let value = "";
-  for (;;) {
-    const { done, value: bytes } = await reader.read();
-    if (done) return JSON.parse(value + decoder.decode());
-    size += bytes.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      throw new Error();
+  try {
+    for (;;) {
+      const { done, value: bytes } = await reader.read();
+      if (done) break;
+      size += bytes.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        throw new Error();
+      }
+      yield bytes;
     }
-    value += decoder.decode(bytes, { stream: true });
+  } finally {
+    reader.releaseLock();
   }
 }
 
-function bytesToBase64(bytes) {
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
+async function readJson(message, limit) {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let value = "";
+  for await (const bytes of boundedBody(message, limit)) {
+    value += decoder.decode(bytes, { stream: true });
   }
-  return btoa(binary);
+  return JSON.parse(value + decoder.decode());
+}
+
+// Both signature verification and authenticated decryption need contiguous
+// bytes. Reuse a single chunk, and grow only as more bytes actually arrive.
+async function readBytes(message, limit) {
+  let body, size = 0;
+  for await (const bytes of boundedBody(message, limit)) {
+    if (!body) {
+      body = bytes;
+    } else {
+      if (size + bytes.length > body.length) {
+        const capacity = Math.min(limit, Math.max(size * 2, size + bytes.length));
+        const larger = new Uint8Array(capacity);
+        larger.set(body.subarray(0, size));
+        body = larger;
+      }
+      body.set(bytes, size);
+    }
+    size += bytes.length;
+  }
+  return body?.subarray(0, size) ?? new Uint8Array();
 }
 
 function base64ToBytes(encoded) {
@@ -82,23 +108,23 @@ async function deriveAesKey(purpose, secret) {
   return crypto.subtle.importKey("raw", material, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-async function encryptPayload(key, value) {
+async function encryptPayload(key, value, additionalData, limit) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = encoder.encode(JSON.stringify(value));
-  const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data));
+  if (data.byteLength > limit) throw new Error("Payload too large");
+  const encrypted = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, key, data));
   const combined = new Uint8Array(iv.length + encrypted.length);
   combined.set(iv, 0);
   combined.set(encrypted, iv.length);
-  return bytesToBase64(combined);
+  return combined;
 }
 
-async function decryptPayload(key, encoded) {
-  const bytes = base64ToBytes(encoded);
-  if (bytes.byteLength <= 12) throw new Error("Ciphertext too short");
+async function decryptPayload(key, bytes, additionalData) {
+  if (bytes.byteLength <= 28) throw new Error("Ciphertext too short");
   const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: bytes.slice(0, 12) },
+    { name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData },
     key,
-    bytes.slice(12),
+    bytes.subarray(12),
   );
   return JSON.parse(new TextDecoder().decode(plain));
 }
@@ -113,16 +139,19 @@ async function receiptKey(env, device) {
 
 async function cacheEncryptionKey(env) {
   const revision = String(env.CACHE_REVISION || "1");
-  return deriveAesKey(`cache:v1:${revision}`, env.API_BIBLE_KEY);
+  return deriveAesKey(`cache:v2:${revision}`, env.API_BIBLE_KEY);
 }
 
 async function issueReceipt(key, token, expires) {
-  return encryptPayload(key, { token, expires });
+  // Only small receipts go on the wire as Base64. Leave room for the
+  // session ID and JSON framing inside the 8 KiB signed request limit.
+  const bytes = await encryptPayload(key, { token, expires }, undefined, 5900);
+  return btoa(String.fromCharCode(...bytes));
 }
 
 async function acceptReceipt(key, value, now) {
   try {
-    const record = await decryptPayload(key, value);
+    const record = await decryptPayload(key, base64ToBytes(value));
     if (record?.expires > now && typeof record.token === "string" && record.token) {
       return record.token;
     }
@@ -150,6 +179,19 @@ function parsePolicies(rawPolicies) {
   return policies;
 }
 
+// A removal overrides discovery and every allowlist. Only an explicit "*" stops
+// the whole provider. The public revision contains neither credentials nor IDs.
+async function removalPolicy(env) {
+  const ids = env.REMOVED_BIBLES === undefined ? [] : env.REMOVED_BIBLES;
+  const disabled = ids === "*";
+  if (!disabled && (!Array.isArray(ids) ||
+      !ids.every(id => typeof id === "string" && /^[a-f0-9]{16}-\d{2}$/.test(id)))) {
+    throw new Failure(503, "Invalid Worker removal configuration.");
+  }
+  const revision = await sha256Hex(JSON.stringify([env.CACHE_REVISION || "1", ids]));
+  return { disabled, removed: new Set(disabled ? [] : ids), revision };
+}
+
 function resolveRequestCountry(request, env) {
   const cfCountry = typeof request.cf?.country === "string" ? request.cf.country.trim().toUpperCase() : "";
   if (/^[A-Z]{2}$/.test(cfCountry) && cfCountry !== "XX" && cfCountry !== "T1") {
@@ -170,14 +212,16 @@ async function deviceSigningKey(env) {
   );
 }
 
-function deviceTokenMessage(payload) {
-  const message = new Uint8Array(DEVICE_TOKEN_CONTEXT.length + payload.length);
-  message.set(DEVICE_TOKEN_CONTEXT);
-  message.set(payload, DEVICE_TOKEN_CONTEXT.length);
+function deviceTokenMessage(payload, keyId) {
+  // Bind the compact token to the exact signing key without enlarging keyring records.
+  const context = encoder.encode(DEVICE_TOKEN_CONTEXT + keyId);
+  const message = new Uint8Array(context.length + payload.length);
+  message.set(context);
+  message.set(payload, context.length);
   return message;
 }
 
-async function issueDeviceCredential(env, deviceId, now) {
+async function issueDeviceCredential(env, deviceId, keyId, now) {
   const key = await deviceSigningKey(env);
   const exp = Math.floor(now / 1000) + DEVICE_TOKEN_TTL;
   // 16 UUID bytes + 8-byte big-endian expiry + full 32-byte HMAC = 80 token characters.
@@ -185,20 +229,20 @@ async function issueDeviceCredential(env, deviceId, now) {
   const hex = deviceId.replace(/-/g, "");
   for (let i = 0; i < 16; i += 1) record[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   new DataView(record.buffer).setBigUint64(16, BigInt(exp));
-  const signature = await crypto.subtle.sign("HMAC", key, deviceTokenMessage(record.subarray(0, 24)));
+  const signature = await crypto.subtle.sign("HMAC", key, deviceTokenMessage(record.subarray(0, 24), keyId));
   record.set(new Uint8Array(signature), 24);
-  return { deviceId, accessToken: `ems2_${b64urlEncode(record)}`, tokenType: "Bearer", expiresAt: exp * 1000 };
+  return { deviceId, accessToken: `ems3_${b64urlEncode(record)}`, tokenType: "Bearer", expiresAt: exp * 1000 };
 }
 
-async function verifyDeviceCredential(env, token, device, now) {
+async function verifyDeviceCredential(env, token, device, keyId, now) {
   if (!env.DEVICE_TOKEN_SECRET) return false;
   const key = await deviceSigningKey(env);
   try {
-    const parts = /^ems2_([A-Za-z0-9_-]{75})$/.exec(token);
+    const parts = /^ems3_([A-Za-z0-9_-]{75})$/.exec(token);
     if (!parts) return false;
     const record = base64ToBytes(parts[1].replace(/-/g, "+").replace(/_/g, "/"));
     if (record.length !== 56 || b64urlEncode(record) !== parts[1] || !await crypto.subtle.verify(
-      "HMAC", key, record.subarray(24), deviceTokenMessage(record.subarray(0, 24)),
+      "HMAC", key, record.subarray(24), deviceTokenMessage(record.subarray(0, 24), keyId),
     )) return false;
     const uuidHex = Array.from(record.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
     const expiry = new DataView(record.buffer).getBigUint64(16);
@@ -212,7 +256,7 @@ async function verifyDeviceCredential(env, token, device, now) {
   }
 }
 
-async function authenticateDevice(request, env, now) {
+async function authenticateDevice(request, env, keyId, now) {
   const rawDevice = (request.headers.get("X-EMS-Device") || "").trim();
   const device = rawDevice.toLowerCase();
   const authorization = request.headers.get("Authorization") || "";
@@ -220,17 +264,17 @@ async function authenticateDevice(request, env, now) {
   if (UUID.test(device) && bearer) {
     const token = bearer[1];
     // Signed credentials never fall back to the legacy registry on verification failure.
-    if (token.startsWith("ems2_")) {
-      if (await verifyDeviceCredential(env, token, device, now)) return device;
-    } else if (/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+    if (token.startsWith("ems3_")) {
+      if (await verifyDeviceCredential(env, token, device, keyId, now)) return device;
+    } else if (!token.startsWith("ems2_")) {
       let devices;
       try {
         devices = typeof env.EMS_DEVICES === "string" ? JSON.parse(env.EMS_DEVICES) : env.EMS_DEVICES;
       } catch {
         throw new Failure(503, "Worker device registry is invalid.");
       }
-      const expectedHash = devices?.[device] || devices?.[rawDevice];
-      if (safeEqual(await sha256Hex(token), expectedHash)) return device;
+      const entry = devices?.[device] || devices?.[rawDevice];
+      if (entry?.publicKey === keyId && safeEqual(await sha256Hex(token), entry.tokenHash)) return device;
     }
   }
   throw new Failure(401, "Check the EMS device ID and Worker access token.");
@@ -247,17 +291,20 @@ async function throttle(binding, key, message) {
   if (result?.success !== true) throw new Failure(429, message, 60);
 }
 
-async function handle(request, env, { fetch, cache, now }) {
+async function handle(request, env, { fetch, cache, openCache, now, signatureNow = now }) {
   const url = new URL(request.url);
   const route = url.pathname;
 
   if (request.method === "GET" && !url.search && route === "/v1/health") {
+    const policy = await removalPolicy(env);
     return json(200, {
       ok: true,
       service: "ems-bible-api",
       domain: String(env.WORKER_DOMAIN || "bible-api.ems.church"),
       planKind: String(env.PLAN_KIND || "commercial"),
       protocol: 1,
+      purgeRevision: policy.revision,
+      disabled: policy.disabled,
     });
   }
 
@@ -268,6 +315,8 @@ async function handle(request, env, { fetch, cache, now }) {
   ) {
     throw new Failure(404, "Unknown Bible operation.");
   }
+  const removal = await removalPolicy(env);
+  if (removal.disabled) throw new Failure(403, "Bible service disabled.");
   if (!env.API_BIBLE_KEY || (!env.EMS_DEVICES && !env.DEVICE_TOKEN_SECRET) || !env.VIEWS) {
     throw new Failure(503, "Worker is not configured.");
   }
@@ -281,27 +330,64 @@ async function handle(request, env, { fetch, cache, now }) {
   const ipKey = `ip:${await sha256Hex(ip)}`;
   await throttle(env.IP_LIMITER, ipKey, "Too many requests from this IP.");
 
-  if (route === "/v1/enroll") {
+  const enrolling = route === "/v1/enroll";
+  if (enrolling) {
     if (!env.DEVICE_TOKEN_SECRET) throw new Failure(503, "Public enrollment is not configured.");
+    if (typeof env.ENROLLMENT_PRESSURE?.limit !== "function") throw new Failure(503, "Configure enrollment throttling.");
     await throttle(env.ENROLLMENT_LIMITER, ipKey, "Too many enrollment requests.");
-    const input = await readJson(request, 1024).catch(() => null);
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length) {
-      throw new Failure(400, "Enrollment requires an empty JSON object.");
-    }
-    const hasCredentials = request.headers.has("Authorization") || request.headers.has("X-EMS-Device");
-    const device = hasCredentials ? await authenticateDevice(request, env, now()) : crypto.randomUUID();
-    if (hasCredentials) await throttle(env.LIMITER, device, "Too many requests.");
-    return json(200, await issueDeviceCredential(env, device, now()));
   }
 
-  const device = await authenticateDevice(request, env, now());
-  await throttle(env.LIMITER, device, "Too many requests.");
+  let body, input;
+  try {
+    body = await readBytes(request, enrolling ? 1024 : 8192);
+    input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+  } catch {
+    throw new Failure(400, "Invalid request.");
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input) || (enrolling && Object.keys(input).length)) {
+    throw new Failure(400, enrolling ? "Enrollment requires an empty JSON object." : "Invalid request.");
+  }
+  const hasCredentials = request.headers.has("Authorization");
+  if (hasCredentials !== request.headers.has("X-EMS-Device") || (!enrolling && !hasCredentials) ||
+      (hasCredentials && (request.headers.get("Authorization").length > 135 || request.headers.get("X-EMS-Device").length > 36))) {
+    throw new Failure(401, "Incomplete EMS device credentials.");
+  }
+  const proof = await verifyRequestSignature(request, body, signatureNow());
+  if (!proof) throw new Failure(403, "Invalid EMS request signature. Update EMS and check the system clock.");
+  const device = hasCredentials ? await authenticateDevice(request, env, proof.keyId, now()) : "";
+  if (hasCredentials) await throttle(env.LIMITER, device, "Too many requests.");
   if (route === "/v1/search") {
     await throttle(env.SEARCH_LIMITER, device, "Too many search requests.");
   }
-  const input = await readJson(request, 8192).catch(() => null);
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    throw new Failure(400, "Invalid request.");
+
+  const operation = enrolling && hasCredentials ? "renew" : route.slice(4);
+  const submission = request.headers.get("X-EMS-Altcha");
+  let secret, claim;
+  try {
+    // View reporting still requires a valid signature, but never a puzzle.
+    if (operation !== "view") secret = await challengeSecret(env);
+    const ticket = secret && submission
+      ? await verifyWork(submission, secret, proof.keyId, device, operation) : null;
+    claim = await env.REQUEST_NONCES.getByName(proof.keyId)
+      .claim(proof.nonce, proof.expiresAt, operation, ticket);
+    if (claim?.status === "challenge" && secret) {
+      // Detect bursts of installations rotating keys behind one IP.
+      const pressure = operation === "enroll" && !(await env.ENROLLMENT_PRESSURE.limit({ key: ipKey })).success;
+      return json(428, { error: "A fresh EMS proof of work is required." },
+        await challengeHeader(secret, proof.keyId, device, operation, claim.count, pressure));
+    }
+  } catch {
+    throw new Failure(503, "Request protection is unavailable.");
+  }
+  if (claim?.status === "replay") throw new Failure(409, "Duplicate or expired EMS request.");
+  if (claim?.status !== "ok") throw new Failure(503, "Request protection is unavailable.");
+
+  async function success(data, nextDevice = device) {
+    return json(200, data, await challengeHeader(secret, proof.keyId, nextDevice, nextScope(operation), claim.count));
+  }
+  if (enrolling) {
+    const credential = await issueDeviceCredential(env, device || crypto.randomUUID(), proof.keyId, now());
+    return success(credential, credential.deviceId);
   }
 
   if (route === "/v1/view") {
@@ -315,29 +401,31 @@ async function handle(request, env, { fetch, cache, now }) {
     return json(202, { accepted: true });
   }
 
+  if (removal.removed.has(input.id)) throw new Failure(403, "Translation unavailable.");
   const country = resolveRequestCountry(request, env);
   const policies = parsePolicies(env.BIBLES);
   const planKind = String(env.PLAN_KIND || "commercial");
 
   // Catalog entries are shared across users/countries; authorization is applied after retrieval.
+  if (openCache) cache = await optionalCache("open", openCache);
   const catalogScope = await sha256Hex(
-    JSON.stringify(["catalog:v2", env.API_BIBLE_KEY, env.CACHE_REVISION]),
+    JSON.stringify(["catalog:v3", env.API_BIBLE_KEY, removal.revision]),
   );
-  const scope = await sha256Hex(
-    JSON.stringify(["content:v2", env.API_BIBLE_KEY, env.CACHE_REVISION, planKind, country, policies]),
-  );
-  const storageKey = await cacheEncryptionKey(env);
+  const storageKey = cache && await cacheEncryptionKey(env);
 
   async function load(path, normalize, updatedAt = "", {
-    cacheScope = scope, maxAge = MAX_AGE, maxBytes = 2 * 1024 * 1024,
+    cacheScope, maxAge = MAX_AGE, maxBytes = 2 * 1024 * 1024,
   } = {}) {
     const hash = await sha256Hex(JSON.stringify([cacheScope, path, updatedAt]));
+    // Authenticate the exact cache slot, including route, policy and revision.
+    const additionalData = encoder.encode(hash);
     const key = new Request(`${url.origin}/_ems_bible/${hash}`);
     const hit = cache ? await optionalCache("match", () => cache.match(key)) : null;
     if (hit) {
       try {
-        const envelope = await hit.json();
-        const record = await decryptPayload(storageKey, envelope?.ciphertext || "");
+        // 12-byte random IV followed by AES-GCM ciphertext and its 16-byte tag.
+        const bytes = await readBytes(hit, maxBytes + 28);
+        const record = await decryptPayload(storageKey, bytes, additionalData);
         const age = now() - record.at;
         if (age >= 0 && age < maxAge) return record;
       } catch {}
@@ -371,21 +459,17 @@ async function handle(request, env, { fetch, cache, now }) {
       throw new Failure(502, "API.Bible returned an invalid or oversized response.");
     }
     const record = { at, data: normalize(value) };
+    value = null;
     if (cache) {
       await optionalCache("put", async () => {
-        const ciphertext = await encryptPayload(storageKey, record);
-        await cache.put(
-          key,
-          Response.json(
-            { v: 1, ciphertext },
-            {
-              headers: {
-                "Cache-Control": `public, max-age=${Math.floor(maxAge / 1000)}`,
-                "Cache-Tag": "ems-bible",
-              },
-            },
-          ),
-        );
+        const ciphertext = await encryptPayload(storageKey, record, additionalData, maxBytes);
+        await cache.put(key, new Response(ciphertext, {
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "Cache-Control": `public, max-age=${Math.floor(maxAge / 1000)}`,
+            "Cache-Tag": "ems-bible",
+          },
+        }));
       });
     }
     return record;
@@ -395,29 +479,33 @@ async function handle(request, env, { fetch, cache, now }) {
     "?include-full-details=true",
     (value) => {
       if (!Array.isArray(value?.data)) throw new Failure(502, "Invalid API.Bible catalog.");
-      return value.data;
+      return compactCatalog(value.data).filter(bible => !removal.removed.has(bible.id));
     },
     "",
     { cacheScope: catalogScope, maxAge: CATALOG_MAX_AGE, maxBytes: 8 * 1024 * 1024 },
   );
-  const versions = availableBibles(catalog.data, policies, country, planKind);
-  if (!versions.length) throw new Failure(403, "No translations enabled here.");
   if (route === "/v1/versions") {
-    return json(200, { versions, planKind });
+    const versions = availableBibles(catalog.data, policies, country, planKind);
+    if (!versions.length) throw new Failure(403, "No translations enabled here.");
+    return success({ versions, planKind, purgeRevision: removal.revision });
   }
 
-  // Re-check current catalog permissions before serving any cached Scripture content.
-  const bible = versions.find((v) => v.id === input.id);
+  // Re-check current catalog permissions before serving any cached Scripture.
+  const [bible] = typeof input.id === "string"
+    ? availableBibles(catalog.data, policies, country, planKind, input.id) : [];
   if (!bible) throw new Failure(403, "Translation unavailable.");
+  const scope = await sha256Hex(
+    JSON.stringify(["content:v3", env.API_BIBLE_KEY, removal.revision, planKind, country, policies]),
+  );
   const prefix = `/${bible.id}`;
 
   if (route === "/v1/books") {
     const books = await load(
       `${prefix}/books?include-chapters=true`,
       (value) => bookMetadata(value.data),
-      bible.updatedAt,
+      bible.updatedAt, { cacheScope: scope },
     );
-    return json(200, { books: books.data });
+    return success({ books: books.data });
   }
 
   if (route === "/v1/search") {
@@ -444,11 +532,11 @@ async function handle(request, env, { fetch, cache, now }) {
           token,
         };
       },
-      bible.updatedAt,
+      bible.updatedAt, { cacheScope: scope },
     );
     const key = await receiptKey(env, device);
     const receipt = await issueReceipt(key, searchRecord.data.token, searchRecord.at + 2 * MAX_AGE);
-    return json(200, {
+    return success({
       results: searchRecord.data.results,
       total: searchRecord.data.total,
       receipt,
@@ -486,12 +574,12 @@ async function handle(request, env, { fetch, cache, now }) {
         copyright: String(data.copyright || "").trim(),
       };
     },
-    bible.updatedAt,
+    bible.updatedAt, { cacheScope: scope },
   );
   const { rows, token, copyright } = chapter.data;
   const key = await receiptKey(env, device);
   const receipt = await issueReceipt(key, token, chapter.at + 2 * MAX_AGE);
-  return json(200, { rows, receipt, copyright, maxAgeMs: MAX_AGE });
+  return success({ rows, receipt, copyright, maxAgeMs: MAX_AGE });
 }
 
 export async function serve(request, env, runtime) {
@@ -537,10 +625,9 @@ export async function deliverViews(batch, send = fetch) {
 
 export default {
   async fetch(request, env) {
-    const cache = typeof caches !== "undefined" && caches?.open
-      ? await optionalCache("open", () => caches.open("ems-bible-v1"))
-      : null;
-    return serve(request, env, { fetch, cache, now: Date.now });
+    const openCache = typeof caches !== "undefined" && caches?.open
+      ? () => caches.open("ems-bible-v2") : null;
+    return serve(request, env, { fetch, openCache, now: Date.now });
   },
   queue(batch) {
     return deliverViews(batch);

@@ -189,38 +189,52 @@ function countryAllowedByPolicy(policy, country) {
   return Boolean(country) && policy.countries.includes(country);
 }
 
-function countryAllowedByCatalog(bible, country) {
-  if (!/^[A-Z]{2}$/.test(country) || country === "XX" || !Array.isArray(bible.countries)) return false;
-  // The API schema describes these as availability countries. Unknown/missing IDs never imply worldwide access.
-  return bible.countries.some((entry) => typeof entry?.id === "string" && entry.id.toUpperCase() === country);
-}
-
-export function availableBibles(data, policies, country, planKind = "commercial") {
-  if (!Array.isArray(data)) throw new Error("Invalid catalog");
-  const starterPlan = String(planKind || "").toLowerCase() === "starter";
-  const versions = [];
+// Keep the upstream grant for every country, independently of the requesting
+// device, location and operator policy. Drop unused nested catalog metadata
+// before serialization. The original names determine KJV restrictions.
+export function compactCatalog(data) {
+  const catalog = [];
   for (const bible of data) {
-    if (!/^[a-f0-9]{16}-\d{2}$/.test(bible?.id) || bible.type !== "text" ||
+    if (typeof bible?.id !== "string" || !/^[a-f0-9]{16}-\d{2}$/.test(bible.id) || bible.type !== "text" ||
         typeof bible.abbreviation !== "string" || !bible.abbreviation.trim() ||
-        typeof bible.name !== "string" || !bible.name.trim()) continue;
-    const policy = policies.find((p) => p.id === bible?.id);
-    if (policies.length && !policy) continue;
-    if (!countryAllowedByCatalog(bible, country) || (policy && !countryAllowedByPolicy(policy, country))) continue;
-    if (isAuthorizedVersionKjv(bible) && (!country || country === "XX" || RESTRICTED_KJV_COUNTRIES.has(country))) {
-      continue;
+        typeof bible.name !== "string" || !bible.name.trim() || !Array.isArray(bible.countries)) continue;
+    const grants = new Set();
+    for (const entry of bible.countries) {
+      if (typeof entry?.id === "string" && /^[A-Za-z]{2}$/.test(entry.id)) grants.add(entry.id.toUpperCase());
     }
-    const copyright = typeof bible.copyright === "string" ? bible.copyright.trim() : "";
-    const notice = policy?.notice.trim() || copyright;
-    if (!notice) continue;
-    // API access alone does not establish public-domain status; retain attribution by default.
-    const publicDomain = policy?.publicDomain === true;
-    versions.push({
-      id: bible.id,
-      updatedAt: bible.updatedAt || "",
+    if (!grants.size) continue;
+    catalog.push({
+      id: bible.id, updatedAt: bible.updatedAt || "",
       abbreviation: String(bible.abbreviationLocal || bible.abbreviation).trim(),
       name: String(bible.nameLocal || bible.name).trim(),
       language: String(bible.language?.name || bible.language?.id || "").trim(),
-      copyright,
+      copyright: typeof bible.copyright === "string" ? bible.copyright.trim() : "",
+      countries: [...grants].join(" "), kjv: isAuthorizedVersionKjv(bible),
+    });
+  }
+  return catalog;
+}
+
+export function availableBibles(data, policies, country, planKind = "commercial", requestedId = null) {
+  if (!Array.isArray(data)) throw new Error("Invalid catalog");
+  if (!/^[A-Z]{2}$/.test(country) || country === "XX") return [];
+  const starterPlan = String(planKind || "").toLowerCase() === "starter";
+  const versions = [];
+  for (const bible of data) {
+    if (requestedId !== null && bible.id !== requestedId) continue;
+    const policy = policies.find((p) => p.id === bible.id);
+    if (policies.length && !policy) continue;
+    // Codes are always two ASCII letters separated by spaces.
+    if (!bible.countries.includes(country) || (policy && !countryAllowedByPolicy(policy, country))) continue;
+    if (bible.kjv && RESTRICTED_KJV_COUNTRIES.has(country)) continue;
+    const { id, updatedAt, abbreviation, name, language, copyright } = bible;
+    const notice = policy?.notice.trim() || copyright;
+    if (!notice) continue;
+    if (requestedId !== null) return [{ id, updatedAt }];
+    // API access alone does not establish public-domain status; retain attribution by default.
+    const publicDomain = policy?.publicDomain === true;
+    versions.push({
+      id, updatedAt, abbreviation, name, language, copyright,
       notice,
       shortText: policy?.shortText.trim() || copyright,
       infoUrl: policy?.infoUrl.trim() || "https://api.bible",

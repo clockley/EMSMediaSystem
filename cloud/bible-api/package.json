@@ -3,9 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test ../../tests/api_bible*.test.mjs",
+    "test": "node --test ../../tests/api_bible*.test.mjs test/*.test.mjs",
     "dev": "wrangler dev --local --ip 127.0.0.1 --port 8788",
     "check": "wrangler deploy --dry-run"
   },
-  "devDependencies": { "wrangler": "4.107.0" }
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "miniflare": "4.20260701.0",
+    "wrangler": "4.107.0"
+  },
+  "dependencies": {
+    "altcha-lib": "2.10.0"
+  }
 }

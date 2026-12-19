@@ -127,6 +127,22 @@ test("every playable kind is displayable, headings never are", () => {
   ]);
 });
 
+test("a purge clears live and scheduled Scripture without discarding songs or revision checks", () => {
+  const view = {
+    ...emptyView(), liveId: "verse", scheduleRevision: 4, stateRevision: 5,
+    items: [{ id: "verse", kind: "scripture", text: "removed" }, { id: "song", kind: "song", text: "kept" }],
+    scripture: { text: "removed" }, slides: { kind: "scripture", text: "removed" },
+  };
+  const next = reduce(view, parseHost(JSON.stringify({ v: 1, type: "bible.purge" })));
+  assert.equal(next.liveId, "");
+  assert.equal(next.scripture, null);
+  assert.equal(next.slides, null);
+  assert.equal(next.items[0].text, "");
+  assert.equal(next.items[1].text, "kept");
+  assert.equal(reduce(next, { type: "snapshot", revision: 3, items: view.items }), next);
+  assert.equal(reduce(next, { type: "state", revision: 4, scripture: view.scripture }), next);
+});
+
 test("the live scripture is validated and clamped", () => {
   const state = parseHost(JSON.stringify({
     v: 1, type: "presentation.state", revision: 1, scheduleRevision: 1, selectedItemId: "a", liveItemId: "a",

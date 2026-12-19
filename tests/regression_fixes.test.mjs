@@ -84,7 +84,7 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   const context = {
     app: { on: (_, listener) => { quit = listener; }, quit: () => events.push("quit") },
     win: null, quitCleanupComplete: false, quitCleanupStarted: false,
-    pptxThumbnailService: null, bibleRpcClient: { close() {} }, remoteService: { close() {} },
+    pptxThumbnailService: null, bibleService: { close() {} }, remoteService: { close() {} },
     atemService: { stop() {} }, mediaWatcher: { closeAll() {} }, mediaLibrary: { close() {} },
     settings: { flush: () => settings.promise }, cleanupMediaStagingDir() {},
     unsavedProjections: new Map([["id", {}]]), flushProjectionWrites: () => writes.promise,

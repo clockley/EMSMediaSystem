@@ -333,6 +333,8 @@ export function parseHost(frame, cachedSnapshot = null) {
   }
   if (!m || typeof m !== "object" || m.v !== PROTOCOL_VERSION) return null;
   switch (m.type) {
+    case "bible.purge":
+      return { type: "bible.purge" };
     case "hello":
       return { type: "hello", capabilities: Array.isArray(m.capabilities) ? m.capabilities.filter((c) => typeof c === "string").slice(0, 16) : [] };
     case "pong":
@@ -410,6 +412,15 @@ export const emptyView = () => ({
 
 /** Folds one validated host message into the view. Stale state never wins. */
 export function reduce(view, msg) {
+  if (msg.type === "bible.purge") {
+    return {
+      ...view,
+      items: view.items.map(item => item.kind === "scripture" ? { ...item, text: "" } : item),
+      liveId: view.items.some(item => item.id === view.liveId && item.kind === "scripture") ? "" : view.liveId,
+      scripture: null,
+      slides: view.slides?.kind === "scripture" ? null : view.slides,
+    };
+  }
   if (msg.type === "snapshot") {
     if (msg.revision < view.scheduleRevision) return view;
     return { ...view, items: msg.items, scheduleRevision: msg.revision, truncated: msg.truncated };

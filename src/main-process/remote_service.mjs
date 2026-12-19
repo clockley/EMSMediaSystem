@@ -393,6 +393,29 @@ export class RemoteService {
     this.client.notify("remote.updateState", this.tracker.toRpc({ stateOnly }));
   }
 
+  purgeBible() {
+    // A previously requested slide list or command reply can also carry text.
+    this.failRendererRequests();
+    const tracker = this.tracker;
+    const items = tracker.items.map(item => {
+      if (item.kind !== "scripture") return item;
+      const { text, ...reference } = item;
+      return reference;
+    });
+    tracker.update({
+      items, sources: tracker.sources, selectedItemId: tracker.selectedItemId,
+      liveItemId: tracker.item(tracker.liveItemId)?.kind === "scripture" ? "" : tracker.liveItemId,
+      slides: tracker.slides?.kind === "scripture" ? null : tracker.slides,
+      scripture: null,
+    });
+    // Send even when the schedule is unchanged. A phone can be browsing an
+    // unrelated chapter without any Scripture on the live display.
+    if (this.state === "on" &&
+        !this.client.notify("remote.updateState", { ...tracker.toRpc(), purgeBible: true })) {
+      throw new Error("Could not send remote Bible purge.");
+    }
+  }
+
   // ---- Phone actions (requested by the sidecar) --------------------------
 
   /** The approved, currently connected device behind a request, or a rejection. */

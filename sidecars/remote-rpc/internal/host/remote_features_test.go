@@ -14,6 +14,25 @@ import (
 
 const thumbToken = "0123456789abcdef"
 
+func TestBiblePurgeReachesBrowsingPhoneEvenWithUnchangedSchedule(t *testing.T) {
+	r := newRig(t)
+	r.pushState(3, 5)
+	p, _ := r.pairAndConnect()
+	hello(r, p)
+	eventually(t, "connected", func() bool { return p.lastOf("presentation.state") != nil })
+	r.svc.mu.Lock()
+	update := r.svc.state
+	r.svc.mu.Unlock()
+	update.PurgeBible = true
+	if err := r.svc.UpdateState(update); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(p.sentTypes(), ",")
+	if !strings.HasSuffix(got, "bible.purge,schedule.snapshot,presentation.state") {
+		t.Fatalf("missing purge or wrong delivery order: %s", got)
+	}
+}
+
 func richItems() []protocol.Item {
 	return []protocol.Item{
 		{ID: "aud1", Kind: protocol.KindAudio, Name: "Prelude", Displayable: true},

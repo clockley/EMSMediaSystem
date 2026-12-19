@@ -15,4 +15,7 @@
     <Compile Include="src/**/*.cs" />
     <InternalsVisibleTo Include="WebBibleRpc.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Altcha" Version="1.2.0" />
+  </ItemGroup>
 </Project>

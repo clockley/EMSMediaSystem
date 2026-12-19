@@ -510,6 +510,7 @@ function updateSlideSelection(liveIndex) {
 function renderItemPage() {
   const item = pickedItem();
   if (!item) {
+    el.itemPreview.textContent = "";
     clearTimeout(slideRetryTimer);
     if (!el.itemPage.hidden) {
       el.itemPage.hidden = true;
@@ -684,7 +685,10 @@ function renderNow() {
   el.nowClear.disabled = busy;
 
   el.nowPos.hidden = !liveSlides || liveSlides.count < 2;
-  if (!has) return;
+  if (!has) {
+    el.nowTitle.textContent = el.nowLabel.textContent = el.nowText.textContent = "";
+    return;
+  }
 
   const title = liveSlides?.title || item?.name || "On screen";
   const label = liveSlides?.label || "";
@@ -796,6 +800,9 @@ function renderDock() {
   if (target) {
     el.armShow.textContent = target.buttonText || target.verb;
     el.armShow.setAttribute("aria-label", `${target.verb} ${target.label}`);
+  } else {
+    el.armShow.textContent = "";
+    el.armShow.removeAttribute("aria-label");
   }
   // A choice made in the list comes first; otherwise the service order carries on.
   const next = target || pickedId ? null : upNext();
@@ -1265,8 +1272,9 @@ function settleQuery(msg) {
   return true;
 }
 
-function dropQueries() {
+function dropQueries({ keepThumbnails = false } = {}) {
   for (const [id, q] of queries) {
+    if (keepThumbnails && q.replyType === "thumbnail") continue;
     clearTimeout(q.timer);
     q.reject(new Error("closed"));
     queries.delete(id);
@@ -1559,7 +1567,36 @@ function endSession() {
   releaseWake();
 }
 
+// Bound local display time even if the host goes silent while the browser
+// is suspended. Navigation and subsequent frames do not extend this window.
+let scriptureDeadline = 0;
+let scriptureTimer;
+function forgetScripture() {
+  clearTimeout(scriptureTimer);
+  scriptureDeadline = 0;
+  cachedSnapshot = null;
+  const scriptureOpen = pickedItem()?.kind === "scripture";
+  view = reduce(view, { type: "bible.purge" });
+  if (scriptureOpen) {
+    pickedId = "";
+    pickedSlide = -1;
+  }
+  queued = null;
+  if (inflight && (!inflight.itemId || findItem(inflight.itemId)?.kind === "scripture")) clearInflight();
+  dropQueries({ keepThumbnails: true });
+  clearTimeout(slideRetryTimer);
+  slideCache.clear();
+  clearSlideCards();
+  bibleTab.reset();
+  if (tab === "bible") showTab("schedule");
+  render();
+}
+
 function sessionReset() {
+  clearTimeout(scriptureTimer);
+  scriptureDeadline = 0;
+  // A reconnect token must never retain Scripture in a disconnected tab.
+  if (cachedSnapshot?.items.some(item => item.kind === "scripture" && item.text)) cachedSnapshot = null;
   view = emptyView();
   pickedId = "";
   pickedSlide = -1;
@@ -1607,7 +1644,18 @@ function onHost(msg) {
     banner("");
     updateBusyControls();
   }
+  if (!scriptureDeadline && (msg.scripture || msg.slides?.kind === "scripture" ||
+      msg.items?.some(item => item.kind === "scripture" && item.text) ||
+      (msg.type === "bible.result" && msg.op === "chapter") ||
+      msg.data?.kind === "scripture")) {
+    const lifetime = 6 * 60 * 60_000;
+    scriptureDeadline = Date.now() + lifetime;
+    scriptureTimer = setTimeout(forgetScripture, lifetime);
+  }
   switch (msg.type) {
+    case "bible.purge":
+      forgetScripture();
+      return;
     case "hello":
       attempt = 0;
       helloed = true;
@@ -1852,6 +1900,7 @@ function releaseWake() {
 }
 
 document.addEventListener("visibilitychange", () => {
+  if (scriptureDeadline && Date.now() >= scriptureDeadline) forgetScripture();
   if (document.visibilityState !== "visible") {
     clearProbe();
     scheduleKeepalive();

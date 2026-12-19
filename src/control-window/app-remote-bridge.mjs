@@ -263,6 +263,13 @@ export function installMobileRemote({ invoke, on, send }) {
     queuePublish();
   }
 
+  window.addEventListener("ems-bible-purged", () => {
+    cachedItems = null;
+    itemsKey = lastSlideState = "";
+    scheduleDirty = true;
+    if (publishTimer) publish(true);
+  });
+
   function startPublishing() {
     if (publishTimer) return;
     window.addEventListener("ems-schedule-selection-changed", queuePublish);
