@@ -5,7 +5,7 @@ import { challengeFrom, solve } from "../cloud/bible-api/test/altcha-client.mjs"
 import { newInstallation, nonceStore, signRequest } from "./helpers/bible-signatures.mjs";
 import { deliverViews, serve as handleRequest } from "../cloud/bible-api/src/index.mjs";
 import { SharedCache } from "../cloud/bible-api/src/shared-cache.mjs";
-import { bookMetadata, chapterRows, compactCatalog, isAuthorizedVersionKjv } from "../cloud/bible-api/src/content.mjs";
+import { bookMetadata, chapterRows, compactCatalog, isAuthorizedVersionKjv, resolvePublisherInfoUrl } from "../cloud/bible-api/src/content.mjs";
 
 const DEVICE_A = "123e4567-e89b-12d3-a456-426614174000";
 const DEVICE_B = "223e4567-e89b-12d3-a456-426614174999";
@@ -836,7 +836,7 @@ test("automatic attribution retains copyright and does not infer public-domain s
     id: CSB_ID, updatedAt: "2026-12-01T00:00:00.000Z",
     abbreviation: "CSB local", name: "Localized Bible", language: "eng",
     copyright: "Public Domain", notice: "Public Domain", shortText: "Public Domain",
-    infoUrl: "https://api.bible", publicDomain: false, requiresAttribution: true, apiBibleUrl: "",
+    infoUrl: "", publicDomain: false, requiresAttribution: true, apiBibleUrl: "",
   });
   h.env.PLAN_KIND = "starter";
   const starter = await (await h.request()).json();
@@ -844,6 +844,79 @@ test("automatic attribution retains copyright and does not infer public-domain s
   assert.equal(starter.versions[1].apiBibleUrl, "https://api.bible");
   assert.equal(starter.versions[1].requiresAttribution, true);
   assert.equal(h.catalogCalls, 1);
+});
+
+test("resolvePublisherInfoUrl extracts and matches IP-holder sites without inventing api.bible", async () => {
+  const realWorldCases = [
+    ["Amplified® Bible, Copyright © 2015, The Lockman Foundation. All rights reserved. lockman.org", "https://lockman.org"],
+    ["Christian Standard Bible® and CSB® are federally registered trademarks of Holman Bible Publishers. All rights reserved. bhpublishinggroup.com", "https://bhpublishinggroup.com"],
+    ["New American Standard Bible®, Copyright © 1995, The Lockman Foundation. All rights reserved. lockman.org", "https://lockman.org"],
+    ["New American Standard Bible® 2020, Copyright © 2020, The Lockman Foundation. All rights reserved. lockman.org", "https://lockman.org"],
+    ["Holy Bible, New Living Translation, Copyright © 2014, Tyndale House Publishers. All rights reserved. tyndale.com", "https://tyndale.com"],
+    ["Holy Bible, New Living Translation, Catholic Edition, Copyright © 2015, Tyndale House Publishers. All rights reserved. tyndale.com", "https://tyndale.com"],
+    ["Holy Bible, New Living Translation, Anglicized, Copyright © 2015, Tyndale House Publishers. All rights reserved. tyndale.com", "https://tyndale.com"],
+    ["New King James Version®, Copyright © 1982, Thomas Nelson. All rights reserved. http://harpercollins.com", "https://harpercollins.com"],
+    ["Good News Translation in Today’s English Version- Second Edition Copyright, Copyright © 1992 American Bible Society. All rights reserved. http://americanbible.org", "https://americanbible.org"],
+  ];
+  for (const [copyright, expected] of realWorldCases) {
+    assert.equal(resolvePublisherInfoUrl({ copyright }), expected, copyright);
+  }
+
+  // Publisher-name fallback when copyright omits the domain.
+  assert.equal(
+    resolvePublisherInfoUrl({ copyright: "Copyright © 2017 by Holman Bible Publishers" }),
+    "https://bhpublishinggroup.com",
+  );
+  assert.equal(
+    resolvePublisherInfoUrl({ copyright: "Copyright © 2020, The Lockman Foundation" }),
+    "https://lockman.org",
+  );
+  assert.equal(
+    resolvePublisherInfoUrl({ copyright: "Copyright © 2015, Tyndale House Publishers" }),
+    "https://tyndale.com",
+  );
+  assert.equal(
+    resolvePublisherInfoUrl({ copyright: "Copyright © 1982, Thomas Nelson" }),
+    "https://harpercollins.com",
+  );
+  assert.equal(
+    resolvePublisherInfoUrl({ copyright: "Copyright © 1992 American Bible Society" }),
+    "https://americanbible.org",
+  );
+
+  // Extract from upstream info when copyright has no URL or known publisher.
+  assert.equal(
+    resolvePublisherInfoUrl({
+      copyright: "All rights reserved.",
+      info: "For licensing terms visit https://publisher-rights.org/permissions.",
+    }),
+    "https://publisher-rights.org/permissions",
+  );
+
+  // Ignore non-publisher hosts, emails, credentials, ports, localhost, and raw IPs.
+  assert.equal(
+    resolvePublisherInfoUrl({
+      copyright: "Hosted by https://api.bible and https://creativecommons.org/licenses/by/4.0/",
+      info: "Contact permissions@unknownpress.org or http://127.0.0.1:8080/docs or https://user:pass@evil.org or https://localhost/test",
+    }),
+    "",
+  );
+  assert.equal(
+    resolvePublisherInfoUrl({ copyright: "Public Domain" }),
+    "",
+  );
+
+  // Verify Worker catalog discovery emits the resolved infoUrl and BIBLES policy still overrides it.
+  const h = createCatalogHarness();
+  h.upstream.catalog[1].copyright = "Copyright © 2017 by Holman Bible Publishers";
+  const autoResponse = await (await h.request()).json();
+  assert.equal(autoResponse.versions[0].infoUrl, "");
+  assert.equal(autoResponse.versions[1].infoUrl, "https://bhpublishinggroup.com");
+  assert.equal(autoResponse.versions[1].apiBibleUrl, "");
+
+  h.env.BIBLES = [translationPolicy({ infoUrl: "https://override.bhpublishinggroup.com/terms" })];
+  const policyResponse = await (await h.request()).json();
+  assert.equal(policyResponse.versions[0].infoUrl, "https://override.bhpublishinggroup.com/terms");
 });
 
 test("incomplete or unsupported catalog metadata fails closed without hiding valid translations", async (t) => {

@@ -239,6 +239,8 @@ const bibleAPI = {
       : callBible("bible.suggestReferences", [version, input]),
   reportUsage: (event) => callBible("bible.reportUsage", [event]),
   openAttributionUrl: (version, url) => callBible("bible.openAttributionUrl", [version, url]),
+  openCopyrightPage: (version = "") =>
+    ipcRenderer.invoke("open-bible-copyright-window", version ? { version } : {}),
   listProviders: () => callBible("bible.providers.list", []),
   configureProvider: (providerId, config) =>
     callBible("bible.providers.configure", [providerId, config]),

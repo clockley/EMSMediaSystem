@@ -199,6 +199,108 @@ function countryAllowedByPolicy(policy, country) {
   return Boolean(country) && policy.countries.includes(country);
 }
 
+const KNOWN_PUBLISHER_INFO_URLS = [
+  { pattern: /\blockman\s+foundation\b/i, url: "https://lockman.org" },
+  { pattern: /\bholman\s+bible\s+publishers?\b|\bb\s*&\s*h\s+publishing\b/i, url: "https://bhpublishinggroup.com" },
+  { pattern: /\btyndale\s+house\b/i, url: "https://tyndale.com" },
+  { pattern: /\bthomas\s+nelson\b|\bharpercollins\b/i, url: "https://harpercollins.com" },
+  { pattern: /\bamerican\s+bible\s+society\b/i, url: "https://americanbible.org" },
+];
+
+const IGNORED_PUBLISHER_HOSTS = [
+  "api.bible",
+  "w3.org",
+  "xmlns.com",
+  "schema.org",
+  "creativecommons.org",
+  "localhost",
+  "example.com",
+  "example.org",
+  "example.net",
+];
+
+const IGNORED_PUBLISHER_SUFFIXES = [
+  ".local",
+  ".internal",
+  ".invalid",
+  ".test",
+  ".example",
+];
+
+function isIgnoredPublisherHost(hostname) {
+  const host = hostname.toLowerCase();
+  if (IGNORED_PUBLISHER_HOSTS.some((blocked) => host === blocked || host.endsWith(`.${blocked}`))) {
+    return true;
+  }
+  return IGNORED_PUBLISHER_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+function normalizePublisherUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().replace(/[.,;:!?)\]}'"<>]+$/g, "");
+  if (!trimmed) return "";
+  let candidate = trimmed;
+  if (/^http:\/\//i.test(candidate)) {
+    candidate = "https://" + candidate.slice(7);
+  } else if (!/^https:\/\//i.test(candidate)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(candidate)) return "";
+    candidate = "https://" + candidate;
+  }
+  let url;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return "";
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return "";
+  const host = url.hostname.toLowerCase();
+  if (
+    !/^[a-z0-9.-]+$/.test(host) ||
+    !host.includes(".") ||
+    host.startsWith(".") ||
+    host.endsWith(".") ||
+    host.includes("..") ||
+    /^\d+(?:\.\d+){3}$/.test(host) ||
+    host.includes(":") ||
+    isIgnoredPublisherHost(host)
+  ) {
+    return "";
+  }
+  return url.pathname === "/" && !url.search && !url.hash ? url.origin : url.toString();
+}
+
+function extractUrlFromText(text) {
+  if (typeof text !== "string" || !text) return "";
+  const explicitPattern = /https?:\/\/[^\s<>"'`]+/gi;
+  for (const match of text.matchAll(explicitPattern)) {
+    const normalized = normalizePublisherUrl(match[0]);
+    if (normalized) return normalized;
+  }
+  const barePattern =
+    /(?<![@\w./-])(?:www\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.(?:co\.uk|org\.uk|com\.au|com\.br|org|com|net|edu|gov|bible|church|info|co|uk|us|ca|au|de|fr|es|br|nz|za|io)(?:\/[^\s<>"'`]*)?(?![a-z0-9-])/gi;
+  for (const match of text.matchAll(barePattern)) {
+    const normalized = normalizePublisherUrl(match[0]);
+    if (normalized) return normalized;
+  }
+  return "";
+}
+
+function matchKnownPublisherUrl(text) {
+  if (typeof text !== "string" || !text) return "";
+  const match = KNOWN_PUBLISHER_INFO_URLS.find((entry) => entry.pattern.test(text));
+  return match ? match.url : "";
+}
+
+export function resolvePublisherInfoUrl(bible) {
+  return (
+    extractUrlFromText(bible?.copyright) ||
+    matchKnownPublisherUrl(bible?.copyright) ||
+    extractUrlFromText(bible?.info) ||
+    matchKnownPublisherUrl(bible?.info) ||
+    ""
+  );
+}
+
 // Keep the upstream grant for every country, independently of the requesting
 // device, location and operator policy. Drop unused nested catalog metadata
 // before serialization. The original names determine KJV restrictions.
@@ -219,6 +321,7 @@ export function compactCatalog(data) {
       name: trimmedString(bible.nameLocal) || trimmedString(bible.name),
       language: trimmedString(bible.language?.name) || trimmedString(bible.language?.id),
       copyright: typeof bible.copyright === "string" ? bible.copyright.trim() : "",
+      infoUrl: resolvePublisherInfoUrl(bible),
       countries: [...grants].join(" "), kjv: isAuthorizedVersionKjv(bible),
     });
   }
@@ -243,11 +346,14 @@ export function availableBibles(data, policies, country, planKind = "commercial"
     if (requestedId !== null) return [{ id, updatedAt }];
     // API access alone does not establish public-domain status; retain attribution by default.
     const publicDomain = policy?.publicDomain === true;
+    const resolvedInfoUrl = typeof bible.infoUrl === "string"
+      ? bible.infoUrl.trim()
+      : resolvePublisherInfoUrl(bible);
     versions.push({
       id, updatedAt, abbreviation, name, language, copyright,
       notice,
       shortText: policy?.shortText.trim() || copyright,
-      infoUrl: policy?.infoUrl.trim() || "https://api.bible",
+      infoUrl: policy?.infoUrl.trim() || resolvedInfoUrl || "",
       publicDomain,
       requiresAttribution: !publicDomain,
       apiBibleUrl: starterPlan ? "https://api.bible" : "",

@@ -24,6 +24,18 @@ const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
 // Unverified metadata is only used for renewal scheduling and routing; the Worker verifies the signature.
+function isSafeHttpsAttributionUrl(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (!/^https:\/\/[^\s]+$/i.test(trimmed)) return "";
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password ? trimmed : "";
+  } catch {
+    return "";
+  }
+}
+
 function signedTokenMetadata(token) {
   if (!/^ems[23]_[A-Za-z0-9_-]{75}$/.test(token)) return null;
   const bytes = Buffer.from(token.slice(5), "base64url");
@@ -449,8 +461,9 @@ export class BibleService {
         entry.attribution?.infoUrl,
         entry.attribution?.apiBibleUrl,
       ]) {
-        if (typeof candidate === "string" && /^https:\/\/[^\s]+$/i.test(candidate.trim())) {
-          urls.add(candidate.trim());
+        const safeUrl = isSafeHttpsAttributionUrl(candidate);
+        if (safeUrl) {
+          urls.add(safeUrl);
         }
       }
       if (entry.source === "api.bible" || entry.provider === API_BIBLE_PROVIDER_ID) {
@@ -684,8 +697,8 @@ export class BibleService {
   }
 
   async openAttributionUrl(version, rawUrl) {
-    const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
-    if (!/^https:\/\/[^\s]+$/i.test(url)) {
+    const url = isSafeHttpsAttributionUrl(rawUrl);
+    if (!url) {
       throw new Error("Invalid attribution URL.");
     }
     const versionKey = typeof version === "string" ? version.trim() : "";

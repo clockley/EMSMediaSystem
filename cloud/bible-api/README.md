@@ -222,7 +222,10 @@ Credential verification is independent of replay storage. Issued credentials sti
 Deploy with `API_BIBLE_KEY`; there is no translation provisioning step. The
 Worker discovers the key's authorized catalog without an `ids` filter and
 returns eligible text Bibles. It uses upstream copyright text for attribution
-and links to API.Bible when no publisher override exists. Public-domain status
+and extracts or matches the IP holder's HTTPS website from upstream copyright
+and publisher `info` metadata, leaving `infoUrl` empty when unknown rather than
+fabricating an `api.bible` link (`BIBLES` policy entries can override it, and
+Starter plans still populate `apiBibleUrl`). Public-domain status
 is never inferred from API access; attribution remains enabled by default.
 
 The API specification describes `countries` as availability countries. The

@@ -475,6 +475,9 @@ function wirePreferencesDialog() {
   document.getElementById("preferencesPurgeWebBibleCacheBtn")?.addEventListener("click", () => {
     void purgeWebBibleCache().catch(console.error);
   });
+  document.getElementById("preferencesOpenBibleCopyrightsBtn")?.addEventListener("click", () => {
+    void ipcRenderer.invoke("open-bible-copyright-window").catch(console.error);
+  });
   document.getElementById("preferencesCopyWebBibleDeviceBtn")?.addEventListener("click", () => {
     void copyWebBibleDeviceId().catch(console.error);
   });

@@ -5832,21 +5832,44 @@ function syncBibleVersionAttributionDisplay() {
         metadata.license && `License\n${metadata.license}`,
       ].filter(Boolean).join("\n\n")
     : bibleAttributionText(attribution, activeVersion);
-  attributionEl.classList.toggle("bible-publisher-notices", isPlugin || isWeb);
+
+  const safeHttpsUrl = (raw) => {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!/^https:\/\/[^\s]+$/i.test(trimmed)) return "";
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "https:" && !parsed.username && !parsed.password ? trimmed : "";
+    } catch {
+      return "";
+    }
+  };
+  const publisherButtonLabel = (url) => {
+    try {
+      const host = new URL(url).hostname.replace(/^www\./i, "");
+      return host ? `Publisher (${host})` : "Copyright & Publisher";
+    } catch {
+      return "Copyright & Publisher";
+    }
+  };
 
   const links = [];
-  if (isWeb && typeof attribution?.infoUrl === "string" && /^https:\/\//i.test(attribution.infoUrl)) {
-    links.push({ label: "Copyright & Publisher", url: attribution.infoUrl });
+  const rawInfoUrl = safeHttpsUrl(attribution?.infoUrl) || safeHttpsUrl(metadata?.infoUrl);
+  if (rawInfoUrl) {
+    links.push({ label: publisherButtonLabel(rawInfoUrl), url: rawInfoUrl });
   }
-  if (isWeb && typeof attribution?.apiBibleUrl === "string" && /^https:\/\//i.test(attribution.apiBibleUrl)) {
-    links.push({ label: "API.Bible", url: attribution.apiBibleUrl });
+  const rawApiBibleUrl = isWeb ? safeHttpsUrl(attribution?.apiBibleUrl) : "";
+  if (rawApiBibleUrl && rawApiBibleUrl !== rawInfoUrl) {
+    links.push({ label: "API.Bible", url: rawApiBibleUrl });
   }
+  const canOpenExternal = links.length > 0 && typeof bibleAPI?.openAttributionUrl === "function";
+  const canOpenCopyrightPage =
+    typeof bibleAPI?.openCopyrightPage === "function" && Boolean(text || links.length > 0 || isWeb);
+  const hasActionButtons = canOpenExternal || canOpenCopyrightPage;
 
-  if (
-    links.length > 0 &&
-    typeof bibleAPI?.openAttributionUrl === "function" &&
-    typeof attributionEl.replaceChildren === "function"
-  ) {
+  attributionEl.classList.toggle("bible-publisher-notices", isPlugin || isWeb || hasActionButtons);
+
+  if (hasActionButtons && typeof attributionEl.replaceChildren === "function") {
     attributionEl.replaceChildren();
     if (text) {
       const noticeNode = document.createElement("div");
@@ -5858,29 +5881,47 @@ function syncBibleVersionAttributionDisplay() {
     linkBar.style.flexWrap = "wrap";
     linkBar.style.gap = "8px";
     linkBar.style.marginTop = "6px";
-    for (const item of links) {
-      const linkBtn = document.createElement("button");
-      linkBtn.type = "button";
-      linkBtn.className = "pill-button";
-      linkBtn.style.fontSize = "11px";
-      linkBtn.style.padding = "2px 8px";
-      linkBtn.style.minHeight = "24px";
-      linkBtn.textContent = item.label;
-      linkBtn.title = item.url;
-      linkBtn.addEventListener("click", () => {
-        void bibleAPI.openAttributionUrl(activeVersion, item.url).catch((err) => {
-          console.warn("Could not open Bible attribution link:", err);
+    if (canOpenExternal) {
+      for (const item of links) {
+        const linkBtn = document.createElement("button");
+        linkBtn.type = "button";
+        linkBtn.className = "pill-button";
+        linkBtn.style.fontSize = "11px";
+        linkBtn.style.padding = "2px 8px";
+        linkBtn.style.minHeight = "24px";
+        linkBtn.textContent = item.label;
+        linkBtn.title = item.url;
+        linkBtn.addEventListener("click", () => {
+          void bibleAPI.openAttributionUrl(activeVersion, item.url).catch((err) => {
+            console.warn("Could not open Bible attribution link:", err);
+          });
+        });
+        linkBar.appendChild(linkBtn);
+      }
+    }
+    if (canOpenCopyrightPage) {
+      const pageBtn = document.createElement("button");
+      pageBtn.type = "button";
+      pageBtn.className = "pill-button";
+      pageBtn.style.fontSize = "11px";
+      pageBtn.style.padding = "2px 8px";
+      pageBtn.style.minHeight = "24px";
+      pageBtn.textContent = "Copyright Page";
+      pageBtn.title = "Open full Bible copyright and publisher attribution page";
+      pageBtn.addEventListener("click", () => {
+        void bibleAPI.openCopyrightPage(activeVersion).catch((err) => {
+          console.warn("Could not open Bible copyright page:", err);
         });
       });
-      linkBar.appendChild(linkBtn);
+      linkBar.appendChild(pageBtn);
     }
     attributionEl.appendChild(linkBar);
   } else {
     attributionEl.textContent = text;
   }
 
-  attributionEl.title = isPlugin || isWeb ? "" : text;
-  attributionEl.hidden = !text && links.length === 0;
+  attributionEl.title = isPlugin || isWeb || hasActionButtons ? "" : text;
+  attributionEl.hidden = !text && !hasActionButtons;
   const previous = bibleDesignerState.attribution;
   bibleDesignerState.attribution =
     previous?.viewId && previous?.abbreviation === attribution?.abbreviation

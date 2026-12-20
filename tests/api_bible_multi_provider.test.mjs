@@ -435,7 +435,7 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
   assert.equal(attribution.text, harness.catalog[0].copyright);
   assert.equal(attribution.copyrightInfo, harness.catalog[0].copyright);
   assert.equal(attribution.shortText, harness.catalog[0].copyright);
-  assert.equal(attribution.infoUrl, "https://api.bible");
+  assert.equal(attribution.infoUrl, "https://bhpublishinggroup.com");
   assert.equal(attribution.publicDomain, false);
   assert.equal(attribution.requiresAttribution, true);
 
@@ -491,10 +491,10 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
   // Automatically discovered attribution URLs are allowlisted, not arbitrary URLs.
   await bibleService.handleRpc(
     "bible.openAttributionUrl",
-    ["apibible.a556c5305ee15c3f-01", "https://api.bible"],
+    ["apibible.a556c5305ee15c3f-01", "https://bhpublishinggroup.com"],
     { isPrivilegedSender: true },
   );
-  assert.deepEqual(openedUrls, ["https://api.bible"]);
+  assert.deepEqual(openedUrls, ["https://bhpublishinggroup.com"]);
   await assert.rejects(
     () =>
       bibleService.handleRpc(

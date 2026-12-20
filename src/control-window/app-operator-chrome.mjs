@@ -2521,6 +2521,11 @@ async function loadOpMode(mode) {
         ?.addEventListener("click", () => {
           void openPreferencesWindow();
         });
+      document
+        .getElementById("menuBibleCopyrights")
+        ?.addEventListener("click", () => {
+          void invoke("open-bible-copyright-window").catch(console.error);
+        });
 
       // Window control functionality
       const minimizeButton = document.querySelector(".window-control.minimize");

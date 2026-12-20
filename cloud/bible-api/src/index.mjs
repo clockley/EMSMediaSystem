@@ -656,7 +656,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   // Catalog entries are shared across users/countries; authorization is applied after retrieval.
   if (openCache) cache = await optionalCache("open", openCache);
   const catalogScope = await sha256Hex(
-    JSON.stringify(["catalog:v3", env.API_BIBLE_KEY, removal.revision]),
+    JSON.stringify(["catalog:v4", env.API_BIBLE_KEY, removal.revision]),
   );
   const shared = env.SHARED_CACHE === true;
   const storageKey = (cache || shared) && await cacheEncryptionKey(env);

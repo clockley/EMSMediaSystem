@@ -252,6 +252,7 @@ let preflightDialogWindow = null;
 const PREFLIGHT_DIALOG_IPC_CHANNEL = "preflight-dialog-response";
 let preflightDialogResponseListener = null;
 let preferencesWindow = null;
+let copyrightWindow = null;
 let themeManagerWindow = null;
 const PREFERENCES_DIALOG_CLOSE_CHANNEL = "preferences-dialog-close";
 const THEME_MANAGER_CLOSE_CHANNEL = "theme-manager-close";
@@ -338,6 +339,9 @@ async function purgeWebBibleDisplays() {
   ];
   const results = await Promise.allSettled(tasks.map(task => task()));
   const [remote, stageClear, audienceClear, lowerClear, operator] = results.map(r => r.status === "fulfilled");
+  if (copyrightWindow && !copyrightWindow.isDestroyed() && !copyrightWindow.webContents.isDestroyed()) {
+    copyrightWindow.webContents.send("bible-providers-changed");
+  }
   return { remote, live: stageClear && audienceClear && lowerClear, operator };
 }
 
@@ -355,6 +359,9 @@ const bibleService = new BibleService({
   onProvidersChanged: () => {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
       win.webContents.send("bible-providers-changed");
+    }
+    if (copyrightWindow && !copyrightWindow.isDestroyed() && !copyrightWindow.webContents.isDestroyed()) {
+      copyrightWindow.webContents.send("bible-providers-changed");
     }
   },
 });
@@ -3818,6 +3825,95 @@ function createAboutWindow(parentWindow) {
   return aboutWindow;
 }
 
+function createCopyrightWindow(parentWindow, options = {}) {
+  const focusVersion = typeof options?.version === "string" ? options.version.trim().slice(0, 128) : "";
+  if (copyrightWindow != null && !copyrightWindow.isDestroyed()) {
+    if (copyrightWindow.isMinimized()) {
+      copyrightWindow.restore();
+    }
+    copyrightWindow.show();
+    copyrightWindow.focus();
+    if (!copyrightWindow.webContents.isDestroyed()) {
+      copyrightWindow.webContents.focus();
+      if (focusVersion) {
+        copyrightWindow.webContents.send("bible-copyright-focus", focusVersion);
+      }
+    }
+    return copyrightWindow;
+  }
+
+  const defaultWidth = 760;
+  const defaultHeight = 640;
+  const anchorBounds = parentWindow && !parentWindow.isDestroyed()
+    ? parentWindow.getBounds()
+    : screen.getPrimaryDisplay().workArea;
+  const x = Math.round(anchorBounds.x + (anchorBounds.width - defaultWidth) / 2);
+  const y = Math.round(anchorBounds.y + (anchorBounds.height - defaultHeight) / 2);
+
+  copyrightWindow = new BrowserWindow({
+    parent: parentWindow && !parentWindow.isDestroyed() ? parentWindow : undefined,
+    modal: false,
+    x,
+    y,
+    width: defaultWidth,
+    height: defaultHeight,
+    minWidth: 560,
+    minHeight: 440,
+    resizable: true,
+    minimizable: true,
+    maximizable: true,
+    fullscreenable: false,
+    frame: false,
+    transparent: true,
+    show: false,
+    title: "Bible Copyrights",
+    backgroundColor: "#00000000",
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: false,
+      webviewTag: false,
+      navigateOnDragDrop: false,
+      spellcheck: false,
+      devTools: isDevMode,
+      preload: path.join(derivedSrcDir, "dialogs", "copyright_preload.min.mjs"),
+    },
+  });
+
+  copyrightWindow.once("closed", () => {
+    copyrightWindow = null;
+  });
+
+  copyrightWindow.on("maximize", () => {
+    if (copyrightWindow && !copyrightWindow.isDestroyed() && !copyrightWindow.webContents.isDestroyed()) {
+      copyrightWindow.webContents.send("maximize-change", true);
+    }
+  });
+  copyrightWindow.on("unmaximize", () => {
+    if (copyrightWindow && !copyrightWindow.isDestroyed() && !copyrightWindow.webContents.isDestroyed()) {
+      copyrightWindow.webContents.send("maximize-change", false);
+    }
+  });
+
+  copyrightWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  copyrightWindow.webContents.on("will-navigate", (event) => {
+    event.preventDefault();
+  });
+
+  copyrightWindow.loadFile(
+    "derived/src/dialogs/copyright.prod.html",
+    focusVersion ? { query: { version: focusVersion } } : undefined,
+  );
+
+  copyrightWindow.once("ready-to-show", () => {
+    if (!copyrightWindow || copyrightWindow.isDestroyed()) return;
+    copyrightWindow.show();
+    copyrightWindow.focus();
+  });
+
+  return copyrightWindow;
+}
+
 function createPreferencesWindow(parentWindow) {
   if (preferencesWindow != null && !preferencesWindow.isDestroyed()) {
     preferencesWindow.focus();
@@ -6596,10 +6692,14 @@ async function requestInstalledEasyWorshipBibles(event) {
 
 async function handleBibleRPC(event, method, params = []) {
   const isMainFrame = Boolean(event?.senderFrame && event.senderFrame === event?.sender?.mainFrame);
+  const isCopyrightSender =
+    isMainFrame &&
+    Boolean(copyrightWindow && !copyrightWindow.isDestroyed() && event.sender === copyrightWindow.webContents);
   const isPrivilegedSender =
     isMainFrame &&
     ((win && !win.isDestroyed() && event.sender === win.webContents) ||
-      (preferencesWindow && !preferencesWindow.isDestroyed() && event.sender === preferencesWindow.webContents));
+      (preferencesWindow && !preferencesWindow.isDestroyed() && event.sender === preferencesWindow.webContents) ||
+      (isCopyrightSender && method === "bible.openAttributionUrl"));
   return bibleService.handleRpc(method, params, { isPrivilegedSender });
 }
 // Song files are parsed and written one at a time by the sidecar (see
@@ -7228,6 +7328,18 @@ function setIPC() {
   ipcMain.handle("open-about-window", (event) => {
     const mainWindow = BrowserWindow.fromWebContents(event.sender);
     createAboutWindow(mainWindow);
+  });
+  ipcMain.handle("open-bible-copyright-window", (event, options = {}) => {
+    const isMainFrame = Boolean(event?.senderFrame && event.senderFrame === event?.sender?.mainFrame);
+    const isAllowedSender =
+      isMainFrame &&
+      ((win && !win.isDestroyed() && event.sender === win.webContents) ||
+        (preferencesWindow && !preferencesWindow.isDestroyed() && event.sender === preferencesWindow.webContents));
+    if (!isAllowedSender) {
+      throw new Error("Bible Copyrights requires the operator window");
+    }
+    const parentWindow = BrowserWindow.fromWebContents(event.sender) || win;
+    createCopyrightWindow(parentWindow, options);
   });
   ipcMain.handle("open-preferences-window", (event) => {
     const mainWindow = BrowserWindow.fromWebContents(event.sender);

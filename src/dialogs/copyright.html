@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';">
+  <title>Bible Copyrights</title>
+  <link rel="stylesheet" href="../main.css">
+  <style>
+    .windows-xp-theme {
+      --adw-accent: #0055EA;
+      --adw-accent-hover: #0066FF;
+      --adw-bg: #ECE9D8;
+      --adw-card-bg: #FFFFFF;
+      --adw-border: #7BA2E7;
+      --adw-text: #000000;
+      --adw-text-muted: #666666;
+      --xp-blue: #0055EA;
+      --xp-gradient-start: #2A5AE0;
+      --xp-gradient-end: #0F3ACC;
+      --xp-border: #225AE5;
+      --adw-radius-sm: 3px;
+      --adw-radius-lg: 6px;
+    }
+
+    .copyright-dialog__shell {
+      box-sizing: border-box;
+      width: 100%;
+      height: calc(100% - 57px);
+      display: flex;
+      flex-direction: column;
+      background: var(--window-bg-color, var(--adw-bg));
+      color: var(--window-fg-color, var(--adw-text));
+      overflow: hidden;
+    }
+
+    .copyright-dialog__toolbar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 18px 24px 14px;
+      border-bottom: 1px solid var(--border-color, rgba(127, 127, 127, 0.22));
+      flex: 0 0 auto;
+    }
+
+    .copyright-dialog__heading {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: var(--window-fg-color, var(--adw-text));
+    }
+
+    .copyright-dialog__intro {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--text-color-secondary, rgba(127, 127, 127, 0.9));
+    }
+
+    .copyright-dialog__filter-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .copyright-dialog__filter {
+      flex: 1 1 260px;
+      min-width: 180px;
+      box-sizing: border-box;
+      padding: 7px 11px;
+      font-size: 13px;
+      color: inherit;
+      background: var(--card-bg-color, var(--adw-card-bg));
+      border: 1px solid var(--border-color, rgba(127, 127, 127, 0.3));
+      border-radius: var(--adw-radius-sm, 6px);
+    }
+
+    .copyright-dialog__filter:focus-visible {
+      outline: 2px solid var(--accent-bg-color, var(--adw-accent));
+      outline-offset: 1px;
+    }
+
+    .copyright-dialog__count {
+      font-size: 12px;
+      color: var(--text-color-secondary, rgba(127, 127, 127, 0.9));
+      white-space: nowrap;
+    }
+
+    .copyright-dialog__status {
+      margin: 0;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      line-height: 1.4;
+      border-radius: var(--adw-radius-sm, 6px);
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 12%, transparent);
+      color: var(--window-fg-color, var(--adw-text));
+    }
+
+    .copyright-dialog__status.is-error {
+      background: color-mix(in srgb, var(--destructive-bg-color, #e01b24) 14%, transparent);
+      color: var(--error-color, #c01c28);
+    }
+
+    .copyright-dialog__status[hidden] {
+      display: none;
+    }
+
+    .copyright-dialog__body {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 18px 24px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .copyright-group {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .copyright-group__title {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+      color: var(--text-color-secondary, rgba(127, 127, 127, 0.9));
+    }
+
+    .copyright-group__list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .copyright-card {
+      box-sizing: border-box;
+      padding: 14px 16px;
+      background: var(--card-bg-color, var(--adw-card-bg));
+      border: 1px solid var(--border-color, rgba(127, 127, 127, 0.24));
+      border-radius: var(--adw-radius-lg, 10px);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .copyright-card.is-focused {
+      border-color: var(--accent-bg-color, var(--adw-accent));
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-bg-color, #3584e4) 28%, transparent);
+    }
+
+    .copyright-card__header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .copyright-card__title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .copyright-card__name {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--window-fg-color, var(--adw-text));
+    }
+
+    .copyright-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.3;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--window-fg-color, #888888) 10%, transparent);
+      color: var(--window-fg-color, var(--adw-text));
+    }
+
+    .copyright-badge--accent {
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 16%, transparent);
+      color: var(--accent-color, var(--adw-accent));
+    }
+
+    .copyright-badge--pd {
+      background: color-mix(in srgb, var(--success-color, #2ec27e) 18%, transparent);
+      color: var(--success-color, #1a7f4e);
+    }
+
+    .copyright-card__notice {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.5;
+      color: var(--window-fg-color, var(--adw-text));
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
+    .copyright-card__notice--empty {
+      color: var(--text-color-secondary, rgba(127, 127, 127, 0.9));
+      font-style: italic;
+    }
+
+    .copyright-card__links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .copyright-link-button {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: 28px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      border-radius: var(--adw-radius-sm, 6px);
+      border: 1px solid var(--border-color, rgba(127, 127, 127, 0.3));
+      background: transparent;
+      color: var(--accent-color, var(--adw-accent));
+    }
+
+    .copyright-link-button:hover {
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 10%, transparent);
+    }
+
+    .copyright-link-button:focus-visible {
+      outline: 2px solid var(--accent-bg-color, var(--adw-accent));
+      outline-offset: 1px;
+    }
+
+    .copyright-empty {
+      margin: 24px 0;
+      text-align: center;
+      font-size: 13.5px;
+      color: var(--text-color-secondary, rgba(127, 127, 127, 0.9));
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .copyright-dialog__shell {
+        color: #f2f2f2;
+      }
+
+      .copyright-badge--pd {
+        color: #57e389;
+      }
+
+      .copyright-dialog__status.is-error {
+        color: #ff7b63;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="window-container">
+    <header class="headerbar">
+      <div class="headerbar-start"></div>
+      <div id="WindowTitle">Bible Copyrights</div>
+      <div class="headerbar-end">
+        <div class="window-controls">
+          <button type="button" class="window-control minimize" tabindex="-1" aria-label="Minimize">
+            <svg width="16" height="16" viewBox="0 0 16 16">
+              <rect x="4" y="7" width="8" height="2" fill="currentColor" />
+            </svg>
+          </button>
+          <button type="button" class="window-control maximize" tabindex="-1" aria-label="Maximize">
+            <svg width="16" height="16" viewBox="0 0 16 16" class="maximize-icon">
+              <rect x="4" y="4" width="8" height="8" stroke="currentColor" fill="none" stroke-width="1" />
+            </svg>
+            <svg width="16" height="16" viewBox="0 0 16 16" class="restore-icon" style="display: none;">
+              <g fill="none" stroke="currentColor" stroke-width="1">
+                <rect x="4" y="6" width="6" height="6" />
+                <path d="M6 4h6v6" />
+              </g>
+            </svg>
+          </button>
+          <button type="button" class="window-control close" tabindex="-1" aria-label="Close">
+            <svg width="16" height="16" viewBox="0 0 16 16">
+              <path d="M5 5l6 6m0-6l-6 6" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="copyright-dialog__shell">
+      <div class="copyright-dialog__toolbar">
+        <h1 class="copyright-dialog__heading">Bible Copyrights &amp; Attribution</h1>
+        <p class="copyright-dialog__intro">
+          Full copyright notices, publisher attribution, and rights-holder websites for active Bible translations in EMS Media System.
+        </p>
+        <div class="copyright-dialog__filter-row">
+          <input
+            type="search"
+            id="copyrightFilterInput"
+            class="copyright-dialog__filter"
+            placeholder="Filter translations or publishers…"
+            aria-label="Filter Bible translations or publishers"
+            autocomplete="off"
+            spellcheck="false"
+          >
+          <span id="copyrightCount" class="copyright-dialog__count" aria-live="polite"></span>
+        </div>
+        <p id="copyrightStatus" class="copyright-dialog__status" role="status" aria-live="polite" hidden></p>
+      </div>
+      <div id="copyrightSections" class="copyright-dialog__body"></div>
+    </main>
+  </div>
+</body>
+
+</html>
