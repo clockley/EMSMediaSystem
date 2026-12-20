@@ -1223,6 +1223,47 @@ test("expired, malformed, tampered and misdirected ALTCHA proofs never reach con
   assert.equal((await submit()).status, 503, "static deployments require a challenge secret");
 });
 
+test("initial enrollment verifies ALTCHA before looking up replay storage", async t => {
+  const lookups = [];
+  const { env } = createPublicEnv({ REQUEST_NONCES: {
+    getByName(keyId) {
+      lookups.push(keyId);
+      throw new Error("offline");
+    },
+  } });
+  const runtime = noContentRuntime();
+  const submit = async (solution, key = installation, nonce) => {
+    const req = makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" });
+    if (solution) req.headers.set("X-EMS-Altcha", solution);
+    return handleRequest(await signRequest(req, key, runtime.now(), nonce), env, runtime);
+  };
+  const first = await submit(null, installation, SESSION_ID);
+  assert.equal(first.status, 428);
+  assert.equal(first.headers.get("cache-control"), "no-store");
+  const proof = await solve(first);
+  const edit = change => {
+    const payload = JSON.parse(atob(proof));
+    change(payload);
+    return btoa(JSON.stringify(payload));
+  };
+  for (const bad of [
+    "not-base64",
+    edit(p => { p.challenge.signature = "0".repeat(64); }),
+    edit(p => { p.challenge.parameters.data.requestNonce = DEVICE_A; }),
+    edit(p => { p.solution.derivedKey = "0".repeat(64); }),
+  ]) assert.equal((await submit(bad)).status, 428);
+  assert.equal((await submit(proof, newInstallation())).status, 428);
+  assert.equal((await submit(proof, installation, SESSION_ID)).status, 409);
+  assert.deepEqual(lookups, []);
+
+  assert.equal((await submit(proof)).status, 503, "a verified solution still requires replay storage");
+  assert.deepEqual(lookups, [installation.keyId]);
+  const expires = challengeFrom(first).parameters.expiresAt * 1000;
+  t.mock.method(Date, "now", () => expires);
+  assert.equal((await submit(proof)).status, 428);
+  assert.deepEqual(lookups, [installation.keyId], "expired solutions must stay stateless");
+});
+
 test("nonce redemption is once per installation, including enrollment, renewals and view reports", async () => {
   const { env, queued } = createPublicEnv();
   const runtime = noContentRuntime();

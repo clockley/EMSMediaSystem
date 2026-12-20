@@ -52,7 +52,7 @@ For initial enrollment omit both credential components from the list and both cr
 
 Sign the UTF-8 bytes with ECDSA P-256 and SHA-256. The signature is the fixed 64-byte IEEE P1363 form. The key ID is the unpadded base64url encoding of the 65-byte uncompressed public point. Keep the private key in the sidecar's native keyring. Do not log headers or signature bases.
 
-Use a new lowercase UUID for each attempt. The Worker allows 120 seconds of clock skew in either direction. After verifying the signature, credentials and rate limits, it atomically claims the nonce in the installation's `RequestNonces` Durable Object. A cleanup alarm removes expired IDs. If replay storage fails the request fails closed. Keep clocks synchronized and preserve the original URI when proxying requests.
+Use a new lowercase UUID for each attempt. The Worker allows 120 seconds of clock skew in either direction. Initial enrollment challenges are stateless. Before issuing credentials or serving an authenticated operation, the Worker atomically claims the signed request nonce in the installation's `RequestNonces` Durable Object. If replay storage fails, the operation fails closed. Keep clocks synchronized and preserve the original URI when proxying requests.
 
 Anyone can generate their own key and enroll. Signatures address stolen tokens, request modification and replay. They provide no attestation of the executable or the operator's identity.
 
@@ -65,7 +65,7 @@ Every enrollment, renewal, versions, books, chapter and search operation needs a
 3. Send `X-EMS-Altcha` containing standard Base64 of UTF-8 JSON `{"challenge": <original challenge>, "solution": {"counter": <integer>, "derivedKey": "<hex>"}}`. Append `"x-ems-altcha"` to the signed component list and put `"x-ems-altcha": <header value>` immediately before the signature parameters in the signature base. Use a fresh request nonce and signature for every attempt. Never put proofs in URLs or logs.
 4. Successful responses include the next likely challenge. Enrollment and renewal prepare versions, versions prepares books, and books prepares a chapter. Chapter and search responses each prepare another operation of the same kind. A missing, expired or mismatched proof triggers a new challenge without changing the stored credentials.
 
-The Worker sets the cost from the number of valid proofs spent by the same installation key in the preceding 60 seconds, across devices, operations and renewals. The SQLite Durable Object rechecks the minimum cost and consumes the proof before serving the operation. Unused challenges and views do not raise this count. Once traffic subsides the minimum returns to its base value.
+The minimum cost depends on the number of valid proofs spent by the same installation key in the preceding 60 seconds, across devices, operations and renewals. The first enrollment challenge uses the base cost or the IP pressure cost without reading this count. At redemption, the SQLite Durable Object checks the current minimum and requests a harder challenge if needed. Unused challenges and views do not raise this count. Once traffic subsides the minimum returns to its base value.
 
 | Operation | 0–14 proofs | 15–29 | 30–59 | 60 or more |
 | --- | ---: | ---: | ---: | ---: |
@@ -79,6 +79,8 @@ Costs are PBKDF2 iterations per trial. Solve times vary by challenge and hardwar
 ### Initial Enrollment
 
 Send `POST /v1/enroll`, `Content-Type: application/json`, body `{}`, with **neither** `Authorization` nor `X-EMS-Device`. No API.Bible key or client bootstrap secret is required. The Worker assigns a cryptographically random UUID; clients cannot claim a pre-existing ID by supplying it in the body.
+
+After rate limiting and signature verification, a missing or invalid enrollment solution gets a signed `428` challenge without contacting a Durable Object. Repeating this request can only obtain another challenge. The challenge includes the original request nonce in its signed metadata. Echo the challenge intact and sign the solution with a different nonce. Only a verified solution reaches replay storage, where the retry nonce and proof are checked together before credentials can be issued. Authenticated renewals keep their existing replay checks.
 
 Success is HTTP `200`, JSON, `Cache-Control: no-store`:
 
@@ -168,7 +170,11 @@ With `DEVICE_TOKEN_SECRET` configured, all five limiter bindings are required. E
 
 Cloudflare rate limits are **approximate and per location**, not exact global quotas. They reduce abuse, but are not a global API.Bible cost ceiling; enforce strict contractual budgets separately if required. Public enrollment is intentionally available to any caller, not proof of a licensed desktop install or a paid account. Translation licensing and territory checks still apply on every content request.
 
-Replay storage contains request nonces, spent challenge IDs and their timing information. An alarm deletes expired records. It verifies issued credentials without a token registry. Rotating `DEVICE_TOKEN_SECRET` invalidates all issued tokens while retaining the separate cache and receipt keys. Removing a static registry entry revokes that static token. Credentials already issued during migration remain valid until expiration or rotation.
+Each signing key has its own replay storage. Every fresh nonce claimed by the Worker resets that key's 24-hour inactivity timer, including authenticated challenge requests and view reports. Stateless enrollment challenges, repeated or expired nonces and public health checks do not reset it. An alarm prunes expired nonces and spent challenge IDs. Once both tables are empty, the alarm waits until the inactivity deadline and calls `deleteAll()` to release the object's storage. A returning key automatically recreates its tables.
+
+After an upgrade, objects with a pending alarm and no recorded deadline start a full 24-hour window at the next pruning run. Older objects that already stopped scheduling alarms pick up the new cleanup policy on their next fresh request.
+
+Credential verification is independent of replay storage. Issued credentials still expire after 24 hours. Rotating `DEVICE_TOKEN_SECRET` invalidates all issued tokens while retaining the separate cache and receipt keys. Removing a static registry entry revokes that static token. Credentials already issued during migration remain valid until expiration or rotation.
 
 ## Automatic Translations And Caching
 

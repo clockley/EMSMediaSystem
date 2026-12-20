@@ -368,13 +368,21 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     if (operation !== "view") secret = await challengeSecret(env);
     const ticket = secret && submission
       ? await verifyWork(submission, secret, proof.keyId, device, operation) : null;
-    claim = await env.REQUEST_NONCES.getByName(proof.keyId)
-      .claim(proof.nonce, proof.expiresAt, operation, ticket);
+    if (operation === "enroll" && !ticket) {
+      // Issue a stateless first challenge. The object checks the key's
+      // current minimum cost when the client returns a valid solution.
+      claim = { status: "challenge", count: 0 };
+    } else if (operation === "enroll" && ticket.requestNonce === proof.nonce) {
+      claim = { status: "replay" };
+    } else {
+      claim = await env.REQUEST_NONCES.getByName(proof.keyId)
+        .claim(proof.nonce, proof.expiresAt, operation, ticket);
+    }
     if (claim?.status === "challenge" && secret) {
       // Detect bursts of installations rotating keys behind one IP.
       const pressure = operation === "enroll" && !(await env.ENROLLMENT_PRESSURE.limit({ key: ipKey })).success;
       return json(428, { error: "A fresh EMS proof of work is required." },
-        await challengeHeader(secret, proof.keyId, device, operation, claim.count, pressure));
+        await challengeHeader(secret, proof.keyId, device, operation, claim.count, { pressure, requestNonce: proof.nonce }));
     }
   } catch {
     throw new Failure(503, "Request protection is unavailable.");

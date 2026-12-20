@@ -35,13 +35,17 @@ export async function challengeSecret(env) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes)));
 }
 
-export async function challengeHeader(secret, keyId, device, scope, count, pressure = false) {
+export async function challengeHeader(secret, keyId, device, scope, count, { pressure = false, requestNonce } = {}) {
   // Omitting counter selects ALTCHA v2 probabilistic mode. All metadata is ASCII.
+  const data = { scope, keyId, device };
+  // Initial enrollment has no stored nonce yet. Sign it into the challenge
+  // so the solution still has to arrive with a fresh request signature.
+  if (scope === "enroll") data.requestNonce = requestNonce;
   const challenge = await createChallenge({
     algorithm: ALGORITHM, deriveKey, keyPrefix: "00", keyLength: 32,
     cost: pressure ? MAX_COST : workCost(scope, count),
     expiresAt: Math.floor(Date.now() / 1000) + TTL,
-    data: { scope, keyId, device }, hmacSignatureSecret: secret,
+    data, hmacSignatureSecret: secret,
   });
   return { "X-EMS-Altcha-Challenge": btoa(JSON.stringify(challenge)) };
 }
@@ -59,7 +63,9 @@ export async function verifyWork(encoded, secret, keyId, device, scope) {
         !hex(challenge.signature, 64) || !hex(solution.derivedKey, 64) ||
         !Number.isSafeInteger(solution.counter) || solution.counter < 0 || solution.counter > 0xffffffff) return null;
     const result = await verifySolution({ challenge, solution, deriveKey, hmacSignatureSecret: secret });
-    return result.verified ? { id: p.nonce, cost: p.cost, expiresAt: p.expiresAt * 1000 } : null;
+    const expiresAt = p.expiresAt * 1000;
+    if (!result.verified || expiresAt <= Date.now()) return null;
+    return { id: p.nonce, cost: p.cost, expiresAt, requestNonce: p.data.requestNonce };
   } catch {
     return null;
   }
