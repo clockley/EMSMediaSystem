@@ -31,8 +31,8 @@ test("translation changes preserve an available chapter or verse before falling 
     bibleWorkspace.indexOf("async function selectBibleReferenceForVersion"),
     bibleWorkspace.indexOf("function positionBibleReferenceSuggestionsOverlay"),
   );
-  assert.match(selector, /normalizeBibleReferenceInput\(preferredReference, version\)/);
-  assert.match(selector, /if \(!resolvedReference\) \{\s*return selectFirstBibleReferenceForVersion\(version\)/);
+  assert.match(selector, /normalizeBibleReferenceInput\(preferredReference, version, \{/);
+  assert.match(selector, /if \(!resolvedReference\) \{\s*return selectFirstBibleReferenceForVersion\(version, isCurrent\)/);
   assert.match(selector, /Object\.assign\(bibleDesignerState, resolvedReference/);
 
   const changeHandler = workspaceShell.slice(

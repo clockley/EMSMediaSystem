@@ -29,6 +29,25 @@ to 8 MiB for translations, 2 MiB for books, chapters and search, and 4 KiB
 for enrollment, views and errors. The same limits apply to chunked responses.
 Only recognized Worker error messages can reach Electron.
 
+## Reference validation
+
+Every chapter read checks the selected edition's book catalog first. A book's
+`numbers` lists its available chapters, including gaps. Older catalogs that
+omit this list use `chapters` as the upper bound. A missing book or chapter
+returns zero from `bible.getChapterInfo` and an `error` result from reference
+and text lookups without calling `/v1/chapter`.
+
+`bible.resolveReference` checks chapter-only references from metadata. For
+explicit selections it loads the valid chapter once if needed and checks every
+requested verse against the actual rows, including merged verses. An omitted
+verse invalidates the entire selection. The error includes `firstAvailableVerse`
+so EMS can stay in the same chapter when switching translations. Typed lookups
+still report the error. Resolution creates no display view. `bible.getText` and
+`bible.getPassage` reuse the cached chapter. For a browser jump, EMS builds the
+preview from the same rows and view receipt it just obtained for the verse list.
+`bible.suggestReferences` checks verse coverage only when the chapter is
+already cached, so typing cannot trigger chapter downloads.
+
 The 100-verse limit applies to explicit selections. Whole chapters remain
 available for browsing.
 
@@ -133,17 +152,27 @@ The desktop allows up to 120 seconds for a Web Bible RPC, which may
 include multiple Worker operations. Health checks and view reporting
 require no CPU work for ALTCHA.
 
-A successful response can start one background job for the next likely
-operation. One solver runs at a time. The sidecar requires exactly 32
-PBKDF2 iterations per trial and passes the full signed hex prefix to
-ALTCHA. Only initial enrollment accepts `000` with a six-second solve
-budget. Enrollment under pressure and all proofs after enrollment require
-`0000` with a 30-second budget. The enrollment response starts a
-background solve for versions. If a proof is still running, the matching
-request waits for it. The solve timer starts when the job reaches the solver.
+A successful content response can start the next likely proof as soon as
+its headers arrive. The solve overlaps downloading and parsing the body.
+If the body fails validation or the download is cancelled, the sidecar
+discards that prediction. Enrollment waits for the validated device ID.
+
+One dedicated background thread runs a solve at a time. When a request
+needs an unfinished proof, the sidecar cancels unrelated unfinished
+predictions so the interactive request gets priority. Completed proofs for
+other operations remain available until consumed, evicted or expired.
+
+The sidecar requires exactly 32 PBKDF2 iterations per trial and passes
+the full signed hex prefix to ALTCHA. Only initial enrollment accepts
+`000` with a six-second solve budget. Enrollment under pressure and all
+proofs after enrollment require `0000` with a 30-second budget.
+The enrollment response prepares a proof
+for versions. A matching request waits for any remaining work. The solve
+timer starts when the job reaches the solver.
 Challenge expiry and cancellation still apply while a job is waiting.
-The sidecar keeps at most three single-use jobs
-in memory, one per operation, for up to two minutes. It validates the
+The sidecar queues at most three single-use jobs, one per operation,
+for up to two minutes. A one-shot timer removes each expired job even
+when no further requests arrive. The sidecar validates the
 algorithm, bounds, key ID, device and operation before starting work.
 It discards outstanding jobs on disconnect or shutdown. There is no
 polling, idle replenishment or persistent proof cache.

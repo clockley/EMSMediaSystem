@@ -16,6 +16,19 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 import { isWebBibleVersion } from "./bible-providers.mjs";
 
+// Partial API.Bible books report the highest chapter in "chapters".
+export function bibleChapterNumbers(book) {
+  if (Array.isArray(book?.numbers)) {
+    return [...new Set(book.numbers.filter(n => Number.isInteger(n) && n > 0 && n <= 200))].sort((a, b) => a - b);
+  }
+  if (book?.verseCounts?.length) {
+    return book.verseCounts.flatMap((count, index) => count > 0 ? [index + 1] : []);
+  }
+  const count = book?.chapters;
+  if (!Number.isInteger(count) || count < 1 || count > 200) return [];
+  return Array.from({ length: count }, (_, index) => index + 1);
+}
+
 export function parseScriptureReference(input) {
   const tokens = String(input || "").trim().split(/\s+/).filter(Boolean);
   let book = "";
@@ -67,6 +80,7 @@ export function bibleTextVerseRows(response) {
     return explicitRows
       .map((row) => ({
         verseNumber: Math.trunc(Number(row?.verseNumber ?? row?.verse)),
+        ...(Number.isInteger(row?.verseEnd) && { verseEnd: row.verseEnd }),
         text: typeof row?.text === "string" ? row.text : "",
       }))
       .filter((row) => row.verseNumber > 0 && row.text);
@@ -78,4 +92,19 @@ export function bibleTextVerseRows(response) {
       text: typeof text === "string" ? text : "",
     }))
     .filter((row) => row.text);
+}
+
+// A chapter can have gaps and a single row can cover multiple verse numbers.
+// Reject the entire selection if any requested verse is missing.
+export function selectBibleVerseRows(response, selectedVerses) {
+  if (response?.error) return [];
+  const rows = bibleTextVerseRows(response);
+  const selected = new Set();
+  for (const number of selectedVerses) {
+    if (!Number.isInteger(number) || number < 1) return [];
+    const row = rows.find(r => r.verseNumber <= number && number <= (r.verseEnd ?? r.verseNumber));
+    if (!row?.text.trim()) return [];
+    selected.add(row);
+  }
+  return [...selected];
 }

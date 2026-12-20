@@ -28,10 +28,24 @@ public class ReferenceTests
     [InlineData("John 0", "Unknown Bible reference.")]
     [InlineData("John 3:16-1", "Invalid verse range.")]
     [InlineData("John 3:251", "Invalid verse range.")]
+    [InlineData("John 3:", "Invalid verse selector.")]
     [InlineData("John 3:16,", "Invalid verse selector.")]
     [InlineData("John 3:1-101", "API.Bible terms limit selections to at most 100 verses.")]
     public void RejectsInvalidReferences(string input, string message) =>
         Assert.Equal(message, Assert.Throws<ReferenceError>(() => References.Resolve(Books, input)).Message);
+
+    [Fact]
+    public void BookCodesAndNamesOutrankAliasesAndAmbiguousAliasesAreRejected()
+    {
+        Book[] books = [
+            new(1, "JDG", "Judges", "OT", "Jud", null, 21, null, ["J", "Jude"]),
+            new(2, "JUD", "Jude", "NT", "J", null, 1, null, null)
+        ];
+        Assert.Null(References.Find(books, "J"));
+        Assert.Equal("JUD", References.Find(books, "Jude")?.Code);
+        Assert.Throws<ReferenceError>(() => References.Resolve(books, "JUD 2"));
+        Assert.Throws<ReferenceError>(() => References.Resolve(Books, "1", "John 3"));
+    }
 
     [Fact]
     public void SelectionLimitDoesNotApplyToWholeChapter()

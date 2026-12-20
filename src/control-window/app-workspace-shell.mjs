@@ -127,7 +127,6 @@ import {
   recordSlideUndoForMutation,
   redoSlideEdit,
   refreshBibleBrowser,
-  refreshBibleLookupPreview,
   refreshSlidesFolderList,
   refreshSlidesList,
   refreshSongFolders,
@@ -1743,12 +1742,10 @@ function installBibleMediaControls() {
       ) {
         return;
       }
-      if (!(await refreshBibleBrowser())) return;
+      if (!(await refreshBibleBrowser({ resolved: true, preview: true }))) return;
       if (bibleSearchState.active && bibleSearchState.scope === "current") {
         scheduleBibleSearch(0);
       }
-      await refreshBibleLookupPreview();
-      await syncShowNowBiblePresentation();
     })().catch(console.error);
   }
   document.getElementById("bibleBrowseModeBtn")?.addEventListener("click", () => {

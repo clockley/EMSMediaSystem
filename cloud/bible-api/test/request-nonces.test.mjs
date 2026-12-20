@@ -25,7 +25,7 @@ async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bi
     compatibilityDate: "2026-12-16", modules: true, script: bundle.outputFiles[0].text,
     bindings: {
       DEVICE_TOKEN_SECRET: randomBytes(32).toString("hex"), API_BIBLE_KEY: "test-only", DEV_COUNTRY: "US",
-      UPSTREAM_MISSES_PER_MINUTE: 300, SEARCH_MISSES_PER_MINUTE: 60,
+      UPSTREAM_MISSES_PER_MINUTE: 300, SEARCH_MISSES_PER_MINUTE: 60, SHARED_CACHE: true,
       ...bindings,
     },
     durableObjects: {
@@ -48,8 +48,8 @@ async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bi
   };
 }
 
-async function signed(key, operation, credential, solution, body = {}) {
-  return signRequest(new Request("https://bible-api.ems.church/v1/" + operation, {
+async function signed(key, operation, credential, solution, body = {}, origin = "https://bible-api.ems.church") {
+  return signRequest(new Request(origin + "/v1/" + operation, {
     method: "POST", body: JSON.stringify(body), headers: {
       "Content-Type": "application/json",
       ...(credential && { "X-EMS-Device": credential.deviceId, Authorization: "Bearer " + credential.accessToken }),
@@ -251,6 +251,155 @@ test("renewal and fresh enrollment keep the key's budget while another installat
   assert.equal((await other.readBooks()).status, 200);
   assert.equal((await first.readBooks()).status, 200, "a cache hit needs no slot");
   assert.equal(books, 1);
+});
+
+test("distinct edge caches reuse the same encrypted records even at the global limit", async t => {
+  const calls = [];
+  const { send, worker } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: { UPSTREAM_MISSES_PER_MINUTE: 2, SEARCH_MISSES_PER_MINUTE: 1, CHAPTER_RESERVE_PER_MINUTE: 0 },
+    outboundService(req) {
+      calls.push(new URL(req.url).pathname);
+      if (req.url.includes("/search?")) {
+        return Response.json({ data: { verses: [], total: 0 }, meta: { fumsToken: "private-view" } });
+      }
+      return Response.json({ data: [bible] });
+    },
+  });
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = ns.getByName("api.bible");
+  const key = newInstallation();
+  const challenge = await send(await signed(key, "enroll"));
+  const auth = await (await send(await signed(key, "enroll", null, await solve(challenge)))).json();
+  // Different origins produce distinct local cache URLs for the same signed operation.
+  async function search(edge, offset = 0) {
+    const request = proof => signed(key, "search", auth, proof, { id: bible.id, query: "love", offset }, edge);
+    return send(await request(await solve(await send(await request()))));
+  }
+  const first = await search("https://first.example");
+  assert.equal(first.status, 200);
+  const firstReceipt = (await first.json()).receipt;
+  const second = await search("https://second.example");
+  assert.equal(second.status, 200);
+  const secondReceipt = (await second.json()).receipt;
+  assert.ok(firstReceipt && secondReceipt);
+  assert.notEqual(firstReceipt, secondReceipt);
+  assert.equal((await search("https://second.example")).status, 200);
+  assert.equal((await search("https://second.example", 25)).status, 429);
+  const { stored, metrics } = await snapshot(stub);
+  assert.equal(stored, 2);
+  assert.equal(metrics.admitted, 2);
+  assert.equal(metrics.rejected, 1);
+  assert.deepEqual(metrics.sharedCacheHits, { catalog: 1, books: 0, chapter: 0, search: 1 });
+  assert.deepEqual(calls, ["/v1/bibles", `/v1/bibles/${bible.id}/search`]);
+  // A restart drops volatile content but preserves the rolling quota and edge cache.
+  await assert.rejects(stub.resetInstance(), /test restart/);
+  assert.equal((await search("https://second.example")).status, 200);
+  assert.equal((await search("https://third.example")).status, 429);
+  assert.equal(calls.length, 2);
+});
+
+test("two signed cold edge requests share one catalog fetch at a one-call ceiling", async t => {
+  let upstream = 0;
+  const { send, worker } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: { UPSTREAM_MISSES_PER_MINUTE: 1, SEARCH_MISSES_PER_MINUTE: 1 },
+    async outboundService() {
+      upstream++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return Response.json({ data: [bible] });
+    },
+  });
+  const requests = [];
+  for (const edge of ["https://one.example", "https://two.example"]) {
+    const key = newInstallation();
+    const challenge = await send(await signed(key, "enroll"));
+    const enrolled = await send(await signed(key, "enroll", null, await solve(challenge)));
+    const auth = await enrolled.json();
+    requests.push(await signed(key, "versions", auth, await solve(enrolled), {}, edge));
+  }
+  const results = await Promise.all(requests.map(async req => {
+    const res = await send(req);
+    assert.equal(res.status, 200);
+    const challenge = challengeFrom(res);
+    assert.equal(challenge.parameters.data.device, req.headers.get("X-EMS-Device"));
+    return (await res.json()).versions;
+  }));
+  assert.deepEqual(results[0], results[1]);
+  assert.equal(upstream, 1);
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const { metrics } = await snapshot(ns.getByName("api.bible"));
+  assert.equal(metrics.admitted, 1);
+  assert.equal(metrics.sharedCacheHits.catalog, 1);
+  assert.equal(metrics.rejected, 0);
+});
+
+test("concurrent cold locations spend one slot and receive the same encrypted result", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = ns.getByName("api.bible");
+  const slot = "a".repeat(64);
+  const keys = Array.from({ length: 25 }, (_, i) => i.toString(16).padStart(32, "0"));
+  const results = await Promise.all(keys.map(key => stub.reserve("chapter", key, false, slot, true)));
+  const leaders = results.filter(r => r.status === "ok");
+  assert.equal(leaders.length, 1);
+  const waiters = keys.filter((_, i) => results[i].status === "pending");
+  assert.equal(waiters.length, 24);
+  const reads = waiters.map(key => stub.waitForFill("chapter", key, false, slot));
+  const bytes = new Uint8Array(randomBytes(512));
+  await stub.remember("chapter", slot, Date.now(), bytes, leaders[0].fillId);
+  for (const result of await Promise.all(reads)) {
+    assert.equal(result.status, "hit");
+    assert.deepEqual(result.bytes, bytes);
+    assert.equal(result.fillId, undefined);
+  }
+  const state = await snapshot(stub);
+  assert.equal(state.stored, 1);
+  assert.equal(state.metrics.sharedCacheHits.chapter, 24);
+  assert.equal(state.metrics.admitted, 1);
+  assert.equal(JSON.stringify(state).includes(slot), false);
+  assert.equal(JSON.stringify(state).includes(leaders[0].fillId), false);
+});
+
+test("failed fills release waiters, ignore late writes and keep their original quota charge", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = ns.getByName("api.bible");
+  const key = "1".repeat(32), slot = "b".repeat(64);
+  const reserve = () => stub.reserve("books", key, false, slot, true);
+  const first = await reserve();
+  assert.equal((await reserve()).status, "pending");
+  const waiting = stub.waitForFill("books", key, false, slot);
+  await stub.remember("books", slot, null, null, first.fillId);
+  assert.equal(await waiting, null);
+  assert.equal(await stub.waitForFill("books", key, false, slot), null, "late waiters cannot trigger retries");
+  assert.equal((await snapshot(stub)).stored, 1);
+  const next = await reserve();
+  assert.equal(next.status, "ok");
+  assert.notEqual(next.fillId, first.fillId);
+  await stub.remember("books", slot, Date.now(), new Uint8Array(512), first.fillId);
+  assert.equal((await reserve()).status, "pending");
+  const bytes = new Uint8Array(randomBytes(512));
+  await stub.remember("books", slot, Date.now(), bytes, next.fillId);
+  assert.deepEqual((await stub.waitForFill("books", key, false, slot)).bytes, bytes);
+  assert.deepEqual((await reserve()).bytes, bytes);
+  assert.equal((await snapshot(stub)).stored, 2);
+});
+
+test("an unshareable response cannot authorize an uncharged follow-up fetch", async t => {
+  const { worker } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs", bindings: { INSTALLATION_MISSES_PER_MINUTE: 1 },
+  });
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = ns.getByName("api.bible");
+  const key = "2".repeat(32), slot = "c".repeat(64);
+  const first = await stub.reserve("chapter", key, false, slot, true);
+  const waiting = stub.waitForFill("chapter", key, false, slot);
+  await stub.remember("chapter", slot, Date.now(), null, first.fillId);
+  const denied = await waiting;
+  assert.equal(denied.status, "limited");
+  assert.equal(denied.reason, "installation");
+  assert.equal((await snapshot(stub)).stored, 1);
 });
 
 test("a pressure proof is single-use and bound to the exact signed request body", async t => {

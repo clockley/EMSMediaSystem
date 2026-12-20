@@ -8,19 +8,22 @@ using System.Text.Json;
 
 namespace WebBibleRpc;
 
-internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentials) : IDisposable
+internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentials,
+    ProofOfWork work, HttpMessageHandler handler) : IDisposable
 {
-    private readonly ProofOfWork work = new();
+    public WorkerClient(bool allowLoopback, CredentialStore credentials)
+        : this(allowLoopback, credentials, new(), new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            MaxResponseDrainSize = 0
+        }) { }
+
     public void ClearProofs() => work.Clear();
     private readonly RequestSigner signer = new(credentials, allowLoopback);
     private const int EnrollmentLimit = 4096;
     private const string AuthenticationError = "Bible Worker authorization expired or was rejected; automatic reconnect is required.";
-    private readonly HttpClient client = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        MaxResponseDrainSize = 0
-    });
+    private readonly HttpClient client = new(handler);
 
     public void Dispose()
     {
@@ -108,7 +111,11 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
             // cancellation token and the challenge expiry still apply.
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             remaining -= Stopwatch.GetElapsedTime(started);
-            if (remaining <= TimeSpan.Zero) throw new OperationCanceledException(ct);
+            if (remaining <= TimeSpan.Zero)
+            {
+                work.Discard(origin, device, scope);
+                throw new OperationCanceledException(ct);
+            }
             solution = await work.Take(origin, device, scope, ct);
             if (solution == null) throw RpcError.Runtime("Bible Worker verification timed out. Please try again.");
         }
@@ -135,6 +142,7 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
             if (!response.IsSuccessStatusCode)
                 throw await WorkerError(response, ct);
 
+            string? preparing = null;
             try
             {
                 if (enrollment && !string.Equals(response.Content.Headers.ContentType?.MediaType,
@@ -145,19 +153,31 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                     "versions" => 8 * 1024 * 1024,
                     _ => 2 * 1024 * 1024
                 };
-                var parsed = await ReadJson(response.Content, limit, parse, ct);
-                if (parsed is Credential enrolled)
-                    work.Prepare(response, origin, keyId, enrolled.DeviceId!, "versions");
-                else if (operation != "view")
+                ct.ThrowIfCancellationRequested();
+                // ResponseHeadersRead lets the next solve overlap the body
+                // transfer and parsing. Enrollment must first verify the device.
+                bool content = !enrollment && operation != "view";
+                if (content && response.Content.Headers.ContentLength.GetValueOrDefault() <= limit)
                 {
                     var next = operation switch { "versions" => "books", "books" => "chapter", _ => operation };
-                    work.Prepare(response, origin, keyId, auth!.DeviceId!, next);
+                    if (work.Prepare(response, origin, keyId, auth!.DeviceId!, next)) preparing = next;
                 }
+                var parsed = await ReadJson(response.Content, limit, parse, ct);
+                // Parsing is synchronous. A deadline can elapse after the last
+                // stream read and must still invalidate a speculative proof.
+                if (content) ct.ThrowIfCancellationRequested();
+                preparing = null;
+                if (parsed is Credential enrolled)
+                    work.Prepare(response, origin, keyId, enrolled.DeviceId!, "versions");
                 return parsed;
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or FormatException or IOException)
             {
                 throw InvalidResponse(enrollment);
+            }
+            finally
+            {
+                if (preparing != null) work.Discard(origin, auth!.DeviceId!, preparing);
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or UriFormatException)

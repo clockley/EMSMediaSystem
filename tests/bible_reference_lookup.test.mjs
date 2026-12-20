@@ -2,9 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
+import { isWebBibleVersion } from "../src/shared/bible-providers.mjs";
 import {
+  bibleChapterNumbers,
+  bibleTextVerseRows,
   normalizeScriptureReference,
   parseScriptureReference,
+  selectBibleVerseRows,
 } from "../src/shared/app-bible-reference-utils.mjs";
 
 const source = await readFile(
@@ -72,6 +76,7 @@ function harness(overrides = {}) {
   versionSelect.options = ["KJV", "NKJV", "NIV"].map((value) => ({ value, textContent: value }));
   const api = {
     async getBookMetadata(version) { return { version, books }; },
+    async getText(version) { return { version, verseRows: [{ verseNumber: 1, text: "First" }] }; },
     async resolveReference(version, reference) {
       return { version, reference, book: "John", chapter: 3, verse: 16 };
     },
@@ -81,6 +86,10 @@ function harness(overrides = {}) {
   const context = vm.createContext({
     bibleAPI: api,
     bibleVerseSelection: { verses: new Set(), anchor: 0 },
+    bibleChapterNumbers,
+    bibleTextVerseRows,
+    selectBibleVerseRows,
+    isWebBibleVersion,
     normalizeScriptureReference,
     parseScriptureReference,
     document: {
@@ -203,6 +212,246 @@ test("changing Bibles keeps a shared passage and its selected verses", async () 
   assert.deepEqual([...c.bibleVerseSelection.verses], [16, 18]);
 });
 
+test("web book suggestions and version fallback respect the first available chapter and verse", async () => {
+  const version = "apibible.partial";
+  const reads = [];
+  const { context: c, input } = harness({
+    async getBookMetadata() {
+      return { version, books: [{ name: "John", code: "JHN", chapters: 5, numbers: [5, 3] }] };
+    },
+    async suggestReferences() {
+      return { version, suggestions: [{ type: "book", book: "John", chapter: 3, reference: "John 3" }] };
+    },
+    async getText(...args) {
+      reads.push(args);
+      return { version, verseRows: [{ verseNumber: 16, text: "First" }] };
+    },
+  });
+  c.state.version = version;
+  assert.equal((await c.bibleReferenceSuggestionsForInput("Joh"))[0].value, "John 3");
+  assert.equal((await c.bibleReferenceAllBooks())[0].value, "John 3");
+  assert.deepEqual(reads, []);
+  assert.equal(await c.selectBibleReferenceForVersion(version, "Genesis 1:1"), true);
+  assert.deepEqual(reads, [[version, "John", "3"]]);
+  assert.equal(input.value, "John 3:16");
+  assert.deepEqual([...c.bibleVerseSelection.verses], [16]);
+});
+
+test("web reference errors keep the current selection and never load a substitute passage", async () => {
+  const version = "apibible.partial";
+  const { context: c, input, versionSelect } = harness({
+    async resolveReference(key, reference) {
+      assert.equal(key, version);
+      assert.equal(reference, input.value);
+      return { version, error: "Verse unavailable." };
+    },
+  });
+  const messages = [];
+  Object.assign(c, { showGnomeToast: message => messages.push(message), setBibleNavigatorMode() {} });
+  vm.runInContext(section("async function jumpBibleReferenceToBrowser", "async function openBibleWorkspaceFromButton"), c);
+  vm.runInContext(section("async function syncBibleStateFromControls", "async function setBiblePreviewText"), c);
+  versionSelect.value = version;
+  Object.assign(c.state, { version, reference: "John 3:16", text: "Current" });
+  for (const reference of ["John 3:17", "John 3x:16", "John 3:", "John 3:16 19"]) {
+    input.value = reference;
+    assert.equal(await c.jumpBibleReferenceToBrowser(), false);
+    assert.equal(messages.at(-1), "Verse unavailable.");
+    assert.equal(await c.syncBibleStateFromControls(), false);
+    assert.equal(c.state.reference, "John 3:16");
+    assert.equal(c.state.text, "Current");
+  }
+});
+
+test("one web jump resolves once and reuses the displayed chapter for its preview", async () => {
+  const version = "apibible.partial";
+  const calls = [];
+  const { context: c, input, versionSelect } = harness({
+    async resolveReference(key, reference) {
+      calls.push(["resolve", key, reference]);
+      return { version: key, reference, book: "John", chapter: 3, verse: 16,
+        verseSelector: "16-17,19", selectedVerses: [16, 17, 19] };
+    },
+    async getText(key, book, chapter) {
+      calls.push(["getText", key, book, chapter]);
+      return { version: key, chapter, attribution: { viewId: "view", expiresAt: Date.now() + 60_000 },
+        verseRows: [
+          { verseNumber: 16, verseEnd: 17, text: "Combined" },
+          { verseNumber: 18, text: "Unselected" }, { verseNumber: 19, text: "Last" },
+        ] };
+    },
+    async getPassage() { calls.push(["getPassage"]); },
+  });
+  versionSelect.value = c.state.version = version;
+  input.value = "John 3:16-17,19";
+  Object.assign(c, {
+    setBibleNavigatorMode() {}, syncBibleSelectorsFromState() {}, syncBibleVersionAttributionDisplay() {},
+    renderBibleVerseList: () => c.bibleAPI.getText(c.state.version, c.state.book, String(c.state.chapter)),
+    scrollBibleViewerToCurrentVerse() {}, syncBibleVerseListSelection() {}, normalizeScriptureLook: value => value,
+    readSlideTransitionControls() {}, getBibleDesignerStyle: () => ({}), bibleAttributionForVersion() {},
+    applyBiblePreview() {}, syncActiveScheduledBiblePresentation() {}, async syncShowNowBiblePresentation() {},
+  });
+  vm.runInContext([
+    section("async function syncBibleStateFromControls", "async function setBiblePreviewText"),
+    section("function bibleEntryTextForVerseRows(", "function bibleSelectedVersesForEntry("),
+    section("function setBibleVerseSelectionFromEntry(", "function scrollBibleViewerToCurrentVerse("),
+    section("function previewFromBibleChapter(", "async function currentBibleQueueEntry"),
+    section("async function refreshBibleBrowser(", "async function openBibleWorkspaceFromButton"),
+  ].join("\n"), c);
+  assert.equal(await c.jumpBibleReferenceToBrowser(), true);
+  assert.equal(c.state.text, "16. Combined\n19. Last");
+  assert.deepEqual([...c.state.selectedVerses], [16, 19]);
+  assert.deepEqual([...c.bibleVerseSelection.verses], [16, 19]);
+  assert.equal(await c.syncBibleStateFromControls(), true, "changing a look needs no read");
+  assert.equal(c.state.attribution.viewId, "view");
+  assert.deepEqual(calls, [["resolve", version, input.value], ["getText", version, "John", "3"]]);
+});
+
+test("failed web catalogs do not trigger immediate resolution or suggestion retries", async () => {
+  const version = "apibible.partial";
+  const calls = [];
+  const { context: c } = harness({
+    async getBookMetadata() { calls.push("books"); throw new Error("offline"); },
+    async resolveReference() { calls.push("resolve"); },
+    async suggestReferences() { calls.push("suggest"); },
+  });
+  c.state.version = version;
+  assert.ok((await c.normalizeBibleReferenceInput("John 3:16", version, { includeWebError: true })).error);
+  assert.deepEqual(calls, ["books"]);
+  assert.equal((await c.bibleReferenceSuggestionsForInput("John 3")).length, 0);
+  assert.deepEqual(calls, ["books", "books"], "the next action may retry");
+});
+
+test("version changes stay in a known chapter on omissions and never fall back on outages", async () => {
+  const version = "apibible.partial";
+  for (const failure of ["verse", "metadata", "network"]) {
+    const reads = [];
+    const { context: c, input } = harness({
+      async getBookMetadata() {
+        reads.push("books");
+        if (failure === "metadata") throw new Error("offline");
+        return { version, books: [{ name: "Genesis", numbers: [1] }, { name: "John", numbers: [3] }] };
+      },
+      async resolveReference() {
+        reads.push("resolve");
+        if (failure === "network") throw new Error("offline");
+        return { version, error: "Verse unavailable.", book: "John", chapter: 3, firstAvailableVerse: 16 };
+      },
+      async getText() { reads.push("another chapter"); },
+    });
+    c.state.version = version;
+    input.value = "John 3:15";
+    assert.equal(await c.selectBibleReferenceForVersion(version, input.value), failure === "verse");
+    assert.equal(input.value, failure === "verse" ? "John 3:16" : "John 3:15");
+    assert.deepEqual(reads, failure === "metadata" ? ["books"] : ["books", "resolve"]);
+  }
+});
+
+test("a late fallback cannot replace a newer reference in the same edition", async () => {
+  const version = "apibible.partial";
+  const first = deferred();
+  const { context: c, input } = harness({
+    async getBookMetadata() { return { version, books: [{ name: "John", numbers: [3] }] }; },
+    getText: () => first.promise,
+  });
+  c.state.version = version;
+  input.value = "Genesis 1:1";
+  const old = c.selectBibleReferenceForVersion(version, input.value);
+  await new Promise(setImmediate);
+  assert.equal(await c.selectBibleReferenceForVersion(version, "John 3:16"), true);
+  first.resolve({ version, verseRows: [{ verseNumber: 1, text: "Old" }] });
+  assert.equal(await old, false);
+  assert.equal(input.value, "John 3:16");
+});
+
+test("Shift-click skips missing rows and late replies cannot restore a previous chapter", async () => {
+  const version = "apibible.partial";
+  const { context: c, api } = harness();
+  Object.assign(c.state, { version, book: "John", chapter: 3 });
+  const list = new Element();
+  const handlers = new Map();
+  list.addEventListener = (event, handler) => handlers.set(event, handler);
+  list.querySelectorAll = () => list.children;
+  list.replaceChildren = () => { list.children = []; };
+  c.document.getElementById = id => id === "bibleVerseList" ? list : null;
+  Object.assign(c, {
+    biblePurgeGeneration: 0, bibleVerseListRequestId: 0, MAX_WEB_BIBLE_SELECTED_VERSES: 100,
+    cancelBibleVersePreviewSync() {}, syncBibleVerseListSelection() {}, scheduleSelectedBibleVersePreview() {},
+    escapeHtml: text => text,
+  });
+  vm.runInContext([
+    section("function selectedBibleVerseNumbers()", "function syncBibleVerseListSelection()"),
+    section("async function renderBibleVerseList(", "async function refreshBibleBrowser("),
+  ].join("\n"), c);
+  const chapter = { version, chapter: "3", verseRows: [
+    { verseNumber: 1, verseEnd: 2, text: "Combined" }, { verseNumber: 4, text: "Fourth" },
+  ] };
+  api.getText = async () => chapter;
+  await c.renderBibleVerseList();
+  const click = handlers.get("click");
+  click({ target: { closest: () => list.children[0] } });
+  click({ shiftKey: true, target: { closest: () => list.children[1] } });
+  assert.deepEqual([...c.bibleVerseSelection.verses], [1, 4]);
+
+  const slow = deferred();
+  api.getText = () => slow.promise;
+  c.state.chapter = 4;
+  const older = c.renderBibleVerseList();
+  assert.equal(list.children.length, 0, "no clickable John 3 rows while loading John 4");
+  c.state.chapter = 5;
+  api.getText = async () => ({ version, chapter: "5", verseRows: [{ verseNumber: 2, text: "New" }] });
+  await c.renderBibleVerseList();
+  slow.resolve({ ...chapter, chapter: "4" });
+  assert.equal(await older, false);
+  assert.deepEqual(list.children.map(row => row.dataset.text), ["New"]);
+});
+
+test("typing a new reference supersedes a verse click even if the original row is still selected", async () => {
+  const { context: c, input } = harness();
+  const old = deferred();
+  c.bibleEntryFromSelectedVerses = () => old.promise;
+  c.bibleEntryMatchesCurrentVerseSelection = () => true;
+  vm.runInContext(section("async function applySelectedBibleVersePreview(", "function previewFromBibleChapter("), c);
+  const pending = c.applySelectedBibleVersePreview();
+  input.value = "John 4:4";
+  vm.runInContext("bibleReferenceRequestId++", c);
+  old.resolve({ reference: "John 3:16", text: "Old" });
+  assert.equal(await pending, false);
+  assert.equal(input.value, "John 4:4");
+});
+
+test("a superseded catalog lookup never starts a content read", async () => {
+  const version = "apibible.partial";
+  const metadata = deferred();
+  const reads = [];
+  const { context: c } = harness({
+    getBookMetadata: () => metadata.promise,
+    async resolveReference() { reads.push("resolve"); },
+    async getText() { reads.push("chapter"); },
+  });
+  c.state.version = version;
+  const pending = c.selectBibleReferenceForVersion(version, "John 3:16");
+  vm.runInContext("bibleReferenceRequestId++; bibleBookLookupRequestByVersion.clear()", c);
+  metadata.resolve({ version, books: [{ name: "John", numbers: [3] }] });
+  assert.equal(await pending, false);
+  assert.deepEqual(reads, []);
+  assert.equal(vm.runInContext("bibleBookLookupByVersion.size", c), 0);
+});
+
+test("the alias index is bounded and refreshes expired web catalogs", async () => {
+  let requests = 0;
+  const { context: c } = harness({
+    async getBookMetadata(version) { requests++; return { version, books }; },
+  });
+  for (let i = 0; i < 40; i++) await c.bibleBookLookupForVersion("apibible.test" + i);
+  assert.equal(vm.runInContext("bibleBookLookupByVersion.size", c), 32);
+  const key = "apibible.test39";
+  const latest = await c.bibleBookLookupForVersion(key);
+  assert.equal(requests, 40);
+  latest.expiresAt = 0;
+  await c.bibleBookLookupForVersion(key);
+  assert.equal(requests, 41);
+});
+
 test("a late first-book lookup cannot overwrite a newer version selection", async () => {
   const pending = deferred();
   const { context: c, input } = harness({ getBookMetadata: () => pending.promise });
@@ -287,6 +536,26 @@ test("alias indexes contain only books from the requested translation", async ()
   });
   assert.equal(await c.resolveCanonicalBibleBookName("Tobit", "KJV"), "Tobit");
   assert.equal(await c.resolveCanonicalBibleBookName("Tobit", "NIV"), "");
+});
+
+test("typo suggestions cannot silently substitute another book in a partial web edition", async () => {
+  const version = "apibible.partial";
+  const { context: c } = harness({
+    async getBookMetadata() { return { version, books: [{ name: "Jonah", code: "JON", numbers: [1] }] }; },
+  });
+  assert.equal(await c.normalizeBibleReferenceQueryForLookup("John 1:1", version), "John 1:1");
+  assert.equal(await c.normalizeBibleReferenceQueryForLookup("JON 1:1", version), "Jonah 1:1");
+  assert.equal(await c.normalizeBibleReferenceQueryForLookup("Jnoah 1:1", version, { suggesting: true }), "Jonah 1:1");
+});
+
+test("numbered web books in non-Latin scripts keep their distinct names", async () => {
+  const version = "apibible.partial";
+  const { context: c } = harness({
+    async getBookMetadata() {
+      return { version, books: [{ name: "1 Иоанна", numbers: [1] }, { name: "1 Петра", numbers: [1] }] };
+    },
+  });
+  assert.equal(await c.normalizeBibleReferenceQueryForLookup("1 Иоанна 1:1", version), "1 Иоанна 1:1");
 });
 
 test("failed metadata requests are shared in flight but retried afterwards", async () => {

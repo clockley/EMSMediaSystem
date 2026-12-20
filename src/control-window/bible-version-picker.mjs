@@ -8,6 +8,7 @@ the Free Software Foundation, either version 3 of the License, or
 */
 
 import { bibleVersionOptionLabel, isWebBibleVersion } from "../shared/bible-providers.mjs";
+import { bibleChapterNumbers } from "../shared/app-bible-reference-utils.mjs";
 
 async function readEdition(key, getBookMetadata) {
   try {
@@ -15,10 +16,8 @@ async function readEdition(key, getBookMetadata) {
     if (error || (version && key !== version) || !books?.length) return null;
     const chapters = new Set();
     for (const book of books) {
-      if (!book.code || !(book.numbers?.length || book.chapters > 0)) return null;
-      const numbers = book.numbers?.length
-        ? book.numbers
-        : Array.from({ length: book.chapters }, (_, index) => index + 1);
+      const numbers = bibleChapterNumbers(book);
+      if (!book.code || !numbers.length) return null;
       for (const number of numbers) chapters.add(`${book.code}.${number}`);
     }
     return { key, books, chapters };

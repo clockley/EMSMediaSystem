@@ -524,6 +524,35 @@ function useClock(t) {
   return clock;
 }
 
+test("BibleService consults the selected edition before requesting a chapter from the Worker", async t => {
+  const { service, requests, handshakes } = await createHarness(t);
+  const version = "apibible.a556c5305ee15c3f-01";
+  const read = (method, ...args) => service.handleRpc(`bible.${method}`, [version, ...args]);
+  // This edition lists John 3 only, with a single verse numbered 16.
+  assert.equal(await read("getChapterInfo", "JHN", 2), 0);
+  assert.ok((await read("getText", "Jude", "2")).error);
+  assert.ok((await read("getPassage", "John 4:1")).error);
+  assert.ok((await read("resolveReference", "John 3:16-1")).error);
+  assert.deepEqual(requests.map(r => r.path), ["/v1/enroll", "/v1/versions", "/v1/books"]);
+  assert.ok(!handshakes.includes("/v1/chapter"));
+
+  const [missing, resolved, text, passage] = await Promise.all([
+    read("resolveReference", "John 3:15-16"), read("resolveReference", "Jhn 3:16"),
+    read("getText", "John", "3"), read("getPassage", "John 3:16"),
+  ]);
+  assert.equal(missing.error, "Verse unavailable.");
+  assert.equal(missing.firstAvailableVerse, 16);
+  assert.equal(missing.text, undefined);
+  assert.equal(missing.attribution, undefined);
+  assert.equal(resolved.reference, "John 3:16");
+  assert.ok(passage.attribution.viewId);
+  assert.notEqual(passage.attribution.viewId, text.attribution.viewId);
+  assert.deepEqual(requests.slice(3).map(r => r.path), ["/v1/chapter"]);
+  await service.purgeProviderCache();
+  assert.equal((await read("resolveReference", "John 3:16")).reference, "John 3:16");
+  assert.deepEqual(requests.slice(4).map(r => r.path), ["/v1/versions", "/v1/books", "/v1/chapter"]);
+});
+
 test("Worker removal reaches a warm desktop, revokes views and logs only the outcome", async t => {
   const { service, workerEnv, status } = await createHarness(t);
   const log = [];

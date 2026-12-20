@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { adjacentBibleVerseEntry } from "../src/shared/bible-verse-navigation.mjs";
-import { parseScriptureReference } from "../src/shared/app-bible-reference-utils.mjs";
+import { parseScriptureReference, selectBibleVerseRows } from "../src/shared/app-bible-reference-utils.mjs";
 
 const books = [
   { name: "Genesis", abbreviation: "Gen", chapters: 2 },
@@ -70,6 +70,34 @@ test("navigation crosses chapters and follows the translation's book order", asy
 test("navigation stops at Bible boundaries without wrapping", async () => {
   assert.equal(await adjacentBibleVerseEntry(entry(), -1, apiFixture()), null);
   assert.equal(await adjacentBibleVerseEntry(entry("4 Maccabees", 1, 2), 1, apiFixture()), null);
+});
+
+test("partial web editions never request unlisted chapters in either direction", async () => {
+  const reads = [];
+  const version = "apibible.partial";
+  const api = {
+    async getBookMetadata() {
+      return { version, books: [
+        { name: "Genesis", chapters: 5, numbers: [5, 3, 3] },
+        { name: "John", chapters: 4, numbers: [4] },
+      ] };
+    },
+    async getText(key, book, chapter) {
+      assert.equal(key, version);
+      reads.push(`${book} ${chapter}`);
+      return { verseRows: [{ verseNumber: 1, text: "Verse" }] };
+    },
+  };
+  const start = entry("Genesis", 3, 1, { version });
+  await assert.rejects(adjacentBibleVerseEntry({ ...start, chapter: 4 }, 1, api), /valid Bible reference/);
+  assert.deepEqual(reads, []);
+  const next = await adjacentBibleVerseEntry(start, 1, api);
+  const last = await adjacentBibleVerseEntry(next, 1, api);
+  assert.equal(last.reference, "John 4:1");
+  assert.equal((await adjacentBibleVerseEntry(last, -1, api)).reference, "Genesis 5:1");
+  assert.equal((await adjacentBibleVerseEntry(next, -1, api)).reference, start.reference);
+  assert.deepEqual(reads, ["Genesis 3", "Genesis 5", "Genesis 5", "John 4",
+    "John 4", "Genesis 5", "Genesis 5", "Genesis 3"]);
 });
 
 test("chapter-only input navigates from chapter boundaries", async () => {
@@ -420,7 +448,7 @@ test("rebuilding a live passage preserves the slide sent to the audience", async
   const c = vm.createContext({
     bibleDesignerState: state, bibleAPI: apiFixture(),
     selectedBibleVerseNumbers: () => state.selectedVerses,
-    bibleTextVerseRows: data => data.verseRows,
+    selectBibleVerseRows,
     bibleAttributionForVersion: () => null,
     getBibleDesignerStyle: () => ({}),
     syncBibleStateFromControls: async () => true,
@@ -429,6 +457,7 @@ test("rebuilding a live passage preserves the slide sent to the audience", async
   });
   for (const [start, end] of [
     ["function referenceForBibleVerseNumbers(", "async function lookupBibleReference("],
+    ["function bibleEntryTextForVerseRows(", "function bibleSelectedVersesForEntry("],
     ["async function bibleEntryFromSelectedVerses(", "async function bibleEntryForSingleVerse("],
     ["async function currentBibleQueueEntry(", "async function sendBibleTextToOutput("],
   ]) {

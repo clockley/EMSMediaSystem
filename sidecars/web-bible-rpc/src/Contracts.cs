@@ -34,7 +34,8 @@ internal sealed record ReferenceResult(
     string Version, string Reference = "", string Book = "", ulong BookId = 0, uint Chapter = 0,
     string? BookAbbreviation = null, uint? Verse = null, uint? VerseEnd = null, string? VerseSelector = null,
     uint[]? SelectedVerses = null, string? Input = null, uint? ChapterCount = null,
-    Attribution? Attribution = null, Verse[]? Verses = null, string? Text = null, string? Error = null);
+    Attribution? Attribution = null, Verse[]? Verses = null, string? Text = null, string? Error = null,
+    uint? FirstAvailableVerse = null);
 
 internal sealed record TextResult(
     string Version, Attribution Attribution, string Chapter, string? Verse = null,

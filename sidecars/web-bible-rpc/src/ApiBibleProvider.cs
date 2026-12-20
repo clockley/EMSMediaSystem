@@ -154,19 +154,22 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
 
     private static Book ReadBook(JsonElement item)
     {
-        var numbers = item.TryGetProperty("numbers", out var n) ? n.EnumerateArray().Select(x => x.GetUInt32()).ToArray() : null;
+        var numbers = item.TryGetProperty("numbers", out var n)
+            ? n.EnumerateArray().Select(x => x.GetUInt32()).Where(x => x is > 0 and <= 200).Distinct().Order().ToArray()
+            : null;
         var aliases = item.TryGetProperty("aliases", out var a)
             ? a.EnumerateArray().Select(x => x.GetString() ?? throw new JsonException()).ToArray() : null;
         return new(item.GetProperty("id").GetUInt64(), Required(item, "code"), Required(item, "name"),
             Required(item, "testament"), Nonempty(Required(item, "abbreviation")), Nonempty(Required(item, "title")),
-            item.GetProperty("chapters").GetUInt32(), numbers?.Length > 0 ? numbers : null, aliases?.Length > 0 ? aliases : null);
+            Math.Min(item.GetProperty("chapters").GetUInt32(), 200u), numbers, aliases?.Length > 0 ? aliases : null);
     }
 
     private async Task<Book[]> Books(string id)
     {
         var now = Environment.TickCount64;
         if (books.TryGetValue(id, out var cached) && cached.Expires > now) return cached.Value;
-        var list = await Post("books", new(Id: id), r => r.GetProperty("books").EnumerateArray().Select(ReadBook).ToArray());
+        var list = await Post("books", new(Id: id), r => r.GetProperty("books").EnumerateArray()
+            .Select(ReadBook).Where(b => b.Numbers?.Length > 0 || b.Numbers == null && b.Chapters > 0).ToArray());
         if (list.Length == 0) throw RpcError.Runtime("API.Bible returned no books for this translation.");
         foreach (var pair in books)
             if (pair.Value.Expires <= now) books.Remove(pair.Key);
@@ -175,19 +178,22 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         return list;
     }
 
-    private async Task<Chapter> LoadChapter(string id, string code)
+    private Chapter? CachedChapter(string id, string code)
     {
         long now = Environment.TickCount64;
         chapters.RemoveAll(c => c.Expires <= now);
         var index = chapters.FindIndex(c => c.Value.Id == id && c.Value.Code == code);
-        if (index >= 0)
-        {
-            var cached = chapters[index];
-            chapters.RemoveAt(index);
-            chapters.Add(cached);
-            return cached.Value with { MaxAgeMs = (ulong)(cached.Expires - now) };
-        }
+        if (index < 0) return null;
+        var cached = chapters[index];
+        chapters.RemoveAt(index);
+        chapters.Add(cached);
+        return cached.Value with { MaxAgeMs = (ulong)(cached.Expires - now) };
+    }
 
+    private async Task<Chapter> LoadChapter(string id, ResolvedReference resolved)
+    {
+        string code = resolved.ChapterId;
+        if (CachedChapter(id, code) is { } cached) return cached;
         await FlushPending();
         var chapter = await Post("chapter", new(Id: id, Chapter: code), r =>
         {
@@ -216,32 +222,48 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         {
             case "bible.getBookMetadata": return new BookMetadata(version, meta.Attribution, catalog);
             case "bible.getBookInfo": return References.Find(catalog, input)?.Chapters ?? 0u;
-            case "bible.getChapterInfo":
-                var book = References.Find(catalog, input);
-                if (book == null) return 0u;
-                var data = await LoadChapter(id, $"{book.Code}.{chapter}");
-                return data.Rows.Max(row => row.VerseEnd ?? row.VerseNumber);
-            case "bible.suggestReferences": return References.Suggest(version, catalog, input);
+            case "bible.suggestReferences":
+                return References.Suggest(version, catalog, input, code => CachedChapter(id, code)?.Rows);
             case "bible.searchText": return await Search(translation, meta, catalog, input.Trim(), mode, options);
         }
 
-        bool getText = method == "bible.getText";
         try
         {
-            var resolved = References.Resolve(catalog, getText ? $"{input.Trim()} {chapter!.Trim()}" : input);
+            // Every chapter read, including getChapterInfo, goes through this
+            // translation's book list and its explicit chapter numbers first.
+            var resolved = References.Resolve(catalog, input, chapter);
             if (method == "bible.resolveReference")
+            {
+                // Books don't advertise verse coverage. Check explicit selections
+                // against the same rows as getPassage without creating a view.
+                if (resolved.Selected.Length > 0)
+                {
+                    var available = (await LoadChapter(id, resolved)).Rows;
+                    try { resolved.Filter(available); }
+                    catch (ReferenceError ex)
+                    {
+                        // Only a translation switch uses this hint. Typed references
+                        // still fail, and no Scripture or view receipt is returned.
+                        return new ReferenceResult(version, Input: Nonempty(input), Error: ex.Message,
+                            Book: resolved.Book.Name, BookAbbreviation: resolved.Book.Abbreviation,
+                            Chapter: resolved.Chapter, FirstAvailableVerse: available[0].VerseNumber);
+                    }
+                }
                 return resolved.Result(version) with
                 {
                     Input = Nonempty(input),
                     ChapterCount = resolved.Book.Chapters == 0 ? null : resolved.Book.Chapters,
                     SelectedVerses = resolved.Selected.Length == 0 ? null : resolved.Selected
                 };
+            }
 
-            var data = await LoadChapter(id, $"{resolved.Book.Code}.{resolved.Chapter}");
+            var data = await LoadChapter(id, resolved);
+            if (method == "bible.getChapterInfo")
+                return data.Rows.Max(row => row.VerseEnd ?? row.VerseNumber);
             var rows = resolved.Filter(data.Rows);
             var attribution = CreateView(meta.Attribution, data.Receipt, data.MaxAgeMs, data.Copyright);
             string text = rows.Length == 1 ? rows[0].Text : string.Join("\n", rows.Select(r => $"{r.VerseNumber}. {r.Text}"));
-            if (getText)
+            if (method == "bible.getText")
                 return new TextResult(version, attribution, resolved.Chapter.ToString(), resolved.Selector, Nonempty(text), rows);
             return resolved.Result(version) with
             {
@@ -251,7 +273,8 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         catch (ReferenceError ex)
         {
             // Missing Scripture is a result with an error field, not an RPC transport failure.
-            if (getText) return new TextResult(version, new(), chapter!, Error: ex.Message);
+            if (method == "bible.getChapterInfo") return 0u;
+            if (method == "bible.getText") return new TextResult(version, new(), chapter!, Error: ex.Message);
             if (method == "bible.resolveReference") return new ReferenceResult(version, Input: Nonempty(input), Error: ex.Message);
             return new ReferenceResult(version, SelectedVerses: [], Attribution: new(), Verses: [], Text: "", Error: ex.Message);
         }

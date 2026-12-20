@@ -1,7 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { bibleTextVerseRows } from "../src/shared/app-bible-reference-utils.mjs";
+import { bibleTextVerseRows, selectBibleVerseRows } from "../src/shared/app-bible-reference-utils.mjs";
+
+test("explicit selections keep merged verses together and reject a missing verse anywhere", () => {
+  const merged = { verseNumber: 2, verseEnd: 3, text: "Two and three" };
+  const last = { verseNumber: 5, text: "Five" };
+  const chapter = { verseRows: [merged, last] };
+  assert.deepEqual(selectBibleVerseRows(chapter, [3]), [merged]);
+  assert.deepEqual(selectBibleVerseRows(chapter, [2, 3, 5]), [merged, last]);
+  for (const numbers of [[1, 2], [3, 4, 5], [2, 6], [2.5]]) {
+    assert.deepEqual(selectBibleVerseRows(chapter, numbers), []);
+  }
+});
 
 test("Bible chapter rows preserve source verse numbers across an omitted verse", () => {
   assert.deepEqual(

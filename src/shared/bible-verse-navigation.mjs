@@ -1,4 +1,4 @@
-import { bibleTextVerseRows } from "./app-bible-reference-utils.mjs";
+import { bibleChapterNumbers, bibleTextVerseRows } from "./app-bible-reference-utils.mjs";
 
 /** Resolve one adjacent verse without changing UI, schedule, or live output. */
 export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent = () => true) {
@@ -11,11 +11,10 @@ export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent =
     throw new Error(metadata?.error || "Could not load Bible books");
   }
   const books = metadata.books.filter((book) => book?.name);
-  const chapterCount = (book) => Number(book.chapters) || book.verseCounts?.length || 0;
   let bookIndex = books.findIndex((book) => book.name === entry.book);
-  let chapter = Number(entry.chapter);
-  if (bookIndex < 0 || !Number.isInteger(chapter) || chapter < 1 ||
-      chapter > chapterCount(books[bookIndex])) {
+  let numbers = bibleChapterNumbers(books[bookIndex]);
+  let chapterIndex = numbers.indexOf(Number(entry.chapter));
+  if (chapterIndex < 0) {
     throw new Error("Choose a valid Bible reference");
   }
 
@@ -29,6 +28,7 @@ export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent =
 
   while (bookIndex >= 0 && bookIndex < books.length) {
     const book = books[bookIndex];
+    const chapter = numbers[chapterIndex];
     if (!isCurrent()) return null;
     const response = await api.getText(entry.version, book.name, String(chapter));
     if (!isCurrent()) return null;
@@ -38,7 +38,7 @@ export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent =
       .sort((a, b) => a.verseNumber - b.verseNumber);
     const row = direction > 0
       ? rows.find((candidate) => candidate.verseNumber > edge)
-      : rows.findLast((candidate) => candidate.verseNumber < edge);
+      : rows.findLast((candidate) => (candidate.verseEnd ?? candidate.verseNumber) < edge);
     if (row) {
       return {
         ...entry,
@@ -58,12 +58,12 @@ export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent =
         currentLowerThirdSlideId: null,
       };
     }
-    chapter += direction;
-    while (bookIndex >= 0 && bookIndex < books.length &&
-           (chapter < 1 || chapter > chapterCount(books[bookIndex]))) {
+    chapterIndex += direction;
+    while (chapterIndex < 0 || chapterIndex >= numbers.length) {
       bookIndex += direction;
       if (bookIndex < 0 || bookIndex >= books.length) return null;
-      chapter = direction > 0 ? 1 : chapterCount(books[bookIndex]);
+      numbers = bibleChapterNumbers(books[bookIndex]);
+      chapterIndex = direction > 0 ? 0 : numbers.length - 1;
     }
     edge = direction > 0 ? 0 : Infinity;
   }

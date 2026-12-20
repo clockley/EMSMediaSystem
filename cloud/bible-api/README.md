@@ -9,7 +9,7 @@ Cloudflare Worker + Cloudflare Queues proxy for commercial API.Bible access in E
 - **Probabilistic ALTCHA v2** requires a fresh proof for enrollment, renewal and content access. Initial enrollment normally uses `000`. Every proof after enrollment requires `0000`.
 - **Layered abuse throttling** applies IP and device limits at the edge. Global and per-installation budgets protect catalog refreshes, book lists and chapters when cache misses spike.
 - **Automatic catalog discovery:** Fetches all Bibles authorized for `API_BIBLE_KEY` with `GET /v1/bibles?include-full-details=true`; no manual translation list is required. The encrypted upstream catalog is cached for 30 minutes per Cloudflare data center, shared across devices and countries. Availability and attribution are applied per request.
-- **Encrypted content cache:** Book, chapter, and search payloads retain their separate 6-hour cache. Catalog and content are encrypted with AES-256-GCM, scoped to `CACHE_REVISION` and `API_BIBLE_KEY`. Current catalog permissions are checked before serving cached content.
+- **Encrypted content cache** keeps book, chapter and search records for up to six hours. An edge miss can reuse an encrypted record from another data center. Current catalog permissions are checked before serving cached content.
 - **Territorial & commercial enforcement:** Uses `request.cf.country` at the Cloudflare edge to enforce per-translation `countries` allowlists and Crown Copyright restrictions on the King James / Authorized Version (`GB`, `IM`, `JE`, `GG`, and UK Overseas Territories).
 - **FUMS v3 reporting:** Issues short-lived device-bound AES-GCM view receipts for every returned Scripture/search response and delivers actual view reports (`t`, `dId`, `sId`) asynchronously to `https://fums.api.bible/f3` via the `ems-bible-views` Cloudflare Queue with subrequest URL tracing disabled.
 
@@ -77,7 +77,7 @@ The fourth and subsequent initial enrollment challenges from one IPv4 address or
 
 This threshold affects initial enrollment only. Every authenticated proof uses the same difficulty, including the additional proof under [upstream pressure](#global-upstream-circuit-breaker). A proof increases the cost of automation. It cannot establish whether the client is an official build.
 
-The sidecar starts solving the next likely challenge in the background. An immediate request, a different operation or an expired proof can still require waiting for a solve. Solve times vary by hardware and challenge.
+The sidecar starts solving the next likely challenge on a background thread as soon as successful content headers arrive. Enrollment waits for the validated device ID. A requested proof takes priority over unfinished predictions. An immediate request, a different operation or an expired proof can still require waiting for a solve. Solve times vary by hardware and challenge.
 
 ### Initial Enrollment
 
@@ -181,7 +181,7 @@ The five Cloudflare rate limits are **approximate and per location**. A token ca
 
 ### Global upstream circuit breaker
 
-All locations share one `UpstreamBreaker` Durable Object named `api.bible`. It decides whether to admit each call to `rest.api.bible` in a rolling 60-second window. Only the caller leading a cache fill spends capacity. A cold search can use two slots for a catalog refresh and a search. Only the latter counts against the search limits. An attempt still counts if the upstream call fails.
+All locations share one `UpstreamBreaker` Durable Object named `api.bible`. It decides whether to admit each call to `rest.api.bible` in a rolling 60-second window. Local hits bypass this object. On an edge miss the same RPC checks for a shared encrypted copy before reserving upstream capacity. Only the caller leading an upstream fetch spends capacity. A cold search can use two slots for a catalog refresh and a search. Only the latter counts against the search limits. An attempt still counts if the upstream call fails.
 
 | Setting in `wrangler.jsonc` | Default | Scope |
 | --- | ---: | --- |
@@ -197,7 +197,7 @@ Each route uses its own reserve first. All routes can use the remaining **90 sha
 
 The installation allowance follows the verified signing key across connections, locations, credential renewals and re-enrollment. Pressure is the highest utilization of the global budget, the shared pool when needed, and the search budget for searches. Once a key has spent three slots in the window, book, chapter and search misses require one extra proof at 75% pressure. At 90% those misses receive `429`, leaving room for lighter callers. Catalog refreshes remain subject to the hard limits. Many independent keys can still exhaust a route.
 
-Denials and challenges consume no slots. A `429` includes `Retry-After` in seconds based on current admissions. Invalid configuration or unavailable protection returns `503` on a miss. If a breaker call takes over two seconds, the Worker stops waiting and returns `503`. A late admission can still cost one slot but cannot start an upstream fetch. Valid cache hits remain available while catalog permissions are current. Enrollment, health checks and FUMS reporting bypass the breaker.
+Denials and challenges consume no slots. A `429` includes `Retry-After` in seconds based on current admissions. Invalid configuration or unavailable protection returns `503` on a miss. The initial quota decision has a two-second timeout. A late admission can still cost one slot but cannot start an upstream fetch. Waiting for an already admitted [shared cache fill](#shared-encrypted-cache) has a separate ten-second limit. Valid cache hits remain available while catalog permissions are current. Enrollment, health checks and FUMS reporting bypass the breaker.
 
 The breaker keeps admission times, routes and a truncated hash of each signing key for the rolling window. An alarm clears expired records during idle periods. Older admissions without route data use shared capacity until they expire.
 
@@ -206,6 +206,8 @@ The breaker keeps admission times, routes and a truncated hash of each signing k
 With 5,000 active installations each requesting one chapter per minute, at most 240 chapter calls fit if chapters use every shared slot. At least 95.2% of chapter requests must then avoid an upstream call through cache reuse or coalescing. If other routes consume the shared pool, 150 protected chapter calls require 97% reuse. These figures assume the requests fit per-key limits and catalog permissions are current. [Cloudflare caches are local to each data center](https://developers.cloudflare.com/workers/runtime-apis/cache/), so measure peak demand across locations.
 
 Look for `bible_upstream_budget` in Workers Logs about once per active minute. Compare `peak`, `peakShared` and `peakSearches` with their corresponding limits. Check admissions and rejections per route (`byRoute`, `rejectedByRoute`), extra proofs requested (`challenged`) and rejections by cause (`denials`). The interval's `rejectionRate` is rejected decisions divided by admitted plus rejected decisions. It excludes cache hits and proof challenges. These aggregate events contain no identifiers or request content. Check the API.Bible plan before raising the ceiling and enforce longer-term quotas separately.
+
+`sharedCacheHits` counts encrypted records returned by the breaker per route. Compare it with `byRoute` to estimate how often edge misses find a shared copy. Local edge and desktop hits bypass the breaker, so this comparison covers only the shared cache. A rejected ciphertext can count as a shared lookup hit followed by a separate miss decision.
 
 ### Replay storage
 
@@ -230,7 +232,7 @@ invalid IDs, missing names, missing attribution, and unknown/missing country
 metadata are excluded rather than assumed unrestricted. Country codes that
 cannot be matched are not automatically converted or treated as worldwide.
 
-The first authorized content request in a data center fetches the catalog.
+The first authorized content request in a data center looks up the catalog.
 The Worker keeps only the text translation fields needed for display,
 attribution and access checks, including country grants, KJV classification
 and the upstream revision. Every request still checks its own country and
@@ -242,7 +244,31 @@ caller still receives its own receipt and challenge where applicable. A
 caller-specific throttle lets another waiter try under its own allowance.
 New requests stop joining a pending load after ten seconds. Individual
 cache operations time out after two seconds and a stalled cache stream is
-cancelled. Eviction or misses in separate isolates can trigger additional calls.
+cancelled. If catalog permissions expire while the Worker is waiting for
+content, it refreshes the catalog before returning that content. Revoked
+access returns `403`. A changed edition returns `503` so the next request
+can read the new revision.
+
+### Shared encrypted cache
+
+`SHARED_CACHE` in `wrangler.jsonc` enables a second lookup on local misses. The global breaker holds up to 8 MiB of ciphertext in volatile memory. It keeps a separate least-recently-used pool for each operation. A successful upstream fetch can populate both caches. A shared hit repopulates the local cache with the original remaining lifetime. Hits never extend the 30-minute catalog or six-hour content deadline.
+
+When several locations miss the same shared key at once, the first admitted request fetches the data. Other locations can wait for that encrypted result without spending additional slots. Each waiting request still checks the record's authenticity, age and permissions. An oversized or unavailable copy requires an independent quota decision before fetching. The first caller's admission still counts if the fetch fails.
+
+An unfinished fill expires after ten seconds. A replacement fill has a new identifier so a late completion cannot overwrite it. The breaker limits outstanding waits to 128 units. Catalog waits use four units each because catalogs are larger. Each other wait uses one. Excess waits and failed fills can return `503`. Waits and fill identifiers stay in memory and are never returned to desktop clients or included in usage logs.
+
+| Operation | Ciphertext budget | Maximum records | Maximum record |
+| --- | ---: | ---: | ---: |
+| Catalog | 2 MiB | 2 | 2 MiB |
+| Books | 1 MiB | 64 | 256 KiB |
+| Chapters | 4 MiB | 512 | 256 KiB |
+| Searches | 1 MiB | 128 | 256 KiB |
+
+Larger records still use the edge cache within its existing limits. Shared records use the same authenticated slots as edge records. Catalog keys include the API key and removal revision. Content keys also include country, plan, policy, translation revision and the exact upstream path, including search pagination. Authorization, attribution and receipt issuance remain per request. Invalid or expired shared data requires a fresh quota decision before any upstream fetch.
+
+The breaker stores no content in SQLite. Restart or eviction discards its in-memory copies and preserves rolling quota history. Set `SHARED_CACHE` to `false` to use only edge caching. For takedowns, follow [the removal procedure](REMOVALS.md). A zone cache purge alone cannot invalidate the breaker's memory.
+
+### Edge cache format
 
 The `ems-bible-v2` cache holds binary AES-256-GCM records with a fresh
 12-byte IV and a 16-byte authentication tag. The cache key hash is

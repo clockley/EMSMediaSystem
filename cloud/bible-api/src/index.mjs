@@ -2,11 +2,9 @@ import { challengeHeader, challengeSecret, nextScope, verifyWork } from "./altch
 import { b64urlEncode, json, safeEqual, sha256Hex } from "../../remote-api/src/util.js";
 import { verifyRequestSignature } from "./request-signature.mjs";
 import { availableBibles, bookMetadata, chapterRows, compactCatalog, searchRows } from "./content.mjs";
+import { CATALOG_MAX_AGE, MAX_AGE, shareable } from "./shared-cache.mjs";
 
 const API = "https://rest.api.bible/v1/bibles";
-// 6 hours: well under API.Bible's 24-hour emergency takedown and 30-day recency limits.
-const MAX_AGE = 6 * 60 * 60 * 1000;
-const CATALOG_MAX_AGE = 30 * 60 * 1000;
 const DEVICE_TOKEN_TTL = 24 * 60 * 60; // Seconds; response expiry is Unix milliseconds.
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
@@ -65,14 +63,14 @@ async function fetchUpstream(fetch, apiKey, path, maxBytes) {
 
 // Cache operations and Durable Object RPCs have no fetch abort signal. Bound
 // the wait so a stalled operation can't keep a shared load alive indefinitely.
-async function internalIO(task, cancellation) {
+async function internalIO(task, cancellation, timeoutMs = INTERNAL_IO_MS) {
   let timer;
   try {
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => {
         reject(new Error("Internal operation timed out"));
         cancellation?.abort();
-      }, INTERNAL_IO_MS);
+      }, timeoutMs);
     });
     return await Promise.race([task(), timeout]);
   } finally {
@@ -90,6 +88,12 @@ async function optionalCache(operation, task, cancellation) {
   }
 }
 
+async function openRecord(storageKey, bytes, additionalData, maxAge, now) {
+  const record = await decryptPayload(storageKey, bytes, additionalData);
+  const age = now() - record.at;
+  return Number.isSafeInteger(record.at) && age >= 0 && age < maxAge ? record : null;
+}
+
 async function readCachedRecord(cache, key, storageKey, additionalData, maxBytes, maxAge, now) {
   const read = new AbortController();
   const hit = await optionalCache("match", async () => {
@@ -102,9 +106,8 @@ async function readCachedRecord(cache, key, storageKey, additionalData, maxBytes
   try {
     // 12-byte IV followed by AES-GCM ciphertext and a 16-byte tag.
     const bytes = await internalIO(() => readBytes(hit, maxBytes + 28, read.signal), read);
-    const record = await decryptPayload(storageKey, bytes, additionalData);
-    const age = now() - record.at;
-    if (age >= 0 && age < maxAge) return record;
+    const record = await openRecord(storageKey, bytes, additionalData, maxAge, now);
+    if (record) return record;
   } catch {}
   if (!read.signal.aborted) await optionalCache("delete", () => cache.delete(key));
   return null;
@@ -139,14 +142,21 @@ function singleFlight(key, ctx, load) {
   return result;
 }
 
-async function reserveMiss(env, kind, installation, extraWork, challenge) {
+async function reserveMiss(env, kind, installation, extraWork, challenge, slot) {
   let result;
   try {
-    result = await internalIO(() => env.UPSTREAM_BREAKER.getByName("api.bible").reserve(kind, installation, extraWork));
+    const breaker = env.UPSTREAM_BREAKER.getByName("api.bible");
+    result = await internalIO(() => breaker.reserve(kind, installation, extraWork, slot, true));
+    if (slot && result?.status === "pending") {
+      // One bounded wait for another location's upstream request. The
+      // follow-up RPC must return a hit or its own admission decision.
+      result = await internalIO(() => breaker.waitForFill(kind, installation, extraWork, slot), null, MAX_QUEUE_MS);
+    }
   } catch {
     throw new Failure(503, "Upstream throttling temporarily unavailable.");
   }
-  if (result?.status === "ok") return;
+  if (result?.status === "ok") return result;
+  if (result?.status === "hit" && slot && shareable(kind, result.bytes)) return result;
   if (result?.status === "challenge" && kind !== "catalog" && !extraWork) {
     const error = new CallerLimit(428, "A fresh EMS proof of work is required.");
     error.headers = await challenge();
@@ -648,7 +658,8 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   const catalogScope = await sha256Hex(
     JSON.stringify(["catalog:v3", env.API_BIBLE_KEY, removal.revision]),
   );
-  const storageKey = cache && await cacheEncryptionKey(env);
+  const shared = env.SHARED_CACHE === true;
+  const storageKey = (cache || shared) && await cacheEncryptionKey(env);
 
   let installation;
   async function load(path, normalize, updatedAt = "", {
@@ -658,6 +669,18 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     // Authenticate the exact cache slot, including route, policy and revision.
     const additionalData = encoder.encode(hash);
     const key = new Request(`${url.origin}/_ems_bible/${hash}`);
+    function writeEdge(bytes, at) {
+      // Promotion between caches must never start a new freshness window.
+      const seconds = Math.floor((at + maxAge - now()) / 1000);
+      if (!cache || seconds <= 0) return;
+      return optionalCache("put", () => cache.put(key, new Response(bytes, {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Cache-Control": `public, max-age=${seconds}`,
+          "Cache-Tag": "ems-bible",
+        },
+      })));
+    }
     return singleFlight(key.url, ctx, async () => {
       // Share the parsed cache hit too. A burst should only buffer and
       // decrypt one copy of the catalog per isolate.
@@ -667,28 +690,45 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       }
       // Use the verified signing key across countries, device IDs and renewals.
       installation ??= (await sha256Hex("EMS:upstream:" + proof.keyId)).slice(0, 32);
-      await reserveMiss(env, kind, installation, ticket?.extraWork === true, () =>
-        challengeHeader(secret, proof.keyId, device, operation, { extraDigest: request.headers.get("Content-Digest") }));
-      const at = now();
-      const data = normalize(await fetchUpstream(fetch, env.API_BIBLE_KEY, path, maxBytes));
-      const record = { at, data };
-      if (cache) {
-        await optionalCache("put", async () => {
-          const ciphertext = await encryptPayload(storageKey, record, additionalData, maxBytes);
-          await cache.put(key, new Response(ciphertext, {
-            headers: {
-              "Content-Type": "application/octet-stream",
-              "Cache-Control": `public, max-age=${Math.floor(maxAge / 1000)}`,
-              "Cache-Tag": "ems-bible",
-            },
-          }));
-        });
+      const reserve = slot => reserveMiss(env, kind, installation, ticket?.extraWork === true, () =>
+        challengeHeader(secret, proof.keyId, device, operation, { extraDigest: request.headers.get("Content-Digest") }), slot);
+      let decision = await reserve(shared ? hash : null);
+      if (decision.status === "hit") {
+        const cached = decision.bytes;
+        let record;
+        try { record = await openRecord(storageKey, cached, additionalData, maxAge, now); } catch {}
+        if (record) {
+          await writeEdge(cached, record.at);
+          if (now() < record.at + maxAge) return record;
+        }
+        // A bad or expired shared copy granted no upstream capacity.
+        decision = await reserve(null);
       }
+      let record, bytes;
+      try {
+        const at = now();
+        const data = normalize(await fetchUpstream(fetch, env.API_BIBLE_KEY, path, maxBytes));
+        record = { at, data };
+        if (storageKey) {
+          bytes = await optionalCache("encrypt", () => encryptPayload(storageKey, record, additionalData, maxBytes));
+        }
+      } finally {
+        // Release waiters on errors and oversized fills too. Never send
+        // plaintext, an upstream exception or a caller's credentials.
+        const payload = shareable(kind, bytes) ? bytes : null;
+        if (shared && (decision.fillId || payload)) {
+          const write = optionalCache("share", () => env.UPSTREAM_BREAKER.getByName("api.bible")
+            .remember(kind, hash, record?.at ?? null, payload, decision.fillId ?? null));
+          if (ctx) ctx.waitUntil(write);
+          else await write;
+        }
+      }
+      if (bytes) await writeEdge(bytes, record.at);
       return record;
     });
   }
 
-  const catalog = await load(
+  const loadCatalog = () => load(
     "?include-full-details=true",
     (value) => {
       if (!Array.isArray(value?.data)) throw new Failure(502, "Invalid API.Bible catalog.");
@@ -697,6 +737,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     "",
     { cacheScope: catalogScope, maxAge: CATALOG_MAX_AGE, maxBytes: 8 * 1024 * 1024, kind: "catalog" },
   );
+  const catalog = await loadCatalog();
   if (route === "/v1/versions") {
     const versions = availableBibles(catalog.data, policies, country, planKind);
     if (!versions.length) throw new Failure(403, "No translations enabled here.");
@@ -704,9 +745,19 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   }
 
   // Re-check current catalog permissions before serving any cached Scripture.
-  const [bible] = typeof input.id === "string"
-    ? availableBibles(catalog.data, policies, country, planKind, input.id) : [];
+  const authorizedBible = record => availableBibles(record.data, policies, country, planKind, input.id)[0];
+  const bible = authorizedBible(catalog);
   if (!bible) throw new Failure(403, "Translation unavailable.");
+  async function contentSuccess(data) {
+    // An in-flight content fetch or shared fill can outlive the catalog
+    // used to authorize it. Never release the old edition on a revision change.
+    if (now() >= catalog.at + CATALOG_MAX_AGE) {
+      const current = authorizedBible(await loadCatalog());
+      if (!current) throw new Failure(403, "Translation unavailable.");
+      if (current.updatedAt !== bible.updatedAt) throw new Failure(503, "Bible service temporarily unavailable.");
+    }
+    return success(data);
+  }
   const scope = await sha256Hex(
     JSON.stringify(["content:v3", env.API_BIBLE_KEY, removal.revision, planKind, country, policies]),
   );
@@ -724,7 +775,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       },
       bible.updatedAt, { cacheScope: scope },
     );
-    return success({ books: books.data });
+    return contentSuccess({ books: books.data });
   }
 
   if (route === "/v1/search") {
@@ -756,7 +807,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     );
     const key = await receiptKey(env, device);
     const receipt = await issueReceipt(key, searchRecord.data.token, searchRecord.at + 2 * MAX_AGE);
-    return success({
+    return contentSuccess({
       results: searchRecord.data.results,
       total: searchRecord.data.total,
       receipt,
@@ -798,7 +849,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   const { rows, token, copyright } = chapter.data;
   const key = await receiptKey(env, device);
   const receipt = await issueReceipt(key, token, chapter.at + 2 * MAX_AGE);
-  return success({ rows, receipt, copyright, maxAgeMs: MAX_AGE });
+  return contentSuccess({ rows, receipt, copyright, maxAgeMs: MAX_AGE });
 }
 
 export async function serve(request, env, runtime) {

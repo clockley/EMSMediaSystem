@@ -218,6 +218,62 @@ test("content and error bodies have limits even when chunked and no arbitrary se
   assert.deepEqual(await h.call("webBible.ready"), { ready: true });
 });
 
+test("chapter reads and verse resolution use only the requested edition's coverage", async t => {
+  const h = await setup(t);
+  const book = (code, name, numbers) => ({
+    id: 1, code, name, title: name, abbreviation: code, testament: "OT",
+    chapters: Math.max(...numbers), numbers,
+  });
+  const full = "apibible.full";
+  const partial = "apibible.partial";
+  const reads = [];
+  h.reply = (path, { id, chapter }) => {
+    if (path === "/v1/versions") return { data: { versions: ["full", "partial"].map(id => ({
+      id, abbreviation: "T", name: "Test", notice: "Notice", shortText: "T", infoUrl: "",
+    })) } };
+    if (path === "/v1/books") return { data: { books: id === "full"
+      ? [book("GEN", "Genesis", Array.from({ length: 50 }, (_, i) => i + 1)), book("JUD", "Jude", [1])]
+      : [book("GEN", "Genesis", [5, 3]), { ...book("JUD", "Jude", [1]), numbers: [] }] } };
+    if (path !== "/v1/chapter") return { status: 500, data: {} };
+    reads.push({ id, chapter });
+    const rows = [1, 4].map(verse => ({ verse, verseNumber: verse, text: "Text" }));
+    if (id === "full") rows[0].verseEnd = 3;
+    return { data: { rows, receipt: "receipt", maxAgeMs: 60_000 } };
+  };
+  const { call, origin } = h;
+  await call("webBible.configureProvider", "apibible", { origin, token, deviceId });
+  for (const [version, code, chapter] of [
+    [full, "GEN", 51], [full, "JUD", 2], [partial, "JUD", 1], [partial, "GEN", 4],
+  ]) {
+    assert.equal(await call("bible.getChapterInfo", version, code, chapter), 0);
+    assert.ok((await call("bible.getText", version, code, String(chapter))).error);
+    for (const method of ["bible.resolveReference", "bible.getPassage"]) {
+      assert.ok((await call(method, version, `${code} ${chapter}:1`)).error);
+    }
+  }
+  for (const selector of ["0", "2-1", "1-101", "1,", "", "1x"]) {
+    assert.ok((await call("bible.getText", full, "Genesis", `3:${selector}`)).error);
+  }
+  assert.equal((await call("bible.suggestReferences", partial, "Gen")).suggestions[0].chapter, 3);
+  await call("bible.suggestReferences", partial, "Gen 3:2");
+  assert.equal((await call("bible.resolveReference", partial, "Gen 3")).chapter, 3);
+  assert.deepEqual(reads, [], "invalid references, suggestions and chapter-only resolution need no chapter");
+
+  const resolved = await call("bible.resolveReference", full, "GEN 3:2-4");
+  assert.deepEqual(resolved.selectedVerses, [2, 3, 4]);
+  assert.equal(resolved.attribution, undefined);
+  assert.deepEqual((await call("bible.getPassage", full, "GEN 3:2-4")).selectedVerses, [1, 4]);
+  for (const selector of ["2", "1-4", "1,3", "5"]) {
+    assert.equal((await call("bible.resolveReference", partial, `GEN 3:${selector}`)).error, "Verse unavailable.");
+  }
+  assert.deepEqual((await call("bible.suggestReferences", partial, "GEN 3:2")).suggestions, []);
+  assert.equal((await call("bible.resolveReference", partial, "GEN 3:1,4")).reference, "Genesis 3:1,4");
+  assert.equal(await call("bible.getChapterInfo", full, "GEN", 4), 4);
+  assert.deepEqual(reads, [
+    { id: "full", chapter: "GEN.3" }, { id: "partial", chapter: "GEN.3" }, { id: "full", chapter: "GEN.4" },
+  ]);
+});
+
 test("translation, passage, search, caching, view retries and deduplication share one process", async t => {
   const h = await setup(t);
   const { origin, call } = h;

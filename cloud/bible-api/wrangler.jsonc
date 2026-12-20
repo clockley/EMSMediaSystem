@@ -28,6 +28,8 @@
     "WORKER_DOMAIN": "bible-api.ems.church",
     "PLAN_KIND": "commercial",
     "CACHE_REVISION": "1",
+    // Reuse up to 8 MiB of encrypted records between data centers while the breaker is warm.
+    "SHARED_CACHE": true,
     // Deployment-wide rolling 60-second budgets. Search also spends from the total.
     "UPSTREAM_MISSES_PER_MINUTE": 300,
     "SEARCH_MISSES_PER_MINUTE": 60,

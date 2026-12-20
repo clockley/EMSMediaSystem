@@ -4,6 +4,7 @@ import test from "node:test";
 import { challengeFrom, solve } from "../cloud/bible-api/test/altcha-client.mjs";
 import { newInstallation, nonceStore, signRequest } from "./helpers/bible-signatures.mjs";
 import { deliverViews, serve as handleRequest } from "../cloud/bible-api/src/index.mjs";
+import { SharedCache } from "../cloud/bible-api/src/shared-cache.mjs";
 import { bookMetadata, chapterRows, compactCatalog, isAuthorizedVersionKjv } from "../cloud/bible-api/src/content.mjs";
 
 const DEVICE_A = "123e4567-e89b-12d3-a456-426614174000";
@@ -556,6 +557,138 @@ test("the breaker guards only misses, fails closed and permits retries after fai
   delete h.env.UPSTREAM_BREAKER;
   assert.equal((await search(0)).status, 503, "warm results still require current permissions");
   assert.equal(h.catalogCalls, 1);
+});
+
+function sharedCacheHarness() {
+  const shared = new SharedCache();
+  const h = createCatalogHarness({ SHARED_CACHE: true });
+  const breaker = {
+    reserve(kind, installation, extraWork, slot) {
+      const bytes = shared.get(kind, slot, h.clock.now);
+      if (bytes) return { status: "hit", bytes };
+      if (breaker.full) return { status: "limited", reason: "global", retryAfter: 10 };
+      return { status: "ok" };
+    },
+    remember(kind, slot, at, bytes) {
+      assert.match(slot, /^[a-f0-9]{64}$/);
+      shared.put(kind, slot, at, bytes, h.clock.now);
+    },
+  };
+  h.env.UPSTREAM_BREAKER = { getByName: () => breaker };
+  return { h, breaker };
+}
+
+test("shared ciphertext warms new edge caches with the original expiry and fresh device receipts", async () => {
+  const { h, breaker } = sharedCacheHarness();
+  const chapter = options => h.request("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" }, options);
+  const other = { device: DEVICE_B, token: TOKEN_B };
+  const first = await (await chapter()).json();
+  h.cache.store.clear();
+  h.clock.now += 5 * 60_000;
+  breaker.full = true;
+  const second = await (await chapter(other)).json();
+  assert.deepEqual(second.rows, first.rows);
+  assert.notEqual(second.receipt, first.receipt);
+  assert.deepEqual([...h.cache.store.values()].map(r => r.headers.get("Cache-Control")), [
+    "public, max-age=1500", "public, max-age=21300",
+  ]);
+  for (const hit of h.cache.store.values()) assert.equal(hit.headers.get("Cache-Tag"), "ems-bible");
+  const view = { receipt: second.receipt, sessionId: SESSION_ID };
+  assert.equal((await h.request("/v1/view", view)).status, 400);
+  assert.equal((await h.request("/v1/view", view, other)).status, 202);
+  h.cache.store.clear();
+  assert.equal((await chapter({ country: "GB" })).status, 429);
+  h.env.PLAN_KIND = "starter";
+  assert.equal((await chapter()).status, 429);
+  h.env.PLAN_KIND = "commercial";
+  h.env.BIBLES = [translationPolicy({ excludedCountries: ["US"] })];
+  assert.equal((await chapter()).status, 403);
+  delete h.env.BIBLES;
+  h.env.REMOVED_BIBLES = [CSB_ID];
+  assert.equal((await chapter()).status, 403);
+  h.env.REMOVED_BIBLES = [];
+  h.env.CACHE_REVISION = "2";
+  assert.equal((await chapter()).status, 429);
+  h.env.CACHE_REVISION = "1";
+  h.clock.now += 25 * 60_000;
+  assert.equal((await chapter()).status, 429, "stale permissions cannot authorize a shared chapter");
+  assert.equal(h.catalogCalls, 1);
+  assert.equal(h.contentCalls, 1);
+});
+
+test("a damaged shared copy cannot grant a free upstream fetch or block a permitted refresh", async () => {
+  const { h, breaker } = sharedCacheHarness();
+  assert.equal((await h.request()).status, 200);
+  h.cache.store.clear();
+  const reserve = breaker.reserve;
+  breaker.reserve = (...args) => {
+    const result = reserve(...args);
+    if (result.bytes) return { status: "hit", bytes: new Uint8Array(result.bytes.length) };
+    return result;
+  };
+  breaker.full = true;
+  assert.equal((await h.request()).status, 429);
+  assert.equal(h.catalogCalls, 1);
+  breaker.full = false;
+  assert.equal((await h.request()).status, 200);
+  assert.equal(h.catalogCalls, 2);
+  h.cache.store.clear();
+  breaker.reserve = reserve;
+  breaker.full = true;
+  h.env.SHARED_CACHE = false;
+  assert.equal((await h.request()).status, 429);
+});
+
+test("a shared catalog expiring during promotion must refresh before it authorizes content", async () => {
+  const { h, breaker } = sharedCacheHarness();
+  assert.equal((await h.request()).status, 200);
+  h.cache.store.clear();
+  h.clock.now += CATALOG_TTL - 1000;
+  const put = h.cache.put;
+  h.cache.put = async (...args) => {
+    h.clock.now += 1000;
+    return put(...args);
+  };
+  breaker.full = true;
+  assert.equal((await h.request()).status, 429);
+  assert.equal(h.catalogCalls, 1);
+});
+
+test("permission and revision changes during a content wait cannot release stale Scripture", async () => {
+  for (const [change, expected] of [
+    [catalog => catalog.splice(1, 1), 403],
+    [catalog => { catalog[1].updatedAt = "new-edition"; }, 503],
+    [() => {}, 200],
+  ]) {
+    const { h, breaker } = sharedCacheHarness();
+    assert.equal((await h.request()).status, 200);
+    h.clock.now += CATALOG_TTL - 100;
+    const reserve = breaker.reserve;
+    breaker.reserve = (...args) => args[0] === "chapter" ? { status: "pending" } : reserve(...args);
+    breaker.waitForFill = () => {
+      change(h.upstream.catalog);
+      h.clock.now += 100;
+      return { status: "ok" };
+    };
+    const res = await h.request("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" });
+    assert.equal(res.status, expected);
+    assert.equal(h.catalogCalls, 2);
+    const result = await res.json();
+    assert.equal(Boolean(result.rows), expected === 200);
+    assert.equal(Boolean(result.receipt), expected === 200);
+  }
+});
+
+test("an unavailable shared fill fails closed without leaking a handle or making an upstream call", async t => {
+  const { h, breaker } = sharedCacheHarness();
+  const log = t.mock.method(console, "error", () => {});
+  breaker.reserve = () => ({ status: "pending" });
+  breaker.waitForFill = () => { throw new Error("private fill identifier"); };
+  const res = await h.request();
+  assert.equal(res.status, 503);
+  assert.equal(h.catalogCalls, 0);
+  assert.ok(!(await res.text()).includes("private fill"));
+  assert.ok(!JSON.stringify(log.mock.calls).includes("private fill"));
 });
 
 test("content caches isolate country, plan, and optional policy while reusing the shared catalog", async () => {
