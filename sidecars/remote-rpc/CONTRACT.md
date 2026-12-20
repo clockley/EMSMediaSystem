@@ -45,13 +45,19 @@ The control window keeps a non-secret enable-cycle ID in local storage. The side
 
 `items` are `{id, kind: song|scripture|audio|video|image|slides|section|other,
 name, displayable, thumb?, text?}`. `thumb` is a 16 hex digit token for an image, video poster, or PowerPoint cover.
-`text` carries up to 160 preview characters for a song, scripture passage, or slide deck.
-`scripture` is `null` or the live passage: `{source: schedule|bible, itemId,
-reference, version, text, index, count, canPrev, canNext}`.
-`slides` is `null` or the live slide-capable item: `{source: schedule|bible, itemId,
-kind: song|slides|scripture, title, label, text, index, count, canPrev, canNext}`.
-Snapshots are capped at 300 items / 96 KiB; extra items are dropped and flagged
-`truncated`.
+`text` carries up to 160 preview characters for a song or slide deck. Scripture
+items use the reference and translation in `name`. The phone requests their
+full text and credit when opened. Snapshots are capped at 300 items / 96 KiB.
+Extra schedule items are dropped and flagged `truncated`.
+
+`scripture` is `null` or the live passage `{source: schedule|bible, itemId,
+reference, version, text, credit?, textUnavailable?, index, count, canPrev, canNext}`.
+`slides` is `null` or the live slide-capable item `{source: schedule|bible, itemId,
+kind: song|slides|scripture, title, label, text, credit?, textUnavailable?,
+index, count, canPrev, canNext}`. Both live Scripture copies preserve the
+audience slide body and publisher notice together. Each has 44 KiB for that
+content after JSON encoding. If it is too large or unsafe, the phone receives
+`textUnavailable: true`, empty text and no credit. Navigation still works.
 
 ## Sidecar -> main
 
@@ -148,12 +154,29 @@ Desktop -> phone: `hello` (capabilities), `pong`, `schedule.snapshot`
 `slides.result {requestId,op,data}` (at most 96 KiB), `error
 {requestId, code, message}`.
 
+A chapter or Scripture slide list contains the complete ordered rows and
+`credit`. The desktop rejects invalid content, missing required credit, more
+than 200 rows or more than 256 KiB of serialized UTF-8 data with
+`scripture_unavailable`. A reply that exceeds 96 KiB including the envelope
+travels as `scripture.part {requestId, op, index, count, data}` messages.
+`op` is `chapter` or `list`. Each `data` holds a base64-encoded slice of the
+original JSON data bytes, 48 KiB before encoding except for the final part.
+The reliable ordered channel delivers zero-based indices under one pending
+request ID. The phone decodes UTF-8 and validates the entire reply only after
+the last part. A missing or invalid part, timeout, disconnect or purge cannot
+publish a partial result. A new lookup in the same view releases the previous
+reply buffer. Closing a scheduled passage releases its Scripture slide list.
+Update the remote web app and desktop together.
+
 For a [Web Bible removal](../../cloud/bible-api/REMOVALS.md), main sends a
 full `remote.updateState` with `purgeBible: true`, Scripture text removed and
 the live Scripture state cleared. The host rejects a state-only purge. Even
 with unchanged revisions it broadcasts `{"v":1,"type":"bible.purge"}`, the
-replacement snapshot and the current presentation state in order. The phone
-forgets pending Bible and slide replies, Scripture displays, chapter data
+replacement snapshot and the current presentation state in order. A lookup
+admitted before the purge either finishes sending before this sequence or
+is discarded. Main pauses remote renderer requests until the control window
+acknowledges the purge. The phone forgets pending Bible and slide replies,
+Scripture displays, chapter data
 and its cached snapshot. This notification carries no passage or credentials.
 There is no per-phone acknowledgement. Verify each paired device separately.
 

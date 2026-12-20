@@ -753,20 +753,22 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 			s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBadRequest, "Say hello first."))
 			return
 		}
-		run := s.runAction
-		switch {
-		case msg.Type == protocol.TypeThumbnailGet:
-			run = s.runThumbnail
-		case msg.Type == protocol.TypeBible && protocol.IsBibleQuery(msg.Op):
-			run = s.runBibleQuery
-		case msg.Type == protocol.TypeSlides && protocol.IsSlidesQuery(msg.Op):
-			run = s.runSlidesQuery
-		}
-		// Stop removes peers under this lock before waiting, so no new work
-		// can join the group once teardown has begun.
+		// Capture the purge epoch at admission, before the worker can be delayed.
+		// Stop removes peers under this lock before waiting on the group.
 		s.mu.Lock()
 		if s.running && s.peers[lp.peerID] == lp && lp.ctx.Err() == nil {
-			s.wg.Go(func() { run(lp, msg) })
+			epoch := s.lookupEpoch
+			s.wg.Go(func() {
+				switch {
+				case msg.Type == protocol.TypeThumbnailGet:
+					s.runThumbnail(lp, msg)
+				case msg.Type == protocol.TypeBible && protocol.IsBibleQuery(msg.Op),
+					msg.Type == protocol.TypeSlides && protocol.IsSlidesQuery(msg.Op):
+					s.runLookup(lp, msg, epoch)
+				default:
+					s.runAction(lp, msg)
+				}
+			})
 		}
 		s.mu.Unlock()
 	}
@@ -787,9 +789,9 @@ func (s *Service) sendCurrentLocked(lp *livePeer, cachedToken string) {
 	s.send(lp, protocol.State(st.StateRevision, st.ScheduleRevision, st.SelectedItemID, st.LiveItemID, st.Scripture, st.Slides))
 }
 
-// runBibleQuery answers a read-only Bible lookup. Lookups are idempotent, so a
-// phone may repeat one freely; a few run at once.
-func (s *Service) runBibleQuery(lp *livePeer, msg protocol.Client) {
+// Keep slow renderer work outside publication. A purge either follows the
+// entire answer on the ordered channel or invalidates it before the first part.
+func (s *Service) runLookup(lp *livePeer, msg protocol.Client, epoch uint64) {
 	if !s.acquireQuery(lp) {
 		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
 		return
@@ -797,18 +799,59 @@ func (s *Service) runBibleQuery(lp *livePeer, msg protocol.Client) {
 	defer s.releaseQuery(lp)
 	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
 	defer cancel()
-	res, err := s.cfg.Main.BibleQuery(ctx, bibleRequest(lp, msg))
+	frames := s.lookupFrames(ctx, lp, msg)
+	s.publication.Lock()
+	defer s.publication.Unlock()
+	s.mu.Lock()
+	current := s.running && s.peers[lp.peerID] == lp && epoch == s.lookupEpoch
+	s.mu.Unlock()
+	if !current {
+		return
+	}
+	for _, frame := range frames {
+		s.send(lp, frame)
+	}
+}
+
+func (s *Service) lookupFrames(ctx context.Context, lp *livePeer, msg protocol.Client) [][]byte {
+	fail := func(code, text string) [][]byte {
+		return [][]byte{protocol.Error(msg.RequestID, code, text)}
+	}
+	var resultType, op string
+	var data json.RawMessage
+	var err error
+	if msg.Type == protocol.TypeBible {
+		var res BibleQueryResult
+		res, err = s.cfg.Main.BibleQuery(ctx, bibleRequest(lp, msg))
+		resultType, op, data = protocol.TypeBibleResult, res.Op, res.Data
+	} else {
+		if msg.ItemID != "" {
+			s.mu.Lock()
+			found := false
+			for _, item := range s.state.Items {
+				if item.ID == msg.ItemID {
+					found = true
+					break
+				}
+			}
+			s.mu.Unlock()
+			if !found {
+				return fail(protocol.CodeNotFound, "That item is no longer in the schedule.")
+			}
+		}
+		var res SlidesQueryResult
+		res, err = s.cfg.Main.SlidesQuery(ctx, SlidesRequest{DeviceID: lp.deviceID, Op: msg.Op, ItemID: msg.ItemID})
+		resultType, op, data = protocol.TypeSlidesResult, res.Op, res.Data
+	}
 	if err != nil {
-		code, text := mapActionError(err)
-		s.send(lp, protocol.Error(msg.RequestID, code, text))
-		return
+		return fail(mapActionError(err))
 	}
-	reply := protocol.BibleResult(msg.RequestID, msg.Op, res.Data)
-	if reply == nil || res.Op != msg.Op {
-		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeUnavailable, "EMS could not look that up."))
-		return
+	if msg.Op == op {
+		if frames := protocol.LookupFrames(msg.RequestID, resultType, op, data); frames != nil {
+			return frames
+		}
 	}
-	s.send(lp, reply)
+	return fail(protocol.CodeUnavailable, "EMS could not look that up.")
 }
 
 func (s *Service) acquireQuery(lp *livePeer) bool {
@@ -827,44 +870,6 @@ func bibleRequest(lp *livePeer, msg protocol.Client) BibleRequest {
 		DeviceID: lp.deviceID, Op: msg.Op, Version: msg.Version, Book: msg.Book, Chapter: msg.Chapter,
 		Verses: msg.Verses, Direction: msg.Direction, ItemID: msg.ItemID,
 	}
-}
-
-// runSlidesQuery answers a read-only slide list lookup for a schedule or live item.
-func (s *Service) runSlidesQuery(lp *livePeer, msg protocol.Client) {
-	if msg.ItemID != "" {
-		s.mu.Lock()
-		found := false
-		for i := range s.state.Items {
-			if s.state.Items[i].ID == msg.ItemID {
-				found = true
-				break
-			}
-		}
-		s.mu.Unlock()
-		if !found {
-			s.send(lp, protocol.Error(msg.RequestID, protocol.CodeNotFound, "That item is no longer in the schedule."))
-			return
-		}
-	}
-	if !s.acquireQuery(lp) {
-		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeBusy, "Busy. Try again."))
-		return
-	}
-	defer s.releaseQuery(lp)
-	ctx, cancel := context.WithTimeout(lp.ctx, s.cfg.ActionLimit)
-	defer cancel()
-	res, err := s.cfg.Main.SlidesQuery(ctx, SlidesRequest{DeviceID: lp.deviceID, Op: msg.Op, ItemID: msg.ItemID})
-	if err != nil {
-		code, text := mapActionError(err)
-		s.send(lp, protocol.Error(msg.RequestID, code, text))
-		return
-	}
-	reply := protocol.SlidesResult(msg.RequestID, msg.Op, res.Data)
-	if reply == nil || res.Op != msg.Op {
-		s.send(lp, protocol.Error(msg.RequestID, protocol.CodeUnavailable, "EMS could not read slides for that item."))
-		return
-	}
-	s.send(lp, reply)
 }
 
 func (s *Service) runAction(lp *livePeer, msg protocol.Client) {
@@ -1082,6 +1087,8 @@ func mapActionError(err error) (code, text string) {
 				return d.RemoteCode, "The schedule changed. Review it and try again."
 			case protocol.CodeNotFound:
 				return d.RemoteCode, "That item is no longer in the schedule."
+			case protocol.CodeScriptureUnavailable:
+				return d.RemoteCode, "EMS could not send the complete Scripture text and credit."
 			case protocol.CodeNotDisplay:
 				return d.RemoteCode, "That item cannot be shown from the remote."
 			case protocol.CodeNoMore:

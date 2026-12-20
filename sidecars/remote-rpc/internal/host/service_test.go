@@ -244,6 +244,7 @@ type fakeMain struct {
 	queries       []BibleRequest
 	queryResult   BibleQueryResult
 	queryErr      error
+	lookupGate    chan struct{}
 	acts          []BibleRequest
 	slideReqs     []SlidesRequest
 	slideResult   SlidesQueryResult
@@ -264,8 +265,11 @@ func (m *fakeMain) Thumbnail(ctx context.Context, r ThumbnailRequest) (Thumbnail
 func (m *fakeMain) BibleQuery(ctx context.Context, r BibleRequest) (BibleQueryResult, error) {
 	m.mu.Lock()
 	m.queries = append(m.queries, r)
-	res, err := m.queryResult, m.queryErr
+	res, err, gate := m.queryResult, m.queryErr, m.lookupGate
 	m.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	return res, err
 }
 func (m *fakeMain) BibleAct(ctx context.Context, r BibleRequest) (ActionResult, error) {
@@ -278,8 +282,11 @@ func (m *fakeMain) BibleAct(ctx context.Context, r BibleRequest) (ActionResult, 
 func (m *fakeMain) SlidesQuery(ctx context.Context, r SlidesRequest) (SlidesQueryResult, error) {
 	m.mu.Lock()
 	m.slideReqs = append(m.slideReqs, r)
-	res, err := m.slideResult, m.slideErr
+	res, err, gate := m.slideResult, m.slideErr, m.lookupGate
 	m.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
 	return res, err
 }
 func (m *fakeMain) SlidesAct(ctx context.Context, r SlidesRequest) (ActionResult, error) {
@@ -1165,7 +1172,7 @@ func TestStopWaitsForPeerWorkAndDiscardsLateActionState(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if r.svc.state.StateRevision != 1 || r.svc.state.SelectedItemID != "song1" {
+		if r.svc.haveState || r.svc.state.StateRevision != 0 || r.svc.state.SelectedItemID != "" {
 			t.Error("an old action changed the next session's initial state")
 		}
 	})
@@ -1520,4 +1527,57 @@ func TestWarmSocketExpiresWhenRosterUnavailable(t *testing.T) {
 			t.Fatal("redialed after pending phone expired")
 		}
 	})
+}
+
+func TestPurgeFencesPendingScriptureLookups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.pushRich(1, 1, "", "", nil)
+		p, _ := r.pairAndConnect()
+		hello(r, p)
+		r.main.lookupGate = make(chan struct{})
+		r.main.queryResult = BibleQueryResult{Op: "chapter", Data: json.RawMessage(`{"verses":[{"n":1,"text":"` + strings.Repeat("x", 104000) + `"}]}`)}
+		r.main.slideResult = SlidesQueryResult{Op: "list", Data: json.RawMessage(`{"kind":"scripture","slides":[{"text":"removed"}]}`)}
+		r.say(p, `{"v":1,"type":"bible","requestId":"old1","op":"chapter","version":"KJV","book":"John","chapter":3}`)
+		r.say(p, `{"v":1,"type":"slides","requestId":"old2","op":"list","itemId":"verse1"}`)
+		synctest.Wait()
+		if len(r.main.queries) != 1 || len(r.main.slideReqs) != 1 {
+			t.Error("lookups did not start")
+		}
+		update := r.svc.state
+		update.PurgeBible = true
+		if err := r.svc.UpdateState(update); err != nil {
+			t.Error(err)
+		}
+		close(r.main.lookupGate)
+		synctest.Wait()
+		if got := strings.Join(p.sentTypes(), ","); !strings.HasSuffix(got, "bible.purge,schedule.snapshot,presentation.state") {
+			t.Errorf("old queries sent after purge: %s", got)
+		}
+		r.say(p, `{"v":1,"type":"slides","requestId":"new","op":"list","itemId":"verse1"}`)
+		synctest.Wait()
+		if p.lastOf("slides.result")["requestId"] != "new" {
+			t.Error("fresh lookup suppressed")
+		}
+	})
+}
+
+func TestStopForgetsPreviousScripture(t *testing.T) {
+	r := newRig(t)
+	r.pushRich(1, 1, "verse1", "verse1", &protocol.Scripture{Source: "schedule", ItemID: "verse1", Text: "removed", Credit: "publisher", Count: 1})
+	r.pairAndConnect()
+	session, err := r.svc.session()
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := r.svc.state
+	if err := r.svc.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.svc.updateStateForSession(late, session); err != errNotRunning {
+		t.Fatal("accepted a delayed snapshot after shutdown")
+	}
+	if r.svc.state.Scripture != nil || r.svc.snapshot != nil || r.svc.haveState {
+		t.Error("retained session state after stop")
+	}
 }

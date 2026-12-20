@@ -97,3 +97,21 @@ test("sanitizeSlidesListResult normalizes slide cards and enforces bounds", () =
   assert.equal(unloaded.count, 10);
   assert.equal(unloaded.activeIndex, 2);
 });
+
+test("Scripture slide cards and both live fields carry complete content", () => {
+  const text = "ا\u200cب  語\r\n".repeat(300);
+  const credit = "Publisher ".repeat(30);
+  const live = { kind: "scripture", source: "bible", credit, text, count: 1, index: 0 };
+  assert.equal(sanitizeRemoteLiveSlides(live).text, text);
+  assert.equal(sanitizeRemoteLiveSlides(live).credit, credit);
+  assert.equal(sanitizeRemoteLiveSlides({ ...live, text: "語".repeat(20000) }).textUnavailable, true);
+  const slides = Array.from({ length: 50 }, (_, index) => ({ index, label: "John", kind: "scripture", text }));
+  const data = { kind: "scripture", slides, count: slides.length, credit };
+  const out = sanitizeSlidesListResult(data);
+  assert.deepEqual(out.slides, slides);
+  assert.equal(out.credit, credit);
+  assert.throws(() => sanitizeSlidesListResult({ ...data, count: 51 }));
+  assert.throws(() => sanitizeSlidesListResult({ ...data, slides: [null], count: 1 }));
+  assert.throws(() => sanitizeSlidesListResult({ ...data, slides: [{ index: 0, text: "x".repeat(300000) }], count: 1 }));
+  assert.throws(() => sanitizeSlidesListResult({ ...data, requiresAttribution: true, credit: "" }));
+});

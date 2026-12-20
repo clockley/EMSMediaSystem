@@ -123,7 +123,7 @@ test("every playable kind is displayable, headings never are", () => {
     ],
   }));
   assert.deepEqual(snap.items.map((i) => [i.displayable, i.thumb, i.text]), [
-    [true, "0123456789abcdef", ""], [true, "", ""], [true, "", ""], [true, "", "For God so loved"], [false, "", ""], [true, "fedcba9876543210", "Opening cue"],
+    [true, "0123456789abcdef", ""], [true, "", ""], [true, "", ""], [true, "", ""], [false, "", ""], [true, "fedcba9876543210", "Opening cue"],
   ]);
 });
 
@@ -232,7 +232,7 @@ test("Bible answers are validated per operation", () => {
   assert.deepEqual(wrap("versions", { versions: [{ id: "KJV", name: "King James" }, { id: "../x", name: "bad" }] }).data.versions, [{ id: "KJV", name: "King James" }]);
   assert.equal(wrap("books", { version: "KJV", books: [{ name: "John", abbreviation: "Jn", chapters: 21 }, { name: "Bad", chapters: 0 }] }).data.books.length, 1);
   const chapter = wrap("chapter", { version: "KJV", book: "John", chapter: 3, credit: "Public domain", verses: [{ n: 16, text: "For God\u0007 so loved" }, { n: 0, text: "x" }, { n: 17, text: 5 }] });
-  assert.deepEqual(chapter.data.verses, [{ n: 16, text: "For God so loved" }]);
+  assert.equal(chapter, null, "one invalid row rejects the whole chapter");
   assert.equal(wrap("present", {}), null);
   assert.equal(wrap("chapter", null), null);
   assert.equal(wrap("books", { version: "KJV", books: "x" }), null);
@@ -308,4 +308,75 @@ test("up next is the following item that can be shown", () => {
   assert.equal(nextShowable(items, "gone"), null);
   assert.equal(nextShowable([]), null);
   assert.equal(nextShowable([{ id: "sec", kind: "section", displayable: false }]), null);
+});
+
+const scriptureCredit = "© Publisher  \r\n".repeat(40);
+const scriptureText = "A\u200d  語 🌏\r\n".repeat(180);
+const chapter = {
+  book: "Psalms", version: "apibible.abcdef0123456789-01", chapter: 119, credit: scriptureCredit,
+  verses: Array.from({ length: 176 }, (_, i) => ({ n: i + 1, text: i ? "語".repeat(350) + i : scriptureText })),
+};
+
+test("Scripture survives the phone parser in chapters, live state and slide cards", () => {
+  const parse = (type, fields) => parseHost(JSON.stringify({ v: 1, requestId: "q", type, ...fields }));
+  const data = { ...chapter, verses: chapter.verses.slice(0, 2) };
+  assert.deepEqual(parse("bible.result", { op: "chapter", data }).data, data);
+  const scripture = { source: "schedule", itemId: "a", text: scriptureText, credit: scriptureCredit, count: 1, index: 0 };
+  const slides = { ...scripture, kind: "scripture" };
+  const state = parse("presentation.state", { revision: 1, scheduleRevision: 1, selectedItemId: "", liveItemId: "a", scripture, slides });
+  for (const field of [state.scripture, state.slides]) {
+    assert.equal(field.text, scriptureText);
+    assert.equal(field.credit, scriptureCredit);
+  }
+  const list = { kind: "scripture", itemId: "a", credit: scriptureCredit, count: 1, slides: [{ index: 0, text: scriptureText }] };
+  const result = parse("slides.result", { op: "list", data: list });
+  assert.equal(result.data.credit, scriptureCredit);
+  assert.equal(result.data.slides[0].text, scriptureText);
+  assert.equal(parse("slides.result", { op: "list", data: { ...list, count: 2 } }), null);
+  assert.equal(parse("bible.result", { op: "chapter", data: { ...data, credit: "bad\u0000" } }), null);
+});
+
+function scriptureFrames(op, data) {
+  const bytes = Buffer.from(JSON.stringify(data));
+  const size = 48 * 1024;
+  const count = Math.ceil(bytes.length / size);
+  return Array.from({ length: count }, (_, index) => ({
+    v: 1, type: "scripture.part", op, requestId: "q", index, count,
+    data: bytes.subarray(index * size, (index + 1) * size).toString("base64"),
+  }));
+}
+
+test("only a complete ordered reply for a pending request reaches the phone", () => {
+  const queries = new Map();
+  const read = (m) => parseHost(JSON.stringify(m), null, queries);
+  const frames = scriptureFrames("chapter", chapter);
+  assert.ok(frames.length > 2);
+  const single = { v: 1, type: "bible.result", op: "chapter", requestId: "q",
+    data: { ...chapter, verses: chapter.verses.slice(0, 1) } };
+  assert.equal(read(single), null);
+  queries.set("q", { replyType: "bible.result", op: "books" });
+  assert.equal(read(single), null);
+  queries.clear();
+  assert.equal(read(frames[0]), null);
+  queries.set("q", { replyType: "bible.result", op: "chapter" });
+  for (const frame of frames.slice(0, -1)) assert.equal(read(frame), null);
+  assert.deepEqual(read(frames.at(-1)).data, chapter);
+  queries.set("q", { replyType: "bible.result", op: "chapter" });
+  assert.equal(read(frames[0]), null);
+  assert.equal(read(single).code, "scripture_unavailable");
+  queries.clear(); // purge, disconnect or timeout
+  for (const frame of frames.slice(1)) assert.equal(read(frame), null);
+  for (const invalid of [frames[1], { ...frames[0], count: 7 }, { ...frames[0], op: "list" },
+    { ...frames[0], data: "AA==" }, { ...frames[0], data: "bad!" }]) {
+    queries.set("q", { replyType: "bible.result", op: "chapter" });
+    assert.equal(read(invalid).code, "scripture_unavailable");
+  }
+  queries.set("q", { replyType: "bible.result", op: "chapter" });
+  assert.equal(read(frames[0]), null);
+  assert.equal(read(frames[0]).code, "scripture_unavailable");
+  queries.set("q", { replyType: "slides.result", op: "list" });
+  const slides = chapter.verses.map(({ text }, index) => ({ index, text, kind: "scripture", label: String(index + 1) }));
+  const parts = scriptureFrames("list", { kind: "scripture", credit: scriptureCredit, count: slides.length, slides });
+  for (const part of parts.slice(0, -1)) assert.equal(read(part), null);
+  assert.deepEqual(read(parts.at(-1)).data.slides, slides);
 });

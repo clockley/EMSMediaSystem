@@ -507,6 +507,38 @@ test("Bible purge cancels pending queries and replaces cached remote snapshots a
   assert.equal(update.items[1].name, "Amazing Grace");
 });
 
+test("a renderer reply cannot outlive a purge or device disconnection before RPC delivery", async () => {
+  for (const [method, request, data] of [
+    ["bible.query", { op: "chapter", version: "KJV", book: "John", chapter: 3 },
+      { verses: [{ n: 16, text: "fixture" }] }],
+    ["slides.query", { op: "list", itemId: "verse" },
+      { kind: "scripture", itemId: "verse", count: 1, slides: [{ index: 0, text: "fixture" }] }],
+  ]) {
+    for (const purge of [true, false]) {
+      const r = await connectedRig();
+      const pending = r.client.fromSidecar(method, { deviceId: "dev1", ...request });
+      const requestId = r.sent.at(-1).payload.requestId;
+      assert.ok(r.service.handleRendererResponse({ requestId, ok: true, data }));
+      if (purge) r.service.purgeBible();
+      else r.client.note("remote.deviceDisconnected", { deviceId: "dev1" });
+      await rejects(pending, purge ? "unavailable" : "unauthorized");
+    }
+  }
+});
+
+test("a slide list read cannot cross a schedule revision", async () => {
+  const r = await connectedRig();
+  const pending = r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "list", itemId: "verse" });
+  const requestId = r.sent.at(-1).payload.requestId;
+  const replacement = snapshot();
+  replacement.items.at(-1).name = "Genesis 1:1";
+  r.service.publishState(replacement);
+  assert.ok(r.service.handleRendererResponse({ requestId, ok: true, data: {
+    kind: "scripture", itemId: "verse", count: 1, slides: [{ index: 0, text: "old passage" }],
+  } }));
+  await rejects(pending, "stale_schedule");
+});
+
 test("Bible lookups the renderer cannot answer surface as unavailable or not found", async () => {
   const r = await connectedRig();
   answerRenderer(r, () => ({ ok: false, code: "unavailable" }));
@@ -981,4 +1013,16 @@ test("invalid compact responses cannot clear live state or acknowledge commands"
     assert.equal(r.service.tracker.stateRevision, revision);
     assert.equal(r.service.tracker.liveItemId, "song1");
   }
+});
+
+test("incomplete Scripture reads fail explicitly across the remote RPC boundary", async () => {
+  const r = await connectedRig();
+  answerRenderer(r, ({ action }) => ({ ok: true, data: action === "bible.chapter"
+    ? { verses: [{ n: 1, text: "words" }, { n: 2, text: "語".repeat(100000) }] }
+    : { kind: "scripture", count: 2, slides: [{ index: 0, text: "words" }] },
+  }));
+  await rejects(r.client.fromSidecar("bible.query", {
+    deviceId: "dev1", op: "chapter", version: "KJV", book: "John", chapter: 3,
+  }), "scripture_unavailable");
+  await rejects(r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "list", itemId: "verse" }), "scripture_unavailable");
 });

@@ -290,6 +290,7 @@ type Service struct {
 	snapshot       []byte
 	snapshotToken  string
 	state          StateUpdate
+	lookupEpoch    uint64 // guarded by mu; invalidates in-flight lookups on purge and stop
 	haveState      bool
 	partialState   bool   // action result arrived ahead of the full renderer update
 	storageWarning string // sticky degraded warning when secure storage becomes unavailable
@@ -447,6 +448,9 @@ func (s *Service) stopSessionLocked(ctx context.Context, expected *pairing.HostS
 		return nil
 	}
 	s.running = false
+	s.lookupEpoch++
+	s.state, s.haveState, s.partialState = StateUpdate{}, false, false
+	s.snapshot, s.snapshotToken = nil, ""
 	s.thumbnails = nil
 	sess := s.sess
 	api := s.api
@@ -621,8 +625,14 @@ func (s *Service) devicesLocked() []DeviceInfo {
 	return sortedDevices(out)
 }
 
-// UpdateState stores main's authoritative state and pushes changes to phones.
+// UpdateState also allows an initial snapshot to be loaded before Start.
 func (s *Service) UpdateState(u StateUpdate) error {
+	session, _ := s.session()
+	return s.updateStateForSession(u, session)
+}
+
+// A notification can race shutdown while decoding or waiting to publish.
+func (s *Service) updateStateForSession(u StateUpdate, session *pairing.HostSession) error {
 	purge := u.PurgeBible
 	u.PurgeBible = false
 	if purge && u.StateOnly {
@@ -651,6 +661,10 @@ func (s *Service) UpdateState(u StateUpdate) error {
 	s.publication.Lock()
 	defer s.publication.Unlock()
 	s.mu.Lock()
+	if s.sess != session {
+		s.mu.Unlock()
+		return errNotRunning
+	}
 	prev, had, partial := s.state, s.haveState, s.partialState
 	if u.StateOnly {
 		if !had || prev.ScheduleRevision != u.ScheduleRevision {
@@ -658,6 +672,9 @@ func (s *Service) UpdateState(u StateUpdate) error {
 			return rpc.NewError(rpc.CodeInvalidParams, "unknown schedule revision")
 		}
 		u.Items = prev.Items
+	}
+	if purge {
+		s.lookupEpoch++
 	}
 	s.state, s.haveState, s.partialState = u, true, false
 	scheduleChanged := !had || prev.ScheduleRevision != u.ScheduleRevision || (!u.StateOnly && !slices.Equal(prev.Items, u.Items))

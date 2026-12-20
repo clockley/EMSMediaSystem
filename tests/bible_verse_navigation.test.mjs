@@ -327,6 +327,91 @@ test("remote steps through a scheduled passage and stops at its boundaries", asy
   assert.equal(context.mediaQueue[0].bible.currentSlideId, "v17");
 });
 
+test("a pending search cannot restore text after changing versions or purging", async () => {
+  const rendered = [];
+  let version = "apibible.test";
+  const c = vm.createContext({
+    biblePurgeGeneration: 0, bibleSearchState: { query: "test", requestId: 0 },
+    bibleSearchScopeVersion: () => version, setBibleSearchStatus() {},
+    bibleAPI: { async searchText() { return version; } },
+    renderBibleSearchResults: data => rendered.push(data),
+  });
+  vm.runInContext(workspace.slice(workspace.indexOf("async function runBibleSearch("),
+    workspace.indexOf("async function applyBibleSearchResult(")), c);
+  const purged = c.runBibleSearch();
+  c.biblePurgeGeneration++;
+  await purged;
+  const replaced = c.runBibleSearch();
+  version = "KJV";
+  await replaced;
+  await c.runBibleSearch();
+  assert.deepEqual(rendered, ["KJV"]);
+});
+
+test("a pending remote verse step cannot restart stopped, replaced or purged Scripture", async () => {
+  for (const during of ["lookup", "preview"]) {
+    for (const change of ["stop", "replace", "purge"]) {
+      const message = { slideId: "one" };
+      const started = deferred();
+      const resume = deferred();
+      const wait = phase => {
+        if (phase !== during) return;
+        started.resolve();
+        return resume.promise;
+      };
+      let active = true;
+      let applied = 0;
+      const c = vm.createContext({
+        biblePurgeGeneration: 0, lastAudienceBibleTextMessage: message,
+        isBiblePresentationActive: () => active,
+        ensureBibleDesignerSyncedToLive: async () => ({ message, scheduled: false }),
+        bibleDesignerState: entry(), selectedBibleVerseNumbers: () => [1], bibleAPI: {},
+        async adjacentBibleVerseEntry() { await wait("lookup"); return entry("Genesis", 1, 2); },
+        async applyRemoteBibleEntry() { applied++; await wait("preview"); },
+        performShowBibleTextNow() { assert.fail("stale verse sent to the audience"); },
+      });
+      vm.runInContext(workspace.slice(workspace.indexOf("async function remoteScriptureStep("),
+        workspace.indexOf("async function remoteScriptureListSlides(")), c);
+      const pending = c.remoteScriptureStep(1);
+      await started.promise;
+      if (change === "stop") active = false;
+      if (change === "replace") c.lastAudienceBibleTextMessage = { slideId: "new" };
+      if (change === "purge") c.biblePurgeGeneration++;
+      resume.resolve();
+      assert.equal(await pending, false);
+      assert.equal(applied, during === "lookup" ? 0 : 1);
+    }
+  }
+});
+
+test("browsing does not cache Scripture in the schedule and delayed reads cannot overwrite an edit", async () => {
+  const item = { path: "original", bible: entry() };
+  const loaded = { ...entry(), text: "full text" };
+  const c = vm.createContext({
+    biblePurgeGeneration: 0, mediaQueue: [item], SCRIPTURE_LOOK_FULLSCREEN: "fullscreen",
+    resolvedBibleEntryForItem: async () => loaded,
+    buildBibleTextMessage: data => ({
+      resolvedPresentation: { slides: [{ slideId: "one", bodyText: data.text }] },
+    }),
+    queueItemStageLabel: () => "Genesis",
+  });
+  vm.runInContext(workspace.slice(workspace.indexOf("async function remoteScriptureListSlides("),
+    workspace.indexOf("\nexport {", workspace.indexOf("async function remoteScriptureSelectSlide("))), c);
+  assert.equal((await c.remoteScriptureListSlides(item)).slides[0].text, loaded.text);
+  assert.equal(item.bible.text, undefined);
+  for (const change of ["edit", "purge", "remove"]) {
+    const list = c.remoteScriptureListSlides(item);
+    const select = c.remoteScriptureSelectSlide(0, { item });
+    if (change === "edit") item.bible = entry("Genesis", 2, 1);
+    if (change === "purge") c.biblePurgeGeneration++;
+    if (change === "remove") c.mediaQueue.pop();
+    const expected = item.bible;
+    assert.equal(await list, null);
+    assert.equal((await select).ok, false);
+    assert.equal(item.bible, expected);
+  }
+});
+
 test("rebuilding a live passage preserves the slide sent to the audience", async () => {
   const state = {
     ...entry("Genesis", 1, 1), reference: "Genesis 1:1-2", selectedVerses: [1, 2],

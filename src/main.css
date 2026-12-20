@@ -7690,7 +7690,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 
 .bible-search-result-version {
     align-self: start;
-    max-width: 64px;
+    max-width: 10em;
     padding: 2px 6px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--window-fg-color) 10%, transparent);
@@ -7698,9 +7698,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     font-size: 11px;
     font-weight: 800;
     line-height: 1.3;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
 }
 
 .bible-search-result-text {
@@ -7709,10 +7707,9 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     color: color-mix(in srgb, var(--window-fg-color) 82%, transparent);
     font-size: 13px;
     line-height: 1.38;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    unicode-bidi: plaintext;
 }
 
 .bible-verse-row {

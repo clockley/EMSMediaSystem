@@ -165,6 +165,22 @@ export function slidesRequest(requestId, op, p = {}) {
 
 // ---- Inbound data channel messages -------------------------------------------
 
+// A verse or notice is opaque text, rendered with textContent. Refuse the
+// whole field on invalid input instead of editing the publisher's words.
+function scriptureString(value) {
+  return typeof value === "string" &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\ud800-\udfff\ufffd]/u.test(value);
+}
+
+function liveScriptureContent(raw) {
+  const text = raw.text ?? "";
+  const credit = raw.credit ?? "";
+  if (raw.textUnavailable || !scriptureString(text) || !scriptureString(credit)) {
+    return { text: "", textUnavailable: true };
+  }
+  return { text, ...(credit && { credit }) };
+}
+
 function parseLiveSlides(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (raw.source !== "schedule" && raw.source !== "bible") return null;
@@ -175,15 +191,15 @@ function parseLiveSlides(raw) {
   const itemId = typeof raw.itemId === "string" && raw.itemId.length <= 64 && (raw.itemId === "" || TOKEN.test(raw.itemId)) ? raw.itemId : "";
   const title = sanitizeText(raw.title, LIMITS.nameRunes);
   const label = sanitizeText(raw.label, 48);
-  const text = sanitizeBody(raw.text, 1500);
-  if (!title && !label && !text) return null;
+  const content = raw.kind === "scripture" ? liveScriptureContent(raw) : { text: sanitizeBody(raw.text) };
+  if (!title && !label && !content.text && !content.textUnavailable) return null;
   return {
     source: raw.source,
     itemId,
     kind: raw.kind,
     title,
     label,
-    text,
+    ...content,
     index,
     count,
     canPrev: raw.canPrev === true,
@@ -197,7 +213,17 @@ function parseSlidesData(op, d) {
   const itemId = typeof d.itemId === "string" && d.itemId.length <= 64 && (d.itemId === "" || TOKEN.test(d.itemId)) ? d.itemId : "";
   const unloaded = d.unloaded === true;
   const slides = [];
+  const scripture = d.kind === "scripture";
+  if (scripture && (unloaded || d.count !== d.slides.length || !scriptureString(d.credit ?? ""))) return null;
   for (const s of d.slides) {
+    if (scripture) {
+      if (s?.index !== slides.length || !scriptureString(s.text) || !s.text.trim()) return null;
+      slides.push({
+        index: s.index, kind: "scripture", text: s.text,
+        label: sanitizeText(s.label, LIMITS.nameRunes) || `Verse ${s.index + 1}`,
+      });
+      continue;
+    }
     if (!s || typeof s !== "object" || !Number.isSafeInteger(s.index) || s.index < 0 || s.index >= LIMITS.slides) continue;
     const tag = String(s.kind ?? "slide").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 16) || "slide";
     slides.push({
@@ -216,6 +242,7 @@ function parseSlidesData(op, d) {
   return {
     itemId,
     kind: d.kind,
+    ...(scripture && { credit: d.credit ?? "" }),
     title: sanitizeText(d.title, LIMITS.nameRunes),
     activeIndex,
     count,
@@ -234,8 +261,8 @@ function parseScripture(raw) {
     source: raw.source,
     itemId,
     reference: sanitizeText(raw.reference, LIMITS.nameRunes),
-    version: sanitizeText(raw.version, 24),
-    text: sanitizeBody(raw.text, 1500),
+    version: sanitizeText(raw.version, LIMITS.nameRunes),
+    ...liveScriptureContent(raw),
     index,
     count,
     canPrev: raw.canPrev === true,
@@ -256,7 +283,10 @@ function parseBibleData(op, d) {
     if (!Array.isArray(d.versions) || d.versions.length > 64) return null;
     const versions = d.versions
       .filter((v) => v && typeof v.id === "string" && VERSION.test(v.id))
-      .map((v) => ({ id: v.id, name: sanitizeText(v.name, 80) || v.id }));
+      .map((v) => ({
+        id: v.id, name: sanitizeText(v.name, 80) || v.id,
+        ...(v.abbreviation && { abbreviation: sanitizeText(v.abbreviation, 80) }),
+      }));
     return { versions };
   }
   if (op === "books") {
@@ -269,10 +299,16 @@ function parseBibleData(op, d) {
   if (op === "chapter") {
     if (typeof d.version !== "string" || !VERSION.test(d.version) || typeof d.book !== "string" ||
         !Number.isSafeInteger(d.chapter) || !Array.isArray(d.verses) || d.verses.length > 200) return null;
-    const verses = d.verses
-      .filter((v) => v && Number.isSafeInteger(v.n) && v.n >= 1 && v.n <= 200 && typeof v.text === "string")
-      .map((v) => ({ n: v.n, text: sanitizeText(v.text, 1200) }));
-    return { version: d.version, book: sanitizeText(d.book, 64), chapter: d.chapter, credit: sanitizeText(d.credit, 200), verses };
+    if (!scriptureString(d.credit ?? "")) return null;
+    const verses = [];
+    let previous = 0;
+    for (const v of d.verses) {
+      if (!Number.isSafeInteger(v?.n) || v.n <= previous || v.n > 200 ||
+          !scriptureString(v.text) || !v.text.trim()) return null;
+      previous = v.n;
+      verses.push({ n: v.n, text: v.text });
+    }
+    return { version: d.version, book: sanitizeText(d.book, 64), chapter: d.chapter, credit: d.credit ?? "", verses };
   }
   return null;
 }
@@ -321,8 +357,43 @@ function parseBinaryThumbnail(frame) {
   return { type: "thumbnail", requestId: m.requestId, itemId: m.itemId, thumb: m.thumb, data };
 }
 
+const PART_BYTES = 48 * 1024;
+const MAX_SCRIPTURE_BYTES = 256 * 1024;
+
+// The pending query owns the buffer. Timeout, disconnect and bible.purge
+// discard it with that query. No individual part can reach the UI.
+function receiveScripturePart(m, queries) {
+  const pending = queries?.get(m.requestId);
+  if (!pending || (pending.op !== "chapter" && pending.op !== "list")) return null;
+  const type = m.op === "chapter" ? "bible.result" : m.op === "list" ? "slides.result" : null;
+  const error = { type: "error", requestId: m.requestId, code: "scripture_unavailable" };
+  if (type !== pending.replyType || m.op !== pending.op ||
+      !Number.isSafeInteger(m.count) || m.count < 1 || m.count > Math.ceil(MAX_SCRIPTURE_BYTES / PART_BYTES) ||
+      m.index !== (pending.parts?.next ?? 0) || (pending.parts && pending.parts.count !== m.count) ||
+      typeof m.data !== "string" || m.data.length > PART_BYTES * 4 / 3) return error;
+  try {
+    const bytes = atob(m.data);
+    const last = m.index === m.count - 1;
+    const offset = m.index * PART_BYTES;
+    if (!bytes.length || (!last && bytes.length !== PART_BYTES) || offset + bytes.length > MAX_SCRIPTURE_BYTES) return error;
+    const parts = pending.parts ??= {
+      next: 0, count: m.count, buffer: new Uint8Array(Math.min(m.count * PART_BYTES, MAX_SCRIPTURE_BYTES)),
+    };
+    for (let i = 0; i < bytes.length; i += 1) parts.buffer[offset + i] = bytes.charCodeAt(i);
+    parts.next += 1;
+    if (!last) return null;
+    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(parts.buffer.subarray(0, offset + bytes.length));
+    const raw = JSON.parse(decoded);
+    if (m.op === "list" && raw?.kind !== "scripture") return error;
+    const data = m.op === "chapter" ? parseBibleData(m.op, raw) : parseSlidesData(m.op, raw);
+    return data ? { type, requestId: m.requestId, op: m.op, data } : error;
+  } catch {
+    return error;
+  }
+}
+
 /** Returns a validated, normalized message or null. Never throws. */
-export function parseHost(frame, cachedSnapshot = null) {
+export function parseHost(frame, cachedSnapshot = null, queries = null) {
   let m;
   try {
     if (frame instanceof ArrayBuffer) return parseBinaryThumbnail(frame);
@@ -332,7 +403,14 @@ export function parseHost(frame, cachedSnapshot = null) {
     return null;
   }
   if (!m || typeof m !== "object" || m.v !== PROTOCOL_VERSION) return null;
+  if (queries && (m.type === "bible.result" || m.type === "slides.result")) {
+    const pending = queries.get(m.requestId);
+    if (!pending || pending.replyType !== m.type || pending.op !== m.op) return null;
+    if (pending.parts) return { type: "error", requestId: m.requestId, code: "scripture_unavailable" };
+  }
   switch (m.type) {
+    case "scripture.part":
+      return receiveScripturePart(m, queries);
     case "bible.purge":
       return { type: "bible.purge" };
     case "hello":
@@ -357,7 +435,7 @@ export function parseHost(frame, cachedSnapshot = null) {
           name: sanitizeText(it.name, LIMITS.nameRunes),
           displayable: it.displayable === true && isDisplayableKind(it.kind),
           thumb: THUMBNAIL_KINDS.has(it.kind) && typeof it.thumb === "string" && THUMB.test(it.thumb) ? it.thumb : "",
-          text: SLIDE_KINDS.has(it.kind) ? sanitizeText(it.text, 160) : "",
+          text: it.kind === "song" || it.kind === "slides" ? sanitizeText(it.text, 160) : "",
         });
       }
       const snapshot = { type: "snapshot", revision: m.revision, items, truncated: m.truncated === true };
@@ -467,6 +545,7 @@ const FRIENDLY = {
   rate_limited: "Slow down a little.",
   busy: "EMS is still working on your last request.",
   unavailable: "EMS could not do that right now.",
+  scripture_unavailable: "The complete Scripture text and credit are unavailable on this phone.",
   unauthorized: "This phone is no longer allowed to control EMS.",
   confirmation_pending: "EMS is asking the operator to confirm. Check the computer.",
   bad_request: "That request was not understood.",

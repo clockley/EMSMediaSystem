@@ -102,7 +102,7 @@ func TestEveryPlayableKindCanBeShownButNotSectionsOrUnknownItems(t *testing.T) {
 	})
 }
 
-func TestSnapshotCarriesThumbTokensAndScripturePreviewButNeverForgedOnes(t *testing.T) {
+func TestSnapshotCarriesThumbTokensAndOnlyScriptureReferences(t *testing.T) {
 	r := newRig(t)
 	r.pushRich(1, 1, "", "", nil)
 	p, _ := r.pairAndConnect()
@@ -114,7 +114,7 @@ func TestSnapshotCarriesThumbTokensAndScripturePreviewButNeverForgedOnes(t *test
 		m := it.(map[string]any)
 		byID[m["id"].(string)] = m
 	}
-	if byID["vid1"]["thumb"] != thumbToken || byID["verse1"]["text"] != "For God so loved the world" {
+	if byID["vid1"]["thumb"] != thumbToken || byID["verse1"]["text"] != nil || byID["verse1"]["name"] != "John 3:16" {
 		t.Fatalf("snapshot items: %+v", byID)
 	}
 	if _, ok := byID["aud1"]["thumb"]; ok {
@@ -130,7 +130,7 @@ func TestSnapshotCarriesThumbTokensAndScripturePreviewButNeverForgedOnes(t *test
 	}
 	longText := strings.Repeat("y", 500)
 	ok, err := protocol.ValidateItems([]protocol.Item{{ID: "a", Kind: protocol.KindScripture, Name: "x", Text: "a\n\nb" + longText}, {ID: "b", Kind: protocol.KindSong, Name: "y", Text: "no"}})
-	if err != nil || len([]rune(ok[0].Text)) != protocol.MaxTextRunes || !strings.HasPrefix(ok[0].Text, "a b") || ok[1].Text != "no" {
+	if err != nil || ok[0].Text != "" || ok[1].Text != "no" {
 		t.Fatalf("previews: %+v %v", ok, err)
 	}
 }
@@ -243,7 +243,7 @@ func TestBibleAnswerTooLargeOrFailedIsReportedNotSent(t *testing.T) {
 	r.pushRich(1, 1, "", "", nil)
 	p, _ := r.pairAndConnect()
 	hello(r, p)
-	huge := `{"verses":"` + strings.Repeat("x", protocol.MaxBibleBytes) + `"}`
+	huge := `{"verses":"` + strings.Repeat("x", protocol.MaxResultBytes) + `"}`
 	r.main.mu.Lock()
 	r.main.queryResult = BibleQueryResult{Op: "versions", Data: json.RawMessage(huge)}
 	r.main.mu.Unlock()
@@ -348,7 +348,7 @@ func TestBibleMessagesRequireHelloAndLiveScriptureIsValidated(t *testing.T) {
 		}
 	}
 	clean, err := protocol.ValidateScripture(&protocol.Scripture{Source: "bible", Reference: "John\u202e 3:16", Text: "a\u0000b\nc", Count: 1})
-	if err != nil || clean.Reference != "John 3:16" || clean.Text != "ab\nc" {
+	if err != nil || clean.Reference != "John 3:16" || clean.Text != "" || !clean.TextUnavailable {
 		t.Fatalf("sanitized: %+v %v", clean, err)
 	}
 }

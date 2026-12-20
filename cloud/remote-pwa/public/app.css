@@ -394,7 +394,8 @@ main:has(.remote:not([hidden])) {
 .now-text {
   margin: 0;
   font: 1.16rem/1.42 Georgia, "Times New Roman", serif;
-  white-space: pre-line;
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
   overflow-wrap: anywhere;
   max-height: 25dvh;
   overflow-y: auto;
@@ -696,6 +697,14 @@ main:has(.remote:not([hidden])) {
 .slide-card .live-chip { display: none; }
 .slide-card[aria-current="true"] .live-chip { display: inline-flex; }
 
+.scripture-card-text {
+  font-size: 0.95rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  overflow-wrap: anywhere;
+}
+
 .slide-card-text {
   font-size: 0.95rem;
   line-height: 1.4;
@@ -854,7 +863,7 @@ main:has(.remote:not([hidden])) {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.verse .vt { overflow-wrap: anywhere; }
+.verse .vt { overflow-wrap: anywhere; white-space: pre-wrap; unicode-bidi: plaintext; }
 .verse[aria-current="true"] {
   border-color: rgba(239, 68, 68, 0.7);
   box-shadow: inset 3px 0 var(--live);
@@ -866,7 +875,14 @@ main:has(.remote:not([hidden])) {
 }
 .verse[aria-pressed="true"] .vn { color: #b9d8ff; }
 
-.credit { font-size: 0.78rem; margin: 12px 2px; }
+.credit {
+  font-size: 0.78rem;
+  margin: 12px 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+}
+#now-credit { margin: 0; max-height: 10dvh; overflow-y: auto; }
 
 /* ---- Dock: Show, Back and Next ------------------------------------------ */
 

@@ -20,7 +20,7 @@ function text(value) {
 
 /**
  * @param message the last Bible message sent to the audience output
- * @returns {{ reference: string, version: string, text: string, index: number, count: number } | null}
+ * @returns {{ reference: string, version: string, text: string, credit?: string, requiresAttribution?: boolean, index: number, count: number } | null}
  */
 export function scriptureViewFromAudienceMessage(message) {
   if (!message || typeof message !== "object") return null;
@@ -36,7 +36,9 @@ export function scriptureViewFromAudienceMessage(message) {
   if (!body && !reference) return null;
   return {
     reference,
-    version: text(message.version),
+    version: text(message.attribution?.abbreviation) || text(message.version),
+    ...(message.attributionText && { credit: message.attributionText }),
+    ...(message.requiresAttribution && { requiresAttribution: true }),
     text: body,
     index,
     count: Math.max(slides.length, 1),

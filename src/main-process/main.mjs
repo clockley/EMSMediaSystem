@@ -74,7 +74,7 @@ import writeFileAtomic from "write-file-atomic";
 import { SongsRpcClient } from "./songs_rpc_client.min.mjs";
 import { AtemService } from "./atem_service.min.mjs";
 import { RemoteRpcClient } from "./remote_rpc_client.min.mjs";
-import { RemoteService } from "./remote_service.min.mjs";
+import { REMOTE_REQUEST_CHANNEL, RemoteService } from "./remote_service.min.mjs";
 import { createRemoteThumbnailService } from "./remote_thumbnails.min.mjs";
 import { ThemeLibrary } from "../shared/theme-manager.min.mjs";
 import { EMS_SAFE_DEFAULT_THEME } from "../shared/theme-resolver.min.mjs";
@@ -363,6 +363,11 @@ const remoteRpcClient = new RemoteRpcClient({ app, devRoot: derivedRoot });
 const remoteService = new RemoteService({
   client: remoteRpcClient,
   sendToRenderer(channel, payload) {
+    // Until the control window clears its copy, even a new lookup could
+    // republish an old passage from the schedule.
+    if (awaitingBiblePurgeAck && channel === REMOTE_REQUEST_CHANNEL) {
+      throw new Error("Waiting for the control window to finish the Bible purge");
+    }
     if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
       throw new Error("The control window is not available");
     }

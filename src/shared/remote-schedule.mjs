@@ -21,6 +21,7 @@ the Free Software Foundation, either version 3 of the License, or
  * carries only an opaque token for it.
  */
 
+import { liveScriptureContent } from "./remote-scripture-content.mjs";
 import { sanitizeRemoteLiveSlides } from "./remote-slides.mjs";
 
 export const REMOTE_KIND_SONG = "song";
@@ -36,7 +37,6 @@ export const REMOTE_MAX_ITEMS = 300;
 export const REMOTE_NAME_MAX = 80;
 export const REMOTE_TEXT_MAX = 160;
 export const REMOTE_PATH_MAX = 4096;
-export const REMOTE_SCRIPTURE_TEXT_MAX = 1500;
 export const REMOTE_SCRIPTURE_MAX_COUNT = 500;
 
 const KINDS = new Set([
@@ -50,7 +50,8 @@ const KINDS = new Set([
   REMOTE_KIND_OTHER,
 ]);
 const THUMBNAIL_KINDS = new Set([REMOTE_KIND_IMAGE, REMOTE_KIND_VIDEO, REMOTE_KIND_SLIDES]);
-const TEXT_PREVIEW_KINDS = new Set([REMOTE_KIND_SONG, REMOTE_KIND_SCRIPTURE, REMOTE_KIND_SLIDES]);
+// Scripture is opened by reference. Only the full slide list carries its text and credit.
+const TEXT_PREVIEW_KINDS = new Set([REMOTE_KIND_SONG, REMOTE_KIND_SLIDES]);
 const THUMB_PATTERN = /^[0-9a-f]{16}$/;
 const ID_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -95,17 +96,6 @@ export function sanitizeRemotePreviewText(value, max = REMOTE_TEXT_MAX) {
   return Array.from(text).slice(0, max).join("");
 }
 
-function sanitizeScriptureBody(value) {
-  const text = String(value ?? "")
-    // Keep line breaks (verse text), drop everything else that can spoof or hide.
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "")
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\ufffd]/g, "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return Array.from(text).slice(0, REMOTE_SCRIPTURE_TEXT_MAX).join("");
-}
-
 const SCRIPTURE_SOURCES = new Set(["schedule", "bible"]);
 
 /**
@@ -119,14 +109,14 @@ export function sanitizeRemoteScripture(raw) {
   const count = Number.isSafeInteger(raw.count) ? Math.min(Math.max(raw.count, 0), REMOTE_SCRIPTURE_MAX_COUNT) : 0;
   const index = Number.isSafeInteger(raw.index) ? Math.min(Math.max(raw.index, 0), Math.max(count - 1, 0)) : 0;
   const reference = sanitizeRemoteName(raw.reference);
-  const text = sanitizeScriptureBody(raw.text);
-  if (!reference && !text) return null;
+  const content = liveScriptureContent(raw);
+  if (!reference && !content.text && !content.textUnavailable) return null;
   return {
     source: raw.source,
     itemId: isValidRemoteId(raw.itemId) ? raw.itemId : "",
     reference,
-    version: sanitizeRemotePreviewText(raw.version, 24),
-    text,
+    version: sanitizeRemoteName(raw.version),
+    ...content,
     index,
     count,
     canPrev: raw.canPrev === true,

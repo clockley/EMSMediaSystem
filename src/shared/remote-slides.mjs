@@ -13,6 +13,12 @@ the Free Software Foundation, either version 3 of the License, or
  */
 
 import {
+  boundedScriptureResult,
+  liveScriptureContent,
+  scriptureCredit,
+  scriptureString,
+} from "./remote-scripture-content.mjs";
+import {
   isValidRemoteId,
   sanitizeRemoteName,
   sanitizeRemotePreviewText,
@@ -115,15 +121,15 @@ export function sanitizeRemoteLiveSlides(raw) {
     : 0;
   const title = sanitizeRemoteName(raw.title);
   const label = sanitizeRemotePreviewText(raw.label, SLIDES_LABEL_MAX);
-  const text = sanitizeSlideBody(raw.text, SLIDES_BODY_MAX);
-  if (!title && !label && !text) return null;
+  const content = raw.kind === "scripture" ? liveScriptureContent(raw) : { text: sanitizeSlideBody(raw.text) };
+  if (!title && !label && !content.text && !content.textUnavailable) return null;
   return {
     source: raw.source,
     itemId: isValidRemoteId(raw.itemId) ? raw.itemId : "",
     kind: raw.kind,
     title,
     label,
-    text,
+    ...content,
     index,
     count,
     canPrev: raw.canPrev === true,
@@ -140,11 +146,23 @@ export function sanitizeSlidesListResult(raw) {
   const itemId = isValidRemoteId(src.itemId) ? src.itemId : "";
   const title = sanitizeRemoteName(src.title);
   const unloaded = src.unloaded === true;
+  if (kind === "scripture" && (!Array.isArray(src.slides) || src.slides.length > SLIDES_MAX_COUNT ||
+      unloaded || (src.count !== undefined && src.count !== src.slides.length))) {
+    fail("Incomplete Scripture slides");
+  }
   const list = Array.isArray(src.slides) ? src.slides.slice(0, SLIDES_MAX_COUNT) : [];
   const slides = [];
   let bytes = 0;
   for (let idx = 0; idx < list.length; idx += 1) {
     const entry = list[idx];
+    if (kind === "scripture") {
+      if (entry?.index !== idx) fail("Invalid Scripture slide index");
+      const text = scriptureString(entry.text);
+      if (!text.trim()) fail("Missing Scripture slide text");
+      const label = sanitizeRemoteName(entry.label) || `Verse ${idx + 1}`;
+      slides.push({ index: idx, label, kind, text });
+      continue;
+    }
     if (!entry || typeof entry !== "object") continue;
     const index = Number.isSafeInteger(entry.index) && entry.index >= 0 && entry.index < SLIDES_MAX_COUNT
       ? entry.index
@@ -164,13 +182,6 @@ export function sanitizeSlidesListResult(raw) {
   const activeIndex = Number.isSafeInteger(src.activeIndex)
     ? Math.min(Math.max(src.activeIndex, 0), maxIndex)
     : 0;
-  return {
-    itemId,
-    kind,
-    title,
-    activeIndex,
-    count,
-    unloaded,
-    slides,
-  };
+  const data = { itemId, kind, title, activeIndex, count, unloaded, slides };
+  return kind === "scripture" ? boundedScriptureResult({ ...data, credit: scriptureCredit(src) }) : data;
 }

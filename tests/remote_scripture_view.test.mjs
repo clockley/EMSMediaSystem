@@ -35,3 +35,13 @@ test("nothing is shown for empty or malformed messages", () => {
   assert.equal(scriptureViewFromAudienceMessage({}), null);
   assert.equal(scriptureViewFromAudienceMessage({ resolvedPresentation: { slides: "no" }, bodyText: 5 }), null);
 });
+
+test("the phone uses the translation abbreviation and audience notice without forwarding private metadata", () => {
+  const credit = "Publisher ".repeat(30);
+  const view = scriptureViewFromAudienceMessage({
+    version: "apibible.abcdef0123456789-01", attribution: { abbreviation: "TEST", viewId: "private" },
+    reference: "John 1:1", bodyText: "Full text", attributionText: credit, requiresAttribution: true,
+  });
+  assert.deepEqual(view, { reference: "John 1:1", version: "TEST", text: "Full text", credit,
+    requiresAttribution: true, index: 0, count: 1 });
+});

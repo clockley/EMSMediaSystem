@@ -6017,14 +6017,20 @@ function renderBibleSearchResults(response) {
     button.setAttribute("aria-selected", "false");
     button.dataset.searchIndex = String(index);
     button.setAttribute("data-result-key", bibleSearchResultKey(result));
-    const version = String(result?.version || "");
+    const version = String(result?.attribution?.abbreviation || result?.version || "");
     const reference = String(result?.reference || "");
     const text = String(result?.text || "");
     button.title = `${reference} ${version}`.trim();
-    button.innerHTML =
-      `<span class="bible-search-result-reference">${escapeHtml(reference)}</span>` +
-      `<span class="bible-search-result-version">${escapeHtml(version)}</span>` +
-      `<span class="bible-search-result-text">${escapeHtml(text)}</span>`;
+    for (const [className, value] of [
+      ["bible-search-result-reference", reference],
+      ["bible-search-result-version", version],
+      ["bible-search-result-text", text],
+    ]) {
+      const span = document.createElement("span");
+      span.className = className;
+      span.textContent = value;
+      button.appendChild(span);
+    }
     button.addEventListener("click", () => {
       void applyBibleSearchResult(index).catch(console.error);
     });
@@ -6060,11 +6066,18 @@ async function runBibleSearch() {
   }
 
   setBibleSearchStatus("Searching…");
-  const response = await bibleAPI.searchText(bibleSearchScopeVersion(), query, {
+  const version = bibleSearchScopeVersion();
+  const generation = biblePurgeGeneration;
+  const response = await bibleAPI.searchText(version, query, {
     mode: bibleSearchState.mode,
     limit: 40,
   });
   if (requestId !== bibleSearchState.requestId) return;
+  if (version !== bibleSearchScopeVersion() ||
+      (version.startsWith("apibible.") && generation !== biblePurgeGeneration)) {
+    setBibleSearchStatus("");
+    return;
+  }
   renderBibleSearchResults(response);
 }
 
@@ -6275,6 +6288,7 @@ async function renderBibleVerseList() {
 
   const requestId = bibleVerseListRequestId + 1;
   const version = bibleDesignerState.version;
+  const generation = biblePurgeGeneration;
   bibleVerseListRequestId = requestId;
   cancelBibleVersePreviewSync();
 
@@ -6288,7 +6302,8 @@ async function renderBibleVerseList() {
   } catch (err) {
     console.error("Failed to load Bible chapter:", err);
   }
-  if (requestId !== bibleVerseListRequestId) return;
+  if (requestId !== bibleVerseListRequestId || version !== bibleDesignerState.version ||
+      (version.startsWith("apibible.") && generation !== biblePurgeGeneration)) return;
   list.dataset.version = version;
   const verseRows = bibleTextVerseRows(textData);
 
@@ -6718,22 +6733,32 @@ async function remoteBibleBooks(version) {
 }
 
 async function remoteBibleChapter(version, book, chapter) {
+  const generation = biblePurgeGeneration;
   const response = await bibleAPI.getText(version, book, String(chapter));
+  if (generation !== biblePurgeGeneration) throw new Error("Bible lookup cancelled");
   if (!response || response.error) throw new Error(response?.error || "Could not load Bible chapter");
+  const { attribution } = response;
+  // Forward the explicit rows intact. Main rejects the entire lookup if a
+  // provider row is malformed instead of silently dropping that verse.
+  const rows = response.verseRows?.length ? response.verseRows : bibleTextVerseRows(response);
   return {
-    verses: bibleTextVerseRows(response).map((row) => ({ n: row.verseNumber, text: row.text })),
-    credit: response.attribution?.shortText || response.attribution?.text || "",
+    verses: rows.map((row) => ({ n: row.verseNumber ?? row.verse, text: row.text })),
+    credit: attribution?.shortText || attribution?.text || attribution?.copyright || "",
+    requiresAttribution: attribution?.requiresAttribution ||
+      (isWebBibleVersion(version) && attribution?.publicDomain !== true),
   };
 }
 
 /** Load an entry into the Bible workspace the way navigating to a verse does. */
-async function applyRemoteBibleEntry(entry) {
+async function applyRemoteBibleEntry(entry, isCurrent = () => true) {
+  const generation = biblePurgeGeneration;
   if (entry.version !== bibleDesignerState.version) setBibleDesignerVersion(entry.version);
   Object.assign(bibleDesignerState, entry, getBibleDesignerStyle());
   setBibleVerseSelectionFromEntry(entry);
   setBibleNavigatorMode("browse", { runSearch: false });
   syncBibleSelectorsFromState();
   await renderBibleVerseList();
+  if (generation !== biblePurgeGeneration || !isCurrent()) return;
   applyBiblePreview(bibleDesignerState, { show: false });
   scrollBibleViewerToCurrentVerse();
 }
@@ -6753,8 +6778,8 @@ async function remoteBiblePresent({ version, book, chapter, verses }) {
   const meta = metadata.books.find((candidate) => candidate?.name === book);
   if (!meta) throw new Error("Unknown book");
   const byNumber = new Map(bibleTextVerseRows(text).map((row) => [row.verseNumber, row]));
-  const rows = verses.map((number) => byNumber.get(number)).filter(Boolean);
-  if (rows.length === 0) throw new Error("Those verses do not exist");
+  const rows = verses.map((number) => byNumber.get(number));
+  if (rows.some((row) => !row)) throw new Error("Those verses do not exist");
   const entry = bibleEntryForVerseRows(
     {
       ...bibleDesignerState,
@@ -6790,10 +6815,10 @@ async function ensureBibleDesignerSyncedToLive() {
     // The projected label may include a translation or just one slide of
     // the passage. Restore the original passage if the editor moved away.
     const entry = await lookupBibleReference(message.passageReference, message.version);
-    if (!entry || message !== lastAudienceBibleTextMessage) return null;
+    if (!entry || message !== lastAudienceBibleTextMessage || !isBiblePresentationActive()) return null;
     await applyRemoteBibleEntry(entry);
   }
-  if (message !== lastAudienceBibleTextMessage) return null;
+  if (message !== lastAudienceBibleTextMessage || !isBiblePresentationActive()) return null;
   const presentation = message.resolvedPresentation;
   return { message, scheduled, presentation };
 }
@@ -6814,46 +6839,51 @@ async function remoteScriptureStep(direction) {
   const target = slides[(found >= 0 ? found : 0) + direction];
   if (target) return selectScriptureResolvedSlide(bibleDesignerState, presentation, target.slideId);
   if (scheduled) return false;
+  const generation = biblePurgeGeneration;
+  const stillLive = () => generation === biblePurgeGeneration &&
+    message === lastAudienceBibleTextMessage && isBiblePresentationActive();
   const next = await adjacentBibleVerseEntry(
     { ...bibleDesignerState, selectedVerses: selectedBibleVerseNumbers() },
     direction,
     bibleAPI,
+    stillLive,
   );
-  if (!next) return false;
-  await applyRemoteBibleEntry(next);
-  return performShowBibleTextNow({ followLive: true });
+  if (!next || !stillLive()) return false;
+  await applyRemoteBibleEntry(next, stillLive);
+  if (!stillLive()) return false;
+  return performShowBibleTextNow({ isCurrent: stillLive, followLive: true });
 }
 
 async function remoteScriptureListSlides(item = null) {
-  let presentation = null;
+  let message;
   let activeSlideId = null;
   let title = "";
   if (item) {
-    const entry = item.bible?.text ? item.bible : await resolvedBibleEntryForItem(item);
-    if (!entry) return null;
-    item.bible = { ...entry };
-    presentation = buildBibleTextMessage(entry, {
-      look: SCRIPTURE_LOOK_FULLSCREEN,
-    }).resolvedPresentation;
-    activeSlideId = entry.currentSlideId || presentation?.navigation?.activeSlideId || null;
+    const stillCurrent = remoteScriptureItemGuard(item);
+    const entry = item.bible?.text ? item.bible : await resolvedBibleEntryForItem(item, { requireLookup: true });
+    if (!entry?.text || !stillCurrent()) return null;
+    message = buildBibleTextMessage(entry, { look: SCRIPTURE_LOOK_FULLSCREEN });
+    activeSlideId = entry.currentSlideId || message.resolvedPresentation?.navigation?.activeSlideId || null;
     title = queueItemStageLabel(item) || entry.reference || item.name || "Scripture";
   } else {
-    const message = lastAudienceBibleTextMessage;
+    message = lastAudienceBibleTextMessage;
     if (!isBiblePresentationActive() || !message) return null;
-    presentation = message.resolvedPresentation || null;
     activeSlideId =
       message.resolvedUnit?.slideId ||
       message.slideId ||
-      presentation?.navigation?.activeSlideId ||
+      message.resolvedPresentation?.navigation?.activeSlideId ||
       null;
     title = message.reference ? `${message.reference}${message.version ? ` (${message.version})` : ""}` : "Scripture";
   }
+  const presentation = message.resolvedPresentation;
   const slides = Array.isArray(presentation?.slides) ? presentation.slides : [];
   const found = activeSlideId ? slides.findIndex((slide) => slide?.slideId === activeSlideId) : -1;
   const activeIndex = found >= 0 ? found : 0;
   return {
     kind: "scripture",
     title,
+    credit: message.attributionText,
+    requiresAttribution: message.requiresAttribution,
     activeIndex,
     count: slides.length,
     unloaded: false,
@@ -6872,8 +6902,9 @@ async function remoteScriptureSelectSlide(targetIndex, { item = null, isLive = f
   }
   if (!isLive) {
     if (!item) return { ok: false, code: "not_found" };
-    const entry = item.bible?.text ? item.bible : await resolvedBibleEntryForItem(item);
-    if (!entry) return { ok: false, code: "unavailable" };
+    const stillCurrent = remoteScriptureItemGuard(item);
+    const entry = item.bible?.text ? item.bible : await resolvedBibleEntryForItem(item, { requireLookup: true });
+    if (!entry?.text || !stillCurrent()) return { ok: false, code: "unavailable" };
     const presentation = buildBibleTextMessage(entry, {
       look: SCRIPTURE_LOOK_FULLSCREEN,
     }).resolvedPresentation;
@@ -6892,6 +6923,15 @@ async function remoteScriptureSelectSlide(targetIndex, { item = null, isLive = f
     slides[targetIndex].slideId,
   );
   return ok ? { ok: true } : { ok: false, code: "unavailable" };
+}
+
+// A queue item can be moved, edited in place or removed while its text loads.
+function remoteScriptureItemGuard(item) {
+  const generation = biblePurgeGeneration;
+  const { bible, path } = item;
+  const { reference, version } = bible || {};
+  return () => generation === biblePurgeGeneration && mediaQueue.includes(item) &&
+    item.path === path && item.bible === bible && bible?.reference === reference && bible?.version === version;
 }
 
 export {

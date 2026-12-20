@@ -116,7 +116,7 @@ test("every playable item except sections and unknown types is displayable", () 
   );
 });
 
-test("scripture rows carry a one-line text preview; media paths stay out of the phone view", () => {
+test("schedule carries Scripture references only and keeps media paths private", () => {
   const ids = createRemoteItemIds();
   const queue = [
     { kind: "scripture", name: "John 3:16", text: "For God so loved\n\nthe world\u0000 " + "x".repeat(400) },
@@ -131,8 +131,10 @@ test("scripture rows carry a one-line text preview; media paths stay out of the 
     previewText: (item) => item.text,
     mediaSource: (item) => item.path,
   });
-  assert.match(snap.items[0].text, /^For God so loved the world x+$/);
-  assert.equal(Array.from(snap.items[0].text).length, 160);
+  assert.equal(snap.items[0].name, "John 3:16");
+  assert.equal(snap.items[0].text, undefined);
+  snap.items[0].text = "untrusted preview";
+  assert.equal(sanitizeRemoteSnapshot(snap).items[0].text, undefined);
   assert.equal(snap.items[1].source, "/media/welcome.mp4");
   assert.equal(snap.items[3].source, undefined, "songs never carry a source");
 
@@ -151,11 +153,13 @@ test("thumbnail tokens are stable per file and change with the file or kind", ()
   assert.notEqual(thumbToken("image", "/a.png"), thumbToken("video", "/a.png"));
 });
 
-test("live scripture state is bounded and sanitized", () => {
+test("live scripture keeps the complete body and credit or falls back to the reference", () => {
   assert.equal(sanitizeRemoteScripture(null), null);
   assert.equal(sanitizeRemoteScripture({ source: "evil", reference: "x" }), null);
   assert.equal(sanitizeRemoteScripture({ source: "bible" }), null);
+  const credit = "Publisher ".repeat(40);
   const out = sanitizeRemoteScripture({
+    credit,
     source: "schedule",
     itemId: "a1",
     reference: "John 3:16\u202e",
@@ -169,8 +173,16 @@ test("live scripture state is bounded and sanitized", () => {
   assert.equal(out.reference, "John 3:16");
   assert.equal(out.index, 2, "index is clamped into the count");
   assert.equal(out.canNext, false, "only a real boolean enables a button");
-  assert.equal(Array.from(out.text).length, 1500);
-  assert.ok(out.text.startsWith("For God\n\nso loved"));
+  assert.equal(out.text, "For God\r\n\r\n\r\n\r\nso loved" + "y".repeat(5000));
+  assert.equal(out.credit, credit);
+  for (const text of ["bad\u0000", "語".repeat(20000)]) {
+    const fallback = sanitizeRemoteScripture({ ...out, text });
+    assert.equal(fallback.text, "");
+    assert.equal(fallback.textUnavailable, true);
+    assert.equal(fallback.reference, out.reference);
+    assert.equal(fallback.credit, undefined);
+    assert.equal(fallback.canPrev, true);
+  }
   const snap = sanitizeRemoteSnapshot({
     items: [{ id: "a1", kind: "scripture", name: "J", displayable: true }],
     selectedItemId: "",

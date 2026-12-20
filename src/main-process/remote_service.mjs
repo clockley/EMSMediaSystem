@@ -128,6 +128,7 @@ export class RemoteService {
     this.actionInFlight = false;
     this.requestId = 0;
     this.rendererRequests = new Map();
+    this.lookupGeneration = 0;
     this.restartAttempts = 0;
     this.restartTimer = null;
     this.startedAt = 0;
@@ -419,8 +420,10 @@ export class RemoteService {
   // ---- Phone actions (requested by the sidecar) --------------------------
 
   /** The approved, currently connected device behind a request, or a rejection. */
-  authorize(params) {
-    if (this.state !== "on") throw remoteError("unavailable", "Remote access is not on.");
+  authorize(params, generation = this.lookupGeneration) {
+    if (this.state !== "on" || generation !== this.lookupGeneration) {
+      throw remoteError("unavailable", "Remote access is unavailable.");
+    }
     const deviceId = params?.deviceId;
     const device = typeof deviceId === "string" ? this.devices.get(deviceId) : null;
     if (!device || device.status !== "approved" || !device.connected) {
@@ -493,7 +496,9 @@ export class RemoteService {
     } catch {
       throw new RemoteRpcError(-32602, "invalid params");
     }
+    const generation = this.lookupGeneration;
     const response = await this.askRenderer(`bible.${op}`, request);
+    this.authorize(params, generation);
     if (response.timedOut || !response.ok || !response.data) {
       const code = response.code === "not_found" ? "not_found" : "unavailable";
       throw remoteError(code, "EMS could not look that up.");
@@ -501,7 +506,13 @@ export class RemoteService {
     let data;
     if (op === BIBLE_OP_VERSIONS) data = sanitizeBibleVersions(response.data);
     else if (op === BIBLE_OP_BOOKS) data = sanitizeBibleBooks(response.data, request.version);
-    else data = sanitizeBibleChapter(response.data, request);
+    else {
+      try {
+        data = sanitizeBibleChapter(response.data, request);
+      } catch {
+        throw remoteError("scripture_unavailable", "EMS could not send the complete chapter.");
+      }
+    }
     if (op === BIBLE_OP_BOOKS && data.books.length === 0) throw remoteError("not_found", "No such Bible.");
     if (op === BIBLE_OP_CHAPTER && data.verses.length === 0) throw remoteError("not_found", "No such chapter.");
     return { op, data };
@@ -551,13 +562,22 @@ export class RemoteService {
     if (request.itemId && !this.tracker.item(request.itemId)) {
       throw remoteError("not_found", "Unknown item.");
     }
+    const generation = this.lookupGeneration;
+    const revision = this.tracker.scheduleRevision;
     const response = await this.askRenderer(`slides.${op}`, request);
+    this.authorize(params, generation);
+    if (request.itemId && revision !== this.tracker.scheduleRevision) {
+      throw remoteError("stale_schedule", "The schedule changed.");
+    }
     if (response.timedOut || !response.ok || !response.data) {
       const code = ["not_found", "not_live"].includes(response.code) ? response.code : "unavailable";
       throw remoteError(code, "EMS could not read slides for that item.");
     }
-    const data = sanitizeSlidesListResult(response.data);
-    return { op, data };
+    try {
+      return { op, data: sanitizeSlidesListResult(response.data) };
+    } catch {
+      throw remoteError("scripture_unavailable", "EMS could not send the complete passage.");
+    }
   }
 
   /** Step forward/back in the live presentation or jump to a specific slide. */
@@ -713,6 +733,8 @@ export class RemoteService {
   }
 
   failRendererRequests() {
+    // Also invalidate replies already resolved but still awaiting RPC delivery.
+    this.lookupGeneration += 1;
     for (const [id, pending] of this.rendererRequests) {
       this.clearTimer(pending.timer);
       this.rendererRequests.delete(id);

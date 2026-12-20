@@ -183,8 +183,12 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     select.disabled = options.length === 0;
   }
 
+  function versionLabel(id) {
+    return versions?.find((v) => v.id === id)?.abbreviation || id;
+  }
+
   function sync() {
-    if (els.versionText) els.versionText.textContent = els.version.value;
+    if (els.versionText) els.versionText.textContent = versionLabel(els.version.value);
     const book = books.find((b) => b.name === pick.book);
     const at = book ? books.indexOf(book) : -1;
     els.where.disabled = !enabled || books.length === 0;
@@ -258,7 +262,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       b.type = "button";
       b.className = "chip";
       b.dataset.index = String(index);
-      const other = passage.version !== pick.version ? ` \u00b7 ${passage.version}` : "";
+      const other = passage.version !== pick.version ? ` \u00b7 ${versionLabel(passage.version)}` : "";
       b.textContent = referenceLabel(passage.book, passage.chapter, passage.verses) + other;
       frag.append(b);
     });
@@ -268,6 +272,10 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
   }
 
   function fail(error, what) {
+    if (error?.code === "scripture_unavailable") {
+      status("Could not load the complete chapter and credit. Please use the computer.");
+      return;
+    }
     status(error?.code === "rate_limited" ? "Slow down a little." : error?.message === "offline" ? "Not connected to EMS." : `Could not load ${what}.`);
   }
 
@@ -283,7 +291,10 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
         return;
       }
       const version = versions.some((v) => v.id === pick.version) ? pick.version : versions[0].id;
-      fill(els.version, versions.map((v) => ({ value: v.id, label: v.id === v.name ? v.id : `${v.id} \u2013 ${v.name}` })), version);
+      fill(els.version, versions.map((v) => {
+        const label = v.abbreviation || v.id;
+        return { value: v.id, label: label === v.name ? label : `${label} – ${v.name}` };
+      }), version);
       pick.version = version;
       await loadBooks(true);
     } catch (error) {
@@ -336,6 +347,9 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
     try {
       const data = await query("chapter", { version: pick.version, book: pick.book, chapter: pick.chapter });
       if (mine !== seq) return;
+      if (data.version !== pick.version || data.book !== pick.book || data.chapter !== pick.chapter) {
+        throw new Error("Unexpected Bible chapter");
+      }
       chapter = data;
       savePick();
       selected = data.verses.some((v) => v.n === choose) ? choose : null;
@@ -576,7 +590,7 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       if (!enabled || !chapter || selected === null) return null;
       const verses = [selected];
       return {
-        label: `${referenceLabel(chapter.book, chapter.chapter, verses)} (${chapter.version})`,
+        label: `${referenceLabel(chapter.book, chapter.chapter, verses)} (${versionLabel(chapter.version)})`,
         passage: { version: chapter.version, book: chapter.book, chapter: chapter.chapter, verses },
       };
     },

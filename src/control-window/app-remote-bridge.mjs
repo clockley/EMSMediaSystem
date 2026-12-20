@@ -141,6 +141,8 @@ export function currentRemoteSlides(sc = currentRemoteScripture()) {
       title: sc.reference ? `${sc.reference}${sc.version ? ` (${sc.version})` : ""}` : "Scripture",
       label: sc.reference || `Verse ${sc.index + 1}`,
       text: sc.text,
+      credit: sc.credit,
+      requiresAttribution: sc.requiresAttribution,
       index: sc.index,
       count: sc.count,
       canPrev: sc.canPrev,
@@ -182,7 +184,6 @@ function currentScheduleItems() {
     isPlayable: isScheduleItemCurrentlyPlayable,
     displayName: (item) => queueItemStageLabel(item),
     previewText: (item, kind) => {
-      if (kind === "scripture") return item?.bible?.text;
       if (kind === "song") return blocksToText(item?.songSnapshot?.sections?.[0]?.blocks);
       const page = item?.deckSnapshot?.pages?.[0];
       return blocksToText(page?.objects?.find((object) => object?.kind === "text")?.blocks);

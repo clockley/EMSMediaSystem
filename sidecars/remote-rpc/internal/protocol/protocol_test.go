@@ -235,11 +235,11 @@ func TestThumbnailWebP(t *testing.T) {
 }
 
 func TestOutboundBibleMessagesAreBounded(t *testing.T) {
-	if BibleResult("r", "versions", json.RawMessage(`{bad`)) != nil || BibleResult("r", "versions", nil) != nil ||
-		BibleResult("r", "versions", json.RawMessage(`"`+strings.Repeat("x", MaxBibleBytes)+`"`)) != nil {
+	if LookupFrames("r", TypeBibleResult, BibleVersions, json.RawMessage(`{bad`)) != nil || LookupFrames("r", TypeBibleResult, BibleVersions, nil) != nil ||
+		LookupFrames("r", TypeBibleResult, BibleVersions, json.RawMessage(`"`+strings.Repeat("x", MaxResultBytes)+`"`)) != nil {
 		t.Fatal("an unusable Bible answer must not be built")
 	}
-	if b := BibleResult("r", "versions", json.RawMessage(`{"versions":[]}`)); b == nil || !strings.Contains(string(b), `"type":"bible.result"`) {
+	if b := LookupFrames("r", TypeBibleResult, BibleVersions, json.RawMessage(`{"versions":[]}`)); len(b) != 1 || !strings.Contains(string(b[0]), `"type":"bible.result"`) {
 		t.Fatalf("bible result: %s", b)
 	}
 }
@@ -291,10 +291,55 @@ func TestSlidesRequestsAndState(t *testing.T) {
 	if err != nil || clean.Title != "Grace" || clean.Label != "Chorus 1" || clean.Text != "ab\nc" {
 		t.Fatalf("sanitized: %+v %v", clean, err)
 	}
-	if SlidesResult("r", "list", json.RawMessage(`{bad`)) != nil {
+	if LookupFrames("r", TypeSlidesResult, SlidesList, json.RawMessage(`{bad`)) != nil {
 		t.Fatal("invalid json must not be sent")
 	}
-	if b := SlidesResult("r", "list", json.RawMessage(`{"slides":[]}`)); b == nil || !strings.Contains(string(b), `"type":"slides.result"`) {
+	if b := LookupFrames("r", TypeSlidesResult, SlidesList, json.RawMessage(`{"slides":[]}`)); len(b) != 1 || !strings.Contains(string(b[0]), `"type":"slides.result"`) {
 		t.Fatalf("slides result: %s", b)
+	}
+}
+
+func TestCompleteScriptureFrames(t *testing.T) {
+	for _, tc := range []struct{ kind, op, content string }{
+		{TypeBibleResult, BibleChapter, strings.Repeat("語🌎", 30000)},
+		{TypeSlidesResult, SlidesList, strings.Repeat("a", 200000)},
+		{TypeBibleResult, BibleChapter, strings.Repeat("<&>", 9000)}, // JSON escaping can overflow a single frame
+	} {
+		data := json.RawMessage(`{"kind":"scripture","text":"` + tc.content + `"}`)
+		frames := LookupFrames("r", tc.kind, tc.op, data)
+		var joined []byte
+		for i, frame := range frames {
+			var part scripturePart
+			if len(frame) > MaxResultBytes || json.Unmarshal(frame, &part) != nil ||
+				part.Type != "scripture.part" || part.Op != tc.op || part.RequestID != "r" ||
+				part.Index != i || part.Count != len(frames) {
+				t.Fatalf("invalid part %d of %d", i, len(frames))
+			}
+			joined = append(joined, part.Data...)
+		}
+		if !bytes.Equal(data, joined) {
+			t.Fatal("Scripture changed during framing")
+		}
+	}
+	if LookupFrames("x", TypeBibleResult, BibleChapter, json.RawMessage(`"`+strings.Repeat("x", MaxScriptureBytes)+`"`)) != nil {
+		t.Fatal("accepted oversized chapter")
+	}
+}
+
+func TestLiveScripturePreservesBothCopiesOrUsesReferenceOnly(t *testing.T) {
+	credit := strings.Repeat("© Publisher ", 40)
+	for _, body := range []string{strings.Repeat("語  a\r\n\n\n\u200d", 500), strings.Repeat("x", maxLiveContentBytes), "a\x00b", strings.Repeat("&", 10000)} {
+		sc, err := ValidateScripture(&Scripture{Source: "bible", Reference: "John 1", Count: 1, Text: body, Credit: credit})
+		sl, err2 := ValidateSlides(&Slides{Source: "bible", Kind: KindScripture, Label: "John 1", Count: 1, Text: body, Credit: credit})
+		if err != nil || err2 != nil || sc.Text != sl.Text || sc.Credit != sl.Credit || sc.TextUnavailable != sl.TextUnavailable {
+			t.Fatalf("mismatched live content: %v %v", err, err2)
+		}
+		if strings.HasPrefix(body, "語") {
+			if sc.TextUnavailable || sc.Text != body || sc.Credit != credit {
+				t.Fatal("text or credit changed")
+			}
+		} else if !sc.TextUnavailable || sc.Text != "" || sc.Credit != "" || sc.Reference != "John 1" {
+			t.Fatal("expected reference only")
+		}
 	}
 }

@@ -108,11 +108,15 @@ func Register(c *rpc.Conn, s *Service) {
 	c.Handle(MethodRejectDevice, device(s.Reject))
 	c.Handle(MethodRevokeDevice, device(s.Revoke))
 	c.HandleNotification(MethodUpdateState, func(_ context.Context, p json.RawMessage) (any, error) {
+		session, err := s.session()
+		if err != nil {
+			return nil, err
+		}
 		var u StateUpdate
 		if err := decode(p, &u); err != nil {
 			return nil, err
 		}
-		return nil, s.UpdateState(u)
+		return nil, s.updateStateForSession(u, session)
 	})
 }
 

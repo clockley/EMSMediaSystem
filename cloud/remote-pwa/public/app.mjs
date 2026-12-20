@@ -58,13 +58,13 @@ const el = {
   form: $("pair-form"), name: $("device-name"), submit: $("pair-submit"), waitName: $("wait-name"),
   banner: $("banner"),
   now: $("now"), nowStateText: $("now-state-text"), nowPos: $("now-pos"), nowClear: $("now-clear"),
-  nowBody: $("now-body"), nowTitle: $("now-title"), nowLabel: $("now-label"), nowText: $("now-text"),
+  nowBody: $("now-body"), nowTitle: $("now-title"), nowLabel: $("now-label"), nowText: $("now-text"), nowCredit: $("now-credit"),
   nowMedia: $("now-media"), nowHint: $("now-hint"), nowReturn: $("now-return"), nowReturnText: $("now-return-text"),
   tabs: $("tabs"), tabSchedule: $("tab-schedule"), tabBible: $("tab-bible"),
   panelSchedule: $("panel-schedule"), list: $("schedule"), empty: $("empty"), truncated: $("truncated"),
   browsePage: $("browse-page"), itemPage: $("item-page"), itemTitle: $("item-title"), itemMeta: $("item-meta"),
   itemPreview: $("item-preview"), itemStop: $("item-stop"), itemBack: $("item-back"),
-  slidesWrap: $("slides-wrap"), slidesStatus: $("slides-status"), slideList: $("slide-list"),
+  slidesWrap: $("slides-wrap"), slidesStatus: $("slides-status"), slidesCredit: $("slides-credit"), slideList: $("slide-list"),
   panelBible: $("panel-bible"),
   upNext: $("up-next"), upNextName: $("up-next-name"),
   arm: $("arm"), armCancel: $("arm-cancel"), armShow: $("arm-show"),
@@ -113,7 +113,7 @@ let fetchingCredentialsFor = null;
 let requestingWake = false;
 let lastDiag = null;
 
-const queries = new Map(); // requestId -> { replyType, resolve, reject, timer }
+const queries = new Map(); // requestId -> { replyType, op, resolve, reject, timer, parts? }
 const thumbs = new Map(); // thumb token (":n" for a later PowerPoint page) -> object URL
 const thumbPending = new Set();
 const thumbFailures = new Map(); // wanted key -> { attempts, retryAt }
@@ -150,6 +150,7 @@ let openLiveOnLaunch = false;
 let lastScheduled = null; // { itemId, index }: where the service order was left for an unscheduled passage
 let anchorId = ""; // the scheduled item that was on screen last: "Up next" is the one after it
 const slideCache = new Map(); // itemId -> { data, pending, error, scheduleRev, liveSig }
+let openSlideId = "";
 let slideRetryTimer = 0;
 let lastScrolledKey = "";
 let lastLiveRow = "";
@@ -282,6 +283,8 @@ function activeLiveSlides() {
       title: sc.reference ? `${sc.reference}${sc.version ? ` (${sc.version})` : ""}` : "Scripture",
       label: sc.reference || `Verse ${sc.index + 1}`,
       text: sc.text,
+      credit: sc.credit,
+      textUnavailable: sc.textUnavailable,
       index: sc.index,
       count: sc.count,
       canPrev: sc.canPrev,
@@ -446,7 +449,7 @@ function ensureSlidesLoaded(item) {
   }
   clearTimeout(slideRetryTimer);
   const record = {
-    data: existing?.data || null, // keep showing the last answer while the new one loads
+    data: item.kind === "scripture" ? null : existing?.data || null,
     pending: true,
     error: "",
     scheduleRev: view.scheduleRevision,
@@ -469,8 +472,9 @@ async function loadSlideList(item, record, attempt = 0) {
   if (pickedId !== item.id || slideCache.get(item.id) !== record) return;
   let delay = PREVIEW_RETRY_MS[attempt];
   try {
-    const data = await ask("slides.result", (id) => slidesRequest(id, "list", { itemId: item.id }));
+    const data = await ask("slides.result", (id) => slidesRequest(id, "list", { itemId: item.id }), "list");
     if (slideCache.get(item.id) !== record) return;
+    if (data.itemId !== item.id) throw new Error("Unexpected slide list");
     record.data = data;
     record.error = "";
     // An unopened deck is expected to stay unloaded until Show.
@@ -509,9 +513,16 @@ function updateSlideSelection(liveIndex) {
 
 function renderItemPage() {
   const item = pickedItem();
+  if (openSlideId && openSlideId !== item?.id) {
+    // Only the open passage owns a full Scripture list or a pending reply.
+    const previous = slideCache.get(openSlideId);
+    if (previous?.pending || previous?.data?.kind === "scripture") slideCache.delete(openSlideId);
+    clearTimeout(slideRetryTimer);
+    dropQueries({ replyType: "slides.result" });
+  }
+  openSlideId = item?.id || "";
   if (!item) {
     el.itemPreview.textContent = "";
-    clearTimeout(slideRetryTimer);
     if (!el.itemPage.hidden) {
       el.itemPage.hidden = true;
       el.browsePage.hidden = false;
@@ -526,7 +537,7 @@ function renderItemPage() {
   el.itemTitle.textContent = item.name || "(untitled)";
   el.itemMeta.textContent = [KIND_LABELS[item.kind] || "Item", isLive && "On screen",
     liveSlides && `${liveSlides.index + 1} of ${liveSlides.count}`].filter(Boolean).join(" · ");
-  const preview = liveSlides?.text || item.text || "";
+  const preview = item.kind === "scripture" ? "" : liveSlides?.text || item.text || "";
   el.itemPreview.textContent = preview;
   el.itemPreview.hidden = !preview;
   el.itemStop.hidden = !isLive || !capabilities.has("presentation.stop");
@@ -550,6 +561,8 @@ function renderItemPage() {
   el.slidesWrap.hidden = false;
 
   const data = record.data;
+  el.slidesCredit.textContent = data?.credit || "";
+  el.slidesCredit.hidden = !data?.credit;
   const liveIndex = isLive && liveSlides?.itemId === item.id ? liveSlides.index : -1;
   let note = "";
   if (!data) note = record.pending ? "Loading…" : record.error;
@@ -582,6 +595,8 @@ function renderItemPage() {
 }
 
 function clearSlideCards() {
+  el.slidesCredit.textContent = "";
+  el.slidesCredit.hidden = true;
   slideButtons.clear();
   paintedLiveIndex = paintedPickedIndex = -1;
   slideObserver?.disconnect();
@@ -630,7 +645,7 @@ function buildSlideCards(slides, deck) {
     btn.append(head);
     if (s.text) {
       const txt = document.createElement("span");
-      txt.className = "slide-card-text";
+      txt.className = s.kind === "scripture" ? "scripture-card-text" : "slide-card-text";
       txt.textContent = s.text;
       btn.append(txt);
     }
@@ -685,6 +700,12 @@ function renderNow() {
   el.nowClear.disabled = busy;
 
   el.nowPos.hidden = !liveSlides || liveSlides.count < 2;
+  const credit = liveSlides?.credit || "";
+  el.nowCredit.hidden = !credit;
+  if (el.nowCredit.textContent !== credit) {
+    el.nowCredit.textContent = credit;
+    el.nowCredit.scrollTop = 0;
+  }
   if (!has) {
     el.nowTitle.textContent = el.nowLabel.textContent = el.nowText.textContent = "";
     return;
@@ -709,7 +730,7 @@ function renderNow() {
   } else if (!liveSlides && item?.thumb) {
     image = thumbs.get(item.thumb) || "";
   }
-  const text = liveSlides?.text || "";
+  const text = liveSlides?.textUnavailable ? friendlyCode("scripture_unavailable") : liveSlides?.text || "";
   el.nowText.hidden = Boolean(image) || !text;
   if (el.nowText.textContent !== text) {
     el.nowText.textContent = text;
@@ -1239,7 +1260,7 @@ function resetThumbRequests() {
 
 // ---- Queries (thumbnails, Bible lookups, slide lists) -----------------------
 
-function ask(replyType, build) {
+function ask(replyType, build, op) {
   return new Promise((resolve, reject) => {
     if (!connection || !helloed) return reject(new Error("offline"));
     const id = nextId();
@@ -1249,11 +1270,14 @@ function ask(replyType, build) {
     } catch (error) {
       return reject(error);
     }
+    // There is one Bible browser and one open item. Drop superseded
+    // requests immediately, including any partially assembled Scripture.
+    if (replyType !== "thumbnail") dropQueries({ replyType });
     const timer = setTimeout(() => {
       queries.delete(id);
       reject(new Error("timeout"));
     }, QUERY_TIMEOUT_MS);
-    queries.set(id, { replyType, resolve, reject, timer });
+    queries.set(id, { replyType, op, resolve, reject, timer });
     if (!sendRequest(text)) {
       clearTimeout(timer);
       queries.delete(id);
@@ -1272,8 +1296,9 @@ function settleQuery(msg) {
   return true;
 }
 
-function dropQueries({ keepThumbnails = false } = {}) {
+function dropQueries({ keepThumbnails = false, replyType } = {}) {
   for (const [id, q] of queries) {
+    if (replyType && q.replyType !== replyType) continue;
     if (keepThumbnails && q.replyType === "thumbnail") continue;
     clearTimeout(q.timer);
     q.reject(new Error("closed"));
@@ -1473,7 +1498,7 @@ async function connect(gen, pendingCredentials = null) {
     },
     onMessage: (frame) => {
       if (conn !== connection) return;
-      const msg = parseHost(frame, offeredSnapshot);
+      const msg = parseHost(frame, offeredSnapshot, queries);
       // A desktop downgraded between connections may reject the extended hello.
       if (!helloed && offeredSnapshot && msg?.type === "error" && msg.code === "bad_request") {
         offeredSnapshot = null;
@@ -1676,9 +1701,10 @@ function onHost(msg) {
       view = reduce(view, msg);
       const currentThumbs = new Set(view.items.map((item) => item.thumb));
       for (const token of thumbs.keys()) if (!currentThumbs.has(token.split(":")[0])) dropThumb(token);
-      // Slide lists are asked for again, and stay visible until the new answer arrives.
+      // Only non-Scripture previews may stay visible during a refresh.
+      dropQueries({ replyType: "slides.result" });
       for (const [itemId, record] of slideCache) {
-        if (view.items.some((item) => item.id === itemId)) record.scheduleRev = -1;
+        if (record.data?.kind !== "scripture" && view.items.some((item) => item.id === itemId)) record.scheduleRev = -1;
         else slideCache.delete(itemId);
       }
       pickedSlide = -1;
@@ -1708,6 +1734,7 @@ function onHost(msg) {
         if (msg.code === "unauthorized") void resume(true);
         return;
       }
+      if (helloed && msg.requestId && inflight?.id !== msg.requestId && msg.code !== "unauthorized") return;
       if (inflight && (!msg.requestId || inflight.id === msg.requestId)) clearInflight();
       say(friendlyCode(msg.code, msg.message || undefined), true);
       if (msg.code === "unauthorized") void resume(true);
@@ -1968,7 +1995,7 @@ if ("serviceWorker" in navigator) {
 bibleTab = createBibleTab({
   els: bibleEls,
   storage: (() => { try { return localStorage; } catch { return null; } })(),
-  query: (op, params) => ask("bible.result", (id) => bibleRequest(id, op, params)),
+  query: (op, params) => ask("bible.result", (id) => bibleRequest(id, op, params), op),
   onChange: () => renderDock(),
 });
 boot();

@@ -23,27 +23,28 @@ const Version = 1
 
 // Bounds applied to untrusted input and to outbound snapshots.
 const (
-	MaxInboundBytes  = 2048
-	MaxSnapshotBytes = 96 * 1024
-	MaxItems         = 300
-	MaxNameRunes     = 80
-	MaxTextRunes     = 160
-	MaxIDLength      = 64
-	MaxRequestIDLen  = 64
-	MaxThumbBytes    = 24 * 1024 // one WebP thumbnail
-	MaxThumbWidth    = 384
-	MaxThumbHeight   = 216
-	MaxBibleBytes    = 96 * 1024 // one Bible answer
-	MaxSlidesBytes   = 96 * 1024 // one slides list answer
-	MaxScriptureText = 1500
-	MaxSlideCount    = 200
-	MaxSlideLabel    = 48
-	MaxSlideText     = 1500
-	MaxVersionLen    = 32
-	MaxBookRunes     = 64
-	MaxChapter       = 200
-	MaxVerse         = 200
-	MaxVerses        = 24
+	MaxInboundBytes     = 2048
+	MaxSnapshotBytes    = 96 * 1024
+	MaxItems            = 300
+	MaxNameRunes        = 80
+	MaxTextRunes        = 160
+	MaxIDLength         = 64
+	MaxRequestIDLen     = 64
+	MaxThumbBytes       = 24 * 1024 // one WebP thumbnail
+	MaxThumbWidth       = 384
+	MaxThumbHeight      = 216
+	MaxResultBytes      = 96 * 1024  // one lookup frame, including the envelope
+	MaxScriptureBytes   = 256 * 1024 // one complete chapter or Scripture slide list
+	scripturePartBytes  = 48 * 1024  // 64 KiB as base64
+	maxLiveContentBytes = 44 * 1024  // both live fields share one state frame
+	MaxSlideCount       = 200
+	MaxSlideLabel       = 48
+	MaxSlideText        = 1500
+	MaxVersionLen       = 32
+	MaxBookRunes        = 64
+	MaxChapter          = 200
+	MaxVerse            = 200
+	MaxVerses           = 24
 )
 
 // Message types.
@@ -94,17 +95,18 @@ const (
 
 // Error codes returned to the phone.
 const (
-	CodeBadRequest    = "bad_request"
-	CodeStaleSchedule = "stale_schedule"
-	CodeNotFound      = "not_found"
-	CodeNotDisplay    = "not_displayable"
-	CodeNotLive       = "not_live"
-	CodeNoMore        = "no_more"
-	CodeRateLimited   = "rate_limited"
-	CodeBusy          = "busy"
-	CodeUnavailable   = "unavailable"
-	CodeUnauthorized  = "unauthorized"
-	CodeConfirmation  = "confirmation_pending"
+	CodeBadRequest           = "bad_request"
+	CodeStaleSchedule        = "stale_schedule"
+	CodeNotFound             = "not_found"
+	CodeNotDisplay           = "not_displayable"
+	CodeNotLive              = "not_live"
+	CodeNoMore               = "no_more"
+	CodeRateLimited          = "rate_limited"
+	CodeBusy                 = "busy"
+	CodeUnavailable          = "unavailable"
+	CodeScriptureUnavailable = "scripture_unavailable"
+	CodeUnauthorized         = "unauthorized"
+	CodeConfirmation         = "confirmation_pending"
 )
 
 // Item kinds exposed to the phone. Every kind except sections and unknown
@@ -487,7 +489,7 @@ func ValidateItems(items []Item) ([]Item, error) {
 		if it.Thumb != "" && (!validThumb(it.Thumb) || (it.Kind != KindImage && it.Kind != KindVideo && it.Kind != KindSlides)) {
 			return nil, errors.New("invalid thumbnail token")
 		}
-		if it.Kind == KindScripture || it.Kind == KindSong || it.Kind == KindSlides {
+		if it.Kind == KindSong || it.Kind == KindSlides {
 			it.Text = sanitizeLine(it.Text, MaxTextRunes)
 		} else {
 			it.Text = ""
@@ -532,15 +534,17 @@ func sanitizeLine(s string, max int) string {
 
 // Scripture is the verse that is on the audience screen right now.
 type Scripture struct {
-	Source    string `json:"source"` // "schedule" or "bible"
-	ItemID    string `json:"itemId"`
-	Reference string `json:"reference"`
-	Version   string `json:"version"`
-	Text      string `json:"text"`
-	Index     int    `json:"index"`
-	Count     int    `json:"count"`
-	CanPrev   bool   `json:"canPrev"`
-	CanNext   bool   `json:"canNext"`
+	Source          string `json:"source"` // "schedule" or "bible"
+	ItemID          string `json:"itemId"`
+	Reference       string `json:"reference"`
+	Version         string `json:"version"`
+	Text            string `json:"text"`
+	Credit          string `json:"credit,omitempty"`
+	TextUnavailable bool   `json:"textUnavailable,omitempty"`
+	Index           int    `json:"index"`
+	Count           int    `json:"count"`
+	CanPrev         bool   `json:"canPrev"`
+	CanNext         bool   `json:"canNext"`
 }
 
 func sanitizeMultiline(s string, max int) string {
@@ -561,6 +565,22 @@ func sanitizeMultiline(s string, max int) string {
 	return out
 }
 
+// Never rewrite Scripture or a publisher notice. Keep navigation available
+// when the complete text and credit cannot be sent safely in the live state.
+func liveContent(text, credit string, unavailable bool) (string, string, bool) {
+	if !unavailable && len(text)+len(credit) <= maxLiveContentBytes &&
+		!strings.ContainsFunc(text, unsafeScriptureRune) && !strings.ContainsFunc(credit, unsafeScriptureRune) &&
+		len(mustMarshal([]string{text, credit})) <= maxLiveContentBytes {
+		return text, credit, false
+	}
+	return "", "", true
+}
+
+func unsafeScriptureRune(r rune) bool {
+	return (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r >= 0x7f && r <= 0x9f ||
+		r >= 0x202a && r <= 0x202e || r == utf8.RuneError
+}
+
 // ValidateScripture bounds and normalizes the live scripture from main. A nil
 // result means no scripture is live.
 func ValidateScripture(sc *Scripture) (*Scripture, error) {
@@ -575,12 +595,12 @@ func ValidateScripture(sc *Scripture) (*Scripture, error) {
 	}
 	out := *sc
 	out.Reference = SanitizeName(sc.Reference)
-	out.Version = sanitizeLine(sc.Version, 24)
-	out.Text = sanitizeMultiline(sc.Text, MaxScriptureText)
+	out.Version = SanitizeName(sc.Version)
+	out.Text, out.Credit, out.TextUnavailable = liveContent(sc.Text, sc.Credit, sc.TextUnavailable)
 	if out.Count < 0 || out.Count > 500 || out.Index < 0 || out.Index > 500 {
 		return nil, errors.New("invalid scripture position")
 	}
-	if out.Reference == "" && out.Text == "" {
+	if out.Reference == "" && out.Text == "" && !out.TextUnavailable {
 		return nil, nil
 	}
 	return &out, nil
@@ -588,16 +608,18 @@ func ValidateScripture(sc *Scripture) (*Scripture, error) {
 
 // Slides describes the currently live presentation's active slide and bounds.
 type Slides struct {
-	Source  string `json:"source"` // "schedule" or "bible"
-	ItemID  string `json:"itemId"`
-	Kind    string `json:"kind"` // "song", "slides", "scripture"
-	Title   string `json:"title"`
-	Label   string `json:"label"`
-	Text    string `json:"text"`
-	Index   int    `json:"index"`
-	Count   int    `json:"count"`
-	CanPrev bool   `json:"canPrev"`
-	CanNext bool   `json:"canNext"`
+	Source          string `json:"source"` // "schedule" or "bible"
+	ItemID          string `json:"itemId"`
+	Kind            string `json:"kind"` // "song", "slides", "scripture"
+	Title           string `json:"title"`
+	Label           string `json:"label"`
+	Text            string `json:"text"`
+	Credit          string `json:"credit,omitempty"`
+	TextUnavailable bool   `json:"textUnavailable,omitempty"`
+	Index           int    `json:"index"`
+	Count           int    `json:"count"`
+	CanPrev         bool   `json:"canPrev"`
+	CanNext         bool   `json:"canNext"`
 }
 
 // ValidateSlides bounds and normalizes the live slide state from main.
@@ -617,11 +639,16 @@ func ValidateSlides(sl *Slides) (*Slides, error) {
 	out := *sl
 	out.Title = SanitizeName(sl.Title)
 	out.Label = sanitizeLine(sl.Label, MaxSlideLabel)
-	out.Text = sanitizeMultiline(sl.Text, MaxSlideText)
+	if sl.Kind == KindScripture {
+		out.Text, out.Credit, out.TextUnavailable = liveContent(sl.Text, sl.Credit, sl.TextUnavailable)
+	} else {
+		out.Text = sanitizeMultiline(sl.Text, MaxSlideText)
+		out.Credit, out.TextUnavailable = "", false
+	}
 	if out.Count < 1 || out.Count > MaxSlideCount || out.Index < 0 || out.Index >= out.Count {
 		return nil, errors.New("invalid slides position")
 	}
-	if out.Title == "" && out.Label == "" && out.Text == "" {
+	if out.Title == "" && out.Label == "" && out.Text == "" && !out.TextUnavailable {
 		return nil, nil
 	}
 	return &out, nil
@@ -732,36 +759,52 @@ func ValidThumbnail(data []byte) bool {
 	return err == nil && cfg.Width > 0 && cfg.Width <= MaxThumbWidth && cfg.Height > 0 && cfg.Height <= MaxThumbHeight
 }
 
-type bibleResultMsg struct {
+type lookupResult struct {
 	envelope
 	RequestID string          `json:"requestId"`
 	Op        string          `json:"op"`
 	Data      json.RawMessage `json:"data"`
 }
 
-// BibleResult carries the answer to a Bible lookup. It returns nil when the
-// answer is not valid JSON or is too large to send.
-func BibleResult(requestID, op string, data json.RawMessage) []byte {
-	if len(data) == 0 || len(data) > MaxBibleBytes || !json.Valid(data) {
-		return nil
-	}
-	return mustMarshal(bibleResultMsg{envelope{Version, TypeBibleResult}, requestID, op, data})
-}
-
-type slidesResultMsg struct {
+type scripturePart struct {
 	envelope
-	RequestID string          `json:"requestId"`
-	Op        string          `json:"op"`
-	Data      json.RawMessage `json:"data"`
+	RequestID string `json:"requestId"`
+	Op        string `json:"op"`
+	Index     int    `json:"index"`
+	Count     int    `json:"count"`
+	Data      []byte `json:"data"`
 }
 
-// SlidesResult carries the answer to a slide list lookup. It returns nil when
-// the answer is not valid JSON or is too large to send.
-func SlidesResult(requestID, op string, data json.RawMessage) []byte {
-	if len(data) == 0 || len(data) > MaxSlidesBytes || !json.Valid(data) {
+// LookupFrames keeps the usual one-frame reply when it fits. Larger Scripture
+// replies carry the original JSON bytes on the ordered data channel. A part
+// is never a usable result, even for clients unaware of the extension.
+func LookupFrames(requestID, resultType, op string, data json.RawMessage) [][]byte {
+	if len(data) == 0 || len(data) > MaxScriptureBytes || !utf8.Valid(data) || !json.Valid(data) {
 		return nil
 	}
-	return mustMarshal(slidesResultMsg{envelope{Version, TypeSlidesResult}, requestID, op, data})
+	if len(data) <= MaxResultBytes {
+		frame := mustMarshal(lookupResult{envelope{Version, resultType}, requestID, op, data})
+		if len(frame) <= MaxResultBytes {
+			return [][]byte{frame}
+		}
+	}
+	if resultType == TypeSlidesResult && op == SlidesList {
+		var info struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(data, &info) != nil || info.Kind != KindScripture {
+			return nil
+		}
+	} else if resultType != TypeBibleResult || op != BibleChapter {
+		return nil
+	}
+	count := (len(data) + scripturePartBytes - 1) / scripturePartBytes
+	frames := make([][]byte, count)
+	for i := range frames {
+		part := data[i*scripturePartBytes : min(len(data), (i+1)*scripturePartBytes)]
+		frames[i] = mustMarshal(scripturePart{envelope{Version, "scripture.part"}, requestID, op, i, count, part})
+	}
+	return frames
 }
 
 type ackMsg struct {

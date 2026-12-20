@@ -54,7 +54,8 @@ async function desktop() {
     stdin: {
       resolveDir: repo,
       contents: `import * as renderer from "./src/control-window/app-renderer.mjs";
-        import { bibleEntryWithLookupText } from "./src/control-window/app-bible-workspace.mjs";
+        import { bibleEntryWithLookupText, renderBibleSearchResults } from "./src/control-window/app-bible-workspace.mjs";
+        window.renderSearch = renderBibleSearchResults;
         window.resolveBible = bibleEntryWithLookupText;
         window.renderer = renderer;`,
     },
@@ -95,6 +96,21 @@ async function desktop() {
     }
     r.scripturePresentation.dispatch({ type: "TAKE_REQUESTED", source: { id: "schedule:x", origin: "schedule", scheduleIndex: 0 } });
   })()`);
+  // Search can show arbitrarily long matches. Check the actual layout at a
+  // narrow width before verifying that the purge clears the result.
+  assert.equal(await run(`(() => {
+    const results = document.getElementById("bibleSearchResults");
+    document.body.append(results);
+    results.hidden = false;
+    results.style.cssText = "position:fixed;top:0;left:0;width:300px;height:200px;overflow:auto";
+    const text = "fixture-removed <b>  語 ".repeat(90) + "last line";
+    renderSearch({ results: [{ version: "${version}", attribution: { abbreviation: "TEST" },
+      reference: "John 3:16", text }] });
+    const span = results.querySelector(".bible-search-result-text");
+    return span.textContent === text && !span.children.length && span.clientHeight > 100 &&
+      span.scrollHeight <= span.clientHeight + 1 && results.scrollHeight > results.clientHeight &&
+      results.querySelector(".bible-search-result-version").textContent === "TEST";
+  })()`), true, "a full search result is readable in the scrolling list");
   const audience = hiddenWindow();
   const lower = hiddenWindow();
   const stage = await stageFixture();
@@ -146,6 +162,7 @@ async function desktop() {
 async function phone() {
   const win = hiddenWindow();
   const run = code => win.webContents.executeJavaScript(code);
+  win.setContentSize(390, 844);
   const root = path.join(repo, "cloud/remote-pwa");
   const assets = pathToFileURL(path.join(root, "public/"));
   const demo = pathToFileURL(path.join(root, "scripts/demo/"));
@@ -154,6 +171,13 @@ async function phone() {
     respond({ redirectURL: new URL(path.basename(url), demo).href });
   });
   await win.loadFile(path.join(root, "public/index.html"), { query: { latency: "10", live: "verse-1" } });
+  async function waitForChapterParts() {
+    const deadline = Date.now() + 5000;
+    while (!await run("!!window.finishChapter")) {
+      assert.ok(Date.now() < deadline, "Timed out waiting for chapter parts");
+      await delay(10);
+    }
+  }
   async function waitFor(selector) {
     const deadline = Date.now() + 5000;
     while (!await run(`!!document.querySelector('${selector}')`)) {
@@ -165,13 +189,69 @@ async function phone() {
   await run(`(async () => {
     const { RemoteConnection } = await import("./connection.mjs");
     const send = RemoteConnection.prototype.send;
+    window.listReads = 0;
+    window.partsDecoded = 0;
+    const decode = window.atob.bind(window);
+    window.atob = data => { window.partsDecoded++; return decode(data); };
+    window.longText = "Text <i>  語 ".repeat(170) + "last line";
+    window.credit = "© Fixture ".repeat(40) + "end";
     RemoteConnection.prototype.send = function(text) {
       window.host = this;
+      const { type, requestId, op, itemId, version, book, chapter } = JSON.parse(text);
+      if (type === "slides" && op === "list") {
+        if (itemId === "verse-2") window.listReads++;
+        this.onMessage(JSON.stringify({ v: 1, type: "slides.result", requestId, op, data: {
+          itemId, kind: "scripture", count: 1, credit, slides: [{ index: 0, label: "John 3:16", text: longText }],
+        } }));
+        return true;
+      }
+      if (type === "bible" && op === "chapter") {
+        const verses = Array.from({ length: 60 }, (_, i) => ({ n: i + 1, text: longText }));
+        const bytes = new TextEncoder().encode(JSON.stringify({ version, book, chapter, credit, verses }));
+        const size = 48 * 1024;
+        const count = Math.ceil(bytes.length / size);
+        const sendPart = index => this.onMessage(JSON.stringify({ v: 1, type: "scripture.part", requestId, op,
+          count, index, data: btoa(String.fromCharCode(...bytes.slice(index * size, (index + 1) * size))) }));
+        for (let i = 0; i < count - 1; i++) sendPart(i);
+        window.finishChapter = () => sendPart(count - 1);
+        return true;
+      }
       return send.call(this, text);
     };
+    document.querySelector('.item[data-id="verse-2"]').click();
+  })()`);
+  await waitFor(".scripture-card-text");
+  assert.ok(await run(`(() => {
+    const card = document.querySelector(".scripture-card-text");
+    return card.textContent === longText && card.clientHeight > 100 && card.scrollHeight <= card.clientHeight + 1 &&
+      document.querySelector("#slides-credit").textContent === credit;
+  })()`), "slide cards display full Scripture and credit");
+  await run('document.querySelector("#item-back").click()');
+  await waitFor("#item-page[hidden]");
+  await run('document.querySelector(\'.item[data-id="verse-2"]\').click()');
+  await waitFor(".scripture-card-text");
+  assert.equal(await run("listReads"), 2, "closing a passage releases its slide list");
+  await run(`(() => {
+    document.querySelector("#item-back").click();
     document.querySelector("#tab-bible").click();
   })()`);
+  await waitForChapterParts();
+  assert.equal(await run('document.querySelector("#bible-verses").childElementCount'), 0);
+  await run('window.previousChapter = finishChapter; window.finishChapter = null; document.querySelector("#bible-chapter-next").click()');
+  await waitForChapterParts();
+  await run("finishChapter()");
   await waitFor("#bible-verses .verse");
+  assert.ok(await run("(() => { const before = partsDecoded; previousChapter(); return before === partsDecoded; })()"),
+    "a superseded chapter has no pending buffer to finish decoding");
+  assert.ok(await run(`(() => {
+    const live = { source: "bible", itemId: "", text: longText, credit, count: 1, index: 0 };
+    host.onMessage(JSON.stringify({ v: 1, type: "presentation.state", revision: 20, scheduleRevision: 1,
+      selectedItemId: "", liveItemId: "", scripture: live, slides: { ...live, kind: "scripture", title: "John 3:16" } }));
+    const el = id => document.getElementById(id);
+    return el("now-text").textContent === longText && el("now-credit").textContent === credit &&
+      el("bible-verses").childElementCount === 60 && document.querySelector("#bible-verses li:last-child .vt").textContent === longText &&
+      el("bible-credit").textContent === credit;
+  })()`), "live content and the final verse are intact");
   const state = await run(`(() => {
     const el = id => document.getElementById(id);
     const before = [el("now-text").textContent, el("bible-verses").textContent, el("bible-credit").textContent];
@@ -180,7 +260,17 @@ async function phone() {
       verseCount: el("bible-verses").childElementCount, credit: el("bible-credit").textContent, now: el("now-text").textContent };
   })()`);
   assert.deepEqual(state, { loaded: true, retained: false, verseCount: 0, credit: "", now: "" });
-  await run('document.querySelector("#tab-bible").click()');
+  await run('window.finishChapter = null; document.querySelector("#tab-bible").click()');
+  await waitForChapterParts();
+  assert.ok(await run(`(() => {
+    const before = partsDecoded;
+    host.onMessage(JSON.stringify({ v: 1, type: "bible.purge" }));
+    finishChapter();
+    return before === partsDecoded && !document.querySelector("#bible-verses .verse");
+  })()`), "purge discards an incomplete chapter and ignores late parts");
+  await run('window.finishChapter = null; document.querySelector("#tab-bible").click()');
+  await waitForChapterParts();
+  await run("finishChapter()");
   await waitFor("#bible-verses .verse");
   const expired = await run(`(() => {
     const now = Date.now();

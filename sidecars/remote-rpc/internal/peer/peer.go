@@ -73,6 +73,7 @@ type Peer struct {
 	pending  []webrtc.ICECandidateInit
 	answered bool
 
+	sendMu sync.Mutex // serialize the buffered amount check with enqueue
 	dcMu   sync.Mutex
 	dc     *webrtc.DataChannel
 	seen   bool
@@ -330,6 +331,8 @@ func (p *Peer) SendBinary(b []byte) error {
 }
 
 func (p *Peer) send(b []byte, text bool) error {
+	p.sendMu.Lock()
+	defer p.sendMu.Unlock()
 	p.dcMu.Lock()
 	dc := p.dc
 	closed := p.closed

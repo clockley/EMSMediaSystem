@@ -14,6 +14,7 @@ the Free Software Foundation, either version 3 of the License, or
  * they are bounded and re-sanitized before they go back out to a phone.
  */
 
+import { boundedScriptureResult, scriptureCredit, scriptureString } from "./remote-scripture-content.mjs";
 import { isValidRemoteId, sanitizeRemotePreviewText } from "./remote-schedule.mjs";
 
 export const BIBLE_OP_VERSIONS = "versions";
@@ -31,8 +32,6 @@ export const BIBLE_MAX_BOOKS = 90;
 export const BIBLE_MAX_CHAPTER = 200;
 export const BIBLE_MAX_VERSE = 200;
 export const BIBLE_MAX_SELECTED_VERSES = 24;
-export const BIBLE_VERSE_TEXT_MAX = 1200;
-export const BIBLE_CHAPTER_BYTES_MAX = 60 * 1024;
 
 const VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 _.+:-]{0,31}$/;
 // Book names are shown to people in many languages; reject only what is not text.
@@ -118,7 +117,8 @@ export function sanitizeBibleVersions(raw) {
     if (typeof id !== "string" || !VERSION_PATTERN.test(id) || seen.has(id)) continue;
     seen.add(id);
     const name = typeof entry === "string" ? id : sanitizeRemotePreviewText(entry?.version || entry?.name || id, 80);
-    versions.push({ id, name: name || id });
+    const abbreviation = sanitizeRemotePreviewText(entry?.attribution?.abbreviation, 80);
+    versions.push({ id, name: name || id, ...(abbreviation && abbreviation !== id && { abbreviation }) });
     if (versions.length >= BIBLE_MAX_VERSIONS) break;
   }
   return { versions };
@@ -140,27 +140,17 @@ export function sanitizeBibleBooks(raw, version) {
   return { version, books };
 }
 
-/**
- * One chapter's verses. `rows` are [{ verseNumber, text }] already extracted by
- * the renderer; the credit line is the translation's short attribution.
- */
+/** A successful answer contains every supplied verse, in order, and the entire credit. */
 export function sanitizeBibleChapter(raw, { version, book, chapter }) {
-  const verses = [];
-  let bytes = 0;
-  for (const row of list(raw?.verses, BIBLE_MAX_VERSE)) {
+  if (!Array.isArray(raw?.verses) || raw.verses.length > BIBLE_MAX_VERSE) fail("Invalid chapter");
+  let previous = 0;
+  const verses = raw.verses.map((row) => {
     const n = row?.n;
-    if (!Number.isSafeInteger(n) || n < 1 || n > BIBLE_MAX_VERSE) continue;
-    const text = sanitizeRemotePreviewText(row?.text, BIBLE_VERSE_TEXT_MAX);
-    if (!text) continue;
-    bytes += text.length * 2 + 16;
-    if (bytes > BIBLE_CHAPTER_BYTES_MAX) break;
-    verses.push({ n, text });
-  }
-  return {
-    version,
-    book,
-    chapter,
-    credit: sanitizeRemotePreviewText(raw?.credit, 200),
-    verses,
-  };
+    if (!Number.isSafeInteger(n) || n <= previous || n > BIBLE_MAX_VERSE) fail("Invalid verse number");
+    previous = n;
+    const text = scriptureString(row.text);
+    if (!text.trim()) fail("Missing verse text");
+    return { n, text };
+  });
+  return boundedScriptureResult({ version, book, chapter, credit: scriptureCredit(raw), verses });
 }

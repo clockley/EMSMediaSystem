@@ -274,8 +274,27 @@ Run `npm ci` from `cloud/bible-api` before the following steps.
 
 Follow the [removal runbook and dated drill log](REMOVALS.md) for the 24-hour takedown and 72-hour termination deadlines, global cache eviction, client and output checks, and case journal.
 
-Set `REMOVED_BIBLES` to an array of exact upstream IDs to exclude from discovery and block on books, chapters and searches. The default is `[]`. The string `"*"` disables all POST operations. Health stays available to signal removal even after the upstream key is revoked. Invalid removal settings return 503. The opaque `purgeRevision` in health and versions changes with this setting or `CACHE_REVISION`. Both scope cache entries. Increment `CACHE_REVISION` to rotate the cache encryption key too.
+Set `REMOVED_BIBLES` to an array of exact upstream IDs to exclude from discovery and block on books, chapters and searches. The default is `[]`. The string `"*"` disables all POST operations. Health stays available to signal removal even after the upstream key is revoked. Invalid removal settings return 503. The opaque `purgeRevision` in health and versions scopes cache entries. It changes with `REMOVED_BIBLES`, `CACHE_REVISION`, `BIBLES` or the plan. Increment `CACHE_REVISION` to rotate the cache encryption key too.
 
 ## Verification
 
-From the repository root, build the host sidecar first (on Linux x64: `make derived/bin/web-bible-rpc-linux-x64`). Then, from `cloud/bible-api`, run `npm ci` to install the locked dependencies, `npm test` for the Bible tests and `npm run check` for a Wrangler dry-run bundle/config check. Focused Worker tests: `node --test ../../tests/api_bible_worker.test.mjs`. Tests cover signed enrollment, renewal, replay rejection, signature tampering, ALTCHA interoperability, concurrent proof redemption, adaptive difficulty, credential upgrades, automatic discovery, exact 30-minute catalog expiry, cross-country/device sharing, separate data-center caches, upstream revocations, key/revision isolation, optional restrictions, and attribution, alongside enrollment, throttling, encrypted content caching, and FUMS reporting. Desktop integration tests exercise the real .NET sidecar and Worker handler with mocked credential storage and bindings; they never touch the developer's keyring. A dry-run does not validate live Cloudflare limiter accuracy or production secrets. None of these checks deploys to production.
+From the repository root, build the host sidecar first. On Linux x64 run
+`make derived/bin/web-bible-rpc-linux-x64`. Then run these checks from
+`cloud/bible-api`.
+
+```sh
+npm ci
+npm test
+npm run check
+```
+
+The suite exercises commercial review drafts, NC restrictions, upstream
+metadata changes, territory, attribution, direct requests, cache revocation
+and desktop cleanup. It also covers signed enrollment, ALTCHA, replay
+protection, throttling, encrypted caching and FUMS reporting. Desktop
+tests use the real .NET sidecar with mocked credentials and Worker bindings.
+Run `node --test ../../tests/api_bible_worker.test.mjs` for focused Worker tests.
+
+The Wrangler dry run checks packaging and configuration locally. These
+checks leave production untouched. Verify actual license grants, production
+secrets and live Cloudflare limits separately.
