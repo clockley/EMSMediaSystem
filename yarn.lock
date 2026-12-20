@@ -1660,9 +1660,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"electron@npm:46.0.0-alpha.16":
-  version: 46.0.0-alpha.16
-  resolution: "electron@npm:46.0.0-alpha.16"
+"electron@npm:46.0.0-beta.6":
+  version: 46.0.0-beta.6
+  resolution: "electron@npm:46.0.0-beta.6"
   dependencies:
     "@electron-internal/extract-zip": "npm:^1.0.1"
     "@electron/get": "npm:^5.0.0"
@@ -1670,7 +1670,7 @@ __metadata:
   bin:
     electron: cli.js
     install-electron: install.js
-  checksum: 10c0/4aca33b09810fb06c18ab94d8ab78f76a3c120c16b3fc8c15d37a2b2b1683c339b165699357c315bd93a1756738e202bc5bcb5a003fb23bcb0a4f614a51c5cbc
+  checksum: 10c0/ed74e5dfae23fed0e14c9f3630116f5cee3b179c5434403b6b08aa8efd7b17f0b094d799fa53d9444ed623ee7d312a4396530d6fb98a70854f1f1c81a75d1369
   languageName: node
   linkType: hard
 
@@ -1731,7 +1731,7 @@ __metadata:
     concurrently: "npm:^10.1.0"
     csso: "npm:^5.0.5"
     dashjs: "npm:^5.2.1"
-    electron: "npm:46.0.0-alpha.16"
+    electron: "npm:46.0.0-beta.6"
     electron-builder: "npm:26.18.1"
     emf-converter: "npm:^5.0.4"
     esbuild: "npm:^0.28.2"
