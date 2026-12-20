@@ -9,7 +9,9 @@ account, and UTF-8 JSON payload.
 The `apibible` provider uses the EMS Worker for enrollment, translation and
 book metadata, chapters, search, and usage reports. Version and book metadata
 stay in memory for five minutes with a limit of 32 book lists. The process
-keeps up to 64 chapters, 256 view receipts and 64 pending reports. Reusing
+keeps up to 64 chapters, 256 view receipts and 64 pending reports. View
+deduplication keeps up to 1,024 keys with fixed-size hashes of display
+kinds and references. Evicting a receipt removes its keys. Reusing
 a cached chapter preserves its original expiry. A retry batch gets two
 seconds for up to four reports and stops on the first failed delivery.
 
@@ -17,8 +19,10 @@ A successful configuration exposes the Worker’s `purgeRevision` in provider
 status. Electron checks health while the cache is active and coordinates
 [removal across displays and devices](../../cloud/bible-api/REMOVALS.md).
 `webBible.purgeCache` clears version, book and chapter data, view receipts,
-deduplication state and pending reports. Credentials stay configured until
-disconnect. Renewing the same installation preserves pending reports.
+deduplication state and pending reports. Renewing the same device ID preserves
+pending reports. A `401` on the active connection discards its in-memory
+credential, proofs and cached data, including queued reports. A replacement
+device cannot submit the old device's receipts.
 
 The sidecar accepts JSON-RPC lines up to 64 KiB. It limits Worker responses
 to 8 MiB for translations, 2 MiB for books, chapters and search, and 4 KiB
@@ -121,13 +125,24 @@ enabled HTTP loopback servers. Only these test requests can use the
 Enrollment, renewal and content requests support the Worker's
 [probabilistic ALTCHA v2 challenges](../../cloud/bible-api/README.md#altcha-v2-proof-of-work).
 The .NET sidecar signs the proof header with the rest of the request.
-A `428` permits up to two retries with fresh request IDs within the same
-12-second deadline. Health checks and view reporting require no CPU work
-for ALTCHA. Previous Workers can still return success without a challenge.
+A `428` permits up to two retries with fresh request IDs. Under upstream
+pressure the Worker can request a second proof on a cache miss. It binds
+that challenge to the original body digest, so retries use the same body.
+HTTP attempts share a 12-second network budget that pauses during local proof solving.
+The desktop allows up to 120 seconds for a Web Bible RPC, which may
+include multiple Worker operations. Health checks and view reporting
+require no CPU work for ALTCHA.
 
 A successful response can start one background job for the next likely
-operation. One solver runs at a time with a six-second budget per job and
-a maximum cost of 8,000. The sidecar keeps at most three single-use jobs
+operation. One solver runs at a time. The sidecar requires exactly 32
+PBKDF2 iterations per trial and passes the full signed hex prefix to
+ALTCHA. Only initial enrollment accepts `000` with a six-second solve
+budget. Enrollment under pressure and all proofs after enrollment require
+`0000` with a 30-second budget. The enrollment response starts a
+background solve for versions. If a proof is still running, the matching
+request waits for it. The solve timer starts when the job reaches the solver.
+Challenge expiry and cancellation still apply while a job is waiting.
+The sidecar keeps at most three single-use jobs
 in memory, one per operation, for up to two minutes. It validates the
 algorithm, bounds, key ID, device and operation before starting work.
 It discards outstanding jobs on disconnect or shutdown. There is no
@@ -146,8 +161,12 @@ The desktop registers automatically when Web Bibles are first loaded, stores
 the secret in the native keyring, and keeps only non-secret metadata in settings.
 Its stable local installation UUID scopes storage; the server-issued device UUID
 identifies requests. Active use renews credentials in their final five minutes.
-Expired or rejected managed tokens trigger bounded re-enrollment. Invalid
-request signatures leave credentials in place.
+After a country change the desktop re-enrolls a rejected managed credential
+once and retries the read. A rejected view returns `accepted: false` even
+when reconnection succeeds. For catalog reads, `bible.getVersions` with a
+provider ID propagates that provider's authentication error. The aggregate
+call without an ID omits unavailable providers. Invalid request signatures
+leave credentials in place.
 Disconnect deletes the saved credential and disables automatic connection until
 the operator clicks Connect again. No per-user `EMS_DEVICES` setup is required.
 

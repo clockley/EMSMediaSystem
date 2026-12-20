@@ -106,7 +106,7 @@ export function createSidecarWebBibleProvider({
     },
     async getVersions({ isConfigured }) {
       if (!isConfigured || !webBibleRpcClient?.isAvailable?.()) return [];
-      const list = await webBibleRpcClient.call("bible.getVersions", []);
+      const list = await webBibleRpcClient.call("bible.getVersions", [providerId]);
       return Array.isArray(list) ? list.filter((v) => v?.provider === providerId) : [];
     },
     async status({ deviceId, isConfigured, savedOrigin }) {
@@ -298,7 +298,7 @@ export class BibleService {
     await this.serializeProviderOperation(async () => {
       for (const provider of this.providers.values()) {
         if (!provider.nativeCredentials || this.readStoredWebSettings().providers?.[provider.id]?.disabled) continue;
-        await this.connectWebProvider(provider, {}, rawCall).catch(() => {});
+        await this.connectWebProvider(provider, {}, { rawCall }).catch(() => {});
       }
     });
   }
@@ -319,7 +319,7 @@ export class BibleService {
     });
   }
 
-  async connectWebProvider(provider, input, rawCall) {
+  async connectWebProvider(provider, input, { rawCall, rejectedDeviceId } = {}) {
     const invoke = rawCall || ((method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true }));
     try {
       // The local ID scopes keyring entries; the server-issued ID identifies API requests.
@@ -335,13 +335,14 @@ export class BibleService {
       const suppliedToken = Boolean(token);
       if (!token && saved?.origin === origin) token = saved.token;
       const signed = signedTokenMetadata(token);
+      if (signed && signed.deviceId === rejectedDeviceId) token = "";
       let deviceId = signed?.deviceId || record.deviceId || localId;
       let expiresAt = signed?.expiresAt || 0;
       let changed = suppliedToken || Boolean(record.encrypted);
+      let enrolled;
 
       if (!token || (expiresAt && expiresAt <= Date.now() + 5 * 60_000)) {
         const renewal = token && expiresAt > Date.now() ? { token, deviceId } : {};
-        let enrolled;
         try {
           enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin, ...renewal }]);
         } catch (error) {
@@ -365,9 +366,9 @@ export class BibleService {
         try {
           status = await provider.configure({ origin, token, deviceId }, invoke);
         } catch (error) {
-          if (error.code !== -32001 || !signedTokenMetadata(token)) throw error;
-          // Replace pre-signature tokens and tokens invalidated by a key change.
-          const enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin }]);
+          if (error.code !== -32001 || !signed || enrolled) throw error;
+          // Replace a rejected saved token once, including after a country change.
+          enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin }]);
           await invoke("webBible.credentials.set", [provider.id, localId, { origin, token: enrolled.token }]);
           await this.saveProviderRecord(provider.id, {
             origin, keyring: true, deviceId: enrolled.deviceId, expiresAt: enrolled.expiresAt,
@@ -405,7 +406,39 @@ export class BibleService {
     });
   }
 
+  async withCredentialRecovery(provider, request, afterRecovery = request) {
+    if (!provider.nativeCredentials) return request();
+    const record = this.readStoredWebSettings().providers?.[provider.id];
+    const generation = this.purgeGeneration;
+    try {
+      return await request();
+    } catch (error) {
+      if (error.code !== -32001) throw error;
+      // The replacement credential can have a different territorial catalog.
+      this.forgetAttributionUrls(provider.id);
+      if (!record?.expiresAt) throw error;
+      await this.serializeProviderOperation(async () => {
+        const current = this.readStoredWebSettings().providers?.[provider.id];
+        if (this.closed || generation !== this.purgeGeneration || !current?.expiresAt ||
+            current.origin !== record.origin || this.connectionErrors.has(provider.id)) throw error;
+        // Concurrent reads can all receive a 401 for the same old device.
+        if (current.deviceId === record.deviceId && current.expiresAt === record.expiresAt) {
+          await this.connectWebProvider(provider, {}, { rejectedDeviceId: record.deviceId });
+        }
+      });
+      if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
+      return afterRecovery();
+    }
+  }
+
+  forgetAttributionUrls(providerId) {
+    for (const key of this.allowedAttributionUrls.keys()) {
+      if (parseBibleProviderVersion(key).providerId === providerId) this.allowedAttributionUrls.delete(key);
+    }
+  }
+
   rememberVersionAttributionUrls(versions) {
+    this.allowedAttributionUrls.clear();
     for (const entry of versions) {
       if (!entry || typeof entry !== "object") continue;
       const key = String(entry.abbreviation || "").trim();
@@ -445,7 +478,7 @@ export class BibleService {
         .map(async (provider) => {
           const isConfigured = Boolean(providerRecords[provider.id]?.keyring || providerRecords[provider.id]?.encrypted);
           try {
-            return await provider.getVersions({ isConfigured });
+            return await this.withCredentialRecovery(provider, () => provider.getVersions({ isConfigured }));
           } catch (err) {
             console.warn(`[bible-service] Failed to load versions from ${provider.id}:`, err?.message || err);
             return [];
@@ -595,9 +628,7 @@ export class BibleService {
       this.purgeDeadline = 0;
     }
     this.purgeGeneration++;
-    for (const key of this.allowedAttributionUrls.keys()) {
-      if (targets.some(p => parseBibleProviderVersion(key).providerId === p.id)) this.allowedAttributionUrls.delete(key);
-    }
+    for (const provider of targets) this.forgetAttributionUrls(provider.id);
     const startedAt = new Date().toISOString();
     // Never wait for the sidecar (possibly stalled on network I/O) to blank displays.
     this.purging = Promise.allSettled([
@@ -640,15 +671,16 @@ export class BibleService {
     const parsed = parseBibleProviderVersion(version);
     if (!parsed.isWeb) return { accepted: false };
     const provider = this.providers.get(parsed.providerId);
-    if (!provider || typeof provider.reportUsage !== "function") {
+    if (!provider || typeof provider.reportUsage !== "function" || this.purging || this.purgeRetry) {
       return { accepted: false };
     }
-    return provider.reportUsage({
+    // Reconnect for subsequent reads, but never replay a device-bound receipt.
+    return this.withCredentialRecovery(provider, () => provider.reportUsage({
       version,
       viewId,
       displayKind: typeof payload.displayKind === "string" ? payload.displayKind.slice(0, 32) : "live",
       reference: typeof payload.reference === "string" ? payload.reference.slice(0, 160) : "",
-    });
+    }), () => ({ accepted: false }));
   }
 
   async openAttributionUrl(version, rawUrl) {
@@ -656,10 +688,10 @@ export class BibleService {
     if (!/^https:\/\/[^\s]+$/i.test(url)) {
       throw new Error("Invalid attribution URL.");
     }
-    if (this.allowedAttributionUrls.size === 0) {
+    const versionKey = typeof version === "string" ? version.trim() : "";
+    if (!this.allowedAttributionUrls.has(versionKey)) {
       await this.getVersions().catch(() => []);
     }
-    const versionKey = typeof version === "string" ? version.trim() : "";
     const allowedForVersion = this.allowedAttributionUrls.get(versionKey);
     const allowedAnywhere =
       url === "https://api.bible" ||
@@ -689,6 +721,7 @@ export class BibleService {
       await this.prepareWebProviders();
       // A read waiting for enrollment must not repopulate a freshly purged sidecar.
       if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
+      return this.withCredentialRecovery(provider, () => provider.call(method, params));
     }
     return provider.call(method, params);
   }

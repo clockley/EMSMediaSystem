@@ -3,9 +3,15 @@
   "name": "ems-bible-api",
   "main": "src/worker.mjs",
   "durable_objects": {
-    "bindings": [{ "name": "REQUEST_NONCES", "class_name": "RequestNonces" }]
+    "bindings": [
+      { "name": "REQUEST_NONCES", "class_name": "RequestNonces" },
+      { "name": "UPSTREAM_BREAKER", "class_name": "UpstreamBreaker" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RequestNonces"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RequestNonces"] },
+    { "tag": "v2", "new_sqlite_classes": ["UpstreamBreaker"] }
+  ],
   "compatibility_date": "2026-12-18",
   "workers_dev": false,
   "preview_urls": false,
@@ -22,6 +28,16 @@
     "WORKER_DOMAIN": "bible-api.ems.church",
     "PLAN_KIND": "commercial",
     "CACHE_REVISION": "1",
+    // Deployment-wide rolling 60-second budgets. Search also spends from the total.
+    "UPSTREAM_MISSES_PER_MINUTE": 300,
+    "SEARCH_MISSES_PER_MINUTE": 60,
+    // Protected minima within the total. The other 90 slots are shared.
+    "CATALOG_RESERVE_PER_MINUTE": 30,
+    "BOOKS_RESERVE_PER_MINUTE": 30,
+    "CHAPTER_RESERVE_PER_MINUTE": 150,
+    // One signing key across all locations, connections and credential renewals.
+    "INSTALLATION_MISSES_PER_MINUTE": 24,
+    "INSTALLATION_SEARCHES_PER_MINUTE": 6,
     // Exact upstream IDs for takedowns, or the string "*" for termination.
     "REMOVED_BIBLES": []
   },

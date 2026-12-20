@@ -11,7 +11,8 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-const RPC_TIMEOUT_MS = 25000;
+// One lookup can fetch metadata and solve multiple 30-second ALTCHA challenges.
+const RPC_TIMEOUT_MS = 120_000;
 const MAX_REQUEST_BYTES = 64 * 1024;
 
 const WEB_BIBLE_RPC_BINARIES = Object.freeze({

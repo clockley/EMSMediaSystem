@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -70,13 +71,17 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
         ? "Invalid enrollment response from Bible Worker." : "Invalid response from Bible Worker.");
 
     private async Task<(HttpResponseMessage, string)> SendWithProof(string origin, Credential? auth,
-        string operation, byte[] payload, CancellationToken ct)
+        string operation, byte[] payload, CancellationTokenSource timeout)
     {
         var scope = operation == "enroll" && auth != null ? "renew" : operation;
         var device = auth?.DeviceId ?? "";
+        var ct = timeout.Token;
+        var remaining = TimeSpan.FromSeconds(12);
         var solution = await work.Take(origin, device, scope, ct);
         for (int attempt = 0; ; attempt++)
         {
+            var started = Stopwatch.GetTimestamp();
+            timeout.CancelAfter(remaining);
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{origin}/v1/{operation}");
             request.Content = new ByteArrayContent(payload);
             request.Content.Headers.ContentType = new("application/json");
@@ -99,6 +104,11 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 if (attempt >= 2 || !work.Prepare(response, origin, keyId, device, scope))
                     throw RpcError.Runtime("Bible Worker could not verify this request. Please try again.");
             }
+            // Pause the shared HTTP budget during local solving. The caller's
+            // cancellation token and the challenge expiry still apply.
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
+            remaining -= Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero) throw new OperationCanceledException(ct);
             solution = await work.Take(origin, device, scope, ct);
             if (solution == null) throw RpcError.Runtime("Bible Worker verification timed out. Please try again.");
         }
@@ -109,18 +119,17 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
     {
         bool enrollment = operation == "enroll";
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(body, WireJson.Default.WorkerRequest);
         try
         {
-            var (message, keyId) = await SendWithProof(origin, auth, operation, payload, ct);
+            var (message, keyId) = await SendWithProof(origin, auth, operation, payload, timeout);
             using var response = message;
             int status = (int)response.StatusCode;
             if (status == 401)
                 throw new RpcError(-32001, enrollment ? "Bible Worker enrollment credentials were rejected." : AuthenticationError);
             if (enrollment && status == 403)
-                throw RpcError.Runtime("Bible Worker rejected the enrollment signature. Check the system clock and update EMS.");
+                throw await WorkerError(response, ct);
             if (enrollment && status != 200)
                 throw RpcError.Runtime($"Bible Worker enrollment failed (HTTP {status}).");
             if (!response.IsSuccessStatusCode)
@@ -200,7 +209,7 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
             var message = await ReadJson(response.Content, 4096, r => r.Field("error").StringValue(), ct);
             if (message is "No translations enabled here." or "Translation unavailable." or
                 "Invalid or expired view." or "Invalid search query." or "Invalid chapter." or
-                "Invalid EMS request signature. Update EMS and check the system clock." or
+                "Enrollment requires a known country." or "Invalid EMS request signature. Update EMS and check the system clock." or
                 "API.Bible request timed out. Please try again." or "API.Bible content unavailable." or
                 "Bible service temporarily unavailable.") return RpcError.Runtime(message);
         }

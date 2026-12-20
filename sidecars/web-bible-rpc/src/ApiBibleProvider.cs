@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace WebBibleRpc;
@@ -11,7 +13,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
     private readonly string sessionId = Guid.NewGuid().ToString();
     private Credential? connection;
     private string deviceId = "";
-    private string? lastError;
+    private string? authenticationError;
     private string? purgeRevision;
 
     private sealed record Cached<T>(T Value, long Expires);
@@ -21,12 +23,12 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
     private readonly Dictionary<string, Cached<Book[]>> books = [];
     private readonly List<Cached<Chapter>> chapters = [];
     private readonly Dictionary<string, Receipt> receipts = [];
-    private readonly HashSet<(string View, string Kind, string Reference)> reported = [];
+    private readonly HashSet<(string View, string KindHash, string ReferenceHash)> reported = [];
     private readonly Queue<Receipt> pending = [];
 
     public ProviderStatus Status => new(Id, "API.Bible (ems.church)", Validation.DefaultOrigin,
         connection?.Origin ?? Validation.DefaultOrigin, deviceId, connection != null,
-        versions?.Value.Length ?? 0, chapters.Count, pending.Count, lastError, purgeRevision);
+        versions?.Value.Length ?? 0, chapters.Count, pending.Count, authenticationError, purgeRevision);
 
     public void Dispose()
     {
@@ -60,7 +62,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
             connection = null;
             deviceId = "";
             worker.ClearProofs();
-            lastError = null;
+            authenticationError = null;
             PurgeCache();
             purgeRevision = null;
             return Status;
@@ -86,7 +88,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
             connection?.Dispose();
             connection = candidate;
             deviceId = device;
-            lastError = null;
+            authenticationError = null;
             ClearContent();
             purgeRevision = revision;
             versions = new(available, Environment.TickCount64 + MetadataTtl);
@@ -101,13 +103,21 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
     private async Task<T> Post<T>(string operation, WorkerRequest request, Func<JsonElement, T> parse,
         Credential? candidate = null, CancellationToken cancellation = default)
     {
+        // Requests already waiting on the RPC loop must see the same rejection
+        // until the desktop installs a new credential.
+        if (candidate == null && authenticationError != null) throw new RpcError(-32001, authenticationError);
         var auth = candidate ?? connection ?? throw RpcError.Runtime("Connect the ems.church Bible Worker first.");
         try { return await worker.Post(auth, operation, request, parse, cancellation); }
         catch (RpcError ex) when (ex.Code == -32001)
         {
             worker.ClearProofs();
-            PurgeCache();
-            lastError = ex.Message;
+            if (candidate == null)
+            {
+                auth.Dispose();
+                connection = null;
+                authenticationError = ex.Message;
+                PurgeCache();
+            }
             throw;
         }
     }
@@ -138,7 +148,6 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         {
             var available = await Post("versions", new(), ReadVersions);
             versions = new(available, Environment.TickCount64 + MetadataTtl);
-            lastError = null;
         }
         return versions.Value;
     }
@@ -276,9 +285,11 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         long now = Now;
         long expires = now + (long)Math.Min(maxAge, MaxViewTtl);
         string id = Guid.NewGuid().ToString();
+        var previousCount = receipts.Count;
         foreach (var pair in receipts)
             if (pair.Value.Expires <= now) receipts.Remove(pair.Key);
         if (receipts.Count >= 256) receipts.Remove(receipts.MinBy(p => p.Value.Expires).Key);
+        if (receipts.Count < previousCount) reported.RemoveWhere(k => !receipts.ContainsKey(k.View));
         receipts.Add(id, new(receipt, expires));
         return basis with { ViewId = id, ExpiresAt = expires, Copyright = string.IsNullOrEmpty(copyright) ? basis.Copyright : copyright };
     }
@@ -299,11 +310,18 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
             if (receipt.Expires <= Now) continue;
             attempts++;
             try { if (await SendView(receipt, budget.Token)) continue; }
-            catch (RpcError) { /* Retry on a later cache miss or report. */ }
+            // Post clears all receipts on 401. The old device's reports cannot
+            // be delivered after re-enrollment.
+            catch (RpcError ex) when (ex.Code != -32001) { /* Retry on a later cache miss or report. */ }
             pending.Enqueue(receipt);
             break;
         }
     }
+
+    // Direct RPC clients can supply much larger fields than Electron. Keep
+    // fixed-size comparisons without retaining the displayed references.
+    private static string UsageHash(string value) =>
+        Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(value.AsSpan().Trim())));
 
     public async Task<UsageResult> ReportUsage(UsageEvent usage)
     {
@@ -311,14 +329,14 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         string viewId = usage.ViewId.Trim();
         if (!receipts.TryGetValue(viewId, out var receipt) || receipt.Expires <= Now)
             throw RpcError.Runtime("Bible view expired.");
-        var key = (viewId, usage.DisplayKind.Trim(), usage.Reference.Trim());
+        var key = (viewId, UsageHash(usage.DisplayKind), UsageHash(usage.Reference));
         if (reported.Contains(key)) return new(true, true, false);
 
         await FlushPending();
         bool queued = false;
         bool accepted;
         try { accepted = await SendView(receipt); }
-        catch (RpcError)
+        catch (RpcError ex) when (ex.Code != -32001)
         {
             if (pending.Count >= 64) throw RpcError.Runtime("Bible view retry queue is full.");
             pending.Enqueue(receipt);
@@ -326,7 +344,6 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
             accepted = true;
         }
         if (!accepted) throw RpcError.Runtime("Bible view was not accepted.");
-        if (reported.Count >= 1024) reported.RemoveWhere(k => !receipts.ContainsKey(k.View));
         if (reported.Count >= 1024) reported.Remove(reported.First());
         reported.Add(key);
         return new(true, false, queued);

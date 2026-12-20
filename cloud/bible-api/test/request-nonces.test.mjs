@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createChallenge } from "altcha-lib";
+import { deriveKey } from "altcha-lib/algorithms/web/pbkdf2";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { WebBibleRpcClient } from "../../../src/main-process/web_bible_rpc_client.mjs";
 import { newInstallation, signRequest } from "../../../tests/helpers/bible-signatures.mjs";
 import { challengeFrom, solve } from "./altcha-client.mjs";
-import { workCost } from "../src/altcha.mjs";
+import { challengeHeader, challengeSecret, verifyWork, WORK_COST, workPrefix } from "../src/altcha.mjs";
+
+const bible = {
+  id: "a556c5305ee15c3f-01", type: "text", abbreviation: "CSB", name: "Christian Standard Bible",
+  language: { name: "English" }, countries: [{ id: "US" }], copyright: "Test notice",
+};
 
 async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bindings } = {}) {
   const bundle = await build({
@@ -18,31 +25,32 @@ async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bi
     compatibilityDate: "2026-12-16", modules: true, script: bundle.outputFiles[0].text,
     bindings: {
       DEVICE_TOKEN_SECRET: randomBytes(32).toString("hex"), API_BIBLE_KEY: "test-only", DEV_COUNTRY: "US",
+      UPSTREAM_MISSES_PER_MINUTE: 300, SEARCH_MISSES_PER_MINUTE: 60,
       ...bindings,
     },
-    durableObjects: { REQUEST_NONCES: { className: "RequestNonces", useSQLite: true } },
+    durableObjects: {
+      REQUEST_NONCES: { className: "RequestNonces", useSQLite: true },
+      UPSTREAM_BREAKER: { className: "UpstreamBreaker", useSQLite: true },
+    },
     queueProducers: { VIEWS: "test-views" },
     ratelimits: {
       ...Object.fromEntries(["LIMITER", "SEARCH_LIMITER", "IP_LIMITER", "ENROLLMENT_LIMITER"]
         .map((name, i) => [name, { namespace_id: String(4301 + i), simple: { limit: 120, period: 60 } }])),
       ENROLLMENT_PRESSURE: { namespace_id: "4305", simple: { limit: 1, period: 60 } },
     },
-    outboundService: outboundService ?? (() => Response.json({ data: [{
-      id: "a556c5305ee15c3f-01", type: "text", abbreviation: "CSB", name: "Christian Standard Bible",
-      language: { name: "English" }, countries: [{ id: "US" }], copyright: "Test notice",
-    }] })),
+    outboundService: outboundService ?? (() => Response.json({ data: [bible] })),
   }));
   t.after(() => worker.dispose());
   return {
     worker,
     origin: (await worker.ready).origin,
-    send: req => worker.dispatchFetch(req.url, { method: "POST", headers: req.headers, body: "{}" }),
+    send: async req => worker.dispatchFetch(req.url, { method: "POST", headers: req.headers, body: await req.clone().text() }),
   };
 }
 
-async function signed(key, operation, credential, solution) {
+async function signed(key, operation, credential, solution, body = {}) {
   return signRequest(new Request("https://bible-api.ems.church/v1/" + operation, {
-    method: "POST", body: "{}", headers: {
+    method: "POST", body: JSON.stringify(body), headers: {
       "Content-Type": "application/json",
       ...(credential && { "X-EMS-Device": credential.deviceId, Authorization: "Bearer " + credential.accessToken }),
       ...(solution && { "X-EMS-Altcha": solution }),
@@ -50,8 +58,266 @@ async function signed(key, operation, credential, solution) {
   }), key);
 }
 
-const day = 24 * 60 * 60_000;
+const hour = 60 * 60_000;
+const day = 24 * hour;
 const snapshot = async stub => JSON.parse(await stub.snapshot());
+
+function challengePrefix(response) {
+  const { keyPrefix, cost } = challengeFrom(response).parameters;
+  assert.equal(cost, 32);
+  return keyPrefix;
+}
+
+function spendAt(stub, now, scope, keyPrefix, id = randomUUID()) {
+  const ticket = keyPrefix ? { id, cost: WORK_COST, keyPrefix, expiresAt: now + 120_000 } : null;
+  return stub.runAt(now, randomUUID(), now + 121_000, scope, ticket);
+}
+
+test("all authenticated proofs require 0000 even after pruning and restart", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("REQUEST_NONCES");
+  const key = ns.getByName("installation");
+  const start = Date.now();
+  assert.equal(await spendAt(key, start, "enroll", "00"), "challenge");
+  assert.equal(await spendAt(key, start, "enroll", "000"), "ok");
+  await key.runAt(start + 180_000);
+  await assert.rejects(key.resetInstance(), /test restart/);
+  const reloaded = ns.getByName("installation");
+  for (const scope of ["renew", "versions", "books", "chapter", "search"]) {
+    for (const prefix of ["00", "000"]) {
+      assert.equal(await spendAt(reloaded, start + hour, scope, prefix), "challenge", scope);
+    }
+    assert.equal(await spendAt(reloaded, start + hour, scope, "0000"), "ok", scope);
+  }
+  assert.equal(await reloaded.hasPricingHistory(), false);
+});
+
+test("enrollment redemption rechecks the last minute of spending across operations", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("REQUEST_NONCES");
+  const key = ns.getByName("installation");
+  const start = Date.now();
+  for (let i = 0; i < 14; i++) {
+    assert.equal(await spendAt(key, start, "chapter", "0000"), "ok");
+  }
+  assert.equal(await spendAt(key, start, "view"), "ok");
+  assert.equal(await spendAt(key, start, "enroll", "000"), "ok");
+  assert.equal(await spendAt(key, start + 59_999, "enroll", "000"), "challenge");
+  assert.equal(await spendAt(key, start + 59_999, "enroll", "0000"), "ok");
+  assert.equal(await spendAt(ns.getByName("other"), start + 59_999, "enroll", "000"), "ok");
+  assert.equal(await spendAt(key, start + 60_000, "enroll", "000"), "ok");
+});
+
+test("search spends four units once and upgrading preserves live proofs", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("REQUEST_NONCES");
+  const key = ns.getByName("upgrade");
+  const start = Date.now();
+  await key.seedLegacyWork("old", start);
+  assert.equal(await spendAt(key, start, "chapter", "0000", "old"), "replay");
+  for (const id of ["a", "b", "c"]) {
+    assert.equal(await spendAt(key, start, "search", "0000", id), "ok");
+  }
+  assert.equal(await spendAt(key, start, "search", "0000", "a"), "replay");
+  assert.equal(await spendAt(key, start, "search"), "challenge");
+  assert.equal(await spendAt(key, start, "chapter", "0000"), "ok");
+  // 1 old proof + 3 searches + 1 chapter = 14 units before enrollment.
+  assert.equal(await spendAt(key, start, "enroll", "000"), "ok");
+  await assert.rejects(key.resetInstance(), /test restart/);
+  const reloaded = ns.getByName("upgrade");
+  assert.equal(await spendAt(reloaded, start + 59_999, "enroll", "000"), "challenge");
+  assert.equal(await spendAt(reloaded, start + 60_000, "enroll", "000"), "ok");
+});
+
+test("global misses share a rolling minute across concurrent callers and restarts", async t => {
+  const { worker } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: { UPSTREAM_MISSES_PER_MINUTE: 3, SEARCH_MISSES_PER_MINUTE: 2 },
+  });
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const reserve = async (time, search) => {
+    const result = await ns.getByName("api.bible").reserveAt(time, search ? "search" : "chapter", "a".repeat(32));
+    return result.status === "ok" ? 0 : result.retryAfter;
+  };
+  assert.equal(await reserve(0, false), 0);
+  const burst = await Promise.all(Array.from({ length: 5 }, () => reserve(10_000, true)));
+  assert.deepEqual(burst.sort(), [0, 0, 60, 60, 60]);
+  await assert.rejects(ns.getByName("api.bible").resetInstance(), /test restart/);
+  assert.equal(await reserve(59_999, false), 1);
+  assert.equal(await reserve(59_999, true), 11);
+  assert.equal(await reserve(60_000, true), 10);
+  assert.equal(await reserve(60_000, false), 0, "search denials leave capacity for chapters");
+  assert.equal(await reserve(70_000, true), 0);
+});
+
+test("legacy and per-key limits survive restart, report aggregate usage and clear idle storage", async t => {
+  const { worker } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: {
+      UPSTREAM_MISSES_PER_MINUTE: 10, SEARCH_MISSES_PER_MINUTE: 2,
+      INSTALLATION_MISSES_PER_MINUTE: 1,
+    },
+  });
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = ns.getByName("api.bible");
+  const first = "a".repeat(32), second = "b".repeat(32);
+  await stub.seedLegacy([0, 1000], [1000]);
+  assert.equal((await stub.reserveAt(10_000, "search", first)).status, "ok");
+  const search = await stub.reserveAt(10_000, "search", second);
+  assert.equal(search.reason, "search");
+  assert.equal(search.retryAfter, 51);
+  await assert.rejects(stub.resetInstance(), /test restart/);
+  const fresh = ns.getByName("api.bible");
+  const own = await fresh.reserveAt(11_000, "chapter", first);
+  assert.equal(own.reason, "installation");
+  assert.equal(own.retryAfter, 59);
+  assert.equal((await fresh.reserveAt(11_000, "catalog", second)).status, "ok");
+  const { alarm, stored, metrics } = await snapshot(fresh);
+  assert.equal(alarm, Date.UTC(2099, 0, 1) + 70_000);
+  assert.equal(stored, 4);
+  assert.equal(metrics.admitted, 2);
+  assert.equal(metrics.rejected, 2);
+  assert.deepEqual(metrics.byRoute, { catalog: 1, books: 0, chapter: 0, search: 1 });
+  assert.deepEqual(metrics.rejectedByRoute, { catalog: 0, books: 0, chapter: 1, search: 1 });
+  assert.deepEqual(metrics.denials, { global: 0, search: 1, reserved: 0, installation: 1, fairness: 0 });
+  assert.deepEqual([metrics.peak, metrics.peakSearches, metrics.peakShared], [4, 2, 3]);
+  assert.equal(JSON.stringify(metrics).includes(first), false);
+  await fresh.reserveAt(70_000, "alarm");
+  assert.deepEqual(await snapshot(fresh), { alarm: Date.UTC(2099, 0, 1) + 71_000, stored: 1 });
+  await fresh.reserveAt(71_000, "alarm");
+  assert.deepEqual(await snapshot(fresh), { alarm: null, stored: 0 });
+});
+
+test("the Worker admits one shared search miss and serves cached results while throttled", async t => {
+  const calls = [];
+  const { send } = await localWorker(t, {
+    bindings: { UPSTREAM_MISSES_PER_MINUTE: 3, SEARCH_MISSES_PER_MINUTE: 1 },
+    async outboundService(req) {
+      calls.push(new URL(req.url).pathname);
+      if (req.url.includes("/search?")) {
+        // Keep the upstream response pending while the other request reaches the cache.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return Response.json({ data: { verses: [], total: 0 }, meta: { fumsToken: "test-search" } });
+      }
+      return Response.json({ data: [bible] });
+    },
+  });
+  const key = newInstallation();
+  const start = await send(await signed(key, "enroll"));
+  const auth = await (await send(await signed(key, "enroll", null, await solve(start)))).json();
+  const search = async offset => {
+    const body = { id: bible.id, query: "love", offset };
+    const challenge = await send(await signed(key, "search", auth, null, body));
+    return signed(key, "search", auth, await solve(challenge), body);
+  };
+  const pair = [await search(0), await search(0)];
+  const results = await Promise.all(pair.map(send));
+  assert.deepEqual(results.map(r => r.status), [200, 200]);
+  const denied = await send(await search(25));
+  assert.equal(denied.status, 429);
+  assert.ok(Number(denied.headers.get("Retry-After")) > 0);
+  assert.equal((await send(await search(0))).status, 200);
+  assert.deepEqual(calls, ["/v1/bibles", `/v1/bibles/${bible.id}/search`]);
+});
+
+test("renewal and fresh enrollment keep the key's budget while another installation can fill the cache", async t => {
+  let books = 0;
+  const { send } = await localWorker(t, {
+    bindings: { INSTALLATION_MISSES_PER_MINUTE: 1 },
+    outboundService(req) {
+      if (!req.url.includes("/books?")) return Response.json({ data: [bible] });
+      books++;
+      return Response.json({ data: [{ id: "JHN", name: "John", chapters: [{ id: "JHN.1", number: "1" }] }] });
+    },
+  });
+  async function connect(key, previous) {
+    const challenge = await send(await signed(key, "enroll", previous));
+    const enrolled = await send(await signed(key, "enroll", previous, await solve(challenge)));
+    const auth = await enrolled.json();
+    const versions = await send(await signed(key, "versions", auth, await solve(enrolled)));
+    assert.equal(versions.status, 200);
+    return { auth, readBooks: async () => send(await signed(key, "books", auth, await solve(versions), { id: bible.id })) };
+  }
+  const key = newInstallation();
+  const first = await connect(key); // The cold catalog spends the key's one slot.
+  const renewed = await connect(key, first.auth);
+  assert.equal(renewed.auth.deviceId, first.auth.deviceId);
+  assert.equal((await renewed.readBooks()).status, 429);
+  const replacement = await connect(key);
+  assert.notEqual(replacement.auth.deviceId, first.auth.deviceId);
+  assert.equal((await replacement.readBooks()).status, 429);
+  assert.equal(books, 0);
+  const other = await connect(newInstallation());
+  assert.equal((await other.readBooks()).status, 200);
+  assert.equal((await first.readBooks()).status, 200, "a cache hit needs no slot");
+  assert.equal(books, 1);
+});
+
+test("a pressure proof is single-use and bound to the exact signed request body", async t => {
+  let searches = 0;
+  const { worker, send } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: {
+      UPSTREAM_MISSES_PER_MINUTE: 4, SEARCH_MISSES_PER_MINUTE: 1,
+      CATALOG_RESERVE_PER_MINUTE: 1, BOOKS_RESERVE_PER_MINUTE: 1, CHAPTER_RESERVE_PER_MINUTE: 1,
+    },
+    outboundService(req) {
+      if (!req.url.includes("/search?")) return Response.json({ data: [bible] });
+      searches++;
+      return Response.json({ data: { verses: [], total: 0 }, meta: { fumsToken: "test-search" } });
+    },
+  });
+  const key = newInstallation();
+  const start = await send(await signed(key, "enroll"));
+  const enrolled = await send(await signed(key, "enroll", null, await solve(start)));
+  const auth = await enrolled.json();
+  assert.equal((await send(await signed(key, "versions", auth, await solve(enrolled)))).status, 200);
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = ns.getByName("api.bible");
+  const installation = createHash("sha256").update("EMS:upstream:" + key.keyId).digest("hex").slice(0, 32);
+  for (const kind of ["chapter", "books"]) assert.equal((await stub.reserve(kind, installation)).status, "ok");
+  const search = (proof, offset = 0) => signed(key, "search", auth, proof, { id: bible.id, query: "love", offset });
+  const attempt = await search(await solve(await send(await search())));
+  const extra = await send(attempt);
+  assert.equal(extra.status, 428);
+  assert.equal(challengeFrom(extra).parameters.data.extraDigest, attempt.headers.get("Content-Digest"));
+  assert.equal((await snapshot(stub)).stored, 3);
+  assert.equal(searches, 0);
+  const proof = await solve(extra);
+  assert.equal((await send(await search(proof, 25))).status, 428);
+  assert.equal((await send(await search(proof))).status, 200);
+  assert.equal((await send(await search(proof))).status, 409);
+  assert.equal(searches, 1);
+});
+
+test("enrollment prepares 0000 immediately and all subsequent challenges keep it", async t => {
+  const { send } = await localWorker(t, {
+    outboundService: req => req.url.includes("/books?")
+      ? Response.json({ data: [{ id: "JHN", name: "John", chapters: [{ id: "JHN.1", number: "1" }] }] })
+      : Response.json({ data: [bible] }),
+  });
+  const key = newInstallation();
+  const initial = await send(await signed(key, "enroll"));
+  assert.equal(challengePrefix(initial), "000");
+  const enrolled = await send(await signed(key, "enroll", null, await solve(initial)));
+  const auth = await enrolled.json();
+  assert.equal(challengeFrom(enrolled).parameters.data.scope, "versions");
+  assert.equal(challengePrefix(enrolled), "0000");
+  const versions = await send(await signed(key, "versions", auth, await solve(enrolled)));
+  assert.equal(versions.status, 200);
+  assert.equal(challengeFrom(versions).parameters.data.scope, "books");
+  assert.equal(challengePrefix(versions), "0000");
+  const books = await send(await signed(key, "books", auth, await solve(versions), { id: bible.id }));
+  assert.equal(books.status, 200);
+  assert.equal(challengeFrom(books).parameters.data.scope, "chapter");
+  assert.equal(challengePrefix(books), "0000");
+  for (const operation of ["enroll", "versions", "books", "chapter", "search"]) {
+    const response = await send(await signed(key, operation, auth));
+    assert.equal(response.status, 428);
+    assert.equal(challengeFrom(response).parameters.data.scope, operation === "enroll" ? "renew" : operation);
+    assert.equal(challengePrefix(response), "0000");
+  }
+});
 
 test("pruning preserves live rows, then 24 hours idle removes all storage for only that key", async t => {
   const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
@@ -59,7 +325,7 @@ test("pruning preserves live rows, then 24 hours idle removes all storage for on
   const first = ns.getByName("first");
   const other = ns.getByName("other");
   const start = Date.now();
-  const ticket = { id: "proof", cost: 150, expiresAt: start + 120_000 };
+  const ticket = { id: "proof", cost: WORK_COST, keyPrefix: "0000", expiresAt: start + 120_000 };
   assert.equal(await first.runAt(start, "a", start + 121_000, "versions", ticket), "ok");
   assert.deepEqual(await snapshot(first), { alarm: start + 180_000, idleUntil: start + day, rows: [1, 1] });
   const last = start + 100_000;
@@ -83,7 +349,7 @@ test("pruning preserves live rows, then 24 hours idle removes all storage for on
   assert.deepEqual(await snapshot(first), empty);
 
   const returning = last + day + 2;
-  const expired = { id: "enrollment", cost: 4000, expiresAt: returning };
+  const expired = { id: "enrollment", cost: WORK_COST, keyPrefix: "000", expiresAt: returning };
   const claim = ["c", returning + 121_000, "enroll"];
   assert.equal(await first.runAt(returning, ...claim, expired), "challenge");
   assert.deepEqual(await snapshot(first), empty);
@@ -131,16 +397,43 @@ test("an existing pruning alarm starts the idle timer and cleanup preserves pinn
   await read();
   const stub = (await worker.getDurableObjectNamespace("REQUEST_NONCES")).getByName(key.keyId);
   await stub.simulateLegacyStorage();
+  assert.equal(await stub.hasPricingHistory(), true);
   const { alarm } = await snapshot(stub);
   await stub.runAt(alarm);
+  assert.equal(await stub.hasPricingHistory(), false);
   assert.deepEqual(await snapshot(stub), { alarm: alarm + day, idleUntil: alarm + day, rows: [0, 0] });
   await stub.runAt(alarm + day);
   assert.deepEqual(await snapshot(stub), { alarm: null, idleUntil: null, rows: [] });
   await read();
 });
 
-test("published .NET sidecar enrolls, loads versions and renews against the local Worker", async t => {
-  const { origin } = await localWorker(t);
+test("published .NET sidecar solves both prefixes and a second proof under global pressure", async t => {
+  let searches = 0;
+  const { origin, worker } = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: {
+      UPSTREAM_MISSES_PER_MINUTE: 4, SEARCH_MISSES_PER_MINUTE: 1,
+      CATALOG_RESERVE_PER_MINUTE: 1, BOOKS_RESERVE_PER_MINUTE: 1, CHAPTER_RESERVE_PER_MINUTE: 1,
+    },
+    outboundService(req) {
+      if (req.url.includes("/search?")) {
+        searches++;
+        return Response.json({ data: { verses: [], total: 0 }, meta: { fumsToken: "test-view" } });
+      }
+      if (req.url.includes("/books?")) {
+        return Response.json({ data: [{ id: "JHN", name: "John", chapters: [{ id: "JHN.1", number: "1" }] }] });
+      }
+      if (req.url.includes("/chapters/JHN.1?")) {
+        return Response.json({
+          data: { id: "JHN.1", bibleId: bible.id, content: [
+            { type: "text", text: "Example passage", attrs: { verseId: "JHN.1.1" } },
+          ] },
+          meta: { fumsToken: "test-view" },
+        });
+      }
+      return Response.json({ data: [bible] });
+    },
+  });
   const devRoot = fileURLToPath(new URL("../../../derived/", import.meta.url));
   const client = new WebBibleRpcClient({ devRoot, allowLoopbackHttp: true });
   t.after(() => client.close());
@@ -150,6 +443,18 @@ test("published .NET sidecar enrolls, loads versions and renews against the loca
   assert.equal(status.connected, true);
   const [version] = await client.call("bible.getVersions", []);
   assert.equal(version.attribution.abbreviation, "CSB");
+  const passage = await client.call("bible.getPassage", [version.abbreviation, "John 1:1"]);
+  assert.equal(passage.text, "Example passage");
+  for (let i = 0; i < 2; i++) {
+    const search = await client.call("bible.searchText", [version.abbreviation, "example"]);
+    assert.deepEqual(search.results, []);
+  }
+  const ns = await worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const { metrics } = await snapshot(ns.getByName("api.bible"));
+  assert.equal(searches, 1, "a cache hit can still serve at the global ceiling");
+  assert.equal(metrics.challenged, 1);
+  assert.equal(metrics.admitted, 4);
+  assert.equal(metrics.rejected, 0);
   const renewal = await client.call("webBible.enrollProvider", ["apibible", auth]);
   assert.equal(renewal.deviceId, deviceId);
 });
@@ -184,6 +489,46 @@ test("a large catalog is reused across concurrent signed requests in the Workers
   assert.equal(fetches, 1);
 });
 
+test("Workers enrollment pressure groups native and preserved IPv6 by /64", async t => {
+  const { send } = await localWorker(t);
+  const enrollmentPrefix = async (ip, preserved) => {
+    const req = await signed(newInstallation(), "enroll");
+    req.headers.set("CF-Connecting-IP", ip);
+    if (preserved) req.headers.set("CF-Connecting-IPv6", preserved);
+    const res = await send(req);
+    assert.equal(res.status, 428);
+    return challengePrefix(res);
+  };
+  assert.equal(await enrollmentPrefix("2001:db8::1"), "000");
+  assert.equal(await enrollmentPrefix("2001:0DB8:0:0:1::5"), "0000");
+  assert.equal(await enrollmentPrefix("240.1.2.3", "2001:db8::a"), "0000");
+  assert.equal(await enrollmentPrefix("2001:db8:0:1::1"), "000");
+});
+
+test("Workers authenticate against edge country before claiming a proof or serving content", async t => {
+  const { worker } = await localWorker(t, { bindings: { DEV_COUNTRY: "" } });
+  const key = newInstallation();
+  const send = async (request, country) => {
+    request.headers.set("CF-IPCountry", "US");
+    return worker.dispatchFetch(request.url, {
+      method: "POST", headers: request.headers, body: await request.text(), cf: { country },
+    });
+  };
+  const challenge = await send(await signed(key, "enroll"), "US");
+  const enrolled = await send(await signed(key, "enroll", null, await solve(challenge)), "US");
+  assert.equal(enrolled.status, 200);
+  const credential = await enrolled.json();
+  const proof = await solve(enrolled);
+  for (const country of ["GB", "XX", "T1"]) {
+    const response = await send(await signed(key, "versions", credential, proof), country);
+    assert.equal(response.status, 401);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.has("X-EMS-Altcha-Challenge"), false);
+    assert.deepEqual(await response.json(), { error: "Check the EMS device ID and Worker access token." });
+  }
+  assert.equal((await send(await signed(key, "versions", credential, proof), "US")).status, 200);
+});
+
 test("Workers SQLite prevents concurrent proof reuse even with different signed request IDs", async t => {
   const { send, worker } = await localWorker(t);
   const installation = newInstallation();
@@ -191,11 +536,11 @@ test("Workers SQLite prevents concurrent proof reuse even with different signed 
   const challenge = await send(await enroll());
   assert.equal(challenge.status, 428);
   assert.equal(challengeFrom(challenge).parameters.keySignature, undefined);
-  assert.equal(challengeFrom(challenge).parameters.cost, workCost("enroll", 0));
+  assert.equal(challengePrefix(challenge), "000");
   const proof = await solve(challenge);
   const other = await send(await signed(newInstallation(), "enroll", null, proof));
   assert.equal(other.status, 428, "a proof cannot be transferred to another installation");
-  assert.equal(challengeFrom(other).parameters.cost, 8000, "additional keys share IP enrollment pressure");
+  assert.equal(challengePrefix(other), "0000", "additional keys share IP enrollment pressure");
   const altered = await enroll(proof);
   altered.headers.delete("X-EMS-Altcha");
   assert.equal((await send(altered)).status, 403, "proof header is signed");
@@ -214,28 +559,80 @@ test("Workers SQLite prevents concurrent proof reuse even with different signed 
   const renewal = await enroll(await solve(wrongOperation), credential);
   const renewed = await send(renewal);
   assert.equal(renewed.status, 200);
+  assert.equal(challengePrefix(renewed), "0000");
   assert.equal((await renewed.json()).deviceId, credential.deviceId);
   assert.equal((await send(renewal)).status, 409);
 });
 
-test("a stockpiled proof below the current difficulty is replaced before serving content", async t => {
-  const { send } = await localWorker(t);
+test("a correctly signed 000 proof from the previous Worker is replaced before serving content", async t => {
+  const bindings = { ALTCHA_SECRET: randomBytes(32).toString("hex") };
+  const { send } = await localWorker(t, { bindings });
   const key = newInstallation();
   const start = await send(await signed(key, "enroll"));
   const enrolled = await send(await signed(key, "enroll", null, await solve(start)));
-  assert.equal(enrolled.status, 200);
   const credential = await enrolled.json();
-  const saved = await solve(enrolled);
+  const secret = await challengeSecret(bindings);
+  const previous = await createChallenge({
+    algorithm: "PBKDF2/SHA-256", deriveKey, keyLength: 32, cost: 32, keyPrefix: "000",
+    expiresAt: Math.floor(Date.now() / 1000) + 120, hmacSignatureSecret: secret,
+    data: { keyId: key.keyId, scope: "versions", device: credential.deviceId },
+  });
+  const saved = await solve(new Response(null, { headers: { "X-EMS-Altcha-Challenge": btoa(JSON.stringify(previous)) } }));
   const versions = async proof => send(await signed(key, "versions", credential, proof));
-  for (let count = 1; count < 15; count++) {
-    const request = await versions();
-    assert.equal(challengeFrom(request).parameters.cost, workCost("versions", 0));
-    const result = await versions(await solve(request));
-    assert.equal(result.status, 200);
-  }
   const retry = await versions(saved);
   assert.equal(retry.status, 428);
-  assert.equal(challengeFrom(retry).parameters.cost, workCost("versions", 0) * 2);
+  assert.equal(challengePrefix(retry), "0000");
   assert.equal((await versions(await solve(retry))).status, 200);
-  assert.deepEqual([14, 15, 30, 60, 1000].map(n => workCost("search", n)), [800, 1600, 3200, 6400, 6400]);
+});
+
+test("both signed prefixes require a single fixed-cost verification", async t => {
+  const secret = randomBytes(32).toString("hex");
+  const { keyId } = newInstallation();
+  const derive = t.mock.method(crypto.subtle, "deriveBits");
+  for (const [scope, count, expected] of [["enroll", 0, "000"], ["enroll", 15, "0000"], ["chapter", 0, "0000"]]) {
+    const device = scope === "enroll" ? "" : randomUUID();
+    const headers = await challengeHeader(secret, keyId, device, scope, { count, requestNonce: randomUUID() });
+    const challenge = challengeFrom(new Response(null, { headers }));
+    assert.equal(challenge.parameters.keyPrefix, expected);
+    assert.equal(challenge.parameters.cost, 32);
+    // A plausible but incorrect solution reaches the complete verification path.
+    const proof = btoa(JSON.stringify({ challenge, solution: { counter: 1, derivedKey: "0".repeat(64) } }));
+    assert.equal(await verifyWork(proof, secret, keyId, device, scope), null);
+    assert.equal(derive.mock.callCount(), 1);
+    assert.equal(derive.mock.calls[0].arguments[0].iterations, 32);
+    derive.mock.resetCalls();
+  }
+});
+
+test("only initial enrollment can use the shorter prefix", () => {
+  assert.equal(workPrefix("enroll", 14), "000");
+  assert.equal(workPrefix("enroll", 15), "0000");
+  for (const op of ["versions", "books", "renew", "chapter", "search"]) {
+    assert.equal(workPrefix(op, 0), "0000");
+    assert.equal(workPrefix(op, 1000), "0000");
+  }
+});
+
+test("UpstreamBreaker accepts positive integer strings and rejects invalid limits", async t => {
+  const valid = await localWorker(t, {
+    entry: "./nonce-clock-worker.mjs",
+    bindings: { UPSTREAM_MISSES_PER_MINUTE: "3", SEARCH_MISSES_PER_MINUTE: "2" },
+  });
+  const validNs = await valid.worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+  const stub = validNs.getByName("api.bible");
+  assert.equal(await stub.reserveAt(0, ["chapter"], "a".repeat(32)), null);
+  assert.equal(await stub.reserveAt(0, "unknown", "a".repeat(32)), null);
+  assert.equal(await stub.reserveAt(0, "catalog", "not-a-key"), null);
+  assert.equal(await stub.reserveAt(0, "catalog", "a".repeat(32), "false"), null);
+  assert.equal((await snapshot(stub)).stored, 0);
+  assert.equal((await validNs.getByName("api.bible").reserveAt(0, "search", "a".repeat(32))).status, "ok");
+
+  for (const bad of ["0", "-1", "3.5", "3x", ""]) {
+    const invalid = await localWorker(t, {
+      entry: "./nonce-clock-worker.mjs",
+      bindings: { UPSTREAM_MISSES_PER_MINUTE: bad, SEARCH_MISSES_PER_MINUTE: "2" },
+    });
+    const ns = await invalid.worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
+    assert.equal(await ns.getByName("api.bible").reserveAt(0, "chapter", "a".repeat(32)), null, JSON.stringify(bad));
+  }
 });

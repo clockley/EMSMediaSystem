@@ -79,21 +79,28 @@ test("invalid Unicode IDs and oversized lines cannot crash the sidecar or desync
 
 test("sidecar bounds challenge parameters and signs at most two retries", async t => {
   const h = await setup(t);
-  const challenge = (overrides = {}) => {
+  const challenge = (overrides = {}, scope = "enroll") => {
     const signature = h.requests.at(-1).headers["signature-input"];
     const keyId = /keyid="([^"]+)"/.exec(signature)[1];
     const parameters = {
-      algorithm: "PBKDF2/SHA-256", keyPrefix: "00", keyLength: 32, cost: 150,
+      algorithm: "PBKDF2/SHA-256", keyPrefix: "000", keyLength: 32, cost: 32,
       salt: "1".repeat(32), nonce: "2".repeat(32), expiresAt: Math.floor(Date.now() / 1000) + 120,
-      data: { keyId, scope: "enroll", device: "" }, ...overrides,
+      data: { keyId, scope, device: scope === "enroll" ? "" : deviceId }, ...overrides,
     };
     return Buffer.from(JSON.stringify({ parameters, signature: "3".repeat(64) })).toString("base64");
   };
   const reject = encoded => ({ status: 428, headers: { "X-EMS-Altcha-Challenge": encoded }, raw: privateText });
   for (const bad of [
     () => "not-base64", () => "A".repeat(1600), () => challenge({ cost: 8001 }),
+    ...[150, 300, 400, 600, 800, 1200, 1600, 3200, 4000, 6400, 8000].map(cost =>
+      () => challenge({ cost, keyPrefix: "00" })),
     () => challenge({ expiresAt: 1 }), () => challenge({ keyLength: 99999999 }),
     () => challenge({ algorithm: "unknown" }), () => challenge({ keyPrefix: "00000000" }),
+    () => challenge({ keyPrefix: null }), () => challenge({ keyPrefix: "00" }),
+    () => challenge({ cost: 32, keyPrefix: "0" }), () => challenge({ cost: 32, keyPrefix: "00a" }),
+    () => challenge({ cost: 32, keyPrefix: "00000" }), () => challenge({ cost: 32, keyPrefix: ["00"] }),
+    () => challenge({ cost: 8000, keyPrefix: "0000" }), () => challenge({ cost: 150, keyPrefix: "000" }),
+    () => challenge({ cost: 31, keyPrefix: "000" }), () => challenge({ cost: 33, keyPrefix: "00" }),
     () => challenge({ data: { keyId: "another", scope: "enroll", device: "" } }),
   ]) {
     const before = h.requests.length;
@@ -101,6 +108,11 @@ test("sidecar bounds challenge parameters and signs at most two retries", async 
     await assert.rejects(h.enroll(), rejects(-32000));
     assert.equal(h.requests.length, before + 1, "invalid challenge cannot trigger a retry");
   }
+  h.requests.length = 0;
+  h.reply = () => reject(challenge({ keyPrefix: "000" }, "renew"));
+  await assert.rejects(h.enroll({ origin: h.origin, deviceId, token }), rejects(-32000));
+  assert.equal(h.requests.length, 1, "renewal rejects the enrollment-only prefix");
+
   h.requests.length = 0;
   h.reply = () => reject(challenge());
   await assert.rejects(h.enroll(), rejects(-32000));
@@ -228,6 +240,7 @@ test("translation, passage, search, caching, view retries and deduplication shar
   const status = () => call("webBible.listProviders").then(s => s[0]);
   assert.deepEqual(await call("bible.getVersions"), []);
   await call("webBible.configureProvider", "apibible", { origin, token, deviceId });
+  assert.deepEqual(await call("bible.getVersions", "other"), []);
   const [meta] = await call("bible.getVersions");
   assert.equal(meta.abbreviation, version);
   assert.equal(meta.attribution.abbreviation, "T");
@@ -263,6 +276,12 @@ test("translation, passage, search, caching, view retries and deduplication shar
   const views = h.requests.filter(r => r.path === "/v1/view");
   assert.equal(views.length, 3);
   for (const view of views) assert.deepEqual(view.body, { receipt, sessionId: views[0].body.sessionId });
+  const reference = "private reference ".repeat(3000);
+  for (const [suffix, duplicate] of [["a", false], ["a ", true], ["b", false]]) {
+    const result = await call("bible.reportUsage", { ...event, reference: reference + suffix });
+    assert.equal(result.deduplicated, duplicate);
+    assert.deepEqual(h.requests.at(-1).body, { receipt, sessionId: views[0].body.sessionId });
+  }
   offline = true;
   for (let i = 0; i < 6; i++) {
     const result = await call("bible.reportUsage", { ...event, reference: "view " + i });
@@ -281,8 +300,20 @@ test("translation, passage, search, caching, view retries and deduplication shar
   assert.equal((await status()).pendingViews, 0);
   assert.equal((await status()).versionCount, 0);
   await assert.rejects(call("bible.reportUsage", event), rejects(-32000));
+  const fresh = await call("bible.getPassage", version, "John 3");
+  const current = { ...event, viewId: fresh.attribution.viewId };
+  offline = true;
+  assert.equal((await call("bible.reportUsage", current)).queued, true);
   h.reply = () => ({ status: 401, data: { error: token + privateText } });
+  const beforeRejectedFlush = h.requests.length;
+  await assert.rejects(call("bible.reportUsage", { ...current, reference: "after travel" }), rejects(-32001));
+  assert.equal((await status()).pendingViews, 0);
+  assert.equal((await status()).cacheEntries, 0);
+  assert.equal((await status()).connected, false);
+  assert.deepEqual(await call("bible.getVersions"), []);
+  await assert.rejects(call("bible.getVersions", "apibible"), rejects(-32001));
   await assert.rejects(call("bible.getPassage", version, "John 3"), rejects(-32001));
+  assert.equal(h.requests.length, beforeRejectedFlush + 1, "never send the rejected token again");
   assert.ok(!(await status()).lastError.includes(token));
   const disconnected = await call("webBible.configureProvider", "apibible", null);
   assert.equal(disconnected.connected, false);

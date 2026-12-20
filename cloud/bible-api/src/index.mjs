@@ -11,6 +11,10 @@ const DEVICE_TOKEN_TTL = 24 * 60 * 60; // Seconds; response expiry is Unix milli
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const encoder = new TextEncoder();
 const DEVICE_TOKEN_CONTEXT = "EMS:ems-bible-api:device:ems3:";
+const pendingLoads = new Map();
+const INTERNAL_IO_MS = 2000;
+const MAX_QUEUE_MS = 10_000;
+let pruneLoadsAt = 0;
 
 class Failure extends Error {
   constructor(status, message, retryAfter) {
@@ -20,6 +24,10 @@ class Failure extends Error {
   }
 }
 
+// An installation's quota or extra proof must never apply to another caller
+// waiting for the same cache fill.
+class CallerLimit extends Failure {}
+
 function upstreamFailure(error) {
   const timeout = error?.name === "TimeoutError" || error?.name === "AbortError";
   return new Failure(timeout ? 504 : 502, timeout
@@ -27,9 +35,54 @@ function upstreamFailure(error) {
     : "Could not reach API.Bible. Please try again.");
 }
 
-async function optionalCache(operation, task) {
+async function fetchUpstream(fetch, apiKey, path, maxBytes) {
+  let res;
   try {
-    return await task();
+    res = await fetch(API + path, {
+      headers: { "api-key": apiKey, Accept: "application/json" },
+      cache: "no-store",
+      // Manual mode works on older runtimes and never forwards the API key.
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    throw upstreamFailure(error);
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    if ([301, 302, 303, 307, 308].includes(res.status)) throw new Failure(502, "API.Bible returned an unexpected redirect.");
+    if (res.status === 429) throw new Failure(429, "API.Bible request limit reached.");
+    if ([401, 403, 404].includes(res.status)) throw new Failure(403, "API.Bible content unavailable.");
+    throw new Failure(502, "API.Bible request failed.");
+  }
+  try {
+    return await readJson(res, maxBytes);
+  } catch (error) {
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") throw upstreamFailure(error);
+    throw new Failure(502, "API.Bible returned an invalid or oversized response.");
+  }
+}
+
+// Cache operations and Durable Object RPCs have no fetch abort signal. Bound
+// the wait so a stalled operation can't keep a shared load alive indefinitely.
+async function internalIO(task, cancellation) {
+  let timer;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("Internal operation timed out"));
+        cancellation?.abort();
+      }, INTERNAL_IO_MS);
+    });
+    return await Promise.race([task(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function optionalCache(operation, task, cancellation) {
+  try {
+    return await internalIO(task, cancellation);
   } catch {
     // Cache is an optimization, not an authorization or availability dependency.
     console.warn({ event: "bible_cache_failed", operation });
@@ -37,26 +90,114 @@ async function optionalCache(operation, task) {
   }
 }
 
-async function* boundedBody(message, limit) {
+async function readCachedRecord(cache, key, storageKey, additionalData, maxBytes, maxAge, now) {
+  const read = new AbortController();
+  const hit = await optionalCache("match", async () => {
+    const response = await cache.match(key);
+    if (!read.signal.aborted) return response;
+    // A cache match can finish after its caller has already fallen back.
+    await response?.body?.cancel().catch(() => {});
+  }, read);
+  if (!hit) return null;
+  try {
+    // 12-byte IV followed by AES-GCM ciphertext and a 16-byte tag.
+    const bytes = await internalIO(() => readBytes(hit, maxBytes + 28, read.signal), read);
+    const record = await decryptPayload(storageKey, bytes, additionalData);
+    const age = now() - record.at;
+    if (age >= 0 && age < maxAge) return record;
+  } catch {}
+  if (!read.signal.aborted) await optionalCache("delete", () => cache.delete(key));
+  return null;
+}
+
+function singleFlight(key, ctx, load) {
+  const now = Date.now();
+  // A cancelled invocation may never run its finally callback. Remove any
+  // abandoned entries on subsequent traffic, even for unrelated cache keys.
+  if (now >= pruneLoadsAt) {
+    for (const [k, entry] of pendingLoads) if (entry.until <= now) pendingLoads.delete(k);
+    pruneLoadsAt = now + MAX_QUEUE_MS;
+  }
+  const pending = pendingLoads.get(key);
+  const join = pending && pending.until > now;
+  const until = join ? pending.until : now + MAX_QUEUE_MS;
+  // If a leader is refused before fetching, give the next waiter a turn.
+  // Chaining avoids waking every waiter on each caller-specific denial.
+  const fill = join ? pending.result.catch(error => {
+    if (!(error instanceof CallerLimit)) throw error;
+    if (Date.now() >= until) throw new Failure(503, "Bible service temporarily unavailable.");
+    return load();
+  }) : load();
+  // Share only the parsed record. Streams belong to the initiating request,
+  // and each caller still issues its own receipt and next challenge.
+  const result = fill.finally(() => {
+    if (pendingLoads.get(key)?.result === result) pendingLoads.delete(key);
+  });
+  pendingLoads.set(key, { result, until });
+  // Let the fill finish for other callers if the first client disconnects.
+  ctx?.waitUntil(result.catch(() => {}));
+  return result;
+}
+
+async function reserveMiss(env, kind, installation, extraWork, challenge) {
+  let result;
+  try {
+    result = await internalIO(() => env.UPSTREAM_BREAKER.getByName("api.bible").reserve(kind, installation, extraWork));
+  } catch {
+    throw new Failure(503, "Upstream throttling temporarily unavailable.");
+  }
+  if (result?.status === "ok") return;
+  if (result?.status === "challenge" && kind !== "catalog" && !extraWork) {
+    const error = new CallerLimit(428, "A fresh EMS proof of work is required.");
+    error.headers = await challenge();
+    throw error;
+  }
+  if (result?.status === "limited" && Number.isSafeInteger(result.retryAfter) && result.retryAfter > 0) {
+    const Limit = result.callerLimited || result.reason === "installation" || result.reason === "fairness" ? CallerLimit : Failure;
+    throw new Limit(429, "API.Bible request limit reached.", result.retryAfter);
+  }
+  throw new Failure(503, "Upstream throttling temporarily unavailable.");
+}
+
+function searchQuery(value) {
+  const query = typeof value === "string" ? value.trim() : "";
+  if (!query || query.length > 200) throw new Failure(400, "Invalid search query.");
+  // Ignore punctuation, spaces and combining marks when measuring short
+  // Latin queries. A single character can be a word in other scripts.
+  const chars = query.match(/[\p{L}\p{N}]/gu) ?? [];
+  if (!chars.length || (chars.length < 3 && chars.some(c => /\p{Script=Latin}/u.test(c)))) {
+    throw new Failure(400, "Invalid search query.");
+  }
+  return query;
+}
+
+async function* boundedBody(message, limit, signal) {
   if (!message.body) throw new Error();
   if (Number(message.headers.get("Content-Length")) > limit) {
     await message.body.cancel().catch(() => {});
     throw new Error();
   }
   const reader = message.body.getReader();
-  let size = 0;
+  const cancel = () => { reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", cancel, { once: true });
+  let size = 0, finished = false;
   try {
     for (;;) {
       const { done, value: bytes } = await reader.read();
-      if (done) break;
-      size += bytes.byteLength;
-      if (size > limit) {
-        await reader.cancel();
-        throw new Error();
+      if (done) {
+        finished = true;
+        break;
       }
+      size += bytes.byteLength;
+      if (size > limit) throw new Error();
       yield bytes;
     }
   } finally {
+    signal?.removeEventListener("abort", cancel);
+    // A consumer can stop before EOF, for example on malformed UTF-8.
+    if (!finished) {
+      try { await reader.cancel(); } catch {}
+    }
     reader.releaseLock();
   }
 }
@@ -72,9 +213,9 @@ async function readJson(message, limit) {
 
 // Both signature verification and authenticated decryption need contiguous
 // bytes. Reuse a single chunk, and grow only as more bytes actually arrive.
-async function readBytes(message, limit) {
+async function readBytes(message, limit, signal) {
   let body, size = 0;
-  for await (const bytes of boundedBody(message, limit)) {
+  for await (const bytes of boundedBody(message, limit, signal)) {
     if (!body) {
       body = bytes;
     } else {
@@ -98,6 +239,14 @@ function base64ToBytes(encoded) {
     out[i] = binary.charCodeAt(i);
   }
   return out;
+}
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }
 
 async function deriveAesKey(purpose, secret) {
@@ -146,7 +295,7 @@ async function issueReceipt(key, token, expires) {
   // Only small receipts go on the wire as Base64. Leave room for the
   // session ID and JSON framing inside the 8 KiB signed request limit.
   const bytes = await encryptPayload(key, { token, expires }, undefined, 5900);
-  return btoa(String.fromCharCode(...bytes));
+  return bytesToBase64(bytes);
 }
 
 async function acceptReceipt(key, value, now) {
@@ -159,21 +308,38 @@ async function acceptReceipt(key, value, now) {
   throw new Failure(400, "Invalid or expired view.");
 }
 
+function isCountryCode(value) {
+  return typeof value === "string" && /^[A-Z]{2}$/.test(value);
+}
+
+function isPublicInfoUrl(value) {
+  if (typeof value !== "string" || !/^https:\/\/[^\s]+$/i.test(value.trim())) return false;
+  try {
+    const url = new URL(value.trim());
+    return !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function validPolicy(p) {
+  return typeof p?.id === "string" && /^[a-f0-9]{16}-\d{2}$/.test(p.id) &&
+    [p.notice, p.shortText].every(s => typeof s === "string" && s.trim()) &&
+    isPublicInfoUrl(p.infoUrl) &&
+    Array.isArray(p.countries) && p.countries.length > 0 &&
+    p.countries.every(c => c === "*" || isCountryCode(c)) &&
+    (p.excludedCountries === undefined ||
+      (Array.isArray(p.excludedCountries) && p.excludedCountries.every(isCountryCode))) &&
+    (p.publicDomain === undefined || typeof p.publicDomain === "boolean");
+}
+
 function parsePolicies(rawPolicies) {
   if (rawPolicies == null) return [];
   const policies = typeof rawPolicies === "string"
     ? (() => { try { return JSON.parse(rawPolicies); } catch { return null; } })()
     : rawPolicies;
-  if (!Array.isArray(policies) || policies.length > 50) {
-    throw new Failure(503, "Invalid optional Worker translation policy.");
-  }
-  if (!policies.every((p) =>
-    /^[a-f0-9]{16}-\d{2}$/.test(p?.id) &&
-    [p.notice, p.shortText, p.infoUrl].every((s) => typeof s === "string" && s.trim()) &&
-    /^https:\/\/[^\s]+$/i.test(p.infoUrl.trim()) &&
-    Array.isArray(p.countries) &&
-    p.countries.length > 0 &&
-    p.countries.every((c) => c === "*" || /^[A-Z]{2}$/.test(c)))) {
+  if (!Array.isArray(policies) || policies.length > 50 || !policies.every(validPolicy) ||
+      new Set(policies.map(p => p.id)).size !== policies.length) {
     throw new Failure(503, "Invalid optional Worker translation policy.");
   }
   return policies;
@@ -192,13 +358,19 @@ async function removalPolicy(env) {
   return { disabled, removed: new Set(disabled ? [] : ids), revision };
 }
 
+// Desktop caches must also be invalidated when access or attribution changes.
+// Keep the upstream catalog shared across operator policies and plans.
+async function purgeRevision(env, removal) {
+  const plan = env.PLAN_KIND || "commercial";
+  if (plan === "commercial" && env.BIBLES == null) return removal.revision;
+  return sha256Hex(JSON.stringify([removal.revision, plan, env.BIBLES]));
+}
+
 function resolveRequestCountry(request, env) {
-  const cfCountry = typeof request.cf?.country === "string" ? request.cf.country.trim().toUpperCase() : "";
-  if (/^[A-Z]{2}$/.test(cfCountry) && cfCountry !== "XX" && cfCountry !== "T1") {
-    return cfCountry;
+  for (const value of [request.cf?.country, env.DEV_COUNTRY]) {
+    const country = typeof value === "string" ? value.trim().toUpperCase() : "";
+    if (isCountryCode(country) && country !== "XX") return country;
   }
-  const devFallback = typeof env.DEV_COUNTRY === "string" ? env.DEV_COUNTRY.trim().toUpperCase() : "";
-  if (/^[A-Z]{2}$/.test(devFallback)) return devFallback;
   return "";
 }
 
@@ -212,16 +384,16 @@ async function deviceSigningKey(env) {
   );
 }
 
-function deviceTokenMessage(payload, keyId) {
-  // Bind the compact token to the exact signing key without enlarging keyring records.
-  const context = encoder.encode(DEVICE_TOKEN_CONTEXT + keyId);
+function deviceTokenMessage(payload, keyId, country) {
+  // Reconstruct the key and country from each request to keep the token compact.
+  const context = encoder.encode(`${DEVICE_TOKEN_CONTEXT}${keyId}:${country}`);
   const message = new Uint8Array(context.length + payload.length);
   message.set(context);
   message.set(payload, context.length);
   return message;
 }
 
-async function issueDeviceCredential(env, deviceId, keyId, now) {
+async function issueDeviceCredential(env, deviceId, keyId, country, now) {
   const key = await deviceSigningKey(env);
   const exp = Math.floor(now / 1000) + DEVICE_TOKEN_TTL;
   // 16 UUID bytes + 8-byte big-endian expiry + full 32-byte HMAC = 80 token characters.
@@ -229,20 +401,20 @@ async function issueDeviceCredential(env, deviceId, keyId, now) {
   const hex = deviceId.replace(/-/g, "");
   for (let i = 0; i < 16; i += 1) record[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
   new DataView(record.buffer).setBigUint64(16, BigInt(exp));
-  const signature = await crypto.subtle.sign("HMAC", key, deviceTokenMessage(record.subarray(0, 24), keyId));
+  const signature = await crypto.subtle.sign("HMAC", key, deviceTokenMessage(record.subarray(0, 24), keyId, country));
   record.set(new Uint8Array(signature), 24);
   return { deviceId, accessToken: `ems3_${b64urlEncode(record)}`, tokenType: "Bearer", expiresAt: exp * 1000 };
 }
 
-async function verifyDeviceCredential(env, token, device, keyId, now) {
-  if (!env.DEVICE_TOKEN_SECRET) return false;
+async function verifyDeviceCredential(env, token, device, keyId, country, now) {
+  if (!env.DEVICE_TOKEN_SECRET || !country) return false;
   const key = await deviceSigningKey(env);
   try {
     const parts = /^ems3_([A-Za-z0-9_-]{75})$/.exec(token);
     if (!parts) return false;
     const record = base64ToBytes(parts[1].replace(/-/g, "+").replace(/_/g, "/"));
     if (record.length !== 56 || b64urlEncode(record) !== parts[1] || !await crypto.subtle.verify(
-      "HMAC", key, record.subarray(24), deviceTokenMessage(record.subarray(0, 24), keyId),
+      "HMAC", key, record.subarray(24), deviceTokenMessage(record.subarray(0, 24), keyId, country),
     )) return false;
     const uuidHex = Array.from(record.subarray(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
     const expiry = new DataView(record.buffer).getBigUint64(16);
@@ -256,7 +428,7 @@ async function verifyDeviceCredential(env, token, device, keyId, now) {
   }
 }
 
-async function authenticateDevice(request, env, keyId, now) {
+async function authenticateDevice(request, env, keyId, country, now) {
   const rawDevice = (request.headers.get("X-EMS-Device") || "").trim();
   const device = rawDevice.toLowerCase();
   const authorization = request.headers.get("Authorization") || "";
@@ -265,15 +437,19 @@ async function authenticateDevice(request, env, keyId, now) {
     const token = bearer[1];
     // Signed credentials never fall back to the legacy registry on verification failure.
     if (token.startsWith("ems3_")) {
-      if (await verifyDeviceCredential(env, token, device, keyId, now)) return device;
-    } else if (!token.startsWith("ems2_")) {
+      if (await verifyDeviceCredential(env, token, device, keyId, country, now)) return device;
+    } else if (!token.startsWith("ems2_") && env.EMS_DEVICES != null) {
       let devices;
       try {
         devices = typeof env.EMS_DEVICES === "string" ? JSON.parse(env.EMS_DEVICES) : env.EMS_DEVICES;
       } catch {
         throw new Failure(503, "Worker device registry is invalid.");
       }
-      const entry = devices?.[device] || devices?.[rawDevice];
+      if (!devices || typeof devices !== "object" || Array.isArray(devices)) {
+        throw new Failure(503, "Worker device registry is invalid.");
+      }
+      const entry = Object.hasOwn(devices, device) ? devices[device]
+        : Object.hasOwn(devices, rawDevice) ? devices[rawDevice] : null;
       if (entry?.publicKey === keyId && safeEqual(await sha256Hex(token), entry.tokenHash)) return device;
     }
   }
@@ -291,7 +467,44 @@ async function throttle(binding, key, message) {
   if (result?.success !== true) throw new Failure(429, message, 60);
 }
 
-async function handle(request, env, { fetch, cache, openCache, now, signatureNow = now }) {
+function ipBucket(headers) {
+  let ip = headers.get("CF-Connecting-IP")?.trim();
+  if (!ip || !/^[\da-f:.]+$/i.test(ip)) return "unknown";
+  if (!ip.includes(":")) {
+    const octets = ip.split(".");
+    if (octets.length !== 4 || !octets.every(part => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return "unknown";
+    if (Number(octets[0]) < 240) return octets.map(Number).join(".");
+    // Only Cloudflare's Pseudo IPv4 overwrite mode uses Class E addresses.
+    // Ignore this secondary header for ordinary IPv4 and IPv6 connections.
+    ip = headers.get("CF-Connecting-IPv6")?.trim();
+    if (!ip?.includes(":") || !/^[\da-f:.]+$/i.test(ip)) return "unknown";
+  }
+
+  // URL validates IPv6 and canonicalizes case, leading zeros and dotted tails.
+  // Expand :: before taking the first four groups, even when it spans the /64.
+  let host;
+  try {
+    host = new URL(`http://[${ip}]/`).hostname.slice(1, -1);
+  } catch {
+    return "unknown";
+  }
+  const [left, right] = host.split("::");
+  const groups = left ? left.split(":") : [];
+  if (right !== undefined) {
+    const tail = right ? right.split(":") : [];
+    groups.push(...Array(8 - groups.length - tail.length).fill("0"), ...tail);
+  }
+  // IPv4-mapped addresses share their native IPv4 bucket.
+  if (groups[5] === "ffff" && groups.slice(0, 5).every(group => group === "0")) {
+    return groups.slice(6).flatMap(group => {
+      const n = parseInt(group, 16);
+      return [n >> 8, n & 255];
+    }).join(".");
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
+
+async function handle(request, env, { fetch, cache, openCache, now, signatureNow = now, ctx }) {
   const url = new URL(request.url);
   const route = url.pathname;
 
@@ -303,7 +516,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       domain: String(env.WORKER_DOMAIN || "bible-api.ems.church"),
       planKind: String(env.PLAN_KIND || "commercial"),
       protocol: 1,
-      purgeRevision: policy.revision,
+      purgeRevision: await purgeRevision(env, policy),
       disabled: policy.disabled,
     });
   }
@@ -326,13 +539,16 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   }
   // Trust only Cloudflare's edge-provided address, never caller-supplied forwarding headers.
   // Missing addresses share a bucket rather than bypassing throttling in local/proxy setups.
-  const ip = request.headers.get("CF-Connecting-IP")?.trim().toLowerCase() || "unknown";
+  const ip = ipBucket(request.headers);
   const ipKey = `ip:${await sha256Hex(ip)}`;
   await throttle(env.IP_LIMITER, ipKey, "Too many requests from this IP.");
 
   const enrolling = route === "/v1/enroll";
   if (enrolling) {
     if (!env.DEVICE_TOKEN_SECRET) throw new Failure(503, "Public enrollment is not configured.");
+    if (typeof env.DEVICE_TOKEN_SECRET !== "string" || env.DEVICE_TOKEN_SECRET.length < 32) {
+      throw new Failure(503, "Configure the Worker device signing secret.");
+    }
     if (typeof env.ENROLLMENT_PRESSURE?.limit !== "function") throw new Failure(503, "Configure enrollment throttling.");
     await throttle(env.ENROLLMENT_LIMITER, ipKey, "Too many enrollment requests.");
   }
@@ -354,7 +570,9 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   }
   const proof = await verifyRequestSignature(request, body, signatureNow());
   if (!proof) throw new Failure(403, "Invalid EMS request signature. Update EMS and check the system clock.");
-  const device = hasCredentials ? await authenticateDevice(request, env, proof.keyId, now()) : "";
+  const country = resolveRequestCountry(request, env);
+  const device = hasCredentials ? await authenticateDevice(request, env, proof.keyId, country, now()) : "";
+  if (enrolling && !country) throw new Failure(403, "Enrollment requires a known country.");
   if (hasCredentials) await throttle(env.LIMITER, device, "Too many requests.");
   if (route === "/v1/search") {
     await throttle(env.SEARCH_LIMITER, device, "Too many search requests.");
@@ -362,15 +580,15 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
 
   const operation = enrolling && hasCredentials ? "renew" : route.slice(4);
   const submission = request.headers.get("X-EMS-Altcha");
-  let secret, claim;
+  let secret, claim, ticket;
   try {
     // View reporting still requires a valid signature, but never a puzzle.
     if (operation !== "view") secret = await challengeSecret(env);
-    const ticket = secret && submission
-      ? await verifyWork(submission, secret, proof.keyId, device, operation) : null;
+    ticket = secret && submission
+      ? await verifyWork(submission, secret, proof.keyId, device, operation, request.headers.get("Content-Digest")) : null;
     if (operation === "enroll" && !ticket) {
       // Issue a stateless first challenge. The object checks the key's
-      // current minimum cost when the client returns a valid solution.
+      // required prefix when the client returns a valid solution.
       claim = { status: "challenge", count: 0 };
     } else if (operation === "enroll" && ticket.requestNonce === proof.nonce) {
       claim = { status: "replay" };
@@ -381,8 +599,10 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     if (claim?.status === "challenge" && secret) {
       // Detect bursts of installations rotating keys behind one IP.
       const pressure = operation === "enroll" && !(await env.ENROLLMENT_PRESSURE.limit({ key: ipKey })).success;
-      return json(428, { error: "A fresh EMS proof of work is required." },
-        await challengeHeader(secret, proof.keyId, device, operation, claim.count, { pressure, requestNonce: proof.nonce }));
+      const headers = await challengeHeader(secret, proof.keyId, device, operation, {
+        count: claim.count, pressure, requestNonce: proof.nonce,
+      });
+      return json(428, { error: "A fresh EMS proof of work is required." }, headers);
     }
   } catch {
     throw new Failure(503, "Request protection is unavailable.");
@@ -391,10 +611,10 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   if (claim?.status !== "ok") throw new Failure(503, "Request protection is unavailable.");
 
   async function success(data, nextDevice = device) {
-    return json(200, data, await challengeHeader(secret, proof.keyId, nextDevice, nextScope(operation), claim.count));
+    return json(200, data, await challengeHeader(secret, proof.keyId, nextDevice, nextScope(operation)));
   }
   if (enrolling) {
-    const credential = await issueDeviceCredential(env, device || crypto.randomUUID(), proof.keyId, now());
+    const credential = await issueDeviceCredential(env, device || crypto.randomUUID(), proof.keyId, country, now());
     return success(credential, credential.deviceId);
   }
 
@@ -410,9 +630,18 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   }
 
   if (removal.removed.has(input.id)) throw new Failure(403, "Translation unavailable.");
-  const country = resolveRequestCountry(request, env);
+  const query = route === "/v1/search" ? searchQuery(input.query) : null;
   const policies = parsePolicies(env.BIBLES);
   const planKind = String(env.PLAN_KIND || "commercial");
+  if (route !== "/v1/versions" && (typeof input.id !== "string" || !/^[a-f0-9]{16}-\d{2}$/.test(input.id))) {
+    throw new Failure(403, "Translation unavailable.");
+  }
+  if (route === "/v1/chapter" && (typeof input.chapter !== "string" || !/^[A-Z0-9]{3}\.[1-9]\d{0,2}$/.test(input.chapter))) {
+    throw new Failure(400, "Invalid chapter.");
+  }
+  if (!country) {
+    throw new Failure(403, route === "/v1/versions" ? "No translations enabled here." : "Translation unavailable.");
+  }
 
   // Catalog entries are shared across users/countries; authorization is applied after retrieval.
   if (openCache) cache = await optionalCache("open", openCache);
@@ -421,66 +650,42 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   );
   const storageKey = cache && await cacheEncryptionKey(env);
 
+  let installation;
   async function load(path, normalize, updatedAt = "", {
-    cacheScope, maxAge = MAX_AGE, maxBytes = 2 * 1024 * 1024,
+    cacheScope, maxAge = MAX_AGE, maxBytes = 2 * 1024 * 1024, kind = operation,
   } = {}) {
     const hash = await sha256Hex(JSON.stringify([cacheScope, path, updatedAt]));
     // Authenticate the exact cache slot, including route, policy and revision.
     const additionalData = encoder.encode(hash);
     const key = new Request(`${url.origin}/_ems_bible/${hash}`);
-    const hit = cache ? await optionalCache("match", () => cache.match(key)) : null;
-    if (hit) {
-      try {
-        // 12-byte random IV followed by AES-GCM ciphertext and its 16-byte tag.
-        const bytes = await readBytes(hit, maxBytes + 28);
-        const record = await decryptPayload(storageKey, bytes, additionalData);
-        const age = now() - record.at;
-        if (age >= 0 && age < maxAge) return record;
-      } catch {}
-      await optionalCache("delete", () => cache.delete(key));
-    }
-    const at = now();
-    let res;
-    try {
-      res = await fetch(API + path, {
-        headers: { "api-key": env.API_BIBLE_KEY, Accept: "application/json" },
-        cache: "no-store",
-        // Manual mode works on older runtimes and never forwards the API key.
-        redirect: "manual",
-        signal: AbortSignal.timeout(8000),
-      });
-    } catch (error) {
-      throw upstreamFailure(error);
-    }
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      if ([301, 302, 303, 307, 308].includes(res.status)) throw new Failure(502, "API.Bible returned an unexpected redirect.");
-      if (res.status === 429) throw new Failure(429, "API.Bible request limit reached.");
-      if ([401, 403, 404].includes(res.status)) throw new Failure(403, "API.Bible content unavailable.");
-      throw new Failure(502, "API.Bible request failed.");
-    }
-    let value;
-    try {
-      value = await readJson(res, maxBytes);
-    } catch (error) {
-      if (error?.name === "TimeoutError" || error?.name === "AbortError") throw upstreamFailure(error);
-      throw new Failure(502, "API.Bible returned an invalid or oversized response.");
-    }
-    const record = { at, data: normalize(value) };
-    value = null;
-    if (cache) {
-      await optionalCache("put", async () => {
-        const ciphertext = await encryptPayload(storageKey, record, additionalData, maxBytes);
-        await cache.put(key, new Response(ciphertext, {
-          headers: {
-            "Content-Type": "application/octet-stream",
-            "Cache-Control": `public, max-age=${Math.floor(maxAge / 1000)}`,
-            "Cache-Tag": "ems-bible",
-          },
-        }));
-      });
-    }
-    return record;
+    return singleFlight(key.url, ctx, async () => {
+      // Share the parsed cache hit too. A burst should only buffer and
+      // decrypt one copy of the catalog per isolate.
+      if (cache) {
+        const record = await readCachedRecord(cache, key, storageKey, additionalData, maxBytes, maxAge, now);
+        if (record) return record;
+      }
+      // Use the verified signing key across countries, device IDs and renewals.
+      installation ??= (await sha256Hex("EMS:upstream:" + proof.keyId)).slice(0, 32);
+      await reserveMiss(env, kind, installation, ticket?.extraWork === true, () =>
+        challengeHeader(secret, proof.keyId, device, operation, { extraDigest: request.headers.get("Content-Digest") }));
+      const at = now();
+      const data = normalize(await fetchUpstream(fetch, env.API_BIBLE_KEY, path, maxBytes));
+      const record = { at, data };
+      if (cache) {
+        await optionalCache("put", async () => {
+          const ciphertext = await encryptPayload(storageKey, record, additionalData, maxBytes);
+          await cache.put(key, new Response(ciphertext, {
+            headers: {
+              "Content-Type": "application/octet-stream",
+              "Cache-Control": `public, max-age=${Math.floor(maxAge / 1000)}`,
+              "Cache-Tag": "ems-bible",
+            },
+          }));
+        });
+      }
+      return record;
+    });
   }
 
   const catalog = await load(
@@ -490,12 +695,12 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       return compactCatalog(value.data).filter(bible => !removal.removed.has(bible.id));
     },
     "",
-    { cacheScope: catalogScope, maxAge: CATALOG_MAX_AGE, maxBytes: 8 * 1024 * 1024 },
+    { cacheScope: catalogScope, maxAge: CATALOG_MAX_AGE, maxBytes: 8 * 1024 * 1024, kind: "catalog" },
   );
   if (route === "/v1/versions") {
     const versions = availableBibles(catalog.data, policies, country, planKind);
     if (!versions.length) throw new Failure(403, "No translations enabled here.");
-    return success({ versions, planKind, purgeRevision: removal.revision });
+    return success({ versions, planKind, purgeRevision: await purgeRevision(env, removal) });
   }
 
   // Re-check current catalog permissions before serving any cached Scripture.
@@ -510,15 +715,19 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   if (route === "/v1/books") {
     const books = await load(
       `${prefix}/books?include-chapters=true`,
-      (value) => bookMetadata(value.data),
+      (value) => {
+        try {
+          return bookMetadata(value?.data);
+        } catch {
+          throw new Failure(502, "API.Bible returned invalid book metadata.");
+        }
+      },
       bible.updatedAt, { cacheScope: scope },
     );
     return success({ books: books.data });
   }
 
   if (route === "/v1/search") {
-    const query = typeof input.query === "string" ? input.query.trim() : "";
-    if (!query || query.length > 200) throw new Failure(400, "Invalid search query.");
     const limit = Number.isInteger(input.limit) ? Math.max(1, Math.min(50, input.limit)) : 25;
     const offset = Number.isInteger(input.offset) ? Math.max(0, Math.min(500, input.offset)) : 0;
     const searchParams = new URLSearchParams({
@@ -529,14 +738,17 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     });
     const searchRecord = await load(
       `${prefix}/search?${searchParams.toString()}`,
-      ({ data, meta }) => {
+      (value) => {
+        const data = value?.data;
+        const meta = value?.meta;
         const token = meta?.fumsToken;
         if (typeof token !== "string" || !token.trim() || token.length > 4096) {
           throw new Failure(502, "Invalid search response or missing FUMS token.");
         }
+        const rawTotal = Number(data?.total);
         return {
           results: searchRows(data),
-          total: Number(data?.total) || 0,
+          total: Number.isSafeInteger(rawTotal) && rawTotal >= 0 ? rawTotal : 0,
           token,
         };
       },
@@ -552,15 +764,14 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     });
   }
 
-  if (typeof input.chapter !== "string" || !/^[A-Z0-9]{3}\.[1-9]\d{0,2}$/.test(input.chapter)) {
-    throw new Failure(400, "Invalid chapter.");
-  }
   const path =
     `${prefix}/chapters/${input.chapter}` +
     "?content-type=json&include-notes=false&include-titles=false&include-chapter-numbers=false&include-verse-numbers=true";
   const chapter = await load(
     path,
-    ({ data, meta }) => {
+    (value) => {
+      const data = value?.data;
+      const meta = value?.meta;
       const token = meta?.fumsToken;
       if (
         typeof token !== "string" ||
@@ -595,7 +806,7 @@ export async function serve(request, env, runtime) {
     return await handle(request, env, runtime);
   } catch (error) {
     const route = new URL(request.url).pathname;
-    const operation = ["/v1/enroll", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"]
+    const operation = ["/v1/health", "/v1/enroll", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"]
       .includes(route) ? route.slice(4) : "unknown";
     if (!(error instanceof Failure) || error.status >= 500) {
       // Never log request bodies, credentials, Scripture, or subrequest URLs.
@@ -604,7 +815,7 @@ export async function serve(request, env, runtime) {
         category: error instanceof Failure ? error.message : "unexpected" });
     }
     if (error instanceof Failure) return json(error.status, { error: error.message },
-      error.retryAfter ? { "Retry-After": String(error.retryAfter) } : {});
+      error.retryAfter ? { "Retry-After": String(error.retryAfter) } : error.headers);
     return json(502, { error: "Bible service temporarily unavailable." });
   }
 }
@@ -613,14 +824,21 @@ export async function deliverViews(batch, send = fetch) {
   await Promise.all(
     batch.messages.map(async (message) => {
       try {
+        const body = message.body;
+        if (!body || typeof body !== "object" || Array.isArray(body) || typeof body.t !== "string" || !body.t.trim()) {
+          throw new Error();
+        }
+        const params = new URLSearchParams({ t: body.t });
+        if (typeof body.dId === "string") params.set("dId", body.dId);
+        if (typeof body.sId === "string") params.set("sId", body.sId);
         const url = new URL("https://fums.api.bible/f3");
-        url.search = new URLSearchParams(message.body).toString();
+        url.search = params.toString();
         const res = await send(url.href, {
           cache: "no-store",
           redirect: "manual",
           signal: AbortSignal.timeout(8000),
         });
-        await res.body?.cancel();
+        await res.body?.cancel().catch(() => {});
         if (!res.ok) throw new Error();
         message.ack();
       } catch {
@@ -632,10 +850,10 @@ export async function deliverViews(batch, send = fetch) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const openCache = typeof caches !== "undefined" && caches?.open
       ? () => caches.open("ems-bible-v2") : null;
-    return serve(request, env, { fetch, openCache, now: Date.now });
+    return serve(request, env, { fetch, openCache, now: Date.now, ctx });
   },
   queue(batch) {
     return deliverViews(batch);

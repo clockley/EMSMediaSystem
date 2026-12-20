@@ -18,15 +18,22 @@ const NT_BOOK_IDS = new Set([
   "1PE", "2PE", "1JN", "2JN", "3JN", "JUD", "REV",
 ]);
 
+function trimmedString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
 export function isAuthorizedVersionKjv(bible) {
-  const abbr = String(bible?.abbreviation || bible?.abbreviationLocal || "").trim();
-  const name = String(bible?.name || bible?.nameLocal || "").trim();
-  if (/^(?:NKJV|MKJV|KJ21|RKJV)/i.test(abbr) || /\bnew king james\b/i.test(name)) {
+  const abbrs = [trimmedString(bible?.abbreviation), trimmedString(bible?.abbreviationLocal)].filter(Boolean);
+  const names = [trimmedString(bible?.name), trimmedString(bible?.nameLocal)].filter(Boolean);
+  if (
+    abbrs.some((abbr) => /^(?:NKJV|MKJV|KJ21|RKJV)/i.test(abbr)) ||
+    names.some((name) => /\bnew king james\b/i.test(name))
+  ) {
     return false;
   }
   return (
-    /^(?:KJV|AV|KJA|ENGKJV)/i.test(abbr) ||
-    /^(?:the )?(?:holy bible,? )?(?:king james|authori[sz]ed version)\b/i.test(name)
+    abbrs.some((abbr) => /^(?:(?:ENG)?KJV|KJA|AV(?:$|[^A-Z]))/i.test(abbr)) ||
+    names.some((name) => /^(?:the )?(?:holy bible,? )?(?:king james|authori[sz]ed(?: \(king james\))? version)\b/i.test(name))
   );
 }
 
@@ -119,7 +126,8 @@ export function bookMetadata(data) {
   if (!Array.isArray(data)) throw new Error("Invalid books");
   const books = [];
   for (const book of data) {
-    if (!/^[A-Z0-9]{3}$/.test(book?.id) || !book.name || !Array.isArray(book.chapters)) {
+    const name = trimmedString(book?.name);
+    if (!/^[A-Z0-9]{3}$/.test(book?.id) || !name || !Array.isArray(book.chapters)) {
       continue;
     }
     const numbers = book.chapters
@@ -131,14 +139,16 @@ export function bookMetadata(data) {
       : NT_BOOK_IDS.has(book.id)
         ? "NT"
         : "DC";
+    const nameLong = trimmedString(book.nameLong);
+    const abbreviation = trimmedString(book.abbreviation) || book.id;
     const aliases = [book.id];
-    if (book.nameLong && book.nameLong !== book.name) aliases.push(book.nameLong);
+    if (nameLong && nameLong !== name) aliases.push(nameLong);
     books.push({
       id: books.length + 1,
       code: book.id,
-      name: String(book.name).trim(),
-      title: String(book.nameLong || book.name).trim(),
-      abbreviation: String(book.abbreviation || book.id).trim(),
+      name,
+      title: nameLong || name,
+      abbreviation,
       testament,
       aliases,
       chapters: Math.max(...numbers),
@@ -204,10 +214,10 @@ export function compactCatalog(data) {
     }
     if (!grants.size) continue;
     catalog.push({
-      id: bible.id, updatedAt: bible.updatedAt || "",
-      abbreviation: String(bible.abbreviationLocal || bible.abbreviation).trim(),
-      name: String(bible.nameLocal || bible.name).trim(),
-      language: String(bible.language?.name || bible.language?.id || "").trim(),
+      id: bible.id, updatedAt: trimmedString(bible.updatedAt),
+      abbreviation: trimmedString(bible.abbreviationLocal) || trimmedString(bible.abbreviation),
+      name: trimmedString(bible.nameLocal) || trimmedString(bible.name),
+      language: trimmedString(bible.language?.name) || trimmedString(bible.language?.id),
       copyright: typeof bible.copyright === "string" ? bible.copyright.trim() : "",
       countries: [...grants].join(" "), kjv: isAuthorizedVersionKjv(bible),
     });

@@ -1,9 +1,50 @@
 // Test-only entry point. Advance time in this isolated Worker without waiting
 // for real alarms or adding maintenance methods to the production RPC surface.
-import { RequestNonces as Nonces } from "../src/worker.mjs";
+import { RequestNonces as Nonces, UpstreamBreaker as Breaker } from "../src/worker.mjs";
 export { default } from "../src/worker.mjs";
 
+export class UpstreamBreaker extends Breaker {
+  // Keep the simulated clock ahead of the runtime's real alarm scheduler.
+  async reserveAt(time, kind, installation, extraWork = false) {
+    const original = Date.now;
+    Date.now = () => Date.UTC(2099, 0, 1) + time;
+    try {
+      if (kind === "alarm") {
+        await this.ctx.storage.deleteAlarm();
+        return await this.alarm();
+      }
+      return await this.reserve(kind, installation, extraWork);
+    } finally {
+      Date.now = original;
+    }
+  }
+
+  seedLegacy(all, searches) {
+    const timestamp = offset => Date.UTC(2099, 0, 1) + offset;
+    this.ctx.storage.kv.put("misses", { all: all.map(timestamp), searches: searches.map(timestamp) });
+  }
+
+  async snapshot() {
+    const { kv } = this.ctx.storage;
+    return JSON.stringify({
+      alarm: await this.ctx.storage.getAlarm(),
+      metrics: kv.get("metrics"),
+      stored: kv.get("misses")?.all.length ?? 0,
+    });
+  }
+
+  resetInstance() {
+    this.ctx.abort("test restart");
+  }
+}
+
 export class RequestNonces extends Nonces {
+  seedLegacyWork(id, time) {
+    const { sql } = this.ctx.storage;
+    sql.exec("CREATE TABLE work (id TEXT PRIMARY KEY, spent INTEGER NOT NULL, expires INTEGER NOT NULL)");
+    sql.exec("INSERT INTO work VALUES (?, ?, ?)", id, time, time + 120_000);
+  }
+
   async runAt(time, ...claim) {
     const original = Date.now;
     Date.now = () => time;
@@ -21,7 +62,15 @@ export class RequestNonces extends Nonces {
   }
 
   simulateLegacyStorage() {
-    this.ctx.storage.kv.delete("idleUntil");
+    const { kv } = this.ctx.storage;
+    kv.delete("idleUntil");
+    kv.put("enrolledAt", Date.now());
+    kv.put("contentSpends", [Date.now()]);
+  }
+
+  hasPricingHistory() {
+    const { kv } = this.ctx.storage;
+    return kv.get("enrolledAt") !== undefined || kv.get("contentSpends") !== undefined;
   }
 
   async snapshot() {

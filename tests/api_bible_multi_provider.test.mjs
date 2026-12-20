@@ -103,9 +103,11 @@ async function createHarness(t, { safeStorage = null } = {}) {
   const handshakes = [];
   const serverErrors = [];
   const credentials = { entries: new Map(), calls: [], fail: null };
+  const cf = { country: "US" };
 
   const workerEnv = {
     REQUEST_NONCES: nonceStore(),
+    UPSTREAM_BREAKER: { getByName: () => ({ reserve: async () => ({ status: "ok" }) }) },
     WORKER_DOMAIN: "bible-api.ems.church",
     PLAN_KIND: "commercial",
     CACHE_REVISION: "1",
@@ -200,7 +202,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
         headers: req.headers,
         body: req.method === "POST" ? Buffer.concat(chunks) : undefined,
       });
-      Object.defineProperty(cfReq, "cf", { value: { country: "US" } });
+      Object.defineProperty(cfReq, "cf", { value: { ...cf } });
       const cfRes = await serve(cfReq, workerEnv, {
         fetch: upstreamFetch,
         cache: null,
@@ -328,7 +330,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
     get record() { return settingsState[WEB_BIBLE_SETTINGS_KEY].providers.apibible; },
     get localId() { return settingsState[WEB_BIBLE_SETTINGS_KEY].deviceId; },
     get credential() { return credentials.entries.get(`apibible:${this.localId}`); },
-    origin, settingsState, settingsWrites, workerEnv, catalog, credentials, requests, handshakes, issued, queuedViews, openedUrls,
+    origin, settingsState, settingsWrites, workerEnv, cf, catalog, credentials, requests, handshakes, issued, queuedViews, openedUrls,
     async status() {
       const result = await bibleService.handleRpc("bible.providers.list", [], OPERATOR);
       return result.providers.find((provider) => provider.providerId === "apibible");
@@ -811,6 +813,86 @@ test("a pre-signature desktop token is replaced once and the new credential surv
   assert.equal((await harness.status()).connected, true);
   assert.equal(harness.issued.length, 1);
   assert.equal(harness.credential.token, upgraded);
+});
+
+test("a country change during active use re-enrolls once and retries the read", async (t) => {
+  const harness = await createHarness(t);
+  harness.catalog[0].countries.push({ id: "GB" });
+  assert.equal((await harness.status()).connected, true);
+  const child = harness.webClient.child;
+  const version = "apibible." + harness.catalog[0].id;
+  harness.cf.country = "GB";
+  const read = () => harness.service.handleRpc("bible.getBookInfo", [version, "John"]);
+  assert.deepEqual(await Promise.all([read(), read()]), [3, 3]);
+  assert.equal(harness.issued.length, 2);
+  assert.notEqual(harness.issued[1].deviceId, harness.issued[0].deviceId);
+  assert.equal(harness.credential.token, harness.issued[1].accessToken);
+  assert.ok(harness.requests.some(r => r.path === "/v1/books" && r.status === 401));
+
+  // A metadata refresh can also be the first network request after travel.
+  await harness.service.purgeProviderCache();
+  harness.cf.country = "US";
+  const versions = await harness.service.handleRpc("bible.getVersions", []);
+  assert.ok(versions.some(v => v.abbreviation === version));
+  assert.equal(harness.issued.length, 3);
+  assert.equal(harness.credential.token, harness.issued[2].accessToken);
+  assert.equal(harness.webClient.child, child);
+  assertNoSecrets(harness, versions);
+});
+
+test("a country change on a view replaces the credential without replaying the old receipt", async t => {
+  const harness = await createHarness(t);
+  const usOnly = "de4e12af7f28f599-02";
+  harness.catalog.push({ ...harness.catalog[0], id: usOnly, countries: [{ id: "US" }] });
+  harness.catalog[0].countries.push({ id: "GB" });
+  const version = "apibible." + harness.catalog[0].id;
+  const read = () => harness.service.handleRpc("bible.getPassage", [version, "John 3:16"]);
+  const report = passage => harness.service.reportUsage({ version, viewId: passage.attribution.viewId });
+  await harness.service.handleRpc("bible.getVersions", []);
+  assert.ok(harness.service.allowedAttributionUrls.has("apibible." + usOnly));
+  const passage = await read();
+  harness.cf.country = "GB";
+  assert.equal((await report(passage)).accepted, false);
+  assert.equal(harness.issued.length, 2);
+  assert.equal(harness.service.allowedAttributionUrls.has("apibible." + usOnly), false);
+  assert.equal((await harness.status()).pendingViews, 0);
+  assert.deepEqual(harness.requests.filter(r => r.path === "/v1/view").map(r => r.status), [401]);
+  assert.equal(harness.queuedViews.length, 0);
+  assert.equal((await report(await read())).accepted, true);
+  assert.deepEqual(harness.queuedViews.map(v => v.dId), [harness.issued[1].deviceId]);
+});
+
+test("travel recovery stops if the new credential is also rejected", async (t) => {
+  const harness = await createHarness(t);
+  assert.equal((await harness.status()).connected, true);
+  // The network changes again between enrollment and the versions probe.
+  Object.defineProperty(harness.cf, "country", { get: () => harness.issued.length === 1 ? "GB" : "US" });
+  const version = "apibible." + harness.catalog[0].id;
+  await assert.rejects(harness.service.handleRpc("bible.getBookInfo", [version, "John"]), { code: -32001 });
+  assert.equal(harness.issued.length, 2);
+  assert.equal(harness.requests.at(-1).status, 401);
+});
+
+test("an unknown country blocks enrollment without blaming the signature", async (t) => {
+  const harness = await createHarness(t);
+  harness.cf.country = "XX";
+  const status = await harness.status();
+  assert.equal(status.lastError, "Enrollment requires a known country.");
+  assert.equal(harness.issued.length, 0);
+  assert.equal(harness.handshakes.length, 0);
+});
+
+test("a rejected static credential never triggers public enrollment on a read", async (t) => {
+  const safeStorage = createFakeSafeStorage();
+  const harness = await createHarness(t, { safeStorage });
+  seedLegacyCredentials(harness, safeStorage);
+  assert.equal((await harness.status()).connected, true);
+  delete harness.workerEnv.EMS_DEVICES;
+  const version = "apibible." + harness.catalog[0].id;
+  await assert.rejects(harness.service.handleRpc("bible.getBookInfo", [version, "John"]), { code: -32001 });
+  assert.equal((await harness.status()).connected, false);
+  assert.equal(harness.credential.token, LEGACY_TOKEN);
+  assert.equal(harness.issued.length, 0);
 });
 
 test("signed credentials renew, expire, and recover from Worker signing-key rotation", async (t) => {

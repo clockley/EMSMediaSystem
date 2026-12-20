@@ -7,6 +7,8 @@ namespace WebBibleRpc;
 // Keep at most one unspent proof per operation, with a single solver overall.
 internal sealed class ProofOfWork : IDisposable
 {
+    private const int WorkCost = 32;
+
     private sealed record Job(string Origin, string Device, string Scope, long ExpiresAt,
         CancellationTokenSource Stop, Task<string?> Result) : IDisposable
     {
@@ -41,18 +43,22 @@ internal sealed class ProofOfWork : IDisposable
             var p = root.GetProperty("parameters");
             var data = p.GetProperty("data");
             var cost = p.GetProperty("cost").GetInt32();
-            var expires = p.GetProperty("expiresAt").GetInt64();
+            if (p.GetProperty("keyPrefix").GetString() is not string prefix) return false;
+            var now = Now;
+            var expires = Math.Min(now + 120, p.GetProperty("expiresAt").GetInt64());
             var nonce = p.GetProperty("nonce").GetString();
             var salt = p.GetProperty("salt").GetString();
             // Never let response data select arbitrary algorithms or resource limits.
+            var validPrefix = prefix == "0000" || (scope == "enroll" && prefix == "000");
             if (p.GetProperty("algorithm").GetString() != "PBKDF2/SHA-256" ||
-                p.GetProperty("keyPrefix").GetString() != "00" || p.GetProperty("keyLength").GetInt32() != 32 ||
-                p.TryGetProperty("keySignature", out _) || cost is < 1 or > 8000 || expires <= Now ||
+                cost != WorkCost || !validPrefix ||
+                p.GetProperty("keyLength").GetInt32() != 32 ||
+                p.TryGetProperty("keySignature", out _) || expires <= now ||
                 data.GetProperty("keyId").GetString() != keyId || data.GetProperty("scope").GetString() != scope ||
                 data.GetProperty("device").GetString() != device ||
                 !Hex(nonce, 32) || !Hex(salt, 32) || !Hex(root.GetProperty("signature").GetString(), 64)) return false;
             var challenge = new Challenge { Parameters = new ChallengeParameters {
-                Algorithm = "PBKDF2/SHA-256", KeyPrefix = "00", KeyLength = 32, Cost = cost,
+                Algorithm = "PBKDF2/SHA-256", KeyPrefix = prefix, KeyLength = 32, Cost = cost,
                 Nonce = nonce!, Salt = salt!, ExpiresAt = expires
             }};
             foreach (var old in pending.Where(j => j.ExpiresAt <= Now || j.Scope == scope || j.Origin != origin || j.Device != device).ToArray())
@@ -65,8 +71,8 @@ internal sealed class ProofOfWork : IDisposable
                 pending[0].Dispose();
                 pending.RemoveAt(0);
             }
-            var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-            pending.Add(new(origin, device, scope, Math.Min(Now + 120, expires), stop,
+            var stop = new CancellationTokenSource(TimeSpan.FromSeconds(expires - now));
+            pending.Add(new(origin, device, scope, expires, stop,
                 Solve(challenge, root.Clone(), stop.Token)));
             return true;
         }
@@ -86,10 +92,15 @@ internal sealed class ProofOfWork : IDisposable
             await solver.WaitAsync(ct);
             try
             {
+                // Waiting for a speculative job still counts toward expiry. Start
+                // the solve budget only when this challenge gets the solver.
+                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                budget.CancelAfter(TimeSpan.FromSeconds(challenge.Parameters.KeyPrefix == "0000" ? 30 : 6));
+                var token = budget.Token;
                 var solution = await Task.Run(() => AltchaPow.SolveChallenge(new SolveChallengeOptions
                 {
                     Challenge = challenge, DeriveKey = KeyDerivation.Pbkdf2
-                }, ct), ct);
+                }, token), token);
                 if (solution == null) return null;
                 // Echo the exact signed parameters, including ALTCHA metadata.
                 using var buffer = new MemoryStream();

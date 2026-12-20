@@ -70,11 +70,14 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                 else foreach (var p in providers) p.PurgeCache();
                 return new JsonObject { ["purged"] = true };
             case "bible.getVersions":
+                string? providerId = args.ElementAtOrDefault(0).StringValue();
                 var versions = new List<BibleVersion>();
                 foreach (var p in providers)
                 {
+                    if (providerId != null && p.Id != providerId) continue;
                     try { versions.AddRange(await p.Versions()); }
-                    catch (RpcError) { /* Leave unavailable providers out of the aggregate. */ }
+                    // Only a provider-specific request can identify which credential to replace.
+                    catch (RpcError ex) when (providerId == null || ex.Code != -32001) { /* Omit unavailable providers. */ }
                 }
                 return versions.ToArray();
             case "bible.reportUsage":
@@ -84,7 +87,7 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                 foreach (var p in providers)
                 {
                     try { return await p.ReportUsage(usage); }
-                    catch (RpcError) { /* A receipt without a version can belong to any provider. */ }
+                    catch (RpcError ex) when (ex.Code != -32001) { /* A receipt without a version can belong to any provider. */ }
                 }
                 throw RpcError.Runtime("Bible view receipt was not found or has expired.");
         }
