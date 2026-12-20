@@ -696,6 +696,7 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
 
   const cleanup = () => {
     if (timer !== null) clearTimeout(timer);
+    targetWebContents.removeListener("did-finish-load", armTimeout);
     ipcMain.removeListener("audience-output-ready", handleReady);
     ipcMain.removeListener("audience-output-failed", handleFailure);
     targetWindow.removeListener("closed", handleClosed);
@@ -723,6 +724,12 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
   const handleClosed = () => {
     settle(rejectPromise, new Error("Audience output closed while it was loading"));
   };
+  const armTimeout = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      settle(rejectPromise, new Error("Audience output timed out while starting"));
+    }, AUDIENCE_BOOTSTRAP_TIMEOUT_MS);
+  };
 
   const promise = new Promise((resolve, reject) => {
     resolvePromise = resolve;
@@ -730,9 +737,10 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
     ipcMain.on("audience-output-ready", handleReady);
     ipcMain.on("audience-output-failed", handleFailure);
     targetWindow.on("closed", handleClosed);
-    timer = setTimeout(() => {
-      settle(reject, new Error("Audience output timed out while starting"));
-    }, AUDIENCE_BOOTSTRAP_TIMEOUT_MS);
+    // A cold renderer can spend much of the startup budget loading the page.
+    // Give media initialization its full deadline once the page has loaded.
+    targetWebContents.once("did-finish-load", armTimeout);
+    armTimeout();
   });
 
   return {
@@ -2035,9 +2043,9 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       for (const arg of incomingAdditionalArgs) {
         if (typeof arg !== "string" || arg.length === 0 || arg.startsWith("-")) continue;
         let candidateArg = arg;
-        if (arg.startsWith("__mediafilename=")) {
+        if (arg.startsWith("__mediafile-ems=") || arg.startsWith("__mediafilename=")) {
           try {
-            candidateArg = decodeURIComponent(arg.slice("__mediafilename=".length));
+            candidateArg = decodeURIComponent(arg.slice(arg.indexOf("=") + 1));
           } catch {
             continue;
           }
@@ -2057,7 +2065,6 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
     }
     const finalWindowOptions = {
       ...restWindowOptions,
-      backgroundThrottling: false,
       backgroundColor: audienceContentKind === "none" ? "#00000000" : MEDIA_WINDOW_BACKGROUND_COLOR,
       transparent: true,
       fullscreen: true,
@@ -2066,6 +2073,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       ...fullscreenWindowBoundsForDisplay(targetSelection.display),
       webPreferences: {
         ...incomingPrefs,
+        backgroundThrottling: false,
         // devTools: isDevMode ? true : incomingPrefs.devTools,
         // Electron 45's sandbox preload reader rejects otherwise valid paths
         // containing `..`. Own this path in main rather than accepting a
@@ -2199,7 +2207,6 @@ async function handleCreateLowerThirdWindow(event, windowOptions, displayIndex) 
   const creationPromise = measurePerformance("Creating lower third window", async () => {
     const createdLowerThirdWindow = new BrowserWindow({
       ...restWindowOptions,
-      backgroundThrottling: false,
       backgroundColor,
       transparent: false,
       fullscreen: true,
@@ -2209,6 +2216,7 @@ async function handleCreateLowerThirdWindow(event, windowOptions, displayIndex) 
       ...fullscreenWindowBoundsForDisplay(targetSelection.display),
       webPreferences: {
         ...incomingPrefs,
+        backgroundThrottling: false,
         preload: path.join(derivedSrcDir, "media-window", "media_preload.min.js"),
         session: mediaPresentationSession,
       },

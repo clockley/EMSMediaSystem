@@ -240,6 +240,118 @@ test("an obsolete queue start failure leaves a newer take's state alone", async 
   assert.equal(patches.length, beforeSupersession);
 });
 
+test("preview clicks during startup leave the live item alone and cue only the latest selection", async () => {
+  const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const preview = functionSource(renderer, "async function onQueueItemActivate(", "function revealSchedulePreviewForLibraryPath(");
+  for (const output of ["pptx", "lower-third", "cancel", "replace", "remove", "stop"]) {
+    const coordinator = new PlaybackTransitionCoordinator();
+    const live = { type: output === "pptx" ? "pptx" : "bible" };
+    const first = { path: "first.mp4" };
+    const latest = { path: "latest.mp4" };
+    const queue = [live, first, latest];
+    const cues = [];
+    let started = false;
+    const state = vm.createContext({
+      audiencePlaybackCoordinator: coordinator, mediaQueue: queue, currentQueueIndex: 0,
+      isActiveMediaWindow: () => started && output !== "lower-third",
+      isLocalAppWindowPresentationActive: () => false, isQueuePresentationActive: () => started,
+      isAudienceLogoHoldActive: () => false, isAnyAudienceHoldActive: () => false,
+      setSelectedQueueAnchor() {}, hideMediaLibraryWorkspaceForSchedulePreview() {},
+      syncPreviewStackSurface() {},
+      loadQueueItemIntoPreviewCue: async index => cues.push(queue[index]),
+      loadQueueItemIntoControlWindow: assert.fail,
+    });
+    vm.runInContext(preview, state);
+    const token = coordinator.begin(live);
+    const attempts = [state.onQueueItemActivate(1), state.onQueueItemActivate(2)];
+    await Promise.resolve();
+    assert.deepEqual(cues, []);
+    assert.equal(state.currentQueueIndex, 0);
+    queue.splice(1, 2, latest, first);
+    if (output === "remove") queue.splice(1, 1);
+    if (output === "cancel") coordinator.cancel();
+    else if (output === "replace") coordinator.begin(first);
+    else {
+      started = true;
+      coordinator.complete(token);
+      if (output === "stop") coordinator.cancel();
+    }
+    await Promise.all(attempts);
+    assert.deepEqual(cues, ["pptx", "lower-third"].includes(output) ? [latest] : [], output);
+    assert.equal(state.currentQueueIndex, 0);
+  }
+});
+
+test("Show Now sends text to the audience even with an audio-only preview loaded", async () => {
+  const code = functionSource(runtimeSource, "async function createMediaWindow(", "\nexport {");
+  const coordinator = new PlaybackTransitionCoordinator();
+  const entry = { message: "Test verse" };
+  let displayed;
+  const state = vm.createContext({
+    audiencePlaybackCoordinator: coordinator, createAudiencePlaybackId: () => "text",
+    video: { volume: 1, currentTime: 0 }, audioOnlyFile: true, playAudioOnlyLocally: assert.fail,
+    mediaQueue: [], currentQueueIndex: -1, currentMode: 1, MEDIAPLAYER: 1, STREAMPLAYER: 2,
+    performance, itc: 0, playbackTraceEnabled: false, isActiveMediaWindow: () => false,
+    document: { getElementById: id => id === "dspSelct" ? { value: "display" } : null },
+    setSharedRendererState: patch => Object.assign(state, patch),
+    networkPreviewMirrorLiveEdgeMatches: () => false, isQueueItemBible: () => true,
+    isQueueItemSong: () => false, loopEnabledForLiveMedia: () => false,
+    consumePendingCueVolume() {}, syncMediaLoopState() {}, validMediaStartTime: value => value,
+    syncPreviewAudioTrackState() {}, queueBiblePreviewMediaWindowSizeRefresh() {},
+    async invoke(channel, options) {
+      if (channel === "get-system-time") return { systemTime: 1, ipcTimestamp: Date.now() };
+      assert.equal(channel, "create-media-window");
+      assert.ok(options.webPreferences.additionalArguments.includes("__isText"));
+      return 42;
+    },
+    activateAudiencePlayback: async launch => ({ ok: true, activation: await launch() }),
+    beginLiveMediaWindowEpoch: id => coordinator.activatePlayback(id),
+    sendBibleTextToOutput: async text => { displayed = text; return true; },
+    send() {}, networkPreviewUsesRendererCapture: () => false, refreshPreviewControlsForCurrentMedia() {},
+    clearSongShowNowPresentation() {}, updateClearLiveTextButtonState() {}, updateOutputHoldButtonStates() {},
+    syncAudienceOutputHoldAfterPresentationStart() {}, syncStreamRendererPreviewCapture() {},
+  });
+  vm.runInContext(code, state);
+  const started = await state.createMediaWindow({
+    transientText: true, textItem: { path: "bible://test" }, resolvedBibleEntry: entry,
+  });
+  assert.equal(started, true);
+  assert.equal(displayed, entry);
+  assert.equal(state.activeMediaWindowContentType, "bible");
+});
+
+test("an audio cue replaces a previous PowerPoint preview while Scripture stays live", async () => {
+  const code = functionSource(playbackSource, "async function loadAudioQueueItemIntoPreviewCue(", "function clearVideoPreviewCueOverlay(");
+  const item = { path: "cue.wav" };
+  let surface = "pptx";
+  let controlsVisible = false;
+  const state = vm.createContext({
+    mediaQueue: [item], timeline: null, previewAudioCueIndex: -1,
+    isBiblePresentationActive: () => true, stopLiveAudioPresentation: assert.fail,
+    restoreNonPptxPreviewSurface() { surface = "live"; },
+    ensurePreviewAudioElement: () => ({ pause() {}, removeAttribute() {}, load() {}, duration: 10 }),
+    setSharedRendererState: patch => Object.assign(state, patch),
+    loopEnabledForQueueItem: () => false, stagedMediaUrlForItem: async () => item.path,
+    previewCueIndexForItem: () => 0, syncPreviewAudioCueAudibility() {},
+    waitForLoadedMetadata: async () => {}, seekMedia: async () => 0,
+    setCueStartTime() {}, syncMediaLoopState() {},
+    syncPreviewStackSurface() { if (surface !== "pptx") surface = "cue-audio"; },
+    refreshPreviewControlsForCurrentMedia() { controlsVisible = surface === "cue-audio"; },
+  });
+  vm.runInContext(code, state);
+  await state.loadAudioQueueItemIntoPreviewCue(0, item, 0, 1);
+  assert.equal(controlsVisible, true);
+  const metadata = deferred();
+  state.waitForLoadedMetadata = () => metadata.promise;
+  const obsolete = state.loadAudioQueueItemIntoPreviewCue(0, item, 0, 2);
+  await Promise.resolve();
+  state.previewCueIndexForItem = () => -1;
+  metadata.reject(new Error("superseded"));
+  await obsolete;
+  state.previewCueIndexForItem = () => 0;
+  await assert.rejects(state.loadAudioQueueItemIntoPreviewCue(0, item, 0, 3), /superseded/);
+});
+
 test("selecting or taking a reconnected file rechecks the selected item before playback", async () => {
   const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
   const preflight = functionSource(mediaLoopSource, "async function refreshMissingFlagsAndWarn(", "function loopCtlHandler(");
@@ -292,15 +404,25 @@ test("an unavailable preview cue cannot block the next playable Auto item", asyn
       queueItemCueStartTime: () => 0, loopEnabledForLiveMedia: () => false,
       slipstreamQueueItemAtIndex(index) { target = index; return true; },
       playCurrentQueueItem() { target = context.currentQueueIndex; return true; },
-      audiencePlaybackCoordinator: {
-        begin: (item) => item, owns: () => true, indexOf: (item) => mediaQueue.indexOf(item), complete() {},
-      },
+      audiencePlaybackCoordinator: new PlaybackTransitionCoordinator(),
       tracePlayback() {}, renderQueue() {}, setSelectedQueueAnchor() {}, updateDynUI() {}, syncPreviewAudioTrackState() {},
       setSharedRendererState: (patch) => Object.assign(context, patch),
       setTimeout: (cb) => cb(),
     });
     await vm.runInContext(boundary + advance + slipstream + action + "()", context);
     assert.equal(target, 2);
+    assert.equal(context.audiencePlaybackCoordinator.waitForPreviewTurn(), null);
+    if (action === "advanceQueueAfterMediaWindowClosed") {
+      context.currentQueueIndex = 0;
+      let pendingPreview;
+      context.playCurrentQueueItem = async () => {
+        pendingPreview = context.audiencePlaybackCoordinator.waitForPreviewTurn();
+        throw new Error("failed to open the next item");
+      };
+      await assert.rejects(context.advanceQueueAfterMediaWindowClosed(), /failed to open the next item/);
+      assert.equal(await pendingPreview, false);
+      assert.equal(context.audiencePlaybackCoordinator.waitForPreviewTurn(), null);
+    }
   }
 });
 

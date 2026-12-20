@@ -22,6 +22,12 @@ const RASTER_FALLBACK_WAIT_MS = 1500;
 const FIRST_FRAME_TIMEOUT_MS = 30000;
 const MAX_WARMED_PICTURES_PER_HOST = 64;
 
+class FirstFrameTimeout extends Error {
+  constructor() {
+    super("WebGL audience output did not render its first frame");
+  }
+}
+
 function resolveSiblingWorkerUrl(stem) {
   const suffix = import.meta.url.endsWith(".min.mjs") ? ".min.mjs" : ".mjs";
   return new URL(`./${stem}${suffix}`, import.meta.url);
@@ -588,7 +594,7 @@ async function createOffscreenAudienceTransitions(canvas, planeEntries, onError,
   };
 
   const timeout = setTimeout(
-    () => stop(new Error("WebGL audience output did not render its first frame")),
+    () => stop(new FirstFrameTimeout()),
     FIRST_FRAME_TIMEOUT_MS,
   );
   try {
@@ -719,6 +725,33 @@ export async function createAudienceTransitions(onError, options = {}) {
     canvas.moveBefore(layer, null);
   }
   if (!canvas.requestPaint) throw new Error("WebGL audience layer painting is unavailable");
+  // The first paint can precede fullscreen layout on a newly opened display.
+  // A zero-sized paint cannot initialize either compositor.
+  const resize = typeof ResizeObserver === "function" && new ResizeObserver(() => {
+    if (canvas.clientWidth && canvas.clientHeight) canvas.requestPaint();
+  });
+  if (resize) resize.observe(canvas);
+  try {
+    return await startAudienceCompositor(canvas, planeEntries, onError, options);
+  } catch (error) {
+    if (!(error instanceof FirstFrameTimeout) || !options.allowDirectFallback ||
+        !canvas.clientWidth || !canvas.clientHeight) throw error;
+    // stop() has released the compositor. Restore the normal, transition-free
+    // output while keeping an already opening PowerPoint iframe connected.
+    const parent = canvas.parentElement;
+    for (const [layer] of planeEntries) {
+      parent.moveBefore(layer, canvas);
+      layer.removeAttribute("drawable");
+    }
+    canvas.remove();
+    console.warn("Audience first frame timed out. Using direct output for this window.");
+    return null;
+  } finally {
+    if (resize) resize.disconnect();
+  }
+}
+
+async function startAudienceCompositor(canvas, planeEntries, onError, options) {
   const pptx = document.getElementById("pptxCanvas");
 
   if (
@@ -1217,7 +1250,7 @@ export async function createAudienceTransitions(onError, options = {}) {
       }
     } catch (error) { stop(error); }
   };
-  const firstFrameExpired = () => stop(new Error("WebGL audience output did not render its first frame"));
+  const firstFrameExpired = () => stop(new FirstFrameTimeout());
   let timeout = setTimeout(() => {
     // Raster workers that have not answered yet fall back to synchronous
     // uploads so a slow worker cannot hold the first frame.

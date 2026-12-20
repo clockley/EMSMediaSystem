@@ -17,7 +17,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 const { contextBridge, ipcRenderer } = require("electron/renderer");
 
-const audioFxPromise = import(`../shared/audioFx.min.mjs`);
 let timeRemainingPort = null;
 const TIME_REMAINING_PAYLOAD = [0, 0, 0, ""];
 const TIME_REMAINING_PAYLOAD_NO_FILE = [0, 0, 0];
@@ -185,29 +184,10 @@ contextBridge.exposeInMainWorld("electron", {
     sendTick: sendTimeRemainingTick,
     isPortReady: () => Boolean(timeRemainingPort),
   },
-  attachCubicWaveShaper: async (...args) => {
-    const { attachCubicWaveShaper } = await audioFxPromise;
-    return attachCubicWaveShaper(...args);
-  },
   argv: process.argv,
   birth: mediaWindowBirth(process.argv),
   emsMediaUrlForPath: (filePath) => {
     if (typeof filePath !== "string" || filePath.length === 0) return "";
     return emsMediaUrlCache.get(filePath) || "";
-  },
-
-  createFadeOut: (duration = 3, debug = false) => {
-    const fadePromise = audioFxPromise.then(
-      ({ FadeOut }) => new FadeOut(duration, debug),
-    );
-    return {
-      attach: async (mediaEl, limiter = null) =>
-        (await fadePromise).attach(mediaEl, limiter),
-      fade: async (mediaEl, onComplete) =>
-        (await fadePromise).fade(mediaEl, onComplete),
-      cancel: async (mediaEl) => (await fadePromise).cancel(mediaEl),
-      detach: async (mediaEl) => (await fadePromise).detach(mediaEl),
-      detachAll: async () => (await fadePromise).detachAll(),
-    };
   },
 });

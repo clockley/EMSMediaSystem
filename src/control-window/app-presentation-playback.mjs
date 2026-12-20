@@ -521,7 +521,12 @@ async function loadVideoQueueItemIntoPreviewCueOverlay(index, item, startTime, l
     if (itemIsNetworkVideo) setNetworkPreviewCueAudio(el);
     else setPreviewCueVideoLocalAudio(el);
 
-    await waitForCueVideoMetadata(el, itemIsNetworkVideo);
+    try {
+      await waitForCueVideoMetadata(el, itemIsNetworkVideo);
+    } catch (error) {
+      if (currentCueIndex() < 0) return;
+      throw error;
+    }
     if (syncCueIndex() < 0) {
       abandonOwnedLoad();
       return;
@@ -683,9 +688,7 @@ async function restorePreviewCueAfterPresentationStopped() {
 }
 
 async function loadAudioQueueItemIntoPreviewCue(index, item, startTime, loadToken) {
-  if (!isBiblePresentationActive()) {
-    restoreNonPptxPreviewSurface();
-  }
+  restoreNonPptxPreviewSurface();
   const token = Number.isFinite(loadToken) ? loadToken : nextPreviewLoadToken();
   const audio = ensurePreviewAudioElement();
   setSharedRendererState({ previewAudioCueIndex: index });
@@ -710,7 +713,12 @@ async function loadAudioQueueItemIntoPreviewCue(index, item, startTime, loadToke
   audio.src = audioUrl;
   syncPreviewAudioCueAudibility();
 
-  await waitForLoadedMetadata(audio);
+  try {
+    await waitForLoadedMetadata(audio);
+  } catch (error) {
+    if (previewCueIndexForItem(item, token) < 0) return;
+    throw error;
+  }
   committedIndex = previewCueIndexForItem(item, token);
   if (committedIndex < 0) return;
   if (previewAudioCueIndex !== committedIndex) {
@@ -741,6 +749,8 @@ async function loadAudioQueueItemIntoPreviewCue(index, item, startTime, loadToke
   }
   syncPreviewAudioCueAudibility();
   syncMediaLoopState({ notify: false });
+  syncPreviewStackSurface();
+  refreshPreviewControlsForCurrentMedia();
 }
 
 function clearVideoPreviewCueOverlay() {
@@ -753,7 +763,7 @@ function clearVideoPreviewCueOverlay() {
   try {
     el.pause();
     el.removeAttribute("src");
-    el.removeAttribute("poster");
+    clearVideoPoster(el);
     el.load();
   } catch (err) {
     console.error("Failed to clear preview cue overlay:", err);
@@ -881,9 +891,7 @@ async function loadQueueItemIntoPreviewCue(index) {
     showSongsWorkspace();
     document.getElementById("customControls")?.style.setProperty("visibility", "hidden");
   } else if (isQueueItemImage(item)) {
-    if (!isBiblePresentationActive()) {
-      restoreNonPptxPreviewSurface({ isImage: true });
-    }
+    restoreNonPptxPreviewSurface({ isImage: true });
     clearVideoPreviewCueOverlay();
     stopPreviewAudioCue();
     // Show the image in the cue overlay so the operator sees what's staged.
@@ -908,9 +916,6 @@ async function loadQueueItemIntoPreviewCue(index) {
     // clearVideoPreviewCueOverlay restores visibility when the cue clears.
     document.getElementById("customControls")?.style.setProperty("visibility", "hidden");
   } else if (isQueueItemAudio(item)) {
-    if (!isBiblePresentationActive()) {
-      restoreNonPptxPreviewSurface();
-    }
     // Tear down a stale video cue overlay before loading the audio cue
     // so the operator never sees an old video frame lingering over the
     // live mirror after switching to audio.
@@ -926,9 +931,7 @@ async function loadQueueItemIntoPreviewCue(index) {
     setMediaCountdownText("");
     await loadAudioQueueItemIntoPreviewCue(index, item, cueStart, token);
   } else {
-    if (!isBiblePresentationActive()) {
-      restoreNonPptxPreviewSurface();
-    }
+    restoreNonPptxPreviewSurface();
     // Video cues used to re-load the main #preview element with the cued
     // source, which forcibly paused the live mirror. That confused
     // operators who expected the live preview to keep running while they
@@ -968,7 +971,15 @@ async function reopenAudienceWindowForTransition(transitionToken, startTime = 0)
   audiencePlaybackCoordinator.setPendingClose(transitionToken, startTime);
   setSharedRendererState({ pendingQueueSwitchIndex: targetIndex });
   setSharedRendererState({ pendingQueueSwitchStartTime: startTime });
-  await closeActiveMediaWindowNow();
+  try {
+    await closeActiveMediaWindowNow();
+  } catch (error) {
+    if (audiencePlaybackCoordinator.owns(transitionToken)) {
+      audiencePlaybackCoordinator.cancel();
+      setSharedRendererState({ pendingQueueSwitchIndex: null, pendingQueueSwitchStartTime: 0 });
+    }
+    throw error;
+  }
   return true;
 }
 
@@ -1076,27 +1087,25 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
   setSharedRendererState({ isPlaying: true });
   syncPreviewAudioTrackState();
   updateDynUI();
-  const started = await playCurrentQueueItem({
-    preservePreviewSeek: false,
-    pptxPosition: opts.pptxPosition,
-    startTime: safeStart,
-    transitionToken,
-  });
-  if (started === false) {
+  try {
+    const started = await playCurrentQueueItem({
+      preservePreviewSeek: false,
+      pptxPosition: opts.pptxPosition,
+      startTime: safeStart,
+      transitionToken,
+    });
+    if (started === false) return false;
+    const committedIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
+    if (committedIndex < 0) return false;
+    setSharedRendererState({ currentQueueIndex: committedIndex });
+    clearCueAfterTake(committedIndex);
+    audiencePlaybackCoordinator.complete(transitionToken);
+    return true;
+  } finally {
     if (audiencePlaybackCoordinator.owns(transitionToken)) {
       audiencePlaybackCoordinator.cancel();
     }
-    return false;
   }
-  if (!audiencePlaybackCoordinator.owns(transitionToken)) {
-    return false;
-  }
-  const committedIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
-  if (committedIndex < 0) return false;
-  setSharedRendererState({ currentQueueIndex: committedIndex });
-  clearCueAfterTake(committedIndex);
-  audiencePlaybackCoordinator.complete(transitionToken);
-  return true;
 }
 
 async function stopQueuePresentationUserClosed() {
@@ -1816,6 +1825,7 @@ async function advanceQueueAfterMediaWindowClosed() {
     return;
   }
   setSharedRendererState({ isAdvancingQueue: true });
+  let transitionToken;
   try {
     setSharedRendererState({ isPlaying: false });
     updateDynUI();
@@ -1829,7 +1839,7 @@ async function advanceQueueAfterMediaWindowClosed() {
       const item = mediaQueue[nextIndex];
       const cue = currentPreviewCue();
       const startTime = cue?.index === nextIndex ? cue.startTime : queueItemCueStartTime(item);
-      const transitionToken = audiencePlaybackCoordinator.begin(item, {
+      transitionToken = audiencePlaybackCoordinator.begin(item, {
         startTime,
       });
       const targetIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
@@ -1845,12 +1855,7 @@ async function advanceQueueAfterMediaWindowClosed() {
         startTime,
         transitionToken,
       });
-      if (!started) {
-        if (audiencePlaybackCoordinator.owns(transitionToken)) {
-          audiencePlaybackCoordinator.cancel();
-        }
-        return;
-      }
+      if (!started) return;
       if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
       const committedIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
       if (committedIndex < 0) return;
@@ -1866,6 +1871,9 @@ async function advanceQueueAfterMediaWindowClosed() {
       nextIndex >= 0 ? nextIndex : -1,
     );
   } finally {
+    if (transitionToken && audiencePlaybackCoordinator.owns(transitionToken)) {
+      audiencePlaybackCoordinator.cancel();
+    }
     setSharedRendererState({ isAdvancingQueue: false });
   }
 }
@@ -2277,6 +2285,9 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     return true;
   } catch (err) {
     if (startupSyncStarted) finishProjectionPlaybackStartupSync();
+    if (audiencePlaybackCoordinator.owns(transitionToken)) {
+      audiencePlaybackCoordinator.cancel();
+    }
     throw err;
   } finally {
     if (
@@ -2557,6 +2568,11 @@ async function handleMediaWindowClosed(event, id) {
       updateDynUI();
       renderQueue();
       showGnomeToast(error?.message || "Could not load the selected schedule item");
+    } finally {
+      // A cancelled display picker or failed text output can return early.
+      if (audiencePlaybackCoordinator.owns(transitionToken)) {
+        audiencePlaybackCoordinator.cancel();
+      }
     }
     return;
   }

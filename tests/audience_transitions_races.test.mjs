@@ -65,6 +65,9 @@ function createMockWebGLTransitionEnv() {
     setAttribute(k, v) {
       this.attributes.set(k, v);
     },
+    removeAttribute(k) {
+      this.attributes.delete(k);
+    },
   });
   const background = makePlane("audienceBackground");
   const foreground = makePlane("audienceForeground");
@@ -1732,6 +1735,28 @@ test("main-thread startup waits through a multi-second stall for its first paint
 });
 
 for (const offscreen of [true, false]) {
+  test(`a stalled ${offscreen ? "worker" : "main-thread"} first frame can recover to direct output`, async t => {
+    const { env, workers } = createStalledStartupEnv(t, { offscreen });
+    const restored = [];
+    env.canvas.parentElement = {
+      moveBefore(layer, reference) {
+        assert.equal(reference, env.canvas);
+        restored.push(layer);
+      },
+    };
+    env.canvas.remove = () => { env.canvas.removed = true; };
+    const init = createAudienceTransitions(assert.fail, { allowDirectFallback: true });
+    if (offscreen) env.flushPaint();
+    t.mock.timers.tick(1500);
+    t.mock.timers.tick(28500);
+    assert.equal(await init, null);
+    assert.deepEqual(restored, [env.background, env.foreground, env.hold]);
+    assert.ok(restored.every(layer => !layer.attributes.has("drawable")));
+    assert.equal(env.canvas.removed, true);
+    assert.equal(env.canvas.onpaint, null);
+    if (offscreen) assert.equal(workers[0].terminated, true);
+  });
+
   test(`a ${offscreen ? "worker" : "main-thread"} compositor that never renders still fails startup`, async t => {
     const { env, workers } = createStalledStartupEnv(t, { offscreen });
     const init = createAudienceTransitions(assert.fail);
@@ -1745,6 +1770,38 @@ for (const offscreen of [true, false]) {
     if (offscreen) assert.equal(workers[0].terminated, true);
   });
 }
+
+test("explicit renderer failures still reject startup with direct fallback enabled", async t => {
+  const { workers } = createStalledStartupEnv(t, { offscreen: true });
+  const init = createAudienceTransitions(assert.fail, { allowDirectFallback: true });
+  workers[0].onerror({ message: "worker failed" });
+  await assert.rejects(init, /worker failed/);
+});
+
+test("startup requests a new paint after the fullscreen window gets its first usable size", async t => {
+  const { env } = createStalledStartupEnv(t, { offscreen: false });
+  const saved = globalThis.ResizeObserver;
+  t.after(() => {
+    if (saved === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = saved;
+  });
+  let resize;
+  globalThis.ResizeObserver = class {
+    constructor(callback) { resize = callback; }
+    observe(canvas) { assert.equal(canvas, env.canvas); }
+    disconnect() { resize = null; }
+  };
+  env.canvas.clientWidth = 0;
+  const init = createAudienceTransitions(assert.fail);
+  env.flushPaint();
+  assert.equal(env.isPaintQueued(), false);
+  env.canvas.clientWidth = 1280;
+  resize();
+  assert.equal(env.isPaintQueued(), true);
+  env.flushPaint();
+  await init;
+  assert.equal(resize, null);
+});
 
 test("OffscreenCanvas WebGL mode coalesces live paints to single-in-flight, passes barriers through, and skips redundant warmup workers", async t => {
   const env = createMockWebGLTransitionEnv();

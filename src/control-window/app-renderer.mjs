@@ -3037,15 +3037,23 @@ async function resumeQueuePresentationAtTime(seekTime, outputs = {}) {
   isPlaying = true;
   updateDynUI();
   renderQueue();
-  const started = await playCurrentQueueItem({
-    preservePreviewSeek: false,
-    startTime: safeSeekTime,
-    transitionToken,
-    outputRoles: {
-      audience: outputs.audience === true,
-      lowerThird: outputs.lowerThird === true,
-    },
-  });
+  let started;
+  try {
+    started = await playCurrentQueueItem({
+      preservePreviewSeek: false,
+      startTime: safeSeekTime,
+      transitionToken,
+      outputRoles: {
+        audience: outputs.audience === true,
+        lowerThird: outputs.lowerThird === true,
+      },
+    });
+  } catch (error) {
+    if (audiencePlaybackCoordinator.owns(transitionToken)) {
+      audiencePlaybackCoordinator.cancel();
+    }
+    throw error;
+  }
   const restoreStagedCue = async () => {
     if (!stagedCueItem || !mediaQueue.includes(item)) return;
     const cueIndex = mediaQueue.indexOf(stagedCueItem);
@@ -3491,6 +3499,16 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0, opts = 
 async function onQueueItemActivate(index) {
   if (index < 0 || index >= mediaQueue.length) return;
   const selectedItem = mediaQueue[index];
+  // Even before the audience window exists, Present owns the main preview.
+  // Starting a new preview load now would abort an opening PowerPoint deck
+  // or change the current item while text and display selection resolve.
+  const pendingTake = audiencePlaybackCoordinator.waitForPreviewTurn();
+  if (pendingTake) {
+    const revision = audiencePlaybackCoordinator.requestRevision;
+    if (!(await pendingTake) || revision !== audiencePlaybackCoordinator.requestRevision) return;
+    index = mediaQueue.indexOf(selectedItem);
+    if (index < 0) return;
+  }
   if (selectedItem.missing) {
     const token = nextPreviewLoadToken();
     await refreshMissingFlagsAndWarn({ item: selectedItem, warn: false });
@@ -3512,7 +3530,7 @@ async function onQueueItemActivate(index) {
   // an active presentation: prompt before swapping them out.
   const isLocalPresentation = isLocalAppWindowPresentationActive();
 
-  if (!isActiveMediaWindow() && !isLocalPresentation) {
+  if (!isActiveMediaWindow() && !isLocalPresentation && !isQueuePresentationActive()) {
     const activateIndex = index;
     const item = mediaQueue[activateIndex];
     hideMediaLibraryWorkspaceForSchedulePreview();

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
@@ -18,8 +19,11 @@ for (const [platform, paths, derivedSrcDir] of [
         let captured;
         const session = {};
         const selection = { value: "display:1", display: { bounds: { x: 0, y: 0, width: 1920, height: 1080 } } };
+        const mediaPath = paths.join(derivedSrcDir, "my file.mp4");
         const state = {
           path: paths, derivedSrcDir, mediaPresentationSession: session,
+          isEmsMediaEligiblePath: candidate => candidate === mediaPath,
+          emsMediaPathRegistry: { registerPath: () => "ems-media://registered" },
           mediaWindow: null, lowerThirdWindow: null,
           mediaWindowCreatePromise: null, lowerThirdWindowCreatePromise: null,
           audienceSessionId: "old-session", audienceLayerCommands: new Map(),
@@ -35,7 +39,8 @@ for (const [platform, paths, derivedSrcDir] of [
         assert.ok(implementation);
         vm.createContext(state);
         vm.runInContext(implementation, state);
-        const preferences = { sandbox: true, contextIsolation: true, additionalArguments: ["__isText"] };
+        const args = ["__isText", "__mediafile-ems=" + encodeURIComponent(mediaPath)];
+        const preferences = { sandbox: true, contextIsolation: true, additionalArguments: [...args] };
         if (supplied) preferences.preload = `${derivedSrcDir}/control-window/../media-window/media_preload.min.js`;
         await assert.rejects(state[handler]({}, { webPreferences: preferences }, selection.value), (error) => error === stopped);
         const preload = captured.webPreferences.preload;
@@ -46,14 +51,50 @@ for (const [platform, paths, derivedSrcDir] of [
         assert.equal(captured.webPreferences.session, session);
         assert.equal(captured.webPreferences.sandbox, true);
         assert.equal(captured.webPreferences.contextIsolation, true);
+        assert.equal(captured.webPreferences.backgroundThrottling, false);
         assert.ok(captured.webPreferences.additionalArguments.includes("__isText"));
-        assert.deepEqual(preferences.additionalArguments, ["__isText"], "incoming preferences remain untouched");
+        if (handler === "handleCreateMediaWindow") {
+          const mapping = "__ems-media-map=" + JSON.stringify([[mediaPath, "ems-media://registered"]]);
+          assert.ok(captured.webPreferences.additionalArguments.includes(mapping));
+        }
+        assert.deepEqual(preferences.additionalArguments, args, "incoming preferences remain untouched");
       });
     }
   }
 }
+
+test("a cold page load leaves a full media startup deadline and all exit paths clean up", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ipcMain = new EventEmitter();
+  const target = new EventEmitter();
+  const sender = target.webContents = new EventEmitter();
+  const state = vm.createContext({ ipcMain, setTimeout, clearTimeout, AUDIENCE_BOOTSTRAP_TIMEOUT_MS: 60000 });
+  vm.runInContext(source.match(/^function waitForAudienceOutputBootstrap\([\s\S]*?^}/m)[0], state);
+  const start = () => state.waitForAudienceOutputBootstrap(target, "expected");
+  const assertClean = () => {
+    for (const emitter of [ipcMain, target, sender]) assert.deepEqual(emitter.eventNames(), []);
+  };
+  const cold = start();
+  t.mock.timers.tick(50000);
+  sender.emit("did-finish-load");
+  t.mock.timers.tick(20000);
+  ipcMain.emit("audience-output-ready", { sender }, { playbackId: "expected" });
+  assert.equal((await cold.promise).playbackId, "expected");
+  assertClean();
+  const failed = start();
+  ipcMain.emit("audience-output-failed", { sender }, { playbackId: "expected", message: "bad file" });
+  await assert.rejects(failed.promise, /bad file/);
+  assertClean();
+  const hung = start();
+  sender.emit("did-finish-load");
+  t.mock.timers.tick(60000);
+  await assert.rejects(hung.promise, /timed out/);
+  assertClean();
+  start().cancel();
+  assertClean();
+});
+
 test("audience replacements serialize close and creation, and recover after a failed launch", async () => {
-  const { EventEmitter } = await import("node:events");
   let nextId = 0;
   const windows = [];
   class Window extends EventEmitter {

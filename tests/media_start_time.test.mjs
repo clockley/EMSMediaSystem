@@ -67,14 +67,7 @@ for (const pauseStage of ["metadata", "play", "rejected play"]) {
 function preloadElectron(argv) {
   let electron;
   const ipcRenderer = { on() {}, send() {}, invoke() {} };
-  // Audio effects are unrelated to argument delivery and require Electron's
-  // module loader. Keep the actual preload and its exposed bridge in this test.
-  const source = preloadSource.replace(
-    /^const audioFxPromise = import\([^\n]+\);$/m,
-    "const audioFxPromise = Promise.resolve({});",
-  );
-  assert.notEqual(source, preloadSource);
-  vm.runInNewContext(source, {
+  vm.runInNewContext(preloadSource, {
     require() {
       return {
         ipcRenderer,

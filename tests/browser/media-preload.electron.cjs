@@ -31,6 +31,9 @@ const watchdog = setTimeout(() => { console.error("MEDIA_PRELOAD timeout"); app.
     additionalArguments: ["__isText", ...(lowerThird ? ["__lowerThirdOutput"] : []), "__autoplay=false", "__media-birth=1", "__audience-session=preload-test"],
   } });
   window.webContents.on("preload-error", (_event, file, error) => errors.push({ file, error: String(error) }));
+  window.webContents.on("console-message", ({ level, message }) => {
+    if (level === "error" && /Uncaught \(in promise\)/.test(message)) errors.push(message);
+  });
   window.webContents.on("render-process-gone", (_event, details) => errors.push(details));
   await window.loadFile(path.join(root, "derived", "src", "media-window", "media.prod.html"));
   await started;

@@ -2320,26 +2320,18 @@ async function createMediaWindow(options) {
   const pptxStart = isPptxFile && await pptxPositionForItem(pptxItem);
   if (isPptxFile && (!pptxStart || !transitionStillOwnsItem())) return false;
 
-  // Audio-only files always play in the local preview, never in the
-  // dedicated fullscreen media window (queue mode included). This keeps the
-  // user in control: nothing flickers on the secondary display, and audio
-  // continues to play exactly the way the local <video> preview already does.
+  // Show Now can start while the operator still has an audio file loaded.
+  // Its text payload owns this request regardless of the preview's tracks.
   if (
     audioOnlyFile &&
     !isActiveMediaWindow() &&
+    !isTextItem &&
     !isImgFile &&
     !isPptxFile
   ) {
-    if (!isImgFile) {
-      await playAudioOnlyLocally();
-    } else {
-      video.removeAttribute("src");
-      video.load();
-    }
-    return;
-  } else {
-    setSharedRendererState({ playingMediaAudioOnly: false });
+    return playAudioOnlyLocally();
   }
+  setSharedRendererState({ playingMediaAudioOnly: false });
   consumePendingCueVolume();
   let strtVl = 0;
   if (isQueuePlaybackContext || currentMode === MEDIAPLAYER) {

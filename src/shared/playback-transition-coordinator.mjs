@@ -33,6 +33,22 @@ class PlaybackTransitionCoordinator {
 
   #pendingClose = null;
 
+  #pendingPreview = null;
+
+  // A take uses the operator surface to resolve the source, slide and cue
+  // position. Keep only the latest preview request until that handoff ends.
+  waitForPreviewTurn() {
+    if (!this.#transition) return null;
+    this.#pendingPreview?.resolve(false);
+    this.#pendingPreview = Promise.withResolvers();
+    return this.#pendingPreview.promise;
+  }
+
+  #finishPreviewWait(taken) {
+    this.#pendingPreview?.resolve(taken);
+    this.#pendingPreview = null;
+  }
+
   #activePlaybackId = "";
 
   #activePlaybackEndConsumed = false;
@@ -47,6 +63,7 @@ class PlaybackTransitionCoordinator {
     if (!item || typeof item !== "object") {
       throw new TypeError("A playback transition requires a queue item");
     }
+    this.#finishPreviewWait(false);
     this.#requestRevision += 1;
     this.#generation += 1;
     const token = Object.freeze({
@@ -118,11 +135,13 @@ class PlaybackTransitionCoordinator {
     this.#pendingClose = null;
     const onTaken = this.#onTaken;
     this.#onTaken = null;
+    this.#finishPreviewWait(true);
     onTaken?.(true);
     return true;
   }
 
   cancel() {
+    this.#finishPreviewWait(false);
     this.#requestRevision += 1;
     this.#generation += 1;
     this.#transition = null;

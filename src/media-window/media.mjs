@@ -32,6 +32,7 @@ import {
   SLIDE_TRANSITION_NONE,
 } from "../shared/app-media-utils.mjs";
 import { createAudienceTransitions } from "./audience-transitions.mjs";
+import { attachCubicWaveShaper } from "../shared/audioFx.mjs";
 
 let audienceTransitions = null;
 
@@ -39,14 +40,13 @@ const {
   ipcRenderer,
   argv,
   birth,
-  attachCubicWaveShaper,
   timeRemaining,
   emsMediaUrlForPath,
 } = window.electron;
 const sendTimeRemainingTick =
   timeRemaining?.sendTick ||
   (() => false);
-const disableContentTransitions = argv.includes("__disable-content-transitions=true");
+let disableContentTransitions = argv.includes("__disable-content-transitions=true");
 /**
  * Local MP4/M4V/MOV clips are loaded through ems-media:// so the main process
  * can hide non-IDR "sync samples" that make Chromium fail seeks with a fatal
@@ -4519,9 +4519,14 @@ async function bootstrapMediaWindow() {
   if (disableContentTransitions) document.body.classList.add("disable-content-transitions");
   let loaded;
   if (!isLowerThirdOutput && !disableContentTransitions && !liveStreamMode) {
-    const initPromise = createAudienceTransitions(error =>
-      reportProjectionError("WebGL audience rendering interrupted", error),
+    const initPromise = createAudienceTransitions(
+      error => reportProjectionError("WebGL audience rendering interrupted", error),
+      { allowDirectFallback: true },
     ).then(renderer => {
+      if (!renderer) {
+        disableContentTransitions = true;
+        document.body.classList.add("disable-content-transitions");
+      }
       audienceTransitions = renderer;
       return renderer;
     }).finally(() => {
