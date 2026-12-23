@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ems-auth-api",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-21",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "auth-api.ems.church", "custom_domain": true }],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": true, "head_sampling_rate": 0 }
+  },
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "4401", "simple": { "limit": 60, "period": 60 } }
+  ]
+}

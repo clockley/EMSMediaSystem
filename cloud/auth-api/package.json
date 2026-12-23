@@ -1,0 +1,19 @@
+{
+  "name": "ems-auth-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev --local --ip 127.0.0.1 --port 8789",
+    "check": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.1",
+    "miniflare": "5.20261216.0",
+    "wrangler": "4.176.0"
+  },
+  "dependencies": {
+    "@clerk/backend": "3.41.0",
+    "jose": "6.2.2"
+  }
+}
