@@ -102,6 +102,40 @@ or overwrite an older release. User settings and libraries remain shared
 between releases. The assisted Windows installer also lets the user choose a
 different installation directory.
 
+### Azure code signing for Windows releases
+
+Windows signing is a separate local release pipeline. It uses Jsign with Azure
+Artifact Signing and does not require GitHub Actions. Install Jsign and the
+Azure CLI, then sign in to the Azure subscription that owns the profile:
+
+```bash
+az login
+# Free edition
+yarn dist-win-signed
+# Paid edition
+yarn dist-win-paid-signed
+```
+
+`yarn dist-win-signed` builds the free edition; `yarn dist-win-paid-signed`
+builds the paid edition. Each pipeline asks electron-builder for an unpacked
+Windows app, signs the packaged EMS executable and sidecar `.exe` and `.dll`
+files, then asks electron-builder to build the NSIS installer from that signed
+app directory. Finally, it signs the installer. Signed outputs are written to
+`dist/`.
+
+The pipeline defaults to the account and profile created for this project:
+
+- `AZURE_SIGNING_ENDPOINT`: `https://cus.codesigning.azure.net/`
+- `AZURE_SIGNING_ACCOUNT_NAME`: `EMSMedia`
+- `AZURE_SIGNING_CERTIFICATE_PROFILE_NAME`: `emskey`
+
+Override these values with environment variables if needed. The Azure user
+used by `az login` needs the **Artifact Signing Certificate Profile Signer**
+role on the `emskey` certificate profile. The Azure CLI token is obtained only
+at runtime and is not written to the repository or build files. Jsign applies
+RFC 3161 timestamping so signatures remain valid after the short-lived signing
+certificate expires.
+
 ## Build System Details
 
 The project uses a custom Makefile-based build system accessed through Yarn scripts. **Always use Yarn commands instead of calling Make directly.**

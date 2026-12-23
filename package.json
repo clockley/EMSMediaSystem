@@ -26,6 +26,8 @@
     "build-paid": "make -j all-paid",
     "dist": "make -j all && electron-builder",
     "dist-win": "make -j all && electron-builder --win --publish=never",
+    "dist-win-signed": "node build-scripts/sign-windows-release.mjs --edition=free",
+    "dist-win-paid-signed": "node build-scripts/sign-windows-release.mjs --edition=paid",
     "dist-linux": "make -j all && electron-builder --linux --publish=never",
     "dist-all": "yarn build:parallel && concurrently \"electron-builder --win --publish=never\" \"electron-builder --linux --publish=never\"",
     "dist-all-paid": "yarn build:parallel-paid && concurrently \"electron-builder --win --publish=never\" \"electron-builder --linux --publish=never\"",
