@@ -112,6 +112,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
     PLAN_KIND: "commercial",
     CACHE_REVISION: "1",
     API_BIBLE_KEY: "commercial-key",
+    AUTH: { authorize: (token, feature) => token === "test-access" && feature === "licensed_bible_translations" ? { userId: "user_test" } : null },
     DEVICE_TOKEN_SECRET: "test-only-device-signing-secret-32-bytes-minimum",
     IP_LIMITER: { async limit() { return { success: true }; } },
     ENROLLMENT_PRESSURE: { async limit() { return { success: true }; } },
@@ -304,6 +305,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
     bibleService = new BibleService({
       bibleRpcClient: localClient,
       webBibleRpcClient: webClient,
+      getWebBibleGrant: async () => ({ token: "test-access" }),
       readSettings: () => settingsState,
       writeSettings: async (patch) => {
         settingsWrites.push(structuredClone(patch));
@@ -1118,4 +1120,34 @@ test(".emproj project persistence stores reference-only metadata and never leaks
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("subscription changes gate a warm chapter, purge displays and preserve local Bibles", async t => {
+  const { service, requests, settingsState, status, webClient } = await createHarness(t);
+  const allowed = service.getWebBibleGrant;
+  const deny = async () => { throw Object.assign(new Error("Subscription required"), { code: -32003 }); };
+  let cleared = 0;
+  service.onCachePurge = () => { cleared++; return { operator: true, remote: true, live: true }; };
+  const read = () => service.handleRpc("bible.getPassage", ["apibible.a556c5305ee15c3f-01", "John 3:16"]);
+  const versions = () => service.handleRpc("bible.getVersions");
+  service.getWebBibleGrant = deny;
+  assert.deepEqual((await versions()).map(v => v.abbreviation), ["KJV"]);
+  assert.equal(requests.length, 0);
+  service.getWebBibleGrant = allowed;
+  await service.accountChanged(true);
+  assert.equal((await versions()).length, 2);
+  await read();
+  assert.equal((await status()).cacheEntries, 1);
+  assert.ok(!JSON.stringify(settingsState).includes("test-access"));
+  service.getWebBibleGrant = deny;
+  await assert.rejects(read, /Subscription required/);
+  assert.equal(cleared, 1);
+  assert.equal(webClient.child, null);
+  assert.deepEqual((await versions()).map(v => v.abbreviation), ["KJV"]);
+  service.getWebBibleGrant = allowed;
+  await service.accountChanged(true);
+  assert.equal((await versions()).length, 2, "a returning subscriber reconnects with the saved device ID");
+  await service.accountChanged(false);
+  assert.equal(cleared, 2);
+  assert.equal(webClient.child, null);
 });

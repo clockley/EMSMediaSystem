@@ -85,6 +85,7 @@ test("application shutdown includes settings persistence in awaited cleanup", as
     app: { on: (_, listener) => { quit = listener; }, quit: () => events.push("quit") },
     win: null, quitCleanupComplete: false, quitCleanupStarted: false,
     pptxThumbnailService: null, bibleService: { close() {} }, remoteService: { close() {} },
+    authService: { close() { events.push("auth"); } },
     atemService: { stop() {} }, mediaWatcher: { closeAll() {} }, mediaLibrary: { close() {} },
     settings: { flush: () => settings.promise }, cleanupMediaStagingDir() {},
     unsavedProjections: new Map([["id", {}]]), flushProjectionWrites: () => writes.promise,
@@ -95,6 +96,7 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   };
   vm.runInNewContext(beforeQuit, context);
   quit({ preventDefault() {} });
+  assert.equal(events.shift(), "auth");
   writes.resolve();
   await new Promise(setImmediate);
   assert.deepEqual(events, []);

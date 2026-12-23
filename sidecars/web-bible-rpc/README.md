@@ -121,6 +121,18 @@ directory. The main-process Bible service uses these RPCs to save and restore
 credentials, migrating existing Electron `safeStorage` records when readable.
 New connections do not depend on Electron's encryption backend.
 
+## EMS account access
+
+The [F# account sidecar](../auth-rpc/README.md) obtains a short-lived Web
+Bible grant for eligible subscribers. Before connecting or reading even
+cached content, the main process checks the grant and sends it through the
+private `webBible.setAccess` method with `["apibible", grant]`. The C# sidecar
+keeps it in memory and signs the `X-EMS-Access` header for enrollment, renewal
+and content requests. Only the official Bible origin receives production
+grants. Signed view reports require no grant. HTTP 402 maps to `-32003` and
+does not trigger device re-enrollment. Signing out or losing subscription
+access discards the process and clears Web Bible displays.
+
 ## Signed requests
 
 The first HTTPS request loads or creates a P-256 signing key under the
@@ -186,7 +198,7 @@ Enrollment validates the origin, disables redirects, caps response bodies at
 4 KiB, and never persists credentials by itself. HTTP 401 maps to RPC `-32001`;
 other network failures use sanitized errors without returning upstream bodies.
 
-The desktop registers automatically when Web Bibles are first loaded, stores
+After account authorization, the desktop registers automatically when Web Bibles are first loaded, stores
 the secret in the native keyring, and keeps only non-secret metadata in settings.
 Its stable local installation UUID scopes storage; the server-issued device UUID
 identifies requests. Active use renews credentials in their final five minutes.

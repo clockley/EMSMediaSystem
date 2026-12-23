@@ -868,12 +868,47 @@ export function generateMediaFormHTML() {
 
         <div id="bibleWorkspace" class="bible-workspace" hidden>
         <aside class="bible-workspace__navigator" aria-label="Bible chapter navigator">
-          <div class="bible-workspace__heading">Bible</div>
+          <div class="bible-workspace__heading-row">
+            <div class="bible-workspace__heading">Bible</div>
+            <button
+              type="button"
+              id="bibleManageTranslationsBtn"
+              class="bible-manage-button"
+              title="Manage Bibles and ems.church plan"
+              aria-label="Manage Bibles and ems.church plan"
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+                <circle cx="5.5" cy="4" r="1.4" fill="var(--window-bg-color)" />
+                <circle cx="10.5" cy="8" r="1.4" fill="var(--window-bg-color)" />
+                <circle cx="6.5" cy="12" r="1.4" fill="var(--window-bg-color)" />
+              </svg>
+              <span id="bibleManageTranslationsLabel">Bibles</span>
+            </button>
+          </div>
           <div class="bible-workspace__selectors">
             <select id="bibleVersionSelect" class="display-select" aria-label="Bible version"></select>
             <select id="bibleEditionSelect" class="display-select" aria-label="Bible edition" hidden></select>
           </div>
           <div id="bibleVersionAttribution" class="bible-version-attribution" role="note"></div>
+          <div id="biblePlanBanner" class="bible-plan-banner" role="region" aria-label="Licensed Web Bibles" hidden>
+            <div class="bible-plan-banner__header">
+              <span class="bible-plan-banner__title">Licensed Web Bibles</span>
+              <button
+                type="button"
+                id="biblePlanBannerDismissBtn"
+                class="bible-plan-banner__dismiss"
+                title="Dismiss tip"
+                aria-label="Dismiss licensed Web Bibles tip"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 4.5l7 7m0-7l-7 7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+            <p class="bible-plan-banner__body">Project popular copyrighted translations with an ems.church plan.</p>
+            <button type="button" id="biblePlanBannerActionBtn" class="bible-plan-banner__action">Plans &amp; Sign In…</button>
+          </div>
           <div class="bible-reference-field">
             <input
               type="text"

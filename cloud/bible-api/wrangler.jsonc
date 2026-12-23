@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ems-bible-api",
   "main": "src/worker.mjs",
+  "services": [{ "binding": "AUTH", "service": "ems-auth-api", "entrypoint": "Access" }],
   "durable_objects": {
     "bindings": [
       { "name": "REQUEST_NONCES", "class_name": "RequestNonces" },

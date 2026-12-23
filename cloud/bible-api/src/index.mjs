@@ -620,6 +620,21 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   if (claim?.status === "replay") throw new Failure(409, "Duplicate or expired EMS request.");
   if (claim?.status !== "ok") throw new Failure(503, "Request protection is unavailable.");
 
+  // Both static and automatically enrolled devices need a paid account.
+  // Usage reporting can finish after expiration. It never returns content.
+  if (operation !== "view") {
+    const grant = request.headers.get("X-EMS-Access");
+    let account;
+    if (grant) {
+      try {
+        account = await internalIO(() => env.AUTH.authorize(grant, "licensed_bible_translations"));
+      } catch {
+        throw new Failure(503, "Account service unavailable.");
+      }
+    }
+    if (!account?.userId) throw new Failure(402, "Web Bibles requires an active EMS subscription.");
+  }
+
   async function success(data, nextDevice = device) {
     return json(200, data, await challengeHeader(secret, proof.keyId, nextDevice, nextScope(operation)));
   }

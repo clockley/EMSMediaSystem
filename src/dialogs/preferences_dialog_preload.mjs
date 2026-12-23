@@ -3,8 +3,14 @@ Copyright (C) 2026 Christian Lockley
 */
 import { contextBridge, ipcRenderer } from "electron/renderer";
 import { localPathToFileUrl } from "../shared/app-media-utils.min.mjs";
+import {
+  API_BIBLE_PROVIDER_ID,
+  bibleVersionOptionLabel,
+  isWebBibleVersion,
+} from "../shared/bible-providers.mjs";
 
 const PREFERENCES_DIALOG_CLOSE_CHANNEL = "preferences-dialog-close";
+const PREFERENCES_PAGES = ["general", "bibles", "outputs"];
 
 function basename(filePath = "") {
   const normalized = String(filePath).replace(/\\/g, "/");
@@ -134,7 +140,467 @@ async function loadPreferences() {
       : [],
   };
   applyDraftToForm();
-  await loadWebBibleProviderState();
+  await updateAccount("status");
+}
+
+let accountTimer;
+let accountBusy = false;
+let webBibleAccess = false;
+let pendingUserCode = "";
+let copyCodeResetTimer;
+
+let bibleTranslationsBusy = false;
+let bibleTranslationsSearch = "";
+let bibleTranslationsFilter = "all";
+let bibleTranslationsLanguage = "";
+let bibleTranslationEntries = [];
+let bibleTranslationGroups = [];
+
+function switchPreferencesPage(pageName, { section = "", focusTab = false } = {}) {
+  const nextPage = PREFERENCES_PAGES.includes(pageName) ? pageName : "general";
+  for (const tab of document.querySelectorAll("[data-preferences-tab]")) {
+    const active = tab.dataset.preferencesTab === nextPage;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", active ? "true" : "false");
+    tab.setAttribute("tabindex", active ? "0" : "-1");
+    if (active && focusTab) tab.focus();
+  }
+  for (const page of PREFERENCES_PAGES) {
+    const panel = document.getElementById(`preferencesPage-${page}`);
+    if (panel) panel.hidden = page !== nextPage;
+  }
+  if (nextPage === "bibles" && section) {
+    const targetId =
+      section === "plans"
+        ? "preferencesAccountSection"
+        : section === "translations"
+          ? "preferencesBibleTranslationsSection"
+          : section === "connection"
+            ? "preferencesWebBibleSection"
+            : "";
+    const targetEl = targetId ? document.getElementById(targetId) : null;
+    if (targetEl) {
+      window.requestAnimationFrame(() => {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (section === "translations") {
+          document.getElementById("preferencesBibleSearchInput")?.focus({ preventScroll: true });
+        }
+      });
+    }
+  }
+}
+
+function handlePreferencesTabKeydown(event) {
+  const tabs = [...document.querySelectorAll("[data-preferences-tab]")];
+  const currentIndex = tabs.indexOf(event.currentTarget);
+  if (currentIndex < 0) return;
+  let nextIndex = -1;
+  if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = tabs.length - 1;
+  else return;
+  event.preventDefault();
+  switchPreferencesPage(tabs[nextIndex].dataset.preferencesTab, { focusTab: true });
+}
+
+function cleanIpcError(error, fallback) {
+  const raw = String(error?.message || "").trim();
+  const cleaned = raw.replace(/^Error invoking remote method '[^']+':\s*(?:[A-Za-z]*Error:\s*)?/, "").trim();
+  return cleaned || fallback;
+}
+
+function setAccountBadge(text, variant = "") {
+  const badge = document.getElementById("accountPlanBadge");
+  if (!badge) return;
+  badge.textContent = text;
+  badge.classList.remove("is-success", "is-warning", "is-accent");
+  if (variant) badge.classList.add(variant);
+}
+
+function setBibleTranslationsStatus(message, variant = "") {
+  const statusEl = document.getElementById("preferencesBibleTranslationsStatus");
+  if (!statusEl) return;
+  const text = String(message || "");
+  statusEl.textContent = text;
+  statusEl.hidden = text === "";
+  statusEl.classList.toggle("is-error", variant === "error");
+  statusEl.classList.toggle("is-success", variant === "success");
+}
+
+function bibleSourceKindForEntry(entry) {
+  const key = String(entry?.key || entry?.abbreviation || "").trim();
+  const source = String(entry?.source || "").trim();
+  const provider = String(entry?.provider || "").trim();
+  if (isWebBibleVersion(key) || provider === API_BIBLE_PROVIDER_ID || source === "api.bible") {
+    return "web";
+  }
+  if (source === "ewb") return "installed";
+  return "bundled";
+}
+
+function bibleSourceLabelForKind(kind) {
+  if (kind === "web") return "API.Bible";
+  if (kind === "installed") return "Installed";
+  return "Bundled";
+}
+
+function groupBibleTranslationEntries(rawVersions) {
+  const entries = (Array.isArray(rawVersions) ? rawVersions : [])
+    .map((entry) => {
+      const key = String(typeof entry === "string" ? entry : entry?.key || entry?.abbreviation || "").trim();
+      if (!key) return null;
+      const obj = typeof entry === "string" ? { abbreviation: entry, version: entry, enabled: true } : entry;
+      return { ...obj, key, abbreviation: obj.abbreviation || key, enabled: obj.enabled !== false };
+    })
+    .filter(Boolean);
+
+  const localAbbreviations = new Set(
+    entries
+      .filter((v) => !isWebBibleVersion(v.key))
+      .map((v) => String(v.attribution?.abbreviation || v.key).toUpperCase()),
+  );
+
+  const groupsById = new Map();
+  for (const entry of entries) {
+    const sourceKind = bibleSourceKindForEntry(entry);
+    const pickerLabel = bibleVersionOptionLabel(entry, localAbbreviations);
+    const groupId = `${sourceKind}:${pickerLabel}`;
+    const displayAbbreviation = String(entry.attribution?.abbreviation || entry.key).trim() || entry.key;
+    const name = String(entry.version || entry.name || displayAbbreviation).trim();
+    const language = String(entry.language || "").trim();
+    if (!groupsById.has(groupId)) {
+      groupsById.set(groupId, {
+        id: groupId,
+        keys: [],
+        name,
+        displayAbbreviation,
+        pickerLabel,
+        language,
+        sourceKind,
+        sourceLabel: bibleSourceLabelForKind(sourceKind),
+        enabled: false,
+      });
+    }
+    const group = groupsById.get(groupId);
+    group.keys.push(entry.key);
+    if (entry.enabled) group.enabled = true;
+    if (!group.language && language) group.language = language;
+  }
+
+  return [...groupsById.values()].sort((left, right) => {
+    const leftWeb = left.sourceKind === "web";
+    const rightWeb = right.sourceKind === "web";
+    if (leftWeb !== rightWeb) return Number(leftWeb) - Number(rightWeb);
+    return (
+      left.displayAbbreviation.localeCompare(right.displayAbbreviation, undefined, { sensitivity: "base" }) ||
+      left.name.localeCompare(right.name, undefined, { sensitivity: "base" })
+    );
+  });
+}
+
+function filteredBibleTranslationGroups() {
+  const query = bibleTranslationsSearch.trim().toLowerCase();
+  const language = bibleTranslationsLanguage.trim().toLowerCase();
+  return bibleTranslationGroups.filter((group) => {
+    if (bibleTranslationsFilter === "enabled" && !group.enabled) return false;
+    if (bibleTranslationsFilter === "web" && group.sourceKind !== "web") return false;
+    if (bibleTranslationsFilter === "offline" && group.sourceKind === "web") return false;
+    if (language && group.language.toLowerCase() !== language) return false;
+    if (query) {
+      const haystack = `${group.name} ${group.displayAbbreviation} ${group.pickerLabel} ${group.language} ${group.sourceLabel}`.toLowerCase();
+      if (!haystack.includes(query)) return false;
+    }
+    return true;
+  });
+}
+
+function syncBibleLanguageFilterOptions() {
+  const select = document.getElementById("preferencesBibleLanguageFilter");
+  if (!select) return;
+  const languages = [...new Set(bibleTranslationGroups.map((g) => g.language).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  if (languages.length <= 1) {
+    bibleTranslationsLanguage = "";
+    select.hidden = true;
+    select.replaceChildren(new Option("All languages", ""));
+    return;
+  }
+  const previous = bibleTranslationsLanguage;
+  const options = [new Option("All languages", ""), ...languages.map((lang) => new Option(lang, lang))];
+  select.replaceChildren(...options);
+  bibleTranslationsLanguage = languages.includes(previous) ? previous : "";
+  select.value = bibleTranslationsLanguage;
+  select.hidden = false;
+}
+
+function renderBibleTranslations() {
+  const listEl = document.getElementById("preferencesBibleTranslationsList");
+  const summaryEl = document.getElementById("preferencesBibleTranslationsSummary");
+  const enableBtn = document.getElementById("preferencesEnableShownBiblesBtn");
+  const disableBtn = document.getElementById("preferencesDisableShownBiblesBtn");
+  if (!listEl) return;
+
+  const totalGroups = bibleTranslationGroups.length;
+  const totalEnabledGroups = bibleTranslationGroups.filter((g) => g.enabled).length;
+  if (summaryEl) {
+    summaryEl.textContent = totalGroups === 0
+      ? "0 translations"
+      : `${totalEnabledGroups} of ${totalGroups} enabled`;
+  }
+
+  for (const pill of document.querySelectorAll("[data-bible-filter]")) {
+    const active = pill.dataset.bibleFilter === bibleTranslationsFilter;
+    pill.classList.toggle("is-active", active);
+    pill.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+
+  const visible = filteredBibleTranslationGroups();
+  const visibleDisabled = visible.filter((g) => !g.enabled);
+  const visibleEnabled = visible.filter((g) => g.enabled);
+
+  if (enableBtn) enableBtn.disabled = bibleTranslationsBusy || visibleDisabled.length === 0;
+  if (disableBtn) {
+    const cannotDisableAny = visibleEnabled.length === 0 || (totalGroups <= 1 && totalEnabledGroups <= 1);
+    disableBtn.disabled = bibleTranslationsBusy || cannotDisableAny;
+  }
+
+  if (visible.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "bible-translations-empty";
+    empty.textContent = totalGroups === 0
+      ? "No Bible translations are currently available."
+      : "No translations match the current filter.";
+    listEl.replaceChildren(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  visible.forEach((group, index) => {
+    const row = document.createElement("div");
+    row.className = "preferences-row bible-translation-row";
+    row.dataset.versionKeys = group.keys.join(",");
+    row.dataset.abbreviation = group.displayAbbreviation;
+
+    const inputId = `bibleTranslationSwitch-${index}`;
+    const labelCol = document.createElement("label");
+    labelCol.className = "bible-translation-row__label";
+    labelCol.htmlFor = inputId;
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "bible-translation-row__name";
+    nameEl.textContent = group.name;
+    nameEl.title = group.name;
+    labelCol.appendChild(nameEl);
+
+    const meta = document.createElement("span");
+    meta.className = "bible-translation-row__meta";
+
+    const abbrBadge = document.createElement("span");
+    abbrBadge.className = "bible-translation-badge bible-translation-badge--accent";
+    abbrBadge.textContent = group.displayAbbreviation;
+    meta.appendChild(abbrBadge);
+
+    const sourceBadge = document.createElement("span");
+    sourceBadge.className = "bible-translation-badge";
+    sourceBadge.textContent = group.sourceLabel;
+    meta.appendChild(sourceBadge);
+
+    if (group.language) {
+      const langBadge = document.createElement("span");
+      langBadge.className = "bible-translation-badge";
+      langBadge.textContent = group.language;
+      meta.appendChild(langBadge);
+    }
+
+    if (group.keys.length > 1) {
+      const editionsBadge = document.createElement("span");
+      editionsBadge.className = "bible-translation-badge";
+      editionsBadge.textContent = `${group.keys.length} editions`;
+      meta.appendChild(editionsBadge);
+    }
+
+    labelCol.appendChild(meta);
+    row.appendChild(labelCol);
+
+    const switchLabel = document.createElement("label");
+    switchLabel.className = "switch";
+    const isLastEnabled = group.enabled && totalEnabledGroups === 1;
+    if (isLastEnabled) {
+      switchLabel.title = "At least one Bible translation must stay enabled";
+    }
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = inputId;
+    input.setAttribute("role", "switch");
+    input.checked = group.enabled;
+    input.disabled = bibleTranslationsBusy || isLastEnabled;
+    input.setAttribute("aria-label", `Enable ${group.name}`);
+    input.addEventListener("change", () => {
+      void setTranslationKeysEnabled(group.keys, input.checked, { allowFallback: false });
+    });
+
+    const track = document.createElement("span");
+    track.className = "switch-track";
+    const thumb = document.createElement("span");
+    thumb.className = "switch-thumb";
+
+    switchLabel.append(input, track, thumb);
+    row.appendChild(switchLabel);
+    fragment.appendChild(row);
+  });
+
+  listEl.replaceChildren(fragment);
+}
+
+function applyBibleVersionsPayload(payload) {
+  bibleTranslationEntries = Array.isArray(payload?.versions) ? payload.versions : [];
+  bibleTranslationGroups = groupBibleTranslationEntries(bibleTranslationEntries);
+  syncBibleLanguageFilterOptions();
+  renderBibleTranslations();
+}
+
+async function loadBibleTranslationsState() {
+  try {
+    const payload = await ipcRenderer.invoke("bible-rpc", "bible.versions.list", []);
+    if (payload && Array.isArray(payload.versions)) {
+      applyBibleVersionsPayload(payload);
+    } else {
+      applyBibleVersionsPayload({ versions: [] });
+    }
+  } catch (err) {
+    setBibleTranslationsStatus(cleanIpcError(err, "Could not load Bible translations."), "error");
+    applyBibleVersionsPayload({ versions: [] });
+  }
+}
+
+async function setTranslationKeysEnabled(keys, enabled, { allowFallback = false } = {}) {
+  if (bibleTranslationsBusy || !Array.isArray(keys) || keys.length === 0) return;
+  bibleTranslationsBusy = true;
+  setBibleTranslationsStatus("");
+  renderBibleTranslations();
+  try {
+    const payload = await ipcRenderer.invoke("bible-rpc", "bible.versions.setEnabled", [
+      { versions: keys, enabled, allowFallback },
+    ]);
+    applyBibleVersionsPayload(payload);
+    if (payload?.keptFallbackVersion) {
+      const keptEntry = bibleTranslationEntries.find((v) => v.key === payload.keptFallbackVersion);
+      const friendlyLabel = String(
+        keptEntry?.attribution?.abbreviation || keptEntry?.version || payload.keptFallbackVersion,
+      ).trim();
+      setBibleTranslationsStatus(`Kept ${friendlyLabel} enabled so at least one Bible remains available.`);
+    }
+  } catch (err) {
+    setBibleTranslationsStatus(cleanIpcError(err, "Could not update Bible translations."), "error");
+    await loadBibleTranslationsState();
+  } finally {
+    bibleTranslationsBusy = false;
+    renderBibleTranslations();
+  }
+}
+
+async function refreshBibleProvidersAndTranslations() {
+  await Promise.all([loadWebBibleProviderState(), loadBibleTranslationsState()]);
+}
+
+async function copyPendingDeviceCode() {
+  if (!pendingUserCode) return;
+  const button = document.getElementById("accountCopyCodeBtn");
+  try {
+    await navigator.clipboard.writeText(pendingUserCode);
+    if (button) button.textContent = "Copied";
+    clearTimeout(copyCodeResetTimer);
+    copyCodeResetTimer = setTimeout(() => {
+      if (button) button.textContent = "Copy Code";
+    }, 1500);
+  } catch {
+    const status = document.getElementById("accountStatus");
+    if (status) status.textContent = `Copy failed. Verification code: ${pendingUserCode}`;
+  }
+}
+
+async function openPendingVerificationBrowser() {
+  const status = document.getElementById("accountStatus");
+  try {
+    await ipcRenderer.invoke("ems-account", "verify");
+  } catch (error) {
+    if (status) {
+      status.textContent = cleanIpcError(error, "Could not open the verification page.");
+      status.classList.add("is-error");
+    }
+  }
+}
+
+async function updateAccount(action) {
+  if (accountBusy) return;
+  accountBusy = true;
+  const status = document.getElementById("accountStatus");
+  const deviceCard = document.getElementById("accountDeviceFlowCard");
+  const deviceCodeEl = document.getElementById("accountDeviceCode");
+  const highlights = document.getElementById("accountPlanHighlights");
+  const plansBtn = document.querySelector('[data-account="plans"]');
+  const buttons = document.querySelectorAll("[data-account]");
+  const show = (...actions) => {
+    for (const button of buttons) button.hidden = !actions.includes(button.dataset.account);
+  };
+  for (const button of buttons) button.disabled = true;
+  clearTimeout(accountTimer);
+  try {
+    const state = await ipcRenderer.invoke("ems-account", action);
+    if (action === "plans") return;
+    status.classList.remove("is-error");
+    if (state.pending) {
+      pendingUserCode = state.userCode;
+      status.textContent = `Confirm code ${state.userCode} at ${state.verificationUri} in your browser.`;
+      setAccountBadge("Waiting for browser", "is-accent");
+      if (deviceCodeEl) deviceCodeEl.textContent = state.userCode;
+      if (deviceCard) deviceCard.hidden = false;
+      if (highlights) highlights.hidden = true;
+      show("cancel");
+      accountTimer = setTimeout(() => void updateAccount("poll"), Math.max(1000, state.retryAfterMs));
+      return;
+    }
+    pendingUserCode = "";
+    if (deviceCard) deviceCard.hidden = true;
+    if (state.signedIn) {
+      const plan = state.webBibles ? "Web Bibles included." : "Choose a plan with Web Bibles, then refresh access.";
+      status.textContent = `Signed in${state.email ? " as " + state.email : ""}. ${plan}`;
+      setAccountBadge(state.webBibles ? "Web Bibles active" : "Plan required", state.webBibles ? "is-success" : "is-warning");
+      if (highlights) highlights.hidden = Boolean(state.webBibles);
+      if (plansBtn) {
+        plansBtn.textContent = state.webBibles ? "Manage Plan" : "View Plans";
+        plansBtn.classList.toggle("suggested-action", !state.webBibles);
+      }
+      show("plans", "refresh", "logout");
+    } else {
+      status.textContent = state.revoked === false
+        ? "Signed out on this computer. EMS could not confirm revocation with Clerk."
+        : "Signed out.";
+      setAccountBadge("Signed out");
+      if (highlights) highlights.hidden = false;
+      if (plansBtn) {
+        plansBtn.textContent = "View Plans";
+        plansBtn.classList.remove("suggested-action");
+      }
+      show("start", "plans");
+    }
+    webBibleAccess = state.webBibles === true;
+    document.getElementById("preferencesConnectWebBibleBtn").disabled = !webBibleAccess;
+    void refreshBibleProvidersAndTranslations();
+  } catch (error) {
+    pendingUserCode = "";
+    if (deviceCard) deviceCard.hidden = true;
+    if (highlights) highlights.hidden = false;
+    setAccountBadge("Status unavailable", "is-warning");
+    status.textContent = cleanIpcError(error, "Could not check your EMS account.");
+    status.classList.add("is-error");
+    show("start", "plans", "refresh", "logout");
+  } finally {
+    for (const button of buttons) button.disabled = false;
+    accountBusy = false;
+  }
 }
 
 function setWebBibleStatus(message, variant = "") {
@@ -164,9 +630,11 @@ function applyWebBibleProviderState(info) {
   }
   const connected = Boolean(apiBible?.connected);
   const configured = Boolean(apiBible?.configured || connected);
-  if (disconnectBtn) disconnectBtn.hidden = Boolean(apiBible?.disabled);
+  if (disconnectBtn) disconnectBtn.hidden = !configured || Boolean(apiBible?.disabled);
   if (connectBtn) connectBtn.textContent = configured ? "Reconnect" : "Connect";
-  if (apiBible?.lastError) {
+  if (!webBibleAccess) {
+    setWebBibleStatus("Sign in with a plan that includes Web Bibles to connect.");
+  } else if (apiBible?.lastError) {
     setWebBibleStatus(apiBible.lastError, "error");
   } else if (connected) {
     const count = Number(apiBible?.versionCount) || 0;
@@ -184,7 +652,7 @@ async function loadWebBibleProviderState() {
     const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.list", []);
     applyWebBibleProviderState(info);
   } catch (err) {
-    setWebBibleStatus(err?.message || "Could not query Web Bible sidecar.", "error");
+    setWebBibleStatus(cleanIpcError(err, "Could not query Web Bible sidecar."), "error");
   }
 }
 
@@ -202,10 +670,11 @@ async function connectWebBibleProvider() {
     ]);
     if (originEl) delete originEl.dataset.dirty;
     applyWebBibleProviderState(info);
+    void loadBibleTranslationsState();
   } catch (err) {
-    setWebBibleStatus(err?.message || "Could not connect to Bible Worker.", "error");
+    setWebBibleStatus(cleanIpcError(err, "Could not connect to Bible Worker."), "error");
   } finally {
-    if (connectBtn) connectBtn.disabled = false;
+    if (connectBtn) connectBtn.disabled = !webBibleAccess;
   }
 }
 
@@ -216,8 +685,9 @@ async function disconnectWebBibleProvider() {
   try {
     const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.configure", ["apibible", null]);
     applyWebBibleProviderState(info);
+    void loadBibleTranslationsState();
   } catch (err) {
-    setWebBibleStatus(err?.message || "Could not disconnect Bible Worker.", "error");
+    setWebBibleStatus(cleanIpcError(err, "Could not disconnect Bible Worker."), "error");
   } finally {
     if (disconnectBtn) disconnectBtn.disabled = false;
   }
@@ -230,7 +700,7 @@ async function purgeWebBibleCache() {
     await loadWebBibleProviderState();
     setWebBibleStatus("Cleared API.Bible content on this desktop. Verify paired phones and live displays.", "success");
   } catch (err) {
-    setWebBibleStatus(err?.message || "Could not clear Web Bible cache.", "error");
+    setWebBibleStatus(cleanIpcError(err, "Could not clear Web Bible cache."), "error");
   }
 }
 
@@ -463,6 +933,54 @@ function wirePreferencesDialog() {
   document.getElementById("preferencesLowerThirdUiEnabled")?.addEventListener("change", () => {
     void savePreferences().catch(console.error);
   });
+  document.getElementById("accountActions")?.addEventListener("click", (event) => {
+    const button = event.target?.closest?.("[data-account]");
+    if (button?.dataset?.account) void updateAccount(button.dataset.account);
+  });
+  document.getElementById("accountCopyCodeBtn")?.addEventListener("click", () => {
+    void copyPendingDeviceCode().catch(console.error);
+  });
+  document.getElementById("accountOpenVerificationBtn")?.addEventListener("click", () => {
+    void openPendingVerificationBrowser().catch(console.error);
+  });
+  for (const tab of document.querySelectorAll("[data-preferences-tab]")) {
+    tab.addEventListener("click", () => {
+      switchPreferencesPage(tab.dataset.preferencesTab);
+    });
+    tab.addEventListener("keydown", handlePreferencesTabKeydown);
+  }
+  document.getElementById("preferencesBibleSearchInput")?.addEventListener("input", (event) => {
+    bibleTranslationsSearch = String(event.target?.value || "");
+    renderBibleTranslations();
+  });
+  for (const pill of document.querySelectorAll("[data-bible-filter]")) {
+    pill.addEventListener("click", () => {
+      bibleTranslationsFilter = pill.dataset.bibleFilter || "all";
+      renderBibleTranslations();
+    });
+  }
+  document.getElementById("preferencesBibleLanguageFilter")?.addEventListener("change", (event) => {
+    bibleTranslationsLanguage = String(event.target?.value || "");
+    renderBibleTranslations();
+  });
+  document.getElementById("preferencesEnableShownBiblesBtn")?.addEventListener("click", () => {
+    const keys = filteredBibleTranslationGroups()
+      .filter((group) => !group.enabled)
+      .flatMap((group) => group.keys);
+    void setTranslationKeysEnabled(keys, true);
+  });
+  document.getElementById("preferencesDisableShownBiblesBtn")?.addEventListener("click", () => {
+    const keys = filteredBibleTranslationGroups()
+      .filter((group) => group.enabled)
+      .flatMap((group) => group.keys);
+    void setTranslationKeysEnabled(keys, false, { allowFallback: true });
+  });
+  ipcRenderer.on("preferences-navigate", (_event, target) => {
+    switchPreferencesPage(target?.page || "bibles", { section: target?.section || "" });
+  });
+  ipcRenderer.on("bible-providers-changed", () => {
+    void refreshBibleProvidersAndTranslations();
+  });
   document.getElementById("preferencesWebBibleOrigin")?.addEventListener("input", (event) => {
     if (event.target) event.target.dataset.dirty = "1";
   });
@@ -510,16 +1028,17 @@ contextBridge.exposeInMainWorld("preferencesDialog", {
   load: loadPreferences,
 });
 
-if (document.readyState === "loading") {
-  document.addEventListener(
-    "DOMContentLoaded",
-    () => {
-      wirePreferencesDialog();
-      void loadPreferences().catch(console.error);
-    },
-    { once: true },
-  );
-} else {
+function initPreferencesDialog() {
   wirePreferencesDialog();
+  const params = new URLSearchParams(window.location.search);
+  const requestedSection = params.get("section") || "";
+  const requestedPage = params.get("page") || (requestedSection ? "bibles" : "general");
+  switchPreferencesPage(requestedPage, { section: requestedSection });
   void loadPreferences().catch(console.error);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initPreferencesDialog, { once: true });
+} else {
+  initPreferencesDialog();
 }

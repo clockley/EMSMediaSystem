@@ -16,6 +16,7 @@
     <InternalsVisibleTo Include="WebBibleRpc.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../native-keyring/NativeKeyring.csproj" />
     <PackageReference Include="Altcha" Version="1.2.0" />
   </ItemGroup>
 </Project>

@@ -88,6 +88,10 @@ SONGS_RPC_ROOT = sidecars/songs-rpc
 REMOTE_RPC_ROOT = sidecars/remote-rpc
 PPTX_THUMBNAIL_RPC_ROOT = sidecars/pptx-thumbnail-rpc
 WEB_BIBLE_RPC_ROOT = sidecars/web-bible-rpc
+AUTH_RPC_ROOT = sidecars/auth-rpc
+KEYRING_SOURCES = $(wildcard sidecars/native-keyring/*.cs sidecars/native-keyring/*.csproj)
+AUTH_RPC_PROJECT = $(AUTH_RPC_ROOT)/AuthRpc.fsproj
+AUTH_RPC_SOURCES = $(AUTH_RPC_PROJECT) $(wildcard $(AUTH_RPC_ROOT)/src/*.fs)
 ATEM_RPC_ROOT = sidecars/atem-rpc
 ATEM_RPC_SOURCE = $(ATEM_RPC_ROOT)/main.mjs
 ATEM_RPC_SHIM = $(ATEM_RPC_ROOT)/freetype2-shim.cjs
@@ -213,8 +217,8 @@ $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64: RUST_IS_WIN_T := 0
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_TARGET_T := x86_64-pc-windows-gnu
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_BIN_NAME_T := pptx-thumbnail-rpc.exe
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_IS_WIN_T := 1
-$(DERIVED_DIR)/bin/web-bible-rpc-linux-x64: WEB_BIBLE_RID := linux-x64
-$(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe: WEB_BIBLE_RID := win-x64
+$(DERIVED_DIR)/bin/web-bible-rpc-linux-x64 $(DERIVED_DIR)/bin/auth-rpc-linux-x64: SIDECAR_RID := linux-x64
+$(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe $(DERIVED_DIR)/bin/auth-rpc-win32-x64.exe: SIDECAR_RID := win-x64
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_OS_T := linux
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_CPU_T := x86_64
 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe: PARADOX_OS_T := win64
@@ -271,7 +275,7 @@ ifneq ($(WINDOWS), 1)
   endif
   ifeq ($(filter $(WEB_BIBLE_RPC_HOST_BIN),$(WEB_BIBLE_RPC_BINS)),)
     WEB_BIBLE_RPC_BINS += $(WEB_BIBLE_RPC_HOST_BIN)
-    $(WEB_BIBLE_RPC_HOST_BIN): WEB_BIBLE_RID := $(subst darwin,osx,$(subst win32,win,$(HOST_BIN_PLATFORM)))-$(HOST_BIN_ARCH)
+    $(WEB_BIBLE_RPC_HOST_BIN) $(subst web-bible-rpc,auth-rpc,$(WEB_BIBLE_RPC_HOST_BIN)): SIDECAR_RID := $(subst darwin,osx,$(subst win32,win,$(HOST_BIN_PLATFORM)))-$(HOST_BIN_ARCH)
   endif
 endif
 
@@ -295,14 +299,17 @@ else
   DEV_PARADOX_HELPER_BINS := $(PARADOX_HOST_BIN)
 endif
 
+AUTH_RPC_BINS := $(subst web-bible-rpc,auth-rpc,$(WEB_BIBLE_RPC_BINS))
+DEV_AUTH_RPC_BINS := $(subst web-bible-rpc,auth-rpc,$(DEV_WEB_BIBLE_RPC_BINS))
+
 # Corresponding destination files in derived directory.
 # Maps "./src/path/file.ext" to "derived/src/path/file.ext"
 IMAGE_DEST := $(patsubst ./%,$(DERIVED_DIR)/%,$(IMAGE_SRC))
 DERIVED_RESOURCES = $(IMAGE_DEST) # Includes all copied binary/static resources
 SONG_MODEL_MANIFEST = $(SONGS_RPC_ROOT)/internal/embedding/assets.json
 SONG_MODEL_FILES = models/model_int8.onnx models/tokenizer.json models/LICENSE
-APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(WEB_BIBLE_RPC_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
-APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
 BIBLE_RESOURCES = $(BIBLE_DB_OUT) $(BIBLE_CACHE_OUT)
 
 ifeq ($(NO_COLOR), 1)
@@ -744,16 +751,22 @@ else
 	fi
 endif
 
-WEB_BIBLE_PUBLISH_DIR = $(WEB_BIBLE_RPC_ROOT)/bin/publish/$(WEB_BIBLE_RID)
-$(WEB_BIBLE_RPC_BINS): $(WEB_BIBLE_RPC_SOURCES) | $(DERIVED_DIR) dotnet-sdk
-	@echo "$(COLOR_YELLOW)Publishing Web Bible RPC sidecar ($(WEB_BIBLE_RID)) -> $@$(COLOR_RESET)"
-	@"$(DOTNET)" publish "$(WEB_BIBLE_RPC_PROJECT)" -c Release -r $(WEB_BIBLE_RID) --self-contained true \
-		-p:BaseIntermediateOutputPath=obj/$(WEB_BIBLE_RID)/ -o "$(WEB_BIBLE_PUBLISH_DIR)"
+$(WEB_BIBLE_RPC_BINS): SIDECAR := web-bible-rpc
+$(WEB_BIBLE_RPC_BINS): PROJECT := $(WEB_BIBLE_RPC_PROJECT)
+$(WEB_BIBLE_RPC_BINS): $(WEB_BIBLE_RPC_SOURCES)
+$(AUTH_RPC_BINS): SIDECAR := auth-rpc
+$(AUTH_RPC_BINS): PROJECT := $(AUTH_RPC_PROJECT)
+$(AUTH_RPC_BINS): $(AUTH_RPC_SOURCES)
+SIDECAR_PUBLISH_DIR = sidecars/$(SIDECAR)/bin/publish/$(SIDECAR_RID)
+$(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS): $(KEYRING_SOURCES) | $(DERIVED_DIR) dotnet-sdk
+	@echo "$(COLOR_YELLOW)Publishing $(SIDECAR) ($(SIDECAR_RID)) -> $@$(COLOR_RESET)"
+	@"$(DOTNET)" publish "$(PROJECT)" -c Release -r $(SIDECAR_RID) --self-contained true \
+		-p:BaseIntermediateOutputPath=obj/$(SIDECAR)/$(SIDECAR_RID)/ -p:BaseOutputPath=bin/$(SIDECAR)/$(SIDECAR_RID)/ -o "$(SIDECAR_PUBLISH_DIR)"
 ifeq ($(WINDOWS), 1)
-	@powershell -NoProfile -c "$$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Force -Path '$(dir $@)' | Out-Null; Move-Item -Force '$(WEB_BIBLE_PUBLISH_DIR)/web-bible-rpc$(suffix $@)' '$@'"
+	@powershell -NoProfile -c "$$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Force -Path '$(dir $@)' | Out-Null; Move-Item -Force '$(SIDECAR_PUBLISH_DIR)/$(SIDECAR)$(suffix $@)' '$@'"
 else
 	@mkdir -p "$(dir $@)"
-	@mv -f "$(WEB_BIBLE_PUBLISH_DIR)/web-bible-rpc$(suffix $@)" "$@"
+	@mv -f "$(SIDECAR_PUBLISH_DIR)/$(SIDECAR)$(suffix $@)" "$@"
 endif
 	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
 
@@ -806,16 +819,17 @@ test-rust:
 	@"$(CARGO)" test --manifest-path "$(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml"
 	@echo "$(COLOR_GREEN)$(TICK) PPTX thumbnail Rust tests passed$(COLOR_RESET)"
 
-test-dotnet: $(DEV_WEB_BIBLE_RPC_BINS) | dotnet-sdk
-	@echo "$(COLOR_YELLOW)Running Web Bible .NET tests$(COLOR_RESET)"
+test-dotnet: $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) | dotnet-sdk
+	@echo "$(COLOR_YELLOW)Running EMS account and Web Bible .NET tests$(COLOR_RESET)"
+	@"$(DOTNET)" test "$(AUTH_RPC_ROOT)/tests/AuthRpc.Tests.fsproj"
 	@"$(DOTNET)" test "$(WEB_BIBLE_RPC_ROOT)/tests/WebBibleRpc.Tests.csproj"
-	@$(NODE) --test $(WEB_BIBLE_RPC_ROOT)/tests/*.test.mjs
+	@$(NODE) --test $(AUTH_RPC_ROOT)/tests/*.test.mjs $(WEB_BIBLE_RPC_ROOT)/tests/*.test.mjs
 
 # The integration tests import the Worker, which has its own npm lockfile.
 cloud/bible-api/node_modules/altcha-lib/package.json:
 	@npm --prefix cloud/bible-api ci --no-audit --no-fund --ignore-scripts
 
-test-js: $(DEV_WEB_BIBLE_RPC_BINS) cloud/bible-api/node_modules/altcha-lib/package.json
+test-js: $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) cloud/bible-api/node_modules/altcha-lib/package.json
 	@echo "$(COLOR_YELLOW)Running JavaScript tests$(COLOR_RESET)"
 	@$(NODE) --test tests/*.test.mjs
 	@echo "$(COLOR_GREEN)$(TICK) JavaScript tests passed$(COLOR_RESET)"
@@ -1029,7 +1043,7 @@ help:
 	@echo "  $(COLOR_GREEN)status$(COLOR_RESET)    - Show build status"
 	@echo "  $(COLOR_GREEN)test$(COLOR_RESET)      - Run JavaScript, Go, Rust, and .NET tests"
 	@echo "  $(COLOR_GREEN)test-js$(COLOR_RESET)   - Run the JavaScript test suite"
-	@echo "  $(COLOR_GREEN)test-dotnet$(COLOR_RESET) - Run Web Bible sidecar tests"
+	@echo "  $(COLOR_GREEN)test-dotnet$(COLOR_RESET) - Run account and Web Bible sidecar tests"
 	@echo "  $(COLOR_GREEN)test-go$(COLOR_RESET)   - Run every Go sidecar test module"
 	@echo "  $(COLOR_GREEN)help$(COLOR_RESET)      - Show this help message"
 

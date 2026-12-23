@@ -66,6 +66,7 @@ import {
   storedFileHashFromRecord,
 } from "../shared/media-file-hash.min.mjs";
 import { BibleRpcClient } from "./bible_rpc_client.min.mjs";
+import { AuthService } from "./auth_service.min.mjs";
 import { WebBibleRpcClient } from "./web_bible_rpc_client.min.mjs";
 import { BibleService } from "./bible_service.min.mjs";
 import { disablePrinting } from "./print-protection.min.mjs";
@@ -345,7 +346,13 @@ async function purgeWebBibleDisplays() {
   return { remote, live: stageClear && audienceClear && lowerClear, operator };
 }
 
+const authService = new AuthService({
+  app, devRoot: derivedRoot,
+  openExternal: url => shell.openExternal(url),
+  onChange: hasAccess => bibleService.accountChanged(hasAccess),
+});
 const bibleService = new BibleService({
+  getWebBibleGrant: origin => authService.webBibleGrant(origin),
   bibleRpcClient,
   webBibleRpcClient,
   readSettings: () => readSettings(),
@@ -362,6 +369,9 @@ const bibleService = new BibleService({
     }
     if (copyrightWindow && !copyrightWindow.isDestroyed() && !copyrightWindow.webContents.isDestroyed()) {
       copyrightWindow.webContents.send("bible-providers-changed");
+    }
+    if (preferencesWindow && !preferencesWindow.isDestroyed() && !preferencesWindow.webContents.isDestroyed()) {
+      preferencesWindow.webContents.send("bible-providers-changed");
     }
   },
 });
@@ -3914,18 +3924,28 @@ function createCopyrightWindow(parentWindow, options = {}) {
   return copyrightWindow;
 }
 
-function createPreferencesWindow(parentWindow) {
+function normalizePreferencesNavigation(options = {}) {
+  const page = ["general", "bibles", "outputs"].includes(options?.page) ? options.page : "";
+  const section = ["plans", "translations", "connection"].includes(options?.section) ? options.section : "";
+  return { page, section };
+}
+
+function createPreferencesWindow(parentWindow, options = {}) {
+  const { page, section } = normalizePreferencesNavigation(options);
   if (preferencesWindow != null && !preferencesWindow.isDestroyed()) {
     preferencesWindow.focus();
     if (!preferencesWindow.webContents.isDestroyed()) {
+      if (page || section) {
+        preferencesWindow.webContents.send("preferences-navigate", { page: page || "bibles", section });
+      }
       preferencesWindow.webContents.focus();
     }
     return preferencesWindow;
   }
 
   const savedBounds = getPreferencesWindowBounds();
-  const defaultWidth = 720;
-  const defaultHeight = 680;
+  const defaultWidth = 740;
+  const defaultHeight = 720;
   const parentBounds = parentWindow.getBounds();
   const initialBounds = savedBounds &&
     Number.isFinite(savedBounds.x) && Number.isFinite(savedBounds.y) &&
@@ -3980,7 +4000,14 @@ function createPreferencesWindow(parentWindow) {
     }
   });
 
-  preferencesWindow.loadFile("derived/src/dialogs/preferences_dialog.prod.html");
+  const query = {
+    ...(page ? { page } : {}),
+    ...(section ? { section } : {}),
+  };
+  preferencesWindow.loadFile(
+    "derived/src/dialogs/preferences_dialog.prod.html",
+    Object.keys(query).length ? { query } : undefined,
+  );
 
   preferencesWindow.once("ready-to-show", () => {
     if (!preferencesWindow || preferencesWindow.isDestroyed()) return;
@@ -6944,6 +6971,11 @@ function setIPC() {
   ipcMain.handle("register-media-watches", handleRegisterMediaWatches);
   ipcMain.handle("generate-video-poster", handleGenerateVideoPoster);
   ipcMain.handle("show-preflight-summary-dialog", handleShowPreflightSummaryDialog);
+  ipcMain.handle("ems-account", (event, action) => {
+    const privileged = event.senderFrame && preferencesWindow && !preferencesWindow.isDestroyed() &&
+      event.sender === preferencesWindow.webContents && event.senderFrame === event.sender.mainFrame;
+    return authService.handle(action, privileged);
+  });
   ipcMain.handle("bible-rpc", handleBibleRPC);
   ipcMain.handle("request-installed-easyworship-bibles", requestInstalledEasyWorshipBibles);
   ipcMain.handle("songs-rpc", handleSongsRPC);
@@ -7341,10 +7373,10 @@ function setIPC() {
     const parentWindow = BrowserWindow.fromWebContents(event.sender) || win;
     createCopyrightWindow(parentWindow, options);
   });
-  ipcMain.handle("open-preferences-window", (event) => {
+  ipcMain.handle("open-preferences-window", (event, options) => {
     const mainWindow = BrowserWindow.fromWebContents(event.sender);
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    createPreferencesWindow(mainWindow);
+    createPreferencesWindow(mainWindow, options);
   });
   ipcMain.handle("open-theme-manager-window", (event, context) => {
     const mainWindow = BrowserWindow.fromWebContents(event.sender);
@@ -7605,6 +7637,7 @@ app.on("before-quit", (event) => {
   quitCleanupStarted = true;
   pptxThumbnailService?.destroy();
   bibleService.close();
+  authService.close();
   const remoteShutdown = remoteService.close();
   atemService.stop();
   mediaWatcher.closeAll();

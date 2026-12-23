@@ -66,7 +66,13 @@ const CONTROL_RPC_METHODS = new Set([
   "bible.providers.list",
   "bible.providers.configure",
   "bible.providers.purgeCache",
+  "bible.versions.list",
+  "bible.versions.setEnabled",
 ]);
+
+function versionKeyOf(entry) {
+  return String(typeof entry === "string" ? entry : entry?.abbreviation || "").trim();
+}
 
 export function createLocalBibleProvider(bibleRpcClient) {
   return {
@@ -201,6 +207,7 @@ export class BibleService {
   constructor({
     bibleRpcClient,
     webBibleRpcClient = null,
+    getWebBibleGrant,
     readSettings = () => ({}),
     writeSettings = async () => {},
     safeStorage = null,
@@ -213,6 +220,7 @@ export class BibleService {
   }) {
     this.bibleRpcClient = bibleRpcClient;
     this.webBibleRpcClient = webBibleRpcClient;
+    this.getWebBibleGrant = getWebBibleGrant;
     this.readSettings = readSettings;
     this.writeSettings = writeSettings;
     this.safeStorage = safeStorage;
@@ -331,6 +339,29 @@ export class BibleService {
     });
   }
 
+  async authorizeWebBible(origin, invoke) {
+    const generation = this.purgeGeneration;
+    const { token } = await this.getWebBibleGrant(origin);
+    if (generation !== this.purgeGeneration || this.closed) throw new Error("Web Bible cache was cleared.");
+    await invoke("webBible.setAccess", [API_BIBLE_PROVIDER_ID, token]);
+  }
+
+  async accountChanged(hasAccess) {
+    if (hasAccess && this.connectionErrors.has(API_BIBLE_PROVIDER_ID)) {
+      // A signed-out startup may have found saved device metadata without
+      // ever configuring the provider. Seed the next process on sign-in.
+      this.webBibleRpcClient.stop();
+    }
+    if (!hasAccess) {
+      // Discard in-flight reads, the short-lived grant and all cached Scripture.
+      this.webBibleRpcClient.stop();
+      if (this.purgeDeadline) await this.purgeProviderCache(API_BIBLE_PROVIDER_ID, "account");
+    }
+    this.connectionErrors.delete(API_BIBLE_PROVIDER_ID);
+    this.retryAfter.delete(API_BIBLE_PROVIDER_ID);
+    this.onProvidersChanged();
+  }
+
   async connectWebProvider(provider, input, { rawCall, rejectedDeviceId } = {}) {
     const invoke = rawCall || ((method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true }));
     try {
@@ -340,6 +371,7 @@ export class BibleService {
       const origin = normalizeEmsBibleWorkerOrigin(input.origin || record.origin || provider.defaultOrigin, {
         allowLoopbackHttp: this.allowLoopbackHttp,
       });
+      await this.authorizeWebBible(origin, invoke);
       const saved = record.encrypted
         ? this.decryptSecretObject(record.encrypted)
         : await invoke("webBible.credentials.get", [provider.id, localId]);
@@ -418,13 +450,19 @@ export class BibleService {
     });
   }
 
-  async withCredentialRecovery(provider, request, afterRecovery = request) {
+  async withCredentialRecovery(provider, request, afterRecovery = request, reporting = false) {
     if (!provider.nativeCredentials) return request();
     const record = this.readStoredWebSettings().providers?.[provider.id];
     const generation = this.purgeGeneration;
     try {
+      if (!reporting) {
+        await this.authorizeWebBible(record?.origin || provider.defaultOrigin,
+          (method, params) => this.webBibleRpcClient.call(method, params));
+        if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
+      }
       return await request();
     } catch (error) {
+      if ([-32002, -32003].includes(error.code) && this.purgeDeadline) await this.accountChanged(false);
       if (error.code !== -32001) throw error;
       // The replacement credential can have a different territorial catalog.
       this.forgetAttributionUrls(provider.id);
@@ -475,7 +513,21 @@ export class BibleService {
     }
   }
 
-  async getVersions() {
+  readDisabledVersionSet() {
+    const raw = this.readStoredWebSettings().disabledVersions;
+    if (!Array.isArray(raw)) return new Set();
+    return new Set(raw.map((entry) => String(entry || "").trim()).filter(Boolean));
+  }
+
+  effectiveEnabledVersions(all, disabledSet) {
+    if (!disabledSet || disabledSet.size === 0 || all.length === 0) return all;
+    const enabled = all.filter((entry) => !disabledSet.has(versionKeyOf(entry)));
+    if (enabled.length > 0) return enabled;
+    const kjvFallback = all.find((entry) => versionKeyOf(entry).toUpperCase() === "KJV");
+    return [kjvFallback ?? all[0]];
+  }
+
+  async collectAllVersions() {
     const generation = this.purgeGeneration;
     const localProvider = this.providers.get(LOCAL_BIBLE_PROVIDER_ID);
     const localVersions = localProvider ? await localProvider.getVersions() : [];
@@ -490,6 +542,7 @@ export class BibleService {
         .filter((p) => p.kind === "web")
         .map(async (provider) => {
           const isConfigured = Boolean(providerRecords[provider.id]?.keyring || providerRecords[provider.id]?.encrypted);
+          if (provider.nativeCredentials && !isConfigured) return [];
           try {
             return await this.withCredentialRecovery(provider, () => provider.getVersions({ isConfigured }));
           } catch (err) {
@@ -500,13 +553,11 @@ export class BibleService {
     );
 
     const combined = [...localVersions];
-    const seenKeys = new Set(
-      localVersions.map((v) => String(typeof v === "string" ? v : v?.abbreviation || "").trim()),
-    );
+    const seenKeys = new Set(localVersions.map(versionKeyOf));
     for (const list of webVersionLists) {
       if (generation !== this.purgeGeneration || this.purging) break;
       for (const version of list) {
-        const key = String(version?.abbreviation || "").trim();
+        const key = versionKeyOf(version);
         if (!key || seenKeys.has(key)) continue;
         seenKeys.add(key);
         combined.push(version);
@@ -515,6 +566,82 @@ export class BibleService {
     }
     this.rememberVersionAttributionUrls(combined);
     return combined;
+  }
+
+  async getVersions() {
+    return this.effectiveEnabledVersions(await this.collectAllVersions(), this.readDisabledVersionSet());
+  }
+
+  async listVersions() {
+    const all = await this.collectAllVersions();
+    const disabled = this.readDisabledVersionSet();
+    const activeKeys = new Set(this.effectiveEnabledVersions(all, disabled).map(versionKeyOf));
+    const versions = all
+      .map((entry) => {
+        const key = versionKeyOf(entry);
+        if (!key) return null;
+        return {
+          ...(typeof entry === "string" ? { abbreviation: entry, version: entry } : entry),
+          key,
+          enabled: activeKeys.has(key),
+        };
+      })
+      .filter(Boolean);
+    return {
+      versions,
+      disabledVersions: [...disabled],
+    };
+  }
+
+  async setVersionsEnabled(payload) {
+    if (!payload || typeof payload !== "object") {
+      throw new Error("Invalid Bible translation visibility update.");
+    }
+    const all = await this.collectAllVersions();
+    const allKeys = all.map(versionKeyOf).filter(Boolean);
+    const nextDisabled = new Set(this.readDisabledVersionSet());
+
+    if (Array.isArray(payload.disabledVersions)) {
+      nextDisabled.clear();
+      for (const entry of payload.disabledVersions) {
+        const key = String(entry || "").trim();
+        if (key) nextDisabled.add(key);
+      }
+    } else if (Array.isArray(payload.versions) && typeof payload.enabled === "boolean") {
+      const targetKeys = payload.versions.map((v) => String(v || "").trim()).filter(Boolean);
+      for (const key of targetKeys) {
+        if (payload.enabled) nextDisabled.delete(key);
+        else nextDisabled.add(key);
+      }
+    } else {
+      throw new Error("Invalid Bible translation visibility update.");
+    }
+
+    let keptFallbackVersion = "";
+    if (allKeys.length > 0 && allKeys.every((key) => nextDisabled.has(key))) {
+      if (payload.allowFallback === true || Array.isArray(payload.disabledVersions)) {
+        const requestedKeep = typeof payload.keepVersion === "string" ? payload.keepVersion.trim() : "";
+        const kjvKey = allKeys.find((key) => key.toUpperCase() === "KJV");
+        const fallbackKey = (requestedKeep && allKeys.includes(requestedKeep) ? requestedKeep : "") ||
+          kjvKey ||
+          allKeys[0];
+        nextDisabled.delete(fallbackKey);
+        keptFallbackVersion = fallbackKey;
+      } else {
+        throw new Error("At least one Bible translation must stay enabled.");
+      }
+    }
+
+    const stored = this.readStoredWebSettings();
+    await this.writeSettings({
+      [WEB_BIBLE_SETTINGS_KEY]: {
+        ...stored,
+        disabledVersions: [...nextDisabled].sort(),
+      },
+    });
+    this.onProvidersChanged();
+    const result = await this.listVersions();
+    return keptFallbackVersion ? { ...result, keptFallbackVersion } : result;
   }
 
   async listProviders() {
@@ -608,6 +735,15 @@ export class BibleService {
       try {
         const record = this.readStoredWebSettings().providers?.[API_BIBLE_PROVIDER_ID];
         const origin = normalizeEmsBibleWorkerOrigin(record?.origin, { allowLoopbackHttp: this.allowLoopbackHttp });
+        try {
+          await this.getWebBibleGrant(origin);
+        } catch (error) {
+          if ([-32002, -32003].includes(error.code)) {
+            if (generation === this.purgeGeneration) await this.accountChanged(false);
+            return;
+          }
+          // A temporary account outage must not prevent a takedown check.
+        }
         const res = await fetch(origin + "/v1/health", {
           cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000),
         });
@@ -693,7 +829,7 @@ export class BibleService {
       viewId,
       displayKind: typeof payload.displayKind === "string" ? payload.displayKind.slice(0, 32) : "live",
       reference: typeof payload.reference === "string" ? payload.reference.slice(0, 160) : "",
-    }), () => ({ accepted: false }));
+    }), () => ({ accepted: false }), true);
   }
 
   async openAttributionUrl(version, rawUrl) {
@@ -770,6 +906,10 @@ export class BibleService {
         return this.providers.get(LOCAL_BIBLE_PROVIDER_ID)?.call(method, []) ?? false;
       case "bible.getVersions":
         return this.getVersions();
+      case "bible.versions.list":
+        return this.listVersions();
+      case "bible.versions.setEnabled":
+        return this.setVersionsEnabled(params[0]);
       case "bible.providers.list":
         return this.listProviders();
       case "bible.providers.configure":
@@ -787,7 +927,40 @@ export class BibleService {
       case "bible.searchText": {
         const scopeVersion = String(params[0] || "*");
         if (scopeVersion === "*" || scopeVersion === "" || scopeVersion.toUpperCase() === "ALL") {
-          return this.providers.get(LOCAL_BIBLE_PROVIDER_ID).call(method, params);
+          const localProvider = this.providers.get(LOCAL_BIBLE_PROVIDER_ID);
+          const disabled = this.readDisabledVersionSet();
+          if (disabled.size === 0) {
+            return localProvider.call(method, params);
+          }
+          const localVersions = await localProvider.getVersions();
+          const localKeys = localVersions.map(versionKeyOf).filter(Boolean);
+          let enabledLocalKeys = localKeys.filter((key) => !disabled.has(key));
+          if (enabledLocalKeys.length === localKeys.length) {
+            return localProvider.call(method, params);
+          }
+          if (enabledLocalKeys.length === 0) {
+            const hasActiveWeb = (await this.getVersions()).some((v) =>
+              parseBibleProviderVersion(versionKeyOf(v)).isWeb,
+            );
+            if (hasActiveWeb) return { results: [] };
+            enabledLocalKeys = this.effectiveEnabledVersions(localVersions, disabled).map(versionKeyOf);
+          }
+          if (enabledLocalKeys.length === 1) {
+            return localProvider.call(method, [enabledLocalKeys[0], ...params.slice(1)]);
+          }
+          const rawOptions = params[2];
+          const requestedLimit = Number(rawOptions?.limit) > 0 ? Number(rawOptions.limit) : 40;
+          const expandedParams =
+            rawOptions && typeof rawOptions === "object"
+              ? [params[0], params[1], { ...rawOptions, limit: Math.min(200, requestedLimit * 3) }]
+              : params;
+          const response = await localProvider.call(method, expandedParams);
+          if (!Array.isArray(response?.results)) return response;
+          const enabledSet = new Set(enabledLocalKeys);
+          const filtered = response.results
+            .filter((entry) => enabledSet.has(String(entry?.version || "").trim()))
+            .slice(0, requestedLimit);
+          return { ...response, results: filtered };
         }
         return this.callVersionProvider(scopeVersion, method, params);
       }

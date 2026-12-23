@@ -369,8 +369,8 @@ function renderGlobalNavigationState(state) {
     ?.toggleAttribute("hidden", state !== NAVIGATION_STATES.SETTINGS);
 }
 
-function openPreferencesWindow() {
-  return invoke("open-preferences-window").catch((error) => {
+function openPreferencesWindow(options) {
+  return invoke("open-preferences-window", options).catch((error) => {
     console.error("Failed to open Preferences:", error);
     showGnomeToast("Could not open Preferences");
   });

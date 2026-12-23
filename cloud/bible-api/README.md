@@ -5,7 +5,7 @@ Cloudflare Worker + Cloudflare Queues proxy for commercial API.Bible access in E
 ## Responsibilities
 
 - **Credential isolation:** Holds `API_BIBLE_KEY` as a Cloudflare Worker secret so no desktop binary, IPC message, log, or project file ever touches the API.Bible key.
-- **Automatic enrollment** issues a 24-hour credential bound to a P-256 public key and the country of enrollment. Every POST requires proof of possession, including first enrollment and renewal. No user account or shared desktop secret is needed.
+- **Automatic enrollment** issues a 24-hour credential bound to a P-256 public key and the country of enrollment. Every POST requires proof of possession, including first enrollment and renewal. Enrollment, renewal and content access also require a short-lived grant from the [EMS account Worker](../auth-api/README.md).
 - **Probabilistic ALTCHA v2** requires a fresh proof for enrollment, renewal and content access. Initial enrollment normally uses `000`. Every proof after enrollment requires `0000`.
 - **Layered abuse throttling** applies IP and device limits at the edge. Global and per-installation budgets protect catalog refreshes, book lists and chapters when cache misses spike.
 - **Automatic catalog discovery:** Fetches all Bibles authorized for `API_BIBLE_KEY` with `GET /v1/bibles?include-full-details=true`; no manual translation list is required. The encrypted upstream catalog is cached for 30 minutes per Cloudflare data center, shared across devices and countries. Availability and attribution are applied per request.
@@ -18,7 +18,7 @@ Cloudflare Worker + Cloudflare Queues proxy for commercial API.Bible access in E
 | Method & path | Purpose |
 | --- | --- |
 | `GET /v1/health` | Health, domain, protocol, `purgeRevision` and `disabled` |
-| `POST /v1/enroll` | Public enrollment or authenticated renewal; returns a device ID and expiring access token |
+| `POST /v1/enroll` | Subscriber enrollment or authenticated renewal; returns a device ID and expiring access token |
 | `POST /v1/versions` | Authorized & territory-filtered translations for the requesting device |
 | `POST /v1/books` | Book & chapter metadata for an authorized `id` |
 | `POST /v1/chapter` | Verbatim verse rows + encrypted FUMS view receipt for `GEN.1` etc. |
@@ -27,7 +27,11 @@ Cloudflare Worker + Cloudflare Queues proxy for commercial API.Bible access in E
 
 ## Desktop Endpoint Contract
 
-Base URL: `https://bible-api.ems.church`. Protocol remains `1`; existing content request/response shapes do not change. EMS calls enrollment through the .NET sidecar automatically when Web Bibles are first loaded; users do not enter a token or run provisioning commands.
+Base URL: `https://bible-api.ems.church`. Protocol remains `1`; existing content request/response shapes do not change. After sign-in, EMS calls enrollment through the .NET sidecar automatically when Web Bibles are first loaded. Users do not enter a token or run provisioning commands.
+
+### Paid access
+
+The [account Worker](../auth-api/README.md) must be deployed in the same Cloudflare account. Its private `Access` entrypoint is bound as `AUTH`. Supply the `licensed_bible_translations` grant in `X-EMS-Access` for enrollment, renewal, versions, books, chapters and search. The Worker verifies it after request proof redemption and before issuing device credentials or opening any cache. This applies to static devices too. Public health checks and signed, receipt-bound view reports need no account grant. A missing or invalid grant returns HTTP 402. An unavailable authorization service fails closed with 503.
 
 ### Signing requests
 
@@ -35,11 +39,11 @@ The sidecar implements a fixed [HTTP Message Signatures profile](https://www.rfc
 
 ```http
 Content-Digest: sha-256=:<standard base64 SHA-256 of exact JSON body bytes>:
-Signature-Input: ems=("@method" "@target-uri" "content-digest" "x-ems-device" "authorization");created=<unix-seconds>;nonce="<uuid>";keyid="<keyId>";alg="ecdsa-p256-sha256"
+Signature-Input: ems=("@method" "@target-uri" "content-digest" "x-ems-device" "authorization" "x-ems-access");created=<unix-seconds>;nonce="<uuid>";keyid="<keyId>";alg="ecdsa-p256-sha256"
 Signature: ems=:<standard base64 signature>:
 ```
 
-For initial enrollment omit both credential components from the list and both credential headers from the request. All other POSTs include both. Serialize the JSON once. The signature base joins the following lines with LF, without a final newline.
+For initial enrollment omit the device and Authorization components and headers. Keep X-EMS-Access. For view reports include both device credentials and omit X-EMS-Access. Serialize the JSON once. The signature base joins the following lines with LF, without a final newline.
 
 ```text
 "@method": POST
@@ -47,6 +51,7 @@ For initial enrollment omit both credential components from the list and both cr
 "content-digest": <Content-Digest value>
 "x-ems-device": <X-EMS-Device value>
 "authorization": Bearer <accessToken>
+"x-ems-access": <licensed_bible_translations grant>
 "@signature-params": <Signature-Input value after ems=>
 ```
 
@@ -54,7 +59,7 @@ Sign the UTF-8 bytes with ECDSA P-256 and SHA-256. The signature is the fixed 64
 
 Use a new lowercase UUID for each attempt. The Worker allows 120 seconds of clock skew in either direction. Initial enrollment challenges are stateless. Before issuing credentials or serving an authenticated operation, the Worker atomically claims the signed request nonce in the installation's `RequestNonces` Durable Object. If replay storage fails, the operation fails closed. Keep clocks synchronized and preserve the original URI when proxying requests.
 
-Anyone can generate their own key and enroll. Signatures address stolen tokens, request modification and replay. They provide no attestation of the executable or the operator's identity.
+Any subscriber with Web Bible access can generate a key and enroll. Signatures address stolen tokens, request modification and replay. They provide no attestation of the executable or the operator's identity.
 
 ### ALTCHA v2 proof of work
 
@@ -81,7 +86,7 @@ The sidecar starts solving the next likely challenge on a background thread as s
 
 ### Initial Enrollment
 
-Send `POST /v1/enroll`, `Content-Type: application/json`, body `{}`, with **neither** `Authorization` nor `X-EMS-Device`. No API.Bible key or client bootstrap secret is required. The Worker assigns a cryptographically random UUID; clients cannot claim a pre-existing ID by supplying it in the body.
+Send `POST /v1/enroll`, `Content-Type: application/json`, body `{}`, with **neither** `Authorization` nor `X-EMS-Device`. Include the signed `X-EMS-Access` grant. No API.Bible key or client bootstrap secret is required. The Worker assigns a cryptographically random UUID; clients cannot claim a pre-existing ID by supplying it in the body.
 
 After rate limiting and signature verification, a missing or invalid enrollment solution gets a signed `428` challenge without contacting a Durable Object. Repeating this request can only obtain another challenge. The challenge includes the original request nonce in its signed metadata. Echo the challenge intact and sign the solution with a different nonce. Only a verified solution reaches replay storage, where the retry nonce and proof are checked together before credentials can be issued. Authenticated renewals keep their existing replay checks.
 
@@ -149,6 +154,7 @@ Errors are JSON `{ "error": "<message>" }` with `Cache-Control: no-store`. Branc
 
 - `400`: Invalid JSON/body or view receipt. Enrollment requires exactly `{}` and limits the streamed body to 1,024 bytes, even without `Content-Length`; other bodies remain limited to 8,192 bytes.
 - `401` indicates missing, mismatched, forged, future-issued, expired or revoked credentials, including a country mismatch. Automatically re-enroll at most once for managed public credentials.
+- `402` requires a fresh account grant or subscription. Never replace the device credential for this response.
 - `403` covers missing, invalid or stale signatures, unknown enrollment country and unavailable or restricted content. Preserve credentials.
 - `404`: Unknown path, wrong method, or query string on an API endpoint.
 - `409` means a duplicate or expired request or a previously spent proof. Never resend the same signature. Check whether a side effect already took place before issuing a fresh request.
@@ -318,7 +324,7 @@ Run `npm ci` from `cloud/bible-api` before the following steps.
    npx wrangler secret put API_BIBLE_KEY
    ```
 
-4. **Enable public automatic enrollment with a dedicated signing secret:**
+4. **Enable automatic device enrollment with a dedicated signing secret:**
    Generate at least 32 random bytes using a password manager or `openssl rand -base64 32`, then paste the result into the interactive secret prompt. The Worker rejects secrets shorter than 32 characters; randomness is the operator's responsibility. Never commit the secret or reuse the upstream API key.
    ```sh
    npx wrangler secret put DEVICE_TOKEN_SECRET
@@ -334,7 +340,7 @@ Run `npm ci` from `cloud/bible-api` before the following steps.
    npx wrangler secret put RECEIPT_SECRET
    ```
 
-6. **Coordinate the desktop and Worker rollout.** Deploy the Worker before distributing this sidecar to clients already using the fixed 32-iteration protocol. The sidecar rejects `00` everywhere and rejects `000` after enrollment. Legacy clients that only support `00` cannot use the updated Worker. The deployment applies the `RequestNonces` (v1) and `UpstreamBreaker` (v2) SQLite migrations from `wrangler.jsonc`. Existing proof records retain their replay protection and count as one unit each until they expire. Deploy from this directory with the configured entry point.
+6. **Coordinate the desktop and Worker rollout.** Deploy the [account Worker](../auth-api/README.md) first. Existing desktops without the new account sidecar will lose access when the Bible Worker begins requiring a signed account grant. The sidecar rejects `00` everywhere and rejects `000` after enrollment. Legacy clients that only support `00` cannot use the updated Worker. The deployment applies the `RequestNonces` (v1) and `UpstreamBreaker` (v2) SQLite migrations from `wrangler.jsonc`. Existing proof records retain their replay protection and count as one unit each until they expire. Deploy from this directory with the configured entry point.
    ```sh
    npx wrangler deploy
    ```
@@ -347,8 +353,8 @@ Run `npm ci` from `cloud/bible-api` before the following steps.
 8. **Check an updated desktop.** From the repository root, use
    `make dev` for a local build, or your normal release packaging workflow.
    The .NET sidecar and desktop code must both be updated; deploying the Worker
-   alone cannot update installed apps. Open Web Bible preferences to verify
-   automatic connection, then restart EMS and check that it restores access.
+   alone cannot update installed apps. Sign in to ems.church with an eligible subscription and verify
+   automatic connection in Web Bible preferences, then restart EMS and check that it restores access.
    The health endpoint alone does not verify enrollment, API-key validity, or
    translation availability. Test native keyring access on each supported OS.
 

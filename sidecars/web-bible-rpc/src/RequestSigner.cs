@@ -74,6 +74,11 @@ internal sealed class RequestSigner(CredentialStore credentials, bool allowLoopb
             components += " \"x-ems-device\" \"authorization\"";
             message += $"\"x-ems-device\": {request.Headers.GetValues("X-EMS-Device").Single()}\n\"authorization\": {request.Headers.Authorization}\n";
         }
+        if (request.Headers.TryGetValues("X-EMS-Access", out var grants))
+        {
+            components += " \"x-ems-access\"";
+            message += $"\"x-ems-access\": {grants.Single()}\n";
+        }
         if (request.Headers.TryGetValues("X-EMS-Altcha", out var proofs))
         {
             components += " \"x-ems-altcha\"";

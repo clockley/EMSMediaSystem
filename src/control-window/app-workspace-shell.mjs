@@ -113,6 +113,7 @@ import {
   openBibleWorkspaceFromButton,
   openLiveLayers,
   openMediaLibraryPicker,
+  openPreferencesWindow,
   openSettingsControls,
   openSlidesWorkspaceFromButton,
   openSongEditor,
@@ -881,6 +882,22 @@ function installBibleMediaControls() {
   document
     .getElementById("bibleRecentClearBtn")
     ?.addEventListener("click", clearRecentScriptures);
+
+  document.getElementById("bibleManageTranslationsBtn")?.addEventListener("click", () => {
+    void openPreferencesWindow({ page: "bibles", section: "translations" });
+  });
+
+  document.getElementById("biblePlanBannerActionBtn")?.addEventListener("click", () => {
+    void openPreferencesWindow({ page: "bibles", section: "plans" });
+  });
+
+  document.getElementById("biblePlanBannerDismissBtn")?.addEventListener("click", () => {
+    try {
+      window.localStorage?.setItem("ems.dismissWebBiblePlanBanner", "1");
+    } catch {}
+    const banner = document.getElementById("biblePlanBanner");
+    if (banner) banner.hidden = true;
+  });
 
   document.getElementById("openBibleWorkspaceBtn")?.addEventListener("click", () => {
     void openBibleWorkspaceFromButton().catch(console.error);

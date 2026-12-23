@@ -116,6 +116,8 @@
       font-style: italic;
     }
 
+    .preferences-logo-actions button[hidden] { display: none !important; }
+
     .preferences-logo-actions {
       display: flex;
       flex-wrap: wrap;
@@ -263,6 +265,390 @@
       stroke-width: 2;
     }
 
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .preferences-view-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 4px;
+      margin: auto 0;
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--headerbar-fg-color) 7%, transparent);
+      -webkit-app-region: no-drag;
+    }
+
+    .preferences-view-switcher__tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 30px;
+      padding: 0 13px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: color-mix(in srgb, var(--headerbar-fg-color) 76%, transparent);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+
+    .preferences-view-switcher__tab svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .preferences-view-switcher__tab:hover {
+      background: color-mix(in srgb, var(--headerbar-fg-color) 8%, transparent);
+      color: var(--headerbar-fg-color);
+    }
+
+    .preferences-view-switcher__tab.is-active,
+    .preferences-view-switcher__tab[aria-selected="true"] {
+      background: color-mix(in srgb, var(--headerbar-fg-color) 14%, transparent);
+      color: var(--headerbar-fg-color);
+    }
+
+    .preferences-view-switcher__tab:focus-visible,
+    .bible-filter-pill:focus-visible,
+    .bible-translations-search:focus-visible,
+    .bible-language-select:focus-visible,
+    .switch input[type="checkbox"]:focus-visible + .switch-track {
+      outline: 2px solid var(--accent-bg-color, #3584e4);
+      outline-offset: 2px;
+    }
+
+    .preferences-page[hidden] {
+      display: none !important;
+    }
+
+    .preferences-group__header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 4px 8px;
+    }
+
+    .preferences-group__header-row .preferences-group__title {
+      padding: 0;
+    }
+
+    .preferences-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--window-fg-color) 10%, transparent);
+      color: color-mix(in srgb, var(--window-fg-color) 78%, transparent);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+
+    .preferences-badge.is-success {
+      background: color-mix(in srgb, #2ec27e 20%, transparent);
+      color: #26a269;
+    }
+
+    .preferences-badge.is-warning {
+      background: color-mix(in srgb, #e5a50a 22%, transparent);
+      color: #9a6b00;
+    }
+
+    .preferences-badge.is-accent {
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 20%, transparent);
+      color: var(--accent-bg-color, #3584e4);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .preferences-badge.is-success {
+        color: #57e389;
+      }
+
+      .preferences-badge.is-warning {
+        color: #f8e45c;
+      }
+
+      .preferences-badge.is-accent {
+        color: #78aeed;
+      }
+    }
+
+    .preferences-account-row {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      align-items: stretch;
+      padding: 16px;
+    }
+
+    .preferences-account-row__top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .preferences-account-row__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-start;
+    }
+
+    .preferences-account-row__actions button[hidden] {
+      display: none !important;
+    }
+
+    .preferences-device-card {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      border: 1px solid color-mix(in srgb, var(--accent-bg-color, #3584e4) 40%, var(--border-color));
+      border-radius: var(--adw-radius-sm, 8px);
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 10%, transparent);
+    }
+
+    .preferences-device-card[hidden] {
+      display: none !important;
+    }
+
+    .preferences-device-card__code-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .preferences-device-card__label {
+      font-size: 11px;
+      font-weight: 700;
+      color: color-mix(in srgb, var(--window-fg-color) 65%, transparent);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .preferences-device-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      color: var(--window-fg-color);
+      user-select: all;
+    }
+
+    .preferences-device-card__actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .preferences-plan-highlights {
+      margin: 0;
+      padding: 10px 14px 10px 30px;
+      border: 1px solid var(--border-color);
+      border-radius: var(--adw-radius-sm, 8px);
+      background: color-mix(in srgb, var(--window-fg-color) 4%, transparent);
+      color: color-mix(in srgb, var(--window-fg-color) 80%, transparent);
+      font-size: 12px;
+      line-height: 1.55;
+    }
+
+    .preferences-plan-highlights[hidden] {
+      display: none !important;
+    }
+
+    .bible-translations-toolbar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .bible-translations-search {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 12px;
+      box-sizing: border-box;
+      border: 1px solid var(--border-color);
+      border-radius: var(--adw-radius-sm, 8px);
+      background: var(--input-bg-color);
+      color: var(--window-fg-color);
+      font-family: inherit;
+      font-size: 13px;
+      cursor: text;
+    }
+
+    .bible-translations-toolbar__row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .bible-filter-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: var(--card-bg-color);
+    }
+
+    .bible-filter-pill {
+      min-height: 26px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: color-mix(in srgb, var(--window-fg-color) 76%, transparent);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .bible-filter-pill:hover {
+      background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+      color: var(--window-fg-color);
+    }
+
+    .bible-filter-pill.is-active,
+    .bible-filter-pill[aria-pressed="true"] {
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 20%, transparent);
+      color: var(--accent-bg-color, #3584e4);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .bible-filter-pill.is-active,
+      .bible-filter-pill[aria-pressed="true"] {
+        color: #78aeed;
+      }
+    }
+
+    .bible-translations-toolbar__right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-left: auto;
+    }
+
+    .bible-language-select {
+      min-height: 30px;
+      padding: 4px 10px;
+      border: 1px solid var(--border-color);
+      border-radius: var(--adw-radius-sm, 6px);
+      background: var(--input-bg-color);
+      color: var(--window-fg-color);
+      font-family: inherit;
+      font-size: 12px;
+    }
+
+    .bible-translations-toolbar__right .pill-button {
+      min-height: 30px;
+      padding: 0 11px;
+      font-size: 12px;
+    }
+
+    .bible-translations-status {
+      margin: 0 4px 8px;
+    }
+
+    .bible-translations-list {
+      max-height: 360px;
+      overflow-y: auto;
+    }
+
+    .bible-translation-row {
+      padding: 10px 16px;
+      min-height: 50px;
+    }
+
+    .bible-translation-row__label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .bible-translation-row__name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--window-fg-color);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .bible-translation-row__meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
+    .bible-translation-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--window-fg-color) 9%, transparent);
+      color: color-mix(in srgb, var(--window-fg-color) 72%, transparent);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .bible-translation-badge--accent {
+      background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 18%, transparent);
+      color: var(--accent-bg-color, #3584e4);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      .bible-translation-badge--accent {
+        color: #78aeed;
+      }
+    }
+
+    .bible-translations-empty {
+      padding: 20px 16px;
+      text-align: center;
+      color: color-mix(in srgb, var(--window-fg-color) 62%, transparent);
+      font-size: 13px;
+    }
+
+    .preferences-connection-hint {
+      grid-column: 1 / -1;
+    }
+
   </style>
 </head>
 
@@ -270,11 +656,64 @@
   <div class="window-container">
     <header class="headerbar">
       <div class="headerbar-start"></div>
-      <div id="WindowTitle">Preferences</div>
+      <div id="WindowTitle" class="sr-only">Preferences</div>
+      <div class="headerbar-center">
+        <div class="preferences-view-switcher" role="tablist" aria-label="Preferences pages">
+          <button
+            type="button"
+            role="tab"
+            id="preferencesTab-general"
+            class="preferences-view-switcher__tab is-active"
+            data-preferences-tab="general"
+            aria-selected="true"
+            aria-controls="preferencesPage-general"
+            tabindex="0"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+              <circle cx="5.5" cy="4" r="1.5" fill="var(--headerbar-bg-color)" />
+              <circle cx="10.5" cy="8" r="1.5" fill="var(--headerbar-bg-color)" />
+              <circle cx="6.5" cy="12" r="1.5" fill="var(--headerbar-bg-color)" />
+            </svg>
+            <span>General</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="preferencesTab-bibles"
+            class="preferences-view-switcher__tab"
+            data-preferences-tab="bibles"
+            aria-selected="false"
+            aria-controls="preferencesPage-bibles"
+            tabindex="-1"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 4.2C6.8 3.2 4.8 3 2.5 3.4v8.8c2.3-.4 4.3-.2 5.5.8 1.2-1 3.2-1.2 5.5-.8V3.4C11.2 3 9.2 3.2 8 4.2zM8 4.2V13" />
+            </svg>
+            <span>Bibles</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="preferencesTab-outputs"
+            class="preferences-view-switcher__tab"
+            data-preferences-tab="outputs"
+            aria-selected="false"
+            aria-controls="preferencesPage-outputs"
+            tabindex="-1"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="2" y="3" width="12" height="8" rx="1.5" />
+              <path d="M5.5 13h5M8 11v2" />
+            </svg>
+            <span>Outputs</span>
+          </button>
+        </div>
+      </div>
       <div class="headerbar-end">
         <div class="window-controls">
           <button type="button" class="window-control close" id="preferencesCloseButton" tabindex="-1" aria-label="Close">
-            <svg width="16" height="16" viewBox="0 0 16 16">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M5 5l6 6m0-6l-6 6" stroke="currentColor" stroke-width="1.5" />
             </svg>
           </button>
@@ -283,6 +722,7 @@
     </header>
     <main class="preferences-dialog__shell">
       <div class="preferences-dialog__body">
+        <div id="preferencesPage-general" class="preferences-page" role="tabpanel" aria-labelledby="preferencesTab-general">
         <section class="preferences-group" aria-labelledby="preferences-output-hold-title">
           <h2 class="preferences-group__title" id="preferences-output-hold-title">Output Hold</h2>
           <p class="preferences-group__description">Choose what appears on the audience output while presentation media continues underneath.</p>
@@ -352,73 +792,6 @@
           </div>
         </section>
 
-        <section class="preferences-group" aria-labelledby="preferences-web-bible-title">
-          <h2 class="preferences-group__title" id="preferences-web-bible-title">Web Bible (API.Bible)</h2>
-          <p class="preferences-group__description">EMS automatically registers this installation with the Bible service. No account or access token is required.</p>
-          <div class="preferences-list">
-            <div class="preferences-row">
-              <div class="preferences-row__label">EMS Device ID</div>
-              <div class="preferences-logo-field">
-                <div id="preferencesWebBibleDeviceId" class="preferences-logo-path" style="font-family: monospace; user-select: all;">Loading…</div>
-                <div class="preferences-logo-actions">
-                  <button type="button" class="pill-button" id="preferencesCopyWebBibleDeviceBtn">Copy ID</button>
-                </div>
-              </div>
-              <p class="preferences-row__hint">Assigned automatically by the Bible service. Credentials are saved in your operating system keyring.</p>
-            </div>
-
-            <div class="preferences-row">
-              <label class="preferences-row__label" for="preferencesWebBibleOrigin">Worker URL</label>
-              <input type="text" id="preferencesWebBibleOrigin" value="https://bible-api.ems.church" placeholder="https://bible-api.ems.church" autocomplete="off" spellcheck="false" style="width: 260px;">
-              <p class="preferences-row__hint">HTTPS Cloudflare Worker origin on the <code>ems.church</code> domain.</p>
-            </div>
-
-            <div class="preferences-row">
-              <div class="preferences-row__label">Connection</div>
-              <div class="preferences-logo-field">
-                <div class="preferences-logo-actions">
-                  <button type="button" class="pill-button primary-action" id="preferencesConnectWebBibleBtn">Connect</button>
-                  <button type="button" class="pill-button" id="preferencesPurgeWebBibleCacheBtn">Clear Cache</button>
-                  <button type="button" class="pill-button" id="preferencesOpenBibleCopyrightsBtn">Bible Copyrights</button>
-                  <button type="button" class="pill-button destructive-action" id="preferencesDisconnectWebBibleBtn" hidden>Disconnect</button>
-                </div>
-                <div id="preferencesWebBibleStatus" class="preferences-clear-status" role="status" aria-live="polite"></div>
-              </div>
-              <p class="preferences-row__hint">Clear Cache and Disconnect remove API.Bible text from this desktop and live outputs and send a clear request to paired phones. Verify each screen.</p>
-              <p class="preferences-row__hint">Credentials renew automatically. Disconnect disables automatic connection until you click Connect again. Scripture usage is reported to API.Bible.</p>
-            </div>
-          </div>
-        </section>
-
-        <section class="preferences-group" aria-labelledby="preferences-lower-third-title">
-          <h2 class="preferences-group__title" id="preferences-lower-third-title">Lower Third</h2>
-          <div class="preferences-list">
-
-          <div class="preferences-row">
-            <label class="preferences-row__label" for="preferencesLowerThirdChromaKey">Chroma-key color</label>
-            <input type="color" id="preferencesLowerThirdChromaKey" value="#00ff00" aria-describedby="preferencesLowerThirdChromaKeyHint">
-            <p class="preferences-row__hint" id="preferencesLowerThirdChromaKeyHint">
-              Solid background sent to the ATEM lower-third input. Match this color in the ATEM chroma keyer.
-            </p>
-          </div>
-          </div>
-        </section>
-
-        <section class="preferences-group" aria-labelledby="preferences-integrations-title">
-          <h2 class="preferences-group__title" id="preferences-integrations-title">Integrations</h2>
-          <p class="preferences-group__description">Configure switchers that internal actions can control.</p>
-          <div class="preferences-list">
-            <div id="preferencesSwitcherConnections"></div>
-            <div class="switcher-connections-footer">
-              <p class="preferences-inline-status" id="preferencesSwitcherConnectionsStatus" role="status" aria-live="polite" hidden></p>
-              <button type="button" class="pill-button suggested-action switcher-add-button" id="preferencesAddAtemBtn">
-                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
-                <span>Add ATEM Switcher</span>
-              </button>
-            </div>
-          </div>
-        </section>
-
         <section class="preferences-group" aria-labelledby="preferences-songs-title">
           <h2 class="preferences-group__title" id="preferences-songs-title">Songs Library</h2>
           <div class="preferences-list">
@@ -439,6 +812,150 @@
           </div>
           </div>
         </section>
+        </div>
+
+        <div id="preferencesPage-bibles" class="preferences-page" role="tabpanel" aria-labelledby="preferencesTab-bibles" hidden>
+          <section class="preferences-group" id="preferencesAccountSection" aria-labelledby="preferences-account-title">
+            <h2 class="preferences-group__title" id="preferences-account-title">ems.church Account &amp; Plans</h2>
+            <p class="preferences-group__description">Subscribe to an ems.church plan to project licensed Web Bibles straight from the app—no files to buy or import. Bundled and installed Bibles work offline without an account.</p>
+            <div class="preferences-list">
+              <div class="preferences-row preferences-account-row">
+                <div class="preferences-account-row__top">
+                  <div class="preferences-row__label">Subscription &amp; account</div>
+                  <span id="accountPlanBadge" class="preferences-badge">Checking…</span>
+                </div>
+                <div id="accountStatus" class="preferences-clear-status" role="status" aria-live="polite" style="user-select: text">Checking account…</div>
+                <div id="accountDeviceFlowCard" class="preferences-device-card" hidden>
+                  <div class="preferences-device-card__code-wrap">
+                    <span class="preferences-device-card__label">Verification code</span>
+                    <code id="accountDeviceCode" class="preferences-device-code"></code>
+                  </div>
+                  <div class="preferences-device-card__actions">
+                    <button type="button" class="pill-button" id="accountCopyCodeBtn">Copy Code</button>
+                    <button type="button" class="pill-button" id="accountOpenVerificationBtn">Open Browser</button>
+                  </div>
+                </div>
+                <ul id="accountPlanHighlights" class="preferences-plan-highlights" hidden>
+                  <li>Popular copyrighted translations from API.Bible directly in the Bible selector</li>
+                  <li>Automatic device credential renewal and publisher usage reporting</li>
+                </ul>
+                <div class="preferences-account-row__actions" id="accountActions">
+                  <button type="button" class="pill-button suggested-action" data-account="start" hidden>Sign In</button>
+                  <button type="button" class="pill-button" data-account="cancel" hidden>Cancel Sign-In</button>
+                  <button type="button" class="pill-button" data-account="plans" hidden>View Plans</button>
+                  <button type="button" class="pill-button" data-account="refresh" hidden>Refresh Access</button>
+                  <button type="button" class="pill-button destructive-action" data-account="logout" hidden>Sign Out</button>
+                </div>
+                <p class="preferences-row__hint">EMS renews access automatically. Signing out clears Web Bible text from this computer and connected displays.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="preferences-group" id="preferencesBibleTranslationsSection" aria-labelledby="preferences-bible-translations-title">
+            <div class="preferences-group__header-row">
+              <h2 class="preferences-group__title" id="preferences-bible-translations-title">Bible Translations</h2>
+              <span id="preferencesBibleTranslationsSummary" class="preferences-badge">Loading…</span>
+            </div>
+            <p class="preferences-group__description">Enable only the Bibles your team uses so the Bible version selector and searches stay uncluttered.</p>
+            <div class="bible-translations-toolbar">
+              <input
+                type="search"
+                id="preferencesBibleSearchInput"
+                class="bible-translations-search"
+                placeholder="Filter by name, abbreviation, or language…"
+                aria-label="Filter Bible translations"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <div class="bible-translations-toolbar__row">
+                <div class="bible-filter-group" role="group" aria-label="Translation source filter">
+                  <button type="button" class="bible-filter-pill is-active" data-bible-filter="all" aria-pressed="true">All</button>
+                  <button type="button" class="bible-filter-pill" data-bible-filter="enabled" aria-pressed="false">Enabled</button>
+                  <button type="button" class="bible-filter-pill" data-bible-filter="web" aria-pressed="false">Web Bibles</button>
+                  <button type="button" class="bible-filter-pill" data-bible-filter="offline" aria-pressed="false">Offline</button>
+                </div>
+                <div class="bible-translations-toolbar__right">
+                  <select id="preferencesBibleLanguageFilter" class="bible-language-select" aria-label="Filter translations by language" hidden>
+                    <option value="">All languages</option>
+                  </select>
+                  <button type="button" class="pill-button" id="preferencesEnableShownBiblesBtn">Enable Shown</button>
+                  <button type="button" class="pill-button" id="preferencesDisableShownBiblesBtn">Disable Shown</button>
+                </div>
+              </div>
+            </div>
+            <div id="preferencesBibleTranslationsStatus" class="preferences-clear-status bible-translations-status" role="status" aria-live="polite" hidden></div>
+            <div id="preferencesBibleTranslationsList" class="preferences-list bible-translations-list" aria-labelledby="preferences-bible-translations-title"></div>
+          </section>
+
+          <section class="preferences-group" id="preferencesWebBibleSection" aria-labelledby="preferences-web-bible-title">
+            <h2 class="preferences-group__title" id="preferences-web-bible-title">Web Bible Connection</h2>
+            <p class="preferences-group__description">Web Bibles require an active ems.church plan that includes Web Bibles.</p>
+            <div class="preferences-list">
+              <div class="preferences-row">
+                <div class="preferences-row__label">EMS Device ID</div>
+                <div class="preferences-logo-field">
+                  <div id="preferencesWebBibleDeviceId" class="preferences-logo-path" style="font-family: monospace; user-select: all;">Loading…</div>
+                  <div class="preferences-logo-actions">
+                    <button type="button" class="pill-button" id="preferencesCopyWebBibleDeviceBtn">Copy ID</button>
+                  </div>
+                </div>
+                <p class="preferences-row__hint">Assigned automatically by the Bible service. Credentials are saved in your operating system keyring.</p>
+              </div>
+
+              <div class="preferences-row">
+                <label class="preferences-row__label" for="preferencesWebBibleOrigin">Worker URL</label>
+                <input type="text" id="preferencesWebBibleOrigin" value="https://bible-api.ems.church" placeholder="https://bible-api.ems.church" autocomplete="off" spellcheck="false" style="width: 260px;">
+                <p class="preferences-row__hint">Use <code>https://bible-api.ems.church</code> for subscription access.</p>
+              </div>
+
+              <div class="preferences-row">
+                <div class="preferences-row__label">Connection</div>
+                <div class="preferences-logo-field">
+                  <div class="preferences-logo-actions">
+                    <button type="button" class="pill-button suggested-action" id="preferencesConnectWebBibleBtn" disabled>Connect</button>
+                    <button type="button" class="pill-button" id="preferencesPurgeWebBibleCacheBtn">Clear Cache</button>
+                    <button type="button" class="pill-button" id="preferencesOpenBibleCopyrightsBtn">Bible Copyrights</button>
+                    <button type="button" class="pill-button destructive-action" id="preferencesDisconnectWebBibleBtn" hidden>Disconnect</button>
+                  </div>
+                  <div id="preferencesWebBibleStatus" class="preferences-clear-status" role="status" aria-live="polite"></div>
+                </div>
+                <p class="preferences-row__hint preferences-connection-hint">Clear Cache and Disconnect remove API.Bible text from this desktop and live outputs and send a clear request to paired phones. Verify each screen.</p>
+                <p class="preferences-row__hint preferences-connection-hint">Credentials renew automatically. Disconnect disables automatic connection until you click Connect again. Scripture usage is reported to API.Bible.</p>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div id="preferencesPage-outputs" class="preferences-page" role="tabpanel" aria-labelledby="preferencesTab-outputs" hidden>
+          <section class="preferences-group" aria-labelledby="preferences-lower-third-title">
+            <h2 class="preferences-group__title" id="preferences-lower-third-title">Lower Third</h2>
+            <div class="preferences-list">
+
+            <div class="preferences-row">
+              <label class="preferences-row__label" for="preferencesLowerThirdChromaKey">Chroma-key color</label>
+              <input type="color" id="preferencesLowerThirdChromaKey" value="#00ff00" aria-describedby="preferencesLowerThirdChromaKeyHint">
+              <p class="preferences-row__hint" id="preferencesLowerThirdChromaKeyHint">
+                Solid background sent to the ATEM lower-third input. Match this color in the ATEM chroma keyer.
+              </p>
+            </div>
+            </div>
+          </section>
+
+          <section class="preferences-group" aria-labelledby="preferences-integrations-title">
+            <h2 class="preferences-group__title" id="preferences-integrations-title">Integrations</h2>
+            <p class="preferences-group__description">Configure switchers that internal actions can control.</p>
+            <div class="preferences-list">
+              <div id="preferencesSwitcherConnections"></div>
+              <div class="switcher-connections-footer">
+                <p class="preferences-inline-status" id="preferencesSwitcherConnectionsStatus" role="status" aria-live="polite" hidden></p>
+                <button type="button" class="pill-button suggested-action switcher-add-button" id="preferencesAddAtemBtn">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+                  <span>Add ATEM Switcher</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   </div>

@@ -7139,6 +7139,109 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     font-size: 15px;
 }
 
+.bible-workspace__heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.bible-manage-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--adw-radius-sm, 6px);
+    background: var(--card-bg-color);
+    color: var(--window-fg-color);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.bible-manage-button:hover {
+    background: var(--row-hover-bg-color);
+}
+
+.bible-manage-button:focus-visible,
+.bible-plan-banner__dismiss:focus-visible,
+.bible-plan-banner__action:focus-visible {
+    outline: 2px solid var(--accent-bg-color);
+    outline-offset: 2px;
+}
+
+.bible-plan-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--accent-bg-color) 32%, var(--border-color));
+    border-radius: var(--adw-radius-sm, 8px);
+    background: color-mix(in srgb, var(--accent-bg-color) 10%, var(--card-bg-color));
+}
+
+.bible-plan-banner[hidden] {
+    display: none !important;
+}
+
+.bible-plan-banner__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.bible-plan-banner__title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--window-fg-color);
+}
+
+.bible-plan-banner__dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-color-secondary);
+}
+
+.bible-plan-banner__dismiss:hover {
+    background: var(--row-hover-bg-color);
+    color: var(--window-fg-color);
+}
+
+.bible-plan-banner__body {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: color-mix(in srgb, var(--window-fg-color) 76%, transparent);
+}
+
+.bible-plan-banner__action {
+    align-self: flex-start;
+    min-height: 26px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent-bg-color);
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.bible-plan-banner__action:hover {
+    background: var(--accent-bg-color-hover);
+}
+
 .bible-workspace__selectors {
     display: flex;
     flex-wrap: wrap;

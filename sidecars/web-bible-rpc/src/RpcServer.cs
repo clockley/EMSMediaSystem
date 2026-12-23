@@ -8,6 +8,7 @@ internal interface IWebBibleProvider
 {
     string Id { get; }
     ProviderStatus Status { get; }
+    void SetAccess(string? grant);
     Task<Credential> Enroll(JsonElement options);
     Task<ProviderStatus> Configure(JsonElement config);
     void PurgeCache();
@@ -58,6 +59,11 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                 return credentials.Dispatch(method, args, Find(args.ElementAtOrDefault(0).StringValue()) != null);
             case "webBible.listProviders":
                 return providers.Select(p => p.Status).ToArray();
+            case "webBible.setAccess":
+                if (args.Length != 2 || args[1].ValueKind != JsonValueKind.String)
+                    throw RpcError.Invalid("Invalid Web Bible access parameters.");
+                Provider(Text(0, "providerId")).SetAccess(args[1].GetString());
+                return new JsonObject { ["accepted"] = true };
             case "webBible.enrollProvider":
                 if (args.Length != 2) throw RpcError.Invalid("Invalid enrollment parameters.");
                 var enrolling = Find(args[0].StringValue()) ?? throw RpcError.Invalid("Unknown enrollment provider.");
@@ -77,7 +83,7 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                     if (providerId != null && p.Id != providerId) continue;
                     try { versions.AddRange(await p.Versions()); }
                     // Only a provider-specific request can identify which credential to replace.
-                    catch (RpcError ex) when (providerId == null || ex.Code != -32001) { /* Omit unavailable providers. */ }
+                    catch (RpcError ex) when (providerId == null || ex.Code is not (-32001 or -32003)) { /* Omit unavailable providers. */ }
                 }
                 return versions.ToArray();
             case "bible.reportUsage":

@@ -22,7 +22,15 @@ async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bi
     bundle: true, format: "esm", external: ["cloudflare:workers"], write: false,
   });
   const worker = new Miniflare(convertV4MiniflareOptions({
-    compatibilityDate: "2026-12-16", modules: true, script: bundle.outputFiles[0].text,
+    compatibilityDate: "2026-12-16", modules: true, script: bundle.outputFiles[0].text + `
+      import { WorkerEntrypoint } from "cloudflare:workers";
+      export class TestAccount extends WorkerEntrypoint {
+        authorize(token, feature) {
+          return token === "test-access" && feature === "licensed_bible_translations" ? { userId: "user_test" } : null;
+        }
+      }`,
+    serviceBindings: { AUTH: { name: "bible", entrypoint: "TestAccount" } },
+    name: "bible",
     bindings: {
       DEVICE_TOKEN_SECRET: randomBytes(32).toString("hex"), API_BIBLE_KEY: "test-only", DEV_COUNTRY: "US",
       UPSTREAM_MISSES_PER_MINUTE: 300, SEARCH_MISSES_PER_MINUTE: 60, SHARED_CACHE: true,
@@ -51,7 +59,7 @@ async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bi
 async function signed(key, operation, credential, solution, body = {}, origin = "https://bible-api.ems.church") {
   return signRequest(new Request(origin + "/v1/" + operation, {
     method: "POST", body: JSON.stringify(body), headers: {
-      "Content-Type": "application/json",
+      "Content-Type": "application/json", "X-EMS-Access": "test-access",
       ...(credential && { "X-EMS-Device": credential.deviceId, Authorization: "Bearer " + credential.accessToken }),
       ...(solution && { "X-EMS-Altcha": solution }),
     },
@@ -586,6 +594,7 @@ test("published .NET sidecar solves both prefixes and a second proof under globa
   const devRoot = fileURLToPath(new URL("../../../derived/", import.meta.url));
   const client = new WebBibleRpcClient({ devRoot, allowLoopbackHttp: true });
   t.after(() => client.close());
+  await client.call("webBible.setAccess", ["apibible", "test-access"]);
   const { deviceId, token } = await client.call("webBible.enrollProvider", ["apibible", { origin }]);
   const auth = { origin, deviceId, token };
   const status = await client.call("webBible.configureProvider", ["apibible", auth]);

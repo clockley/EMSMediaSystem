@@ -17,9 +17,12 @@ export async function verifyRequestSignature(request, body, now) {
   const withCredentials = headers.has("authorization") || headers.has("x-ems-device");
   const input = headers.get("signature-input") || "";
   if (input.length > 512) return null;
+  const access = headers.get("x-ems-access");
+  if (access !== null && (!access || access.length > 2048)) return null;
   const work = headers.get("x-ems-altcha");
   if (work !== null && (!work || work.length > 2048)) return null;
-  const prefix = "ems=(" + COMPONENTS + (withCredentials ? CREDENTIALS : "") + (work ? ' "x-ems-altcha"' : "") + ")";
+  const prefix = "ems=(" + COMPONENTS + (withCredentials ? CREDENTIALS : "") +
+    (access ? ' "x-ems-access"' : "") + (work ? ' "x-ems-altcha"' : "") + ")";
   if (!input.startsWith(prefix)) return null;
   const params = PARAMETERS.exec(input.slice(prefix.length));
   const sig = /^ems=:([A-Za-z0-9+/]{86}==):$/.exec(headers.get("signature") || "");
@@ -38,6 +41,7 @@ export async function verifyRequestSignature(request, body, now) {
   if (withCredentials) {
     lines.push('"x-ems-device": ' + headers.get("x-ems-device"), '"authorization": ' + headers.get("authorization"));
   }
+  if (access) lines.push('"x-ems-access": ' + access);
   if (work) lines.push('"x-ems-altcha": ' + work);
   lines.push('"@signature-params": ' + input.slice(4));
   try {

@@ -57,6 +57,7 @@ function createEnv(overrides = {}) {
   return {
     queued,
     env: {
+      AUTH: { authorize: (token, feature) => token === "test-access" && feature === "licensed_bible_translations" ? { userId: "user_test" } : null },
       WORKER_DOMAIN: "bible-api.ems.church",
       PLAN_KIND: "commercial",
       CACHE_REVISION: "1",
@@ -81,6 +82,7 @@ function makeWorkerRequest(path, body, { device = DEVICE_A, token = TOKEN_A, cou
   const req = new Request(`https://bible-api.ems.church${path}`, {
     method,
     headers: {
+      "X-EMS-Access": "test-access",
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(device ? { "X-EMS-Device": device } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -1704,6 +1706,7 @@ test("every private route requires a fresh signature over the exact URI, headers
       "sha-256=:" + createHash("sha256").update("{ }").digest("base64") + ":")),
     mutate(original.url, "{}", headers => headers.set("authorization", "Bearer " + TOKEN_B)),
     mutate(original.url, "{}", headers => headers.set("x-ems-device", DEVICE_B)),
+    mutate(original.url, "{}", headers => headers.set("x-ems-access", "other")),
     mutate(original.url, "{}", headers => { headers.delete("authorization"); headers.delete("x-ems-device"); }),
     mutate(original.url, "{}", headers => headers.append("signature", headers.get("signature"))),
     mutate(original.url, "{}", headers => headers.set("signature", "ems=:" + Buffer.alloc(64).toString("base64") + ":")),
@@ -2004,4 +2007,31 @@ test("deliverViews acks despite cancel rejection and only forwards allowed strin
     ["dId", DEVICE_A],
     ["sId", SESSION_ID],
   ]);
+});
+
+test("account grants gate enrollment, renewal and all cached content, including static devices", async () => {
+  const { env } = createPublicEnv();
+  const runtime = noContentRuntime();
+  const credential = await enroll(env);
+  for (const opts of [{ device: "", token: "" }, { device: credential.deviceId, token: credential.accessToken }]) {
+    const req = makeWorkerRequest("/v1/enroll", {}, opts);
+    req.headers.delete("X-EMS-Access");
+    assert.equal((await serve(req, env, runtime)).status, 402);
+  }
+
+  const h = createCatalogHarness();
+  assert.equal((await h.request()).status, 200);
+  await expectContent(h);
+  const count = h.upstream.calls.length;
+  for (const [path, body] of [["/v1/versions", {}], ...CONTENT_REQUESTS]) {
+    const req = makeWorkerRequest(path, body);
+    req.headers.set("X-EMS-Access", "expired-or-wrong-feature");
+    const denied = await serve(req, h.env, h.runtime);
+    assert.equal(denied.status, 402, path);
+    assert.equal(denied.headers.get("Cache-Control"), "no-store");
+    assert.deepEqual(await denied.json(), { error: "Web Bibles requires an active EMS subscription." });
+  }
+  delete h.env.AUTH;
+  assert.equal((await h.request()).status, 503);
+  assert.equal(h.upstream.calls.length, count);
 });

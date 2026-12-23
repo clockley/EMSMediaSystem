@@ -222,6 +222,7 @@ async function importSongFiles(paths, options = {}) {
 const bibleAPI = {
   waitForReady: () => initialize(),
   getVersions: () => callBible("bible.getVersions"),
+  listAllVersions: () => callBible("bible.versions.list", []),
   hasEasyWorshipInstallation: () => callBible("bible.hasEasyWorshipInstallation"),
   getText: (version, book, verse) => callBible("bible.getText", [version, book, verse]),
   getBookInfo: (version, name) => callBible("bible.getBookInfo", [version, name]),

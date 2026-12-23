@@ -36,6 +36,8 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         worker.Dispose();
     }
 
+    public void SetAccess(string? grant) => worker.SetAccess(grant);
+
     public Task<Credential> Enroll(JsonElement options) => worker.Enroll(options);
 
     public void PurgeCache()
@@ -61,6 +63,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
             connection?.Dispose();
             connection = null;
             deviceId = "";
+            worker.SetAccess(null);
             worker.ClearProofs();
             authenticationError = null;
             PurgeCache();

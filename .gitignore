@@ -29,3 +29,7 @@ cloud/bible-api/.wrangler/
 /sidecars/web-bible-rpc/obj/
 /sidecars/web-bible-rpc/tests/bin/
 /sidecars/web-bible-rpc/tests/obj/
+/sidecars/auth-rpc/**/bin/
+/sidecars/auth-rpc/**/obj/
+/sidecars/native-keyring/bin/
+/sidecars/native-keyring/obj/

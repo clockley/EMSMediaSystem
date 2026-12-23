@@ -5597,6 +5597,41 @@ function ensureBibleProvidersChangedSubscription() {
   });
 }
 
+async function syncBibleWorkspacePlanDiscoveryBanner(enabledVersions = []) {
+  const banner = document.getElementById("biblePlanBanner");
+  if (!banner) return;
+  let dismissed = false;
+  try {
+    dismissed = window.localStorage?.getItem("ems.dismissWebBiblePlanBanner") === "1";
+  } catch {}
+
+  let hasConnectedWeb = Array.isArray(enabledVersions) &&
+    enabledVersions.some((v) => isWebBibleVersion(v?.abbreviation || v));
+  if (!hasConnectedWeb && typeof bibleAPI?.listProviders === "function") {
+    try {
+      const info = await bibleAPI.listProviders();
+      hasConnectedWeb = Boolean(
+        info?.providers?.some((p) => p?.providerId === "apibible" && p?.connected),
+      );
+    } catch {}
+  }
+  banner.hidden = hasConnectedWeb || dismissed;
+
+  const manageBtn = document.getElementById("bibleManageTranslationsBtn");
+  if (manageBtn && typeof bibleAPI?.listAllVersions === "function") {
+    try {
+      const allPayload = await bibleAPI.listAllVersions();
+      const total = Array.isArray(allPayload?.versions) ? allPayload.versions.length : 0;
+      const enabled = Array.isArray(allPayload?.versions)
+        ? allPayload.versions.filter((v) => v?.enabled !== false).length
+        : 0;
+      manageBtn.title = total > 0
+        ? `Manage Bibles (${enabled} of ${total} enabled)`
+        : "Manage Bibles and ems.church plan";
+    } catch {}
+  }
+}
+
 async function loadBibleVersionMetadataFromSidecar() {
   ensureBibleProvidersChangedSubscription();
   const generation = biblePurgeGeneration;
@@ -5625,7 +5660,16 @@ async function loadBibleVersionMetadataFromSidecar() {
       versions.length ? versions : [normalizeBibleVersionMetadata("KJV")],
       select.value || bibleDesignerState.version,
     );
+    const pickedVersion = select.value;
+    if (pickedVersion && pickedVersion !== bibleDesignerState.version) {
+      setBibleDesignerVersion(pickedVersion, { syncControls: false });
+      syncBibleVersionAttributionDisplay();
+      if (select.dataset.bibleBound === "1") {
+        void refreshBibleBrowser({ resolved: true, preview: false }).catch(() => {});
+      }
+    }
   }
+  void syncBibleWorkspacePlanDiscoveryBanner(versions);
   return versions;
 }
 

@@ -19,6 +19,16 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
             MaxResponseDrainSize = 0
         }) { }
 
+    private string? access;
+
+    public void SetAccess(string? grant)
+    {
+        if (grant != null && (grant.Length is 0 or > 2048 ||
+            !grant.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.')))
+            throw RpcError.Invalid("Invalid Web Bible access grant.");
+        access = grant;
+    }
+
     public void ClearProofs() => work.Clear();
     private readonly RequestSigner signer = new(credentials, allowLoopback);
     private const int EnrollmentLimit = 4096;
@@ -96,6 +106,9 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 request.Headers.Add("X-EMS-Device", auth.DeviceId);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Encoding.ASCII.GetString(auth.Token.Bytes));
             }
+            if (operation != "view" && access != null &&
+                (origin == Validation.DefaultOrigin || allowLoopback && request.RequestUri!.IsLoopback))
+                request.Headers.Add("X-EMS-Access", access);
             if (solution != null) request.Headers.Add("X-EMS-Altcha", solution);
             var keyId = signer.Sign(request, payload);
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -133,6 +146,8 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
             var (message, keyId) = await SendWithProof(origin, auth, operation, payload, timeout);
             using var response = message;
             int status = (int)response.StatusCode;
+            if (status == 402)
+                throw new RpcError(-32003, "Web Bibles requires an active EMS subscription. Refresh access in Preferences.");
             if (status == 401)
                 throw new RpcError(-32001, enrollment ? "Bible Worker enrollment credentials were rejected." : AuthenticationError);
             if (enrollment && status == 403)

@@ -14,7 +14,7 @@ export async function signRequest(request, installation, now = Date.now(), nonce
   const { headers } = request;
   headers.set("content-digest", "sha-256=:" + createHash("sha256").update(body).digest("base64") + ":");
   const fields = new Map([["@method", request.method], ["@target-uri", request.url], ["content-digest", headers.get("content-digest")]]);
-  for (const name of ["x-ems-device", "authorization", "x-ems-altcha"]) {
+  for (const name of ["x-ems-device", "authorization", "x-ems-access", "x-ems-altcha"]) {
     if (headers.has(name)) fields.set(name, headers.get(name));
   }
   const components = [...fields.keys()].map(name => JSON.stringify(name)).join(" ");
