@@ -1334,6 +1334,9 @@ function updateSongArrangementSelection() {
       : btn.dataset.sectionId === currentSongSectionId;
     btn.classList.toggle("primary-action", isActive);
   });
+  if (strip.scrollHeight > strip.clientHeight) {
+    strip.querySelector(".primary-action")?.scrollIntoView({ block: "nearest", container: "nearest" });
+  }
 }
 
 function syncSongShowNowButton(live) {

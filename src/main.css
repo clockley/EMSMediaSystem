@@ -855,8 +855,8 @@ footer {
     height: auto;
     flex-shrink: 0;
     overflow-y: auto;
-    margin-left: auto;
-    order: 2;
+    margin-left: 0;
+    order: 0;
     position: relative;
     /* For absolute positioning of children */
 }
@@ -869,6 +869,8 @@ footer {
     align-self: stretch;
     overflow-y: hidden;
     overflow-x: hidden;
+    order: 0;
+    margin-left: 0;
     /* Extra room so the queue card is not flush against the panel bottom */
     padding-bottom: 24px;
 }
@@ -4529,12 +4531,13 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
 }
 
 .songs-workspace {
-    --song-sidebar-width: 320px;
+    --song-sidebar-width: 280px;
     --song-browser-height: 290px;
+    container-type: size;
     position: absolute;
     inset: 0;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     background: var(--window-bg-color);
     color: var(--window-fg-color);
     overflow: hidden;
@@ -4558,18 +4561,21 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
     display: none;
 }
 
-/* ── Top browser pane (stacked layout) ────────────────────── */
+/* ── Songs navigator pane (side-by-side on wide screens, stacked when narrow) ── */
 
 .songs-workspace__navigator {
     position: relative;
-    width: 100%;
-    height: var(--song-browser-height);
-    flex: 0 0 var(--song-browser-height);
-    min-height: 170px;
-    max-height: 58%;
+    box-sizing: border-box;
+    width: var(--song-sidebar-width);
+    height: 100%;
+    flex: 0 0 var(--song-sidebar-width);
+    min-width: 210px;
+    max-width: min(460px, 46cqw, 100cqw - 360px);
+    min-height: 0;
+    max-height: none;
     background: color-mix(in srgb, var(--window-bg-color) 96%, var(--card-bg-color));
-    border-right: none;
-    border-bottom: 1px solid var(--border-color);
+    border-right: 1px solid var(--border-color);
+    border-bottom: none;
     display: flex;
     flex-direction: column;
     padding: 0;
@@ -4591,10 +4597,10 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
 .song-sidebar-resize-handle {
     position: relative;
     flex: 0 0 6px;
-    width: 100%;
-    height: 6px;
+    width: 6px;
+    height: auto;
     align-self: stretch;
-    cursor: row-resize;
+    cursor: col-resize;
     touch-action: none;
     outline: none;
     background: transparent;
@@ -4603,10 +4609,10 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
 .song-sidebar-resize-handle::before {
     content: "";
     position: absolute;
-    left: 16px;
-    right: 16px;
-    top: 2px;
-    height: 2px;
+    top: 16px;
+    bottom: 16px;
+    left: 2px;
+    width: 2px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--window-fg-color) 10%, transparent);
     transition: background-color 120ms ease, box-shadow 120ms ease;
@@ -4624,7 +4630,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 }
 
 body.is-song-sidebar-resizing {
-    cursor: row-resize;
+    cursor: col-resize;
     user-select: none;
 }
 
@@ -4742,6 +4748,10 @@ body.is-song-sidebar-resizing {
     opacity: 0.38;
     cursor: default;
     pointer-events: none;
+}
+
+.songs-action-btn[hidden] {
+    display: none;
 }
 
 .songs-action-btn svg {
@@ -5321,6 +5331,20 @@ body.is-song-sidebar-resizing {
     border-left: 1px solid color-mix(in srgb, var(--border-color) 60%, transparent);
 }
 
+/* The Slides toolbar shares these classes but has a different set of controls. */
+.songs-workspace .songs-workspace__toolbar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+}
+
+.songs-workspace .songs-workspace__title {
+    flex: 1 1 110px;
+}
+
+.songs-workspace .songs-workspace__actions-end {
+    flex: 1 1 auto;
+}
+
 /* ── Arrangement strip ────────────────────────────────────── */
 
 .song-arrangement-wrapper {
@@ -5363,7 +5387,11 @@ body.is-song-sidebar-resizing {
     display: flex;
     gap: 6px;
     flex-wrap: wrap;
-    flex-shrink: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-height: 64px;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
 }
 
 .song-arrangement-strip .pill-button {
@@ -8683,6 +8711,24 @@ body.is-song-sidebar-resizing {
         padding-bottom: 12px;
     }
 
+    .songs-workspace {
+        --song-sidebar-width: 256px;
+    }
+
+    .songs-workspace .songs-workspace__toolbar {
+        column-gap: 8px;
+        padding: 8px 10px;
+    }
+
+    .songs-workspace .songs-workspace__toolbar .songs-action-btn,
+    .song-arrangement-strip .pill-button {
+        padding-inline: 8px;
+    }
+
+    .songs-folder-move-field select {
+        min-width: 116px;
+    }
+
     .bible-workspace {
         grid-template-columns: clamp(210px, 22%, 248px) minmax(0, 1fr);
     }
@@ -8734,6 +8780,41 @@ body.is-song-sidebar-resizing {
     .media-container .control-panel--media {
         width: 220px;
         padding: 10px;
+    }
+
+    .songs-workspace {
+        flex-direction: column;
+    }
+
+    .songs-workspace__navigator {
+        width: 100%;
+        height: var(--song-browser-height);
+        flex: 0 0 var(--song-browser-height);
+        min-width: 0;
+        max-width: none;
+        min-height: 170px;
+        max-height: min(520px, 58cqh, 100cqh - 240px);
+        border-right: none;
+        border-bottom: 1px solid var(--border-color);
+    }
+
+    .song-sidebar-resize-handle {
+        width: 100%;
+        height: 6px;
+        cursor: row-resize;
+    }
+
+    .song-sidebar-resize-handle::before {
+        top: 2px;
+        bottom: auto;
+        left: 16px;
+        right: 16px;
+        width: auto;
+        height: 2px;
+    }
+
+    body.is-song-sidebar-resizing {
+        cursor: row-resize;
     }
 }
 

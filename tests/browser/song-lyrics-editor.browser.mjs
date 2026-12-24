@@ -1,4 +1,5 @@
 import { createSongLyricsEditor } from "../../src/control-window/song-lyrics-editor.mjs";
+import { bindSongSidebarResize } from "../../src/control-window/song-sidebar-resize.mjs";
 import { readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput } from "../../src/control-window/song-editor-style-controls.mjs";
 import { generateMediaFormHTML } from "../../src/shared/app-ui-templates.mjs";
 import { DEFAULT_SONG_RENDER, queueEntryFromSong, resolvedSongPresentation } from "../../src/shared/app-song-utils.mjs";
@@ -739,6 +740,91 @@ function contained(inner, outer, message) {
   assert(inner.left >= outer.left - 1.5 && inner.top >= outer.top - 1.5 && inner.right <= outer.right + 1.5 && inner.bottom <= outer.bottom + 1.5,
     `${message}: inner ${JSON.stringify(inner.toJSON())}, outer ${JSON.stringify(outer.toJSON())}`);
 }
+
+async function withSongsWorkspace(preferences, action) {
+  const keys = ["ems.songSidebarWidth", "ems.songBrowserHeight"];
+  const saved = keys.map(key => localStorage.getItem(key));
+  const main = document.createElement("main");
+  main.innerHTML = `<nav class="global-navigation"></nav><div id="dyneForm">${generateMediaFormHTML()}</div>`;
+  const workspace = main.querySelector("#songsWorkspace");
+  const pane = workspace.querySelector(".songs-workspace__navigator");
+  const handle = workspace.querySelector("#songSidebarResizeHandle");
+  const key = key => handle.dispatchEvent(new KeyboardEvent("keydown", { key, cancelable: true }));
+  try {
+    keys.forEach(key => localStorage.removeItem(key));
+    for (const [key, value] of Object.entries(preferences)) localStorage.setItem(key, value);
+    main.querySelector("#mediaLibraryWorkspace").hidden = true;
+    main.querySelector("#previewStack").dataset.activeSurface = "songs";
+    workspace.hidden = false;
+    document.body.append(main);
+    bindSongSidebarResize(workspace);
+    await action({ workspace, pane, handle, key });
+  } finally {
+    main.remove();
+    keys.forEach((key, i) => saved[i] === null ? localStorage.removeItem(key) : localStorage.setItem(key, saved[i]));
+  }
+}
+
+await test("Songs keeps the title, actions and navigation visible beside a resized navigator", async () => {
+  await resizeWindow(1280, 800);
+  await withSongsWorkspace({}, async ({ workspace, pane, handle, key }) => {
+    const preview = workspace.querySelector(".songs-workspace__main");
+    const save = workspace.querySelector("#songsSaveToLibraryBtn");
+    const strip = workspace.querySelector("#songArrangementStrip");
+    strip.innerHTML = '<button class="pill-button">Verse 1</button>'.repeat(12);
+    const checkToolbar = () => {
+      const bounds = preview.getBoundingClientRect();
+      for (const el of preview.querySelectorAll(
+        "#songsWorkspaceTitle, #songsMoveFolderSelect, .songs-workspace__toolbar button:not([hidden]), .song-arrangement-wrapper > button",
+      )) {
+        contained(el.getBoundingClientRect(), bounds, el.id);
+      }
+      assert(strip.clientWidth > 0 && strip.scrollWidth <= strip.clientWidth + 1, "Arrangement fits between navigation buttons");
+    };
+    equal(pane.offsetWidth, 256, "Compact CSS default is used before resizing");
+    equal(save.offsetWidth, 0, "Hidden Save to Library takes no space");
+    checkToolbar();
+    save.hidden = false;
+    workspace.querySelector("#songsMoveFolderSelect").add(new Option("Long folder name for a song collection"));
+    for (const width of [1280, 1181, 1440]) {
+      await resizeWindow(width, 800);
+      key("End");
+      const max = pane.offsetWidth;
+      equal(handle.ariaValueMax, String(max), "End reaches the announced maximum");
+      equal(handle.ariaValueNow, String(max), "Reported size matches the rendered width");
+      checkToolbar();
+      key("ArrowLeft");
+      equal(pane.offsetWidth, max - 16, "The first key after End moves the separator");
+    }
+    handle.dispatchEvent(new MouseEvent("dblclick"));
+    equal(pane.offsetWidth, 256, "Reset restores compact default");
+    await resizeWindow(1600, 900);
+    equal(pane.offsetWidth, 280, "Reset follows the wide default after resizing");
+  });
+});
+
+await test("Songs preserves independent width and height preferences across layout changes", async () => {
+  await resizeWindow(960, 600);
+  await withSongsWorkspace({ "ems.songSidebarWidth": 420, "ems.songBrowserHeight": 410 }, async ({ pane, handle, key }) => {
+    assert(pane.offsetHeight < 410, "Short window limits the saved height");
+    await resizeWindow(1600, 900);
+    equal(handle.ariaOrientation, "vertical", "Wide layout resizes horizontally");
+    equal(pane.offsetWidth, 420, "Opening narrow preserves the saved width");
+    await resizeWindow(1280, 800);
+    assert(pane.offsetWidth < 420, "Compact window limits the saved width");
+    equal(handle.ariaValueNow, String(pane.offsetWidth), "Resizing without changing orientation updates ARIA");
+    await resizeWindow(1180, 1000);
+    equal(handle.ariaOrientation, "horizontal", "Stacked layout resizes vertically");
+    equal(pane.offsetHeight, 410, "Height returns when space permits");
+    key("End");
+    equal(handle.ariaValueMax, String(pane.offsetHeight), "Stacked maximum matches CSS");
+    key("ArrowUp");
+    equal(pane.offsetHeight, Number(handle.ariaValueMax) - 16, "The first key after End changes height");
+    await resizeWindow(1600, 900);
+    equal(pane.offsetWidth, 420, "Resizing height leaves the saved width intact");
+  });
+});
+
 function nativeGeometry(viewport) {
   const slide = viewport.querySelector(".stage-native-slide");
   assert(slide, "Default painter must mount a native canvas");

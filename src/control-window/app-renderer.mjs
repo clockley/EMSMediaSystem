@@ -895,10 +895,6 @@ import {
   installBackgroundAudioControls,
 } from "./app-background-audio.mjs";
 import {
-  SONG_SIDEBAR_MAX_WIDTH,
-  SONG_SIDEBAR_MIN_WIDTH,
-  clampSongSidebarWidth,
-  currentSongSidebarWidth,
   hideBiblePreview,
   hideBibleWorkspace,
   hideSlidesWorkspace,
@@ -1506,16 +1502,6 @@ let cubicWaveShaperAttachedVideo = null;
 
 function isNonVideoPresentationItem(filePath) {
   return isNonVideoPresentationPath(filePath, isImg);
-}
-
-function syncSongResizeHandleAria(height = currentSongSidebarWidth()) {
-  const handle = document.getElementById("songSidebarResizeHandle");
-  if (!handle) return;
-  const safeHeight = clampSongSidebarWidth(height);
-  handle.setAttribute("aria-valuemin", String(SONG_SIDEBAR_MIN_WIDTH));
-  handle.setAttribute("aria-valuemax", String(SONG_SIDEBAR_MAX_WIDTH));
-  handle.setAttribute("aria-valuenow", String(safeHeight));
-  handle.setAttribute("aria-valuetext", `Songs browser pane height ${safeHeight} pixels`);
 }
 
 function isQueueItemAutoAdvanceEnabled(index) {
@@ -4048,10 +4034,6 @@ async function discardUnclaimedLowerThirdWindow(windowId) {
 }
 
 export {
-  SONG_SIDEBAR_MAX_WIDTH,
-  SONG_SIDEBAR_MIN_WIDTH,
-  clampSongSidebarWidth,
-  currentSongSidebarWidth,
   discardUnclaimedLowerThirdWindow,
   SONG_FOLDER_UNFILED,
   addDeckPage,
@@ -4137,7 +4119,6 @@ export {
   syncSongBackgroundLabel,
   syncSongEditorWorkspaceStyles,
   syncSongOperatorPreviewState,
-  syncSongResizeHandleAria,
   syncSongsMoveFolderSelect,
   toggleSongSlidesOverview,
   undoSlideEdit,

@@ -935,6 +935,7 @@ js-minify: $(MINIFIED_JS_FILES)
 	@echo "$(COLOR_GREEN)$(TICK) Minified all JS/MJS files$(COLOR_RESET)"
 
 # Pattern rule to minify .js files
+$(APP_BUNDLE_OUT): src/control-window/song-sidebar-resize.mjs
 $(APP_BUNDLE_OUT): src/shared/autosave-stream.mjs src/shared/schedule-item-availability.mjs
 $(APP_BUNDLE_OUT): src/control-window/bible-version-picker.mjs src/shared/bible-providers.mjs
 $(APP_BUNDLE_OUT): src/control-window/app-remote-bridge.mjs src/control-window/remote-stop.mjs src/shared/qr.mjs src/shared/remote-schedule.mjs src/shared/remote-scripture-view.mjs src/shared/remote-scripture-content.mjs src/shared/remote-slides.mjs

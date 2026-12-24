@@ -12,6 +12,7 @@ sidecars/video-poster/windows/bin/
 sidecars/video-poster/windows/obj/
 sidecars/pptx-thumbnail-rpc/target/
 docs/*
+!docs/user-guide.md
 
 # Offline song search assets fetched by the build from the pinned model revision.
 /models/model_int8.onnx
@@ -22,6 +23,7 @@ cloud/remote-api/.dev.vars
 cloud/remote-api/.wrangler/
 /secrets/
 /DEVICE_TOKEN_SECRET
+client_secret_*.apps.googleusercontent.com.json
 cloud/bible-api/.dev.vars*
 cloud/bible-api/.env*
 cloud/bible-api/.wrangler/

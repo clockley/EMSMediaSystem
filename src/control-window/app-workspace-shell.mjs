@@ -206,7 +206,6 @@ import {
   syncSongBackgroundLabel,
   syncSongEditorWorkspaceStyles,
   syncSongLowerThirdForSection,
-  syncSongResizeHandleAria,
   syncSongsMoveFolderSelect,
   toggleSongSlidesOverview,
   undoSlideEdit,
@@ -219,21 +218,15 @@ import {
   video,
 } from "./app-renderer.mjs";
 
+import { bindSongSidebarResize } from "./song-sidebar-resize.mjs";
 import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
-
-const SONG_SIDEBAR_STORAGE_KEY = "ems.songBrowserHeight";
 
 const DECK_PAGES_WIDTH_STORAGE_KEY = "ems.deckPagesWidth";
 
-const SONG_SIDEBAR_DEFAULT_WIDTH = 290;
 const songWorkspaceSaveGate = createLatestRequestGate();
 const songEditorParseGate = createLatestRequestGate();
 const slideBackgroundPickerGate = createLatestRequestGate();
 const songBackgroundPickerGate = createLatestRequestGate();
-
-const SONG_SIDEBAR_MIN_WIDTH = 170;
-
-const SONG_SIDEBAR_MAX_WIDTH = 520;
 
 // Keep these values local to the workspace module. Importing the equivalent
 // PPTX constants from app-renderer creates a circular initialization edge:
@@ -246,120 +239,6 @@ const DECK_PAGES_DEFAULT_WIDTH = 168;
 const DECK_PAGES_MIN_WIDTH = 128;
 
 const DECK_PAGES_MAX_WIDTH = 360;
-
-function clampSongSidebarWidth(height) {
-  if (!Number.isFinite(height)) return SONG_SIDEBAR_DEFAULT_WIDTH;
-  const workspace = document.getElementById("songsWorkspace");
-  const wsHeight = workspace?.getBoundingClientRect?.().height || 0;
-  const dynamicMax = wsHeight > 0
-    ? Math.max(SONG_SIDEBAR_MIN_WIDTH, Math.min(SONG_SIDEBAR_MAX_WIDTH, Math.round(wsHeight - 240)))
-    : SONG_SIDEBAR_MAX_WIDTH;
-  return Math.min(dynamicMax, Math.max(SONG_SIDEBAR_MIN_WIDTH, Math.round(height)));
-}
-
-function currentSongSidebarWidth() {
-  const workspace = document.getElementById("songsWorkspace");
-  const raw = workspace?.style?.getPropertyValue("--song-browser-height") || "";
-  const parsed = Number.parseFloat(raw);
-  return clampSongSidebarWidth(parsed || SONG_SIDEBAR_DEFAULT_WIDTH);
-}
-
-function applySongSidebarWidth(height, opts = {}) {
-  const workspace = document.getElementById("songsWorkspace");
-  if (!workspace) return;
-  const safeHeight = clampSongSidebarWidth(height);
-  workspace.style.setProperty("--song-browser-height", `${safeHeight}px`);
-  syncSongResizeHandleAria(safeHeight);
-  scheduleSongPreviewRerender();
-  if (opts.persist !== false) {
-    try {
-      window.localStorage.setItem(SONG_SIDEBAR_STORAGE_KEY, String(safeHeight));
-    } catch {}
-  }
-}
-
-function restoreSongSidebarWidth(workspace = document.getElementById("songsWorkspace")) {
-  if (!workspace) return;
-  let savedHeight = SONG_SIDEBAR_DEFAULT_WIDTH;
-  try {
-    const raw = window.localStorage.getItem(SONG_SIDEBAR_STORAGE_KEY);
-    const parsed = Number.parseFloat(raw || "");
-    if (Number.isFinite(parsed)) savedHeight = parsed;
-  } catch {}
-  workspace.style.setProperty(
-    "--song-browser-height",
-    `${clampSongSidebarWidth(savedHeight)}px`,
-  );
-  syncSongResizeHandleAria(savedHeight);
-}
-
-function bindSongSidebarResize(workspace = document.getElementById("songsWorkspace")) {
-  const handle = document.getElementById("songSidebarResizeHandle");
-  if (!workspace || !handle) return;
-  restoreSongSidebarWidth(workspace);
-  if (handle.dataset.resizeBound === "1") return;
-  handle.dataset.resizeBound = "1";
-
-  const finishResize = () => {
-    document.body.classList.remove("is-song-sidebar-resizing");
-    applySongSidebarWidth(currentSongSidebarWidth());
-    scheduleSongPreviewRerender();
-  };
-
-  handle.addEventListener("dblclick", () => {
-    applySongSidebarWidth(SONG_SIDEBAR_DEFAULT_WIDTH);
-    finishResize();
-  });
-
-  handle.addEventListener("keydown", (event) => {
-    const step = event.shiftKey ? 32 : 16;
-    if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      applySongSidebarWidth(currentSongSidebarWidth() - step);
-      finishResize();
-    } else if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      event.preventDefault();
-      applySongSidebarWidth(currentSongSidebarWidth() + step);
-      finishResize();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      applySongSidebarWidth(SONG_SIDEBAR_MIN_WIDTH);
-      finishResize();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      applySongSidebarWidth(SONG_SIDEBAR_MAX_WIDTH);
-      finishResize();
-    }
-  });
-
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const pointerId = event.pointerId;
-    const workspaceRect = workspace.getBoundingClientRect();
-    document.body.classList.add("is-song-sidebar-resizing");
-    handle.setPointerCapture(pointerId);
-
-    const onPointerMove = (moveEvent) => {
-      applySongSidebarWidth(moveEvent.clientY - workspaceRect.top, { persist: false });
-      scheduleSongPreviewRerender();
-    };
-
-    const onPointerUp = () => {
-      handle.removeEventListener("pointermove", onPointerMove);
-      handle.removeEventListener("pointerup", onPointerUp);
-      handle.removeEventListener("pointercancel", onPointerUp);
-      try {
-        handle.releasePointerCapture(pointerId);
-      } catch {}
-      finishResize();
-    };
-
-    handle.addEventListener("pointermove", onPointerMove);
-    handle.addEventListener("pointerup", onPointerUp);
-    handle.addEventListener("pointercancel", onPointerUp);
-  });
-}
 
 function clampDeckPagesWidth(width) {
   if (!Number.isFinite(width)) return DECK_PAGES_DEFAULT_WIDTH;
@@ -2113,18 +1992,10 @@ export {
   DECK_PAGES_MAX_WIDTH,
   DECK_PAGES_MIN_WIDTH,
   DECK_PAGES_WIDTH_STORAGE_KEY,
-  SONG_SIDEBAR_DEFAULT_WIDTH,
-  SONG_SIDEBAR_MAX_WIDTH,
-  SONG_SIDEBAR_MIN_WIDTH,
-  SONG_SIDEBAR_STORAGE_KEY,
   applyDeckPagesWidth,
-  applySongSidebarWidth,
   bindDeckPagesResize,
-  bindSongSidebarResize,
   clampDeckPagesWidth,
-  clampSongSidebarWidth,
   currentDeckPagesWidth,
-  currentSongSidebarWidth,
   hideBiblePreview,
   hideBibleWorkspace,
   hideSlidesWorkspace,
@@ -2141,7 +2012,6 @@ export {
   markSongAudiencePreviewSelection,
   pauseInactivePreviewBehindWorkspace,
   restoreDeckPagesWidth,
-  restoreSongSidebarWidth,
   showBibleWorkspace,
   showMediaWorkspace,
   showSlidesWorkspace,

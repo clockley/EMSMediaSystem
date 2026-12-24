@@ -345,7 +345,7 @@ export function generateMediaFormHTML() {
               </form>
             </div>
           </aside>
-          <div id="songSidebarResizeHandle" class="song-sidebar-resize-handle" role="separator" aria-label="Resize songs browser pane" aria-orientation="horizontal" tabindex="0"></div>
+          <div id="songSidebarResizeHandle" class="song-sidebar-resize-handle" role="separator" aria-label="Resize songs navigator pane" aria-orientation="vertical" tabindex="0"></div>
           <section class="songs-workspace__main" aria-label="Songs preview">
              <div class="songs-workspace__toolbar">
                <span id="songsWorkspaceTitle" class="songs-workspace__title">Select a Song</span>
