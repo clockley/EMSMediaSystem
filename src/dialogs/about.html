@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>About</title>
+    <title>About EMS Media System</title>
     <link rel="stylesheet" href="../main.css">
     <style>
         .windows-xp-theme {
@@ -30,8 +30,9 @@
             display: flex;
             flex-direction: column;
             align-items: center;
+            justify-content: center;
             text-align: center;
-            padding: 28px 40px 24px;
+            padding: 18px 36px 22px;
             overflow-y: auto;
             background: var(--window-bg-color);
         }
@@ -46,45 +47,81 @@
         }
 
         .about-name {
-            font-size: 18px;
-            font-weight: bold;
-            color: var(--adw-text);
+            font-size: 20px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: var(--adw-text, var(--window-fg-color));
         }
 
-        .about-version {
-            margin-top: var(--spacing-xxs);
-            font-size: 14px;
+        .about-tagline {
+            margin-top: 2px;
+            font-size: 13px;
+            font-weight: 500;
             color: var(--text-color-secondary);
         }
 
+        .about-version {
+            display: inline-block;
+            margin-top: var(--spacing-s);
+            padding: 2px 10px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            color: var(--accent-bg-color, #3584e4);
+            background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 14%, transparent);
+        }
+
         .about-section {
-            width: min(100%, 360px);
-            margin-top: var(--spacing-l);
-            font-size: 14px;
-            line-height: 1.4;
-            color: var(--adw-text);
+            width: min(100%, 392px);
+            margin-top: var(--spacing-m);
+            font-size: 13.5px;
+            line-height: 1.48;
+            color: var(--adw-text, var(--window-fg-color));
         }
 
         .about-section p {
             margin: 0;
         }
 
+        .about-links {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            margin-top: var(--spacing-m);
+        }
+
+        .about-link-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: var(--accent-bg-color, #3584e4);
+            background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 10%, transparent);
+            border: 1px solid color-mix(in srgb, var(--accent-bg-color, #3584e4) 24%, transparent);
+            text-decoration: none;
+        }
+
+        .about-link-pill:hover {
+            background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 18%, transparent);
+        }
+
         .about-grid {
-            width: min(100%, 360px);
-            margin-top: var(--spacing-l);
-            font-size: 13px;
-            line-height: 1.4;
+            width: min(100%, 392px);
+            margin-top: var(--spacing-m);
+            font-size: 12px;
+            line-height: 1.45;
             color: var(--text-color-secondary);
         }
 
-        .about-row + .about-row {
-            margin-top: var(--spacing-s);
-        }
-
         .about-link {
-            color: var(--adw-accent);
+            color: var(--adw-accent, var(--accent-bg-color, #3584e4));
             text-decoration: none;
-            font-weight: bold;
+            font-weight: 600;
         }
 
         .about-link:hover {
@@ -111,26 +148,26 @@
 
         <!-- Main Content -->
         <main class="about-content">
-            <img src="../icon.png" alt="EMS logo" class="about-logo">
-            <div class="about-name">EMS</div>
+            <img src="../icon.svg" alt="EMS Media System logo" class="about-logo">
+            <div class="about-name">EMS Media System</div>
+            <div class="about-tagline">Church &amp; Worship Presentation Software</div>
             <div class="about-version">__EMS_APP_VERSION__</div>
 
             <div class="about-section">
-                <p>EMS is a media player with a dual-window design, letting you control playback from a management
-                    window while displaying content on a separate screen.</p>
+                <p>Present worship songs, Scripture, PowerPoint decks, and live media across dedicated audience,
+                    lower-third, and stage displays — with QR-paired Mobile Remote control.</p>
+            </div>
+
+            <div class="about-links">
+                <a target="_blank" rel="noopener noreferrer" href="https://ems.church" class="about-link-pill">ems.church</a>
+                <a target="_blank" rel="noopener noreferrer" href="https://github.com/clockley/EMSMediaSystem" class="about-link-pill">GitHub Repository</a>
             </div>
 
             <div class="about-grid">
-                <div class="about-row">
-                    <a target="_blank" href="https://github.com/clockley/EMSMediaSystem" class="about-link">GitHub
-                        Repository</a>
-                </div>
-                <div class="about-row">
-                    <span>© 2019-2026 Christian Lockley</span><br>
-                    <span>This program comes with absolutely no warranty.</span><br>
-                    <span>See the <a target="_blank" href="https://gnu.org/licenses/gpl-3.0.html" class="about-link">GNU
-                            General Public License, version 3 or later</a> for details.</span>
-                </div>
+                <span>© 2019-2026 Christian Lockley</span><br>
+                <span>This program comes with absolutely no warranty.</span><br>
+                <span>See the <a target="_blank" rel="noopener noreferrer" href="https://gnu.org/licenses/gpl-3.0.html" class="about-link">GNU
+                        General Public License, version 3 or later</a> for details.</span>
             </div>
         </main>
     </div>

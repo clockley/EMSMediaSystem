@@ -1,26 +1,270 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline' 'unsafe-eval';" />
+    <title>EMS Media System Help Guide</title>
     <link rel="stylesheet" type="text/css" href="../main.css">
     <style>
-        
-        main {
+        .help-page-main {
             padding: 24px;
-            overflow-y: scroll;
-            height: calc(100vh - 75px);
-            background: var(--adw-bg); 
+            overflow-y: auto;
+            height: calc(100vh - 57px);
+            background: var(--adw-bg, var(--window-bg-color));
             position: relative;
             box-sizing: border-box;
         }
 
-        /* --- Default Adwaita Scrollbar --- */
-        /* ... (Scrollbar styles omitted for brevity, they remain unchanged) ... */
+        .help-hero {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .help-hero__top {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+        }
+
+        .help-hero__logo {
+            width: 48px;
+            height: 48px;
+            flex: 0 0 auto;
+        }
+
+        .help-hero__title {
+            margin: 0;
+            font-size: 22px;
+            font-weight: 700;
+            letter-spacing: -0.02em;
+            color: var(--adw-text, var(--window-fg-color));
+        }
+
+        .help-hero__subtitle {
+            margin: 2px 0 0;
+            font-size: 13px;
+            color: var(--text-color-secondary);
+        }
+
+        .help-search-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 4px;
+            flex-wrap: wrap;
+        }
+
+        .help-search-input {
+            flex: 1 1 260px;
+            min-width: 180px;
+            box-sizing: border-box;
+            padding: 8px 12px;
+            font-size: 13.5px;
+            color: var(--adw-text, var(--window-fg-color));
+            background: var(--adw-bg, var(--input-bg-color));
+            border: 1px solid var(--border-color);
+            border-radius: var(--adw-radius-sm, 6px);
+        }
+
+        .help-search-input:focus-visible {
+            outline: 2px solid var(--adw-accent, var(--accent-bg-color));
+            outline-offset: 1px;
+        }
+
+        .help-search-count {
+            font-size: 12px;
+            color: var(--text-color-secondary);
+            white-space: nowrap;
+        }
+
+        .help-page-main .toc {
+            margin-top: 6px;
+            margin-bottom: 0;
+        }
+
+        .help-page-main .toc h2 {
+            font-size: 13px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--text-color-secondary);
+            margin-bottom: 10px;
+        }
+
+        .help-page-main .toc ul {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 6px 16px;
+            margin: 0;
+        }
+
+        .help-page-main .toc li {
+            margin-bottom: 0;
+        }
+
+        .help-page-main .toc a {
+            display: inline-block;
+            font-size: 13.5px;
+            font-weight: 500;
+            padding: 2px 0;
+        }
+
+        .help-page-main h2 {
+            font-size: 18px;
+            font-weight: 700;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .help-page-main h3 {
+            font-size: 14.5px;
+            font-weight: 700;
+            margin-bottom: 8px;
+        }
+
+        .help-page-main p {
+            margin: 0 0 12px;
+            line-height: 1.5;
+            font-size: 14px;
+            color: var(--adw-text, var(--window-fg-color));
+        }
+
+        .help-page-main p:last-child {
+            margin-bottom: 0;
+        }
+
+        .help-page-main li {
+            font-size: 14px;
+            line-height: 1.48;
+        }
+
+        .help-page-main a {
+            color: var(--adw-accent, var(--accent-bg-color));
+            text-decoration: none;
+        }
+
+        .help-page-main a:hover {
+            text-decoration: underline;
+        }
+
+        .help-page-main code {
+            font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+            font-size: 12.5px;
+            padding: 1px 5px;
+            border-radius: 4px;
+            background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
+        }
+
+        .help-page-main kbd {
+            display: inline-block;
+            padding: 1px 6px;
+            font-family: ui-monospace, "Cascadia Code", Menlo, monospace;
+            font-size: 12px;
+            font-weight: 600;
+            line-height: 1.35;
+            color: var(--adw-text, var(--window-fg-color));
+            background: var(--adw-card-bg, var(--card-bg-color));
+            border: 1px solid var(--border-color);
+            border-bottom-width: 2px;
+            border-radius: 5px;
+            white-space: nowrap;
+        }
+
+        .help-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+            text-transform: uppercase;
+            background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 15%, transparent);
+            color: var(--adw-accent, var(--accent-bg-color));
+        }
+
+        .help-badge--experimental {
+            background: color-mix(in srgb, #e5a50a 20%, transparent);
+            color: #9a6700;
+        }
+
+        .help-callout {
+            margin: 12px 0;
+            padding: 12px 14px;
+            border-radius: var(--adw-radius-sm, 6px);
+            border-left: 3px solid var(--adw-accent, var(--accent-bg-color));
+            background: color-mix(in srgb, var(--accent-bg-color, #3584e4) 9%, transparent);
+            font-size: 13.5px;
+            line-height: 1.48;
+            color: var(--adw-text, var(--window-fg-color));
+        }
+
+        .help-callout--warning {
+            border-left-color: #e5a50a;
+            background: color-mix(in srgb, #e5a50a 12%, transparent);
+        }
+
+        .help-table-wrap {
+            overflow-x: auto;
+            margin-top: 8px;
+        }
+
+        .help-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 13.5px;
+        }
+
+        .help-table th,
+        .help-table td {
+            text-align: left;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--border-color);
+            vertical-align: top;
+        }
+
+        .help-table th {
+            font-size: 12px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--text-color-secondary);
+        }
+
+        .help-table tr:last-child td {
+            border-bottom: none;
+        }
+
+        .help-empty {
+            width: min(920px, 100%);
+            margin: 0 auto 24px;
+            padding: 28px 20px;
+            text-align: center;
+            color: var(--text-color-secondary);
+            background: var(--adw-card-bg, var(--card-bg-color));
+            border-radius: var(--adw-radius-lg, 12px);
+        }
+
+        .help-footer-note {
+            width: min(920px, 100%);
+            margin: 0 auto 12px;
+            text-align: center;
+            font-size: 12.5px;
+            color: var(--text-color-secondary);
+        }
+
         @media (prefers-color-scheme: dark) {
+            .help-badge--experimental {
+                color: #f6c453;
+            }
+
             ::-webkit-scrollbar-thumb {
-                background-color: #919191; 
+                background-color: #919191;
                 border: 3px solid var(--adw-bg);
             }
 
@@ -32,10 +276,7 @@
                 background-color: #B0B0B0;
             }
         }
-        /* --- End Default Scrollbar --- */
-
-
-</style>
+    </style>
 </head>
 
 <body>
@@ -71,160 +312,342 @@
             </div>
         </header>
         <main class="help-page-main">
-            <div class="content-section">
-                <h1>EMS Media System Help Guide</h1>
-                <p>EMS Media System is a schedule-based presentation tool. You build a service or event schedule in the
-                    main window, preview or cue items locally, then send the live output to your selected display with
-                    the <strong>Present</strong> button.</p>
+            <div class="content-section help-hero">
+                <div class="help-hero__top">
+                    <img src="../icon.svg" alt="EMS Media System logo" class="help-hero__logo">
+                    <div>
+                        <h1 class="help-hero__title">EMS Media System Help Guide</h1>
+                        <p class="help-hero__subtitle">Complete operator guide for live services, songs, Scripture, PowerPoint, outputs, and Mobile Remote · <a href="https://ems.church" target="_blank" rel="noopener noreferrer">ems.church</a></p>
+                    </div>
+                </div>
+                <p>EMS Media System is open-source church and worship presentation software. Build a service schedule with songs, Scripture, PowerPoint decks, local media, and network streams, preview or cue items privately, and drive dedicated audience, lower-third, and stage displays cleanly.</p>
 
-                <div class="toc">
+                <div class="help-search-row">
+                    <input type="search" id="helpSearchInput" class="help-search-input" placeholder="Filter topics… (e.g. EasyWorship, CCLI, PowerPoint, remote, F8)" aria-label="Filter help topics" autocomplete="off" spellcheck="false">
+                    <span id="helpSearchCount" class="help-search-count" aria-live="polite"></span>
+                </div>
+
+                <nav class="toc" aria-label="Table of contents">
                     <h2>Contents</h2>
                     <ul>
-                        <li><a href="#getting-started" onclick="saveLastSection('getting-started')">Getting Started</a></li>
-                        <li><a href="#media-queue" onclick="saveLastSection('media-queue')">Schedule</a></li>
-                        <li><a href="#bible-workspace" onclick="saveLastSection('bible-workspace')">Bible Workspace</a></li>
-                        <li><a href="#presentation-workflow" onclick="saveLastSection('presentation-workflow')">Presentation Workflow</a></li>
-                        <li><a href="#projects" onclick="saveLastSection('projects')">Projects and Files</a></li>
-                        <li><a href="#network-items" onclick="saveLastSection('network-items')">Network Items</a></li>
+                        <li><a href="#getting-started" onclick="saveLastSection('getting-started')">Getting Started &amp; Layout</a></li>
+                        <li><a href="#media-queue" onclick="saveLastSection('media-queue')">Schedule &amp; Media Library</a></li>
+                        <li><a href="#songs-workspace" onclick="saveLastSection('songs-workspace')">Songs, EasyWorship &amp; CCLI</a></li>
+                        <li><a href="#bible-workspace" onclick="saveLastSection('bible-workspace')">Bible Workspace &amp; Web Bibles</a></li>
+                        <li><a href="#slides-powerpoint" onclick="saveLastSection('slides-powerpoint')">PowerPoint &amp; Slide Decks</a></li>
+                        <li><a href="#presentation-workflow" onclick="saveLastSection('presentation-workflow')">Presenting, Holds &amp; Soundtrack</a></li>
+                        <li><a href="#outputs-alerts-stage" onclick="saveLastSection('outputs-alerts-stage')">Lower Thirds, Alerts &amp; Stage</a></li>
+                        <li><a href="#mobile-remote" onclick="saveLastSection('mobile-remote')">Mobile Remote</a></li>
+                        <li><a href="#themes-preferences" onclick="saveLastSection('themes-preferences')">Themes, Preferences &amp; ATEM</a></li>
+                        <li><a href="#projects" onclick="saveLastSection('projects')">Projects &amp; Portable Exports</a></li>
+                        <li><a href="#network-items" onclick="saveLastSection('network-items')">Network Streams</a></li>
                         <li><a href="#keyboard-shortcuts" onclick="saveLastSection('keyboard-shortcuts')">Keyboard Shortcuts</a></li>
                     </ul>
-                </div>
+                </nav>
             </div>
 
-            <div id="getting-started" class="content-section">
-                <h2>Getting Started</h2>
+            <div id="helpNoResults" class="help-empty" hidden>No help topics match that filter. Press <kbd>Esc</kbd> to clear the search.</div>
+
+            <section id="getting-started" class="content-section help-section">
+                <h2>Getting Started &amp; Workspace Layout</h2>
                 <div class="feature">
-                    <h3>Main Layout</h3>
+                    <h3>Global Navigation Rail</h3>
                     <ul>
-                        <li>Use the global navigation rail for Media, Songs, Bible, Slides, Stage, and Settings</li>
-                        <li>The Media workspace contains your schedule; Settings contains output and playback controls</li>
-                        <li>The main preview area shows the currently selected item, cued item, or Bible workspace</li>
-                        <li>Use <strong>Add Media</strong>, <strong>Network</strong>, or drag and drop files into the app to build your schedule</li>
-                        <li>The header <strong>Present</strong> button starts the selected scheduled item on the chosen output display</li>
+                        <li><strong>Media</strong>: Your main service schedule, cue-ahead preview, and media playback controls.</li>
+                        <li><strong>Songs</strong>: Song library, folders, whole-song lyrics editor, EasyWorship songs, and slide overview grid.</li>
+                        <li><strong>Bible</strong>: Offline public-domain Bibles, optional EasyWorship Bibles, and licensed Web Bibles from <code>ems.church</code>.</li>
+                        <li><strong>Slides</strong>: Native slide deck workspace for custom presentation decks.</li>
+                        <li><strong>Alerts</strong> (<kbd>F8</kbd>): Nursery parent-call identifiers and bottom-bar audience message banners.</li>
+                        <li><strong>Stage</strong>: Experimental stage display layout selector and private stage messaging (<kbd>Ctrl</kbd>+<kbd>F8</kbd>).</li>
+                        <li><strong>Settings</strong>: Audience display, lower-third display, Autoplay toggle, and default slide transition.</li>
                     </ul>
                 </div>
-            </div>
-
-            <div id="media-queue" class="content-section">
-                <h2>Schedule</h2>
                 <div class="feature">
-                    <h3>Building and Running a Schedule</h3>
+                    <h3>Headerbar Controls &amp; Menu</h3>
                     <ul>
-                        <li>The schedule supports video, audio, images, PowerPoint files, Bible items, and network sources</li>
-                        <li>Click a scheduled item to load it into preview when nothing is live</li>
-                        <li>Click a different item during a live presentation to cue it without interrupting the live output</li>
-                        <li>Drag scheduled items to reorder them</li>
-                        <li>Use the <strong>Auto</strong>/<strong>Stop</strong> button on each row to control whether the next item advances automatically</li>
-                        <li>Use the <strong>X</strong> button to remove one item, or <strong>Clear</strong> to empty the whole schedule</li>
+                        <li><strong>Live output controls</strong> (shown when relevant): <strong>Black</strong>, <strong>Logo</strong>, <strong>Clear Text</strong>, and <strong>Show Background</strong> / <strong>Restore Slide</strong>.</li>
+                        <li><strong>Browse Media</strong>, <strong>Add Media</strong>, <strong>Network</strong>, <strong>Soundtrack</strong> (background audio popover), and <strong>Present</strong> / <strong>Stop</strong>.</li>
+                        <li><strong>Menu</strong>: Access <strong>CCLI Projection Report</strong>, <strong>Mobile Remote…</strong>, <strong>Themes</strong>, <strong>Preferences</strong>, project Open/Save/Export/Relink, <strong>Bible Copyrights</strong>, <strong>Help</strong>, and <strong>About EMS</strong>.</li>
+                        <li>On GNOME, EMS follows your desktop light or dark appearance preference automatically.</li>
                     </ul>
                 </div>
+            </section>
 
+            <section id="media-queue" class="content-section help-section">
+                <h2>Schedule &amp; Media Library</h2>
                 <div class="feature">
-                    <h3>Preview and Cueing</h3>
+                    <h3>Building &amp; Running a Service Schedule</h3>
                     <ul>
-                        <li>Use the custom controls under the preview to play, pause, scrub, loop, and change volume</li>
-                        <li>For audio and video cues, scrubbing can set a custom cue start time for that scheduled item</li>
-                        <li>Schedule rows show <strong>Live</strong> for the item currently on output and <strong>Start @</strong> when a cue start time has been saved</li>
-                        <li>Audio-only items play locally in the control window while still acting as the live presentation</li>
+                        <li>The schedule supports videos, audio, images, PowerPoint decks (<code>.pptx</code> and <code>.ppt</code>), native slide decks, songs, Scripture items, and network URLs.</li>
+                        <li>Drag items to reorder them and organize services using <strong>schedule sections</strong>.</li>
+                        <li>Press <kbd>N</kbd> (or click the note button on a row) to add operator-only notes — these save automatically and are never shown to the audience.</li>
+                        <li>Use the <strong>Auto</strong> / <strong>Stop</strong> control on each row to decide whether playback advances automatically to the next item.</li>
+                        <li>Click an item while nothing is live to preview it; click another item during a live presentation to cue/stage it without interrupting what the audience sees.</li>
+                        <li>For audio and video cues, scrubbing sets a custom start point shown as <strong>Start @</strong>. Audio-only items play locally while acting as the live presentation.</li>
                     </ul>
                 </div>
-            </div>
-
-            <div id="bible-workspace" class="content-section">
-                <h2>Bible Workspace</h2>
                 <div class="feature">
-                    <h3>Creating Scripture Slides</h3>
+                    <h3>Media Library &amp; Watched Folders</h3>
                     <ul>
-                        <li>Click <strong>Bible</strong> in the global navigation rail to open the scripture workspace</li>
-                        <li>Choose a Bible version, type a reference, and select verses from the chapter list</li>
-                        <li>Use the live preview to adjust font, size, text color, background color, and optional image or video background</li>
-                        <li><strong>Show Now</strong> sends the current Bible text straight to the presentation display</li>
-                        <li><strong>Add to Schedule</strong> inserts the current Bible item into the schedule for later use</li>
-                        <li>Click Bible verse text to quickly show it now, add the selection, or schedule each selected verse separately</li>
-                        <li>The Apply buttons can push your Bible style choices across all Bible items in the current project</li>
+                        <li>Open <strong>Browse Media</strong> to search videos, images, audio, and PowerPoint posters with cached thumbnails.</li>
+                        <li>Refresh <strong>Added Files</strong> to update file metadata, availability, and thumbnails while preserving library identities.</li>
+                        <li>Folder monitoring tracks moved, renamed, or replaced media files automatically, including sub-second modification timestamps.</li>
+                        <li>Use <strong>Remove Missing Entry</strong> to clear a deleted file from the library. Removing an existing file only unlists it from EMS — it does not delete the file from disk.</li>
                     </ul>
                 </div>
-            </div>
+            </section>
 
-            <div id="presentation-workflow" class="content-section">
-                <h2>Presentation Workflow</h2>
+            <section id="songs-workspace" class="content-section help-section">
+                <h2>Songs, EasyWorship Import &amp; CCLI</h2>
+                <div class="feature">
+                    <h3>Whole-Song Lyrics Editor &amp; Slide Overview</h3>
+                    <ul>
+                        <li>Edit an entire song in one continuous lyrics document alongside live slide previews. Section headings identify verses, choruses, bridges, and custom sections; blank lines split slides and <kbd>Shift</kbd>+<kbd>Enter</kbd> inserts a line break inside the same slide. Legacy <code>[Verse 1]</code> headings and <code>---</code> separators still work.</li>
+                        <li><strong>Singing order</strong>: Arrange sections by dragging cards or typing aliases. Repeat sections and add <code>TITLE</code> or <code>BLANK</code> slides (BLANK also hides credits). Toggle back to source order without losing your custom arrangement.</li>
+                        <li>Apply <strong>Bold</strong>, <em>Italic</em>, or Normal formatting with undo/redo. Click a preview thumbnail to jump to its source lyrics.</li>
+                        <li>Press <kbd>G</kbd> (or click <strong>All Slides</strong>) in the Songs workspace to open the slide grid overview. The live slide is highlighted; click any slide to jump directly to it, or press <kbd>Esc</kbd> to close.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>Offline Semantic Lyric Search</h3>
+                    <ul>
+                        <li>Song search matches exact words in titles and lyrics and also uses an on-device multilingual embedding model to surface songs with related meaning when you remember the idea rather than the exact line.</li>
+                        <li>Everything runs locally — lyrics are never sent to a remote search server. If the model is unavailable, EMS falls back cleanly to keyword search.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>EasyWorship Song Import</h3>
+                    <ul>
+                        <li>On startup, EMS discovers EasyWorship profiles and public song libraries automatically (directly on Windows, and in the active Wine prefix on Linux). Found songs appear under <strong>EasyWorship Songs</strong> (and demos under <strong>EasyWorship Demo Songs</strong>).</li>
+                        <li>Use <strong>Import Songs</strong> to import an EasyWorship profile (<code>.ewp</code>) or a <code>Songs.db</code> beside <code>SongWords.db</code> (including older Paradox libraries). EMS previews cues, warnings, skips, and updates and never modifies the original EasyWorship files.</li>
+                        <li>Re-importing skips unchanged songs, updates unedited copies, and preserves any song you edited in EMS. Deleting an imported copy prevents automatic re-import of that song.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>CCLI Projection Report</h3>
+                    <ul>
+                        <li>Open <strong>Menu → CCLI Projection Report</strong> to review every song actually shown on this computer's audience output.</li>
+                        <li>Filter by start and end dates, uncheck rehearsals or other non-service uses, and fill in missing numeric CCLI song numbers directly in the table.</li>
+                        <li>Click <strong>Export summary CSV…</strong> to write one row per CCLI song number with title, authors, and total included projections.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="bible-workspace" class="content-section help-section">
+                <h2>Bible Workspace &amp; Web Bibles</h2>
+                <div class="feature">
+                    <h3>Offline &amp; EasyWorship Bibles</h3>
+                    <ul>
+                        <li>EMS bundles <strong>8 public-domain translations offline</strong> (BSB, KJV, WEB, YLT, Douay-Rheims 1899, CPDV, JPS Tanakh 1917, and Smith's Literal Translation) with no account required.</li>
+                        <li>Type a reference such as <code>John 3:16</code>, pick verses, preview formatting, and click <strong>Show Now</strong>, double-click a result, or click <strong>Add to Schedule</strong>.</li>
+                        <li>Scripture items store the <em>reference and translation</em> rather than frozen verse text, looking wording up fresh whenever presented.</li>
+                        <li>If EasyWorship Bibles are installed, EMS asks for permission before reading them (<strong>Use Bibles</strong> vs <strong>Not Now</strong>). Only enable translations you are licensed to use.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>Licensed Web Bibles (API.Bible &amp; ems.church)</h3>
+                    <ul>
+                        <li>Subscribe to an <code>ems.church</code> plan in <strong>Menu → Preferences → Bibles</strong> to project licensed translations directly from API.Bible without buying or importing Bible files.</li>
+                        <li>Sign in via device authorization in your browser, return to Preferences, and click <strong>Refresh Access</strong>. EMS enrolls this computer automatically and saves credentials in your OS keyring (GNOME Keyring / Secret Service on Linux).</li>
+                        <li>Web Bible lookups support up to 100 verses per selection, display publisher attribution automatically, report actual views to API.Bible, and cache text locally for at most six hours. View full notices anytime via <strong>Menu → Bible Copyrights</strong>.</li>
+                        <li><strong>Clear Cache</strong> and <strong>Disconnect</strong> remove Web Bible text from this computer and live outputs and notify paired Mobile Remote phones. Printing is disabled in EMS windows to protect licensed Scripture.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="slides-powerpoint" class="content-section help-section">
+                <h2>PowerPoint &amp; Native Slide Decks</h2>
+                <div class="feature">
+                    <h3>PowerPoint Playback (.pptx &amp; .ppt)</h3>
+                    <ul>
+                        <li><strong>Incremental <code>.pptx</code> loading</strong> draws the slide you picked first and reads remaining slides in the background so large decks stay responsive. Legacy <code>.ppt</code> (97–2003) decks are supported and read as a whole file first.</li>
+                        <li><strong>Builds &amp; triggers</strong>: Next and Previous step through click-by-click animations before advancing slides. Clicking a trigger shape reveals its linked shape.</li>
+                        <li><strong>Embedded media</strong>: Audio and video placed on a PowerPoint slide play directly inside the slide — click to play or pause without leaving the deck.</li>
+                        <li><strong>Transitions &amp; thumbnails</strong>: In-deck transitions (including Morph) play smoothly while incoming slide images preload. An out-of-process Rust helper renders crisp thumbnails shared across the library, sidebar, stage, and Mobile Remote.</li>
+                        <li><strong>Live PowerPoint toggles</strong>: Use <strong>Clear Text</strong> to hide text while keeping pictures/graphics visible across subsequent builds, and <strong>Show Background / Restore Slide</strong> to hide foreground objects while retaining the slide background.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>Native Slide Decks</h3>
+                    <ul>
+                        <li>Open the <strong>Slides</strong> workspace on the navigation rail to create and manage reusable EMS slide decks shared across services and previewed on stage and Mobile Remote.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="presentation-workflow" class="content-section help-section">
+                <h2>Presenting, Holds, Transitions &amp; Soundtrack</h2>
                 <ol>
-                    <li>Add files or Bible items to the schedule</li>
-                    <li>Choose the target screen in <strong>Settings</strong> under <strong>Output Display</strong></li>
-                    <li>Leave <strong>Autoplay</strong> enabled if you want items to begin playing as soon as they are taken live</li>
-                    <li>Select or cue the item you want to start with</li>
-                    <li>Click <strong>Present</strong> to send it to the selected display</li>
-                    <li>While live, click another scheduled item to stage it, then take it live when ready</li>
-                    <li>Click <strong>Stop</strong> or press <strong>Esc</strong> to end the presentation</li>
+                    <li>Add songs, Scripture, PowerPoint decks, media, or network items to your schedule.</li>
+                    <li>Open <strong>Settings</strong> on the navigation rail and pick your <strong>Output Display</strong> (and optional <strong>Lower Third Display</strong>).</li>
+                    <li>Keep <strong>Autoplay</strong> enabled if cues should start immediately when taken live.</li>
+                    <li>Select a starting cue and click <strong>Present</strong> (or press <kbd>F5</kbd> / <kbd>Enter</kbd>).</li>
+                    <li>While live, click another item to stage it, then take it live — EMS switches in place without closing the presentation window.</li>
+                    <li>Press <kbd>Esc</kbd> or click <strong>Stop</strong> to end the presentation.</li>
                 </ol>
-
-                <div class="tip">
-                    <strong>Tip:</strong> When possible, EMS switches the live output in place so the presentation window
-                    stays open while the next scheduled item loads.
-                </div>
-            </div>
-
-            <div id="projects" class="content-section">
-                <h2>Projects and Files</h2>
                 <div class="feature">
-                    <h3>Saving Your Work</h3>
+                    <h3>Output Holds &amp; Soundtrack</h3>
                     <ul>
-                        <li>Use <strong>Open</strong>, <strong>Save Project</strong>, and <strong>Save Project As</strong> from the menu to work with <code>.emproj</code> files</li>
-                        <li>Projects remember your schedule order, cue points, Bible items, preview selection, and project text styling</li>
-                        <li>EMS also keeps an autosaved project state and restores it when possible on the next launch</li>
+                        <li><strong>Black</strong> (<kbd>B</kbd>): Fades the audience display to black while media continues underneath.</li>
+                        <li><strong>Logo</strong> (<kbd>L</kbd>): Shows your configured logo image/video (set in <strong>Preferences → General → Output Hold</strong>) while media continues playing.</li>
+                        <li><strong>Clear Text</strong> (<kbd>C</kbd>) &amp; <strong>Show Background</strong>: Hide text or foreground objects while keeping the background visible.</li>
+                        <li><strong>Soundtrack</strong>: Click <strong>Soundtrack</strong> in the headerbar to play a background audio track across videos, PowerPoint decks, and stills. Volume and Repeat settings persist, and soundtrack tracks pack inside portable <code>.emproj</code> exports.</li>
                     </ul>
                 </div>
-
                 <div class="feature">
-                    <h3>Working vs Portable Projects</h3>
+                    <h3>Transitions</h3>
                     <ul>
-                        <li><strong>Save Project</strong> writes a working project that references files in their current locations</li>
-                        <li><strong>Export Portable Project</strong> includes the background soundtrack with the project media. Choosing, replacing, or clearing the soundtrack in an open packed project saves the change immediately.</li>
-                        <li>If files have been moved, scheduled items are marked missing and can be repaired with <strong>Relink Missing Files</strong></li>
+                        <li>Set a default transition and duration in <strong>Settings → Slide Transition</strong>, or override per schedule item.</li>
+                        <li>Available effects: <strong>Fade</strong>, <strong>Push</strong> (left/right/up/down), <strong>Wipe</strong> (left/right/up/down), <strong>Fade Through Black</strong>, <strong>Dissolve</strong>, <strong>Luminance Dissolve</strong>, <strong>Motion Blur</strong>, <strong>Glass Shatter</strong>, <strong>Water Ripple</strong>, and <strong>Zoom</strong>.</li>
                     </ul>
                 </div>
-            </div>
+                <div class="help-callout">
+                    <strong>Windows Aero Peek:</strong> On Windows, EMS runs a helper to keep the audience window visible during taskbar Aero Peek previews. Behavior varies by Windows build; minimizing or pressing Win+D can still hide the output.
+                </div>
+            </section>
 
-            <div id="network-items" class="content-section">
-                <h2>Network Items</h2>
+            <section id="outputs-alerts-stage" class="content-section help-section">
+                <h2>Lower Thirds, Alerts &amp; Stage Display</h2>
                 <div class="feature">
-                    <h3>Network Playback</h3>
+                    <h3>Lower Third Output</h3>
                     <ul>
-                        <li>Use <strong>Network</strong> in the headerbar to add YouTube, HLS, DASH, or direct HTTP(S) media URLs</li>
-                        <li>Network sources are scheduled, cued, reordered, saved, and presented alongside local files</li>
-                        <li>When a network item is presented, it opens on the selected display using the same presentation window system</li>
+                        <li>Enable or disable the lower-third UI in <strong>Preferences → General → Presentation UI</strong> and assign its target screen in <strong>Settings → Lower Third Display</strong>.</li>
+                        <li>Set the solid chroma-key background color in <strong>Preferences → Outputs → Lower Third</strong> to match your ATEM or broadcast keyer.</li>
                     </ul>
                 </div>
-            </div>
+                <div class="feature">
+                    <h3>Alerts (<kbd>F8</kbd>)</h3>
+                    <ul>
+                        <li><strong>Nursery</strong>: Post parent-call identifiers in the top-right corner of the audience screen with custom background/text colors until removed.</li>
+                        <li><strong>Message</strong>: Display bottom banners using quick/recent templates, auto-hide duration, routing (Audience, Audience and Stage, or Stage only), priority queue ordering, repeat count, and custom colors.</li>
+                        <li><strong>Dynamic tokens</strong>: Insert the live <strong>Current Time</strong> or a <strong>Countdown</strong> targeting a specific date/time, with optional auto-dismiss at zero.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>Stage Output &amp; Confidence Monitor <span class="help-badge help-badge--experimental">Experimental</span></h3>
+                    <div class="help-callout help-callout--warning">
+                        <strong>Test before service:</strong> Stage output and private stage messaging are actively evolving. Test them on your actual displays before relying on them live.
+                    </div>
+                    <ul>
+                        <li>Choose a stage display and layout in <strong>Stage</strong>: <strong>Current + Next</strong>, <strong>Current Only</strong>, <strong>Notes</strong>, or <strong>Clock</strong>. Stage video mirrors the audience muted and tracks the live cue, next slide, and notes.</li>
+                        <li>Send private messages visible only on the stage display with <kbd>Ctrl</kbd>+<kbd>F8</kbd> (clear with <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F8</kbd>).</li>
+                        <li>The confidence monitor can view the audience output, lower third, or stage. On Linux, the stage monitor view uses snapshots so dual native video captures aren't required.</li>
+                    </ul>
+                </div>
+            </section>
 
-            <div id="keyboard-shortcuts" class="content-section">
+            <section id="mobile-remote" class="content-section help-section">
+                <h2>Mobile Remote (<code>remote.ems.church</code>)</h2>
+                <div class="feature">
+                    <h3>Pairing a Phone or Tablet</h3>
+                    <ul>
+                        <li>Mobile Remote starts <strong>off</strong>. Open <strong>Menu → Mobile Remote…</strong> and click <strong>Turn on</strong>.</li>
+                        <li>Scan the QR code or copy the single-use, expiring pairing link to open <a href="https://remote.ems.church" target="_blank" rel="noopener noreferrer">remote.ems.church</a> on the phone.</li>
+                        <li>Approve the incoming request on the desktop (a toast notifies you). Up to <strong>three phones</strong> can be approved at once; disconnect any phone anytime from the Mobile Remote window.</li>
+                        <li>When an OS keyring is available, EMS restores recent remote sessions across restarts automatically.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>What Approved Phones Can &amp; Cannot Do</h3>
+                    <ul>
+                        <li><strong>Can do</strong>: Browse the service order, show songs/Scripture/audio/video/images/PowerPoint/native slides, tap <strong>Back</strong>, <strong>Next</strong>, <strong>Stop</strong>, and <strong>Up next</strong>, search the live Bible tab (e.g. <code>jn 3 16</code>) without altering the schedule, and press <strong>Return</strong> to go back to an interrupted item.</li>
+                        <li><strong>Cannot do</strong>: Edit songs, change themes, rearrange the schedule, or modify EMS settings.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="themes-preferences" class="content-section help-section">
+                <h2>Themes, Preferences &amp; Hardware</h2>
+                <div class="feature">
+                    <h3>Themes</h3>
+                    <ul>
+                        <li>Open <strong>Menu → Themes</strong> to manage unified project themes (fonts, colors, backgrounds, lower-third styles) and apply per-item overrides without breaking EasyWorship imports or song data.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>Preferences Tabs</h3>
+                    <ul>
+                        <li><strong>General</strong>: Configure <strong>Output Hold</strong> logo image/video, Contain/Cover fit, and hold background color; toggle <strong>Bible UI</strong> and <strong>Lower Third UI</strong>; or clear the local songs database (project-embedded songs are kept).</li>
+                        <li><strong>Bibles</strong>: Manage your <strong>ems.church Account &amp; Plans</strong> (Sign In, View Plans, Refresh Access, Sign Out), filter/enable specific <strong>Bible Translations</strong>, and inspect the <strong>Web Bible Connection</strong> (Device ID, Worker URL <code>https://bible-api.ems.church</code>, Clear Cache, Bible Copyrights, Disconnect).</li>
+                        <li><strong>Outputs</strong>: Set the <strong>Lower Third</strong> chroma-key color and configure <strong>Blackmagic ATEM</strong> switchers under <strong>Integrations → Add ATEM Switcher</strong>.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="projects" class="content-section help-section">
+                <h2>Projects, Portable Exports &amp; Recovery</h2>
+                <div class="feature">
+                    <h3>Working vs. Portable <code>.emproj</code> Projects</h3>
+                    <ul>
+                        <li><strong>Save Project</strong> / <strong>Save Project As…</strong> writes a working <code>.emproj</code> that references local media at their original paths while embedding song/deck snapshots, theme assets, the hold logo, and the background soundtrack reference.</li>
+                        <li><strong>Export Portable Project…</strong> suggests a separate <code>-Portable.emproj</code> filename, refuses to overwrite the currently open project, packs all local media and the background soundtrack inside the archive, and leaves your active project open.</li>
+                        <li>Changes autosave continuously and restore automatically on next launch if valid.</li>
+                    </ul>
+                </div>
+                <div class="feature">
+                    <h3>Missing Files &amp; Relinking</h3>
+                    <ul>
+                        <li>If files move or are renamed, working-mode cues are marked missing without deleting them from the schedule. Run <strong>Menu → Relink Missing Files…</strong> and pick a search folder — EMS matches candidates using filename, size, and XXH3 hash.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="network-items" class="content-section help-section">
+                <h2>Network Streams</h2>
+                <div class="feature">
+                    <h3>Playing Live &amp; Remote Media</h3>
+                    <ul>
+                        <li>Click <strong>Network</strong> in the headerbar to add YouTube, HLS, DASH, or direct HTTP(S) media URLs.</li>
+                        <li>Network cues are scheduled, cued, reordered, and presented alongside local media on the selected output display.</li>
+                        <li>Network cues remain saved as URLs and are not bundled into portable <code>.emproj</code> exports.</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section id="keyboard-shortcuts" class="content-section help-section">
                 <h2>Keyboard Shortcuts</h2>
-                <ul>
-                    <li><strong>F1</strong> - Open this help window</li>
-                    <li><strong>F5</strong> - Start presentation</li>
-                    <li><strong>F8</strong> - Open alerts; press again to show or update the prepared audience alert</li>
-                    <li><strong>Shift + F8</strong> - Clear the audience alert</li>
-                    <li><strong>Esc</strong> - Stop the active presentation</li>
-                    <li><strong>Ctrl + F8</strong> - Open the Stage message window; press it again to show or update the typed message</li>
-                    <li><strong>Ctrl + Shift + F8</strong> - Clear the private stage message</li>
-                    <li><strong>Page Up / Page Down</strong> - Previous or next live slide/item</li>
-                    <li><strong>C / B / L</strong> - Clear text, black screen, or logo hold</li>
-                    <li><strong>Ctrl/Cmd + O</strong> - Open project</li>
-                    <li><strong>Ctrl/Cmd + S</strong> - Save project</li>
-                    <li><strong>Ctrl/Cmd + Shift + S</strong> - Save project as</li>
-                    <li><strong>Ctrl/Cmd + Q</strong> - Close the main window</li>
-                </ul>
-                <p><strong>Experimental:</strong> Test Stage output and private messaging before relying on them during a live service.</p>
-            </div>
+                <div class="help-table-wrap">
+                    <table class="help-table">
+                        <thead>
+                            <tr>
+                                <th>Shortcut</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td><kbd>F1</kbd></td><td>Open this Help Guide</td></tr>
+                            <tr><td><kbd>F5</kbd></td><td>Start presentation (when not already presenting)</td></tr>
+                            <tr><td><kbd>Enter</kbd></td><td>Take the cued/previewed item live (outside text fields)</td></tr>
+                            <tr><td><kbd>Esc</kbd></td><td>Stop the active presentation (or close the active overlay/slide overview)</td></tr>
+                            <tr><td><kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>Previous or next live slide, verse, or playable schedule item</td></tr>
+                            <tr><td><kbd>C</kbd></td><td>Clear live text while keeping background visible</td></tr>
+                            <tr><td><kbd>B</kbd></td><td>Toggle black screen hold (media keeps playing)</td></tr>
+                            <tr><td><kbd>L</kbd></td><td>Toggle logo hold (media keeps playing)</td></tr>
+                            <tr><td><kbd>G</kbd></td><td>Toggle All Slides overview grid (in Songs workspace, when editor is closed)</td></tr>
+                            <tr><td><kbd>N</kbd></td><td>Add or edit an operator note on the selected schedule item</td></tr>
+                            <tr><td><kbd>F8</kbd></td><td>Open Alerts; press again to show/update the prepared audience alert</td></tr>
+                            <tr><td><kbd>Shift</kbd>+<kbd>F8</kbd></td><td>Clear the active audience alert</td></tr>
+                            <tr><td><kbd>Ctrl</kbd>+<kbd>F8</kbd></td><td>Open Stage controls; press again to show/update the private stage message</td></tr>
+                            <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F8</kbd></td><td>Clear the private stage message</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>O</kbd></td><td>Open project</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd></td><td>Save project</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save project as</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Q</kbd></td><td>Close the main window</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <p class="help-footer-note">
+                EMS Media System · <a href="https://ems.church" target="_blank" rel="noopener noreferrer">ems.church</a> · <a href="https://github.com/clockley/EMSMediaSystem" target="_blank" rel="noopener noreferrer">GitHub Repository</a> · GPL-3.0-or-later
+            </p>
         </main>
     </div>
 
     <script defer>
-        const storedSessionID = localStorage.getItem('sessionID');
         windowControls.getSessionID().then((currentSessionID) => {
             const storedSessionID = localStorage.getItem('sessionID');
             if (!storedSessionID || storedSessionID !== currentSessionID) {
-                console.log("Session ID changed or not set, clearing local storage...");
                 localStorage.clear();
                 localStorage.setItem('sessionID', currentSessionID);
             } else {
@@ -242,6 +665,60 @@
                 document.getElementById(lastSection)?.scrollIntoView();
             }
         }
+
+        const searchInput = document.getElementById('helpSearchInput');
+        const searchCount = document.getElementById('helpSearchCount');
+        const noResults = document.getElementById('helpNoResults');
+        const helpSections = Array.from(document.querySelectorAll('.help-section'));
+
+        function filterHelpTopics() {
+            const query = (searchInput?.value || '').trim().toLowerCase();
+            let visibleCount = 0;
+
+            for (const section of helpSections) {
+                if (!query) {
+                    section.hidden = false;
+                    section.querySelectorAll('.feature').forEach((card) => { card.hidden = false; });
+                    visibleCount += 1;
+                    continue;
+                }
+
+                const headingText = section.querySelector('h2')?.textContent?.toLowerCase() || '';
+                const sectionMatches = headingText.includes(query);
+                const cards = Array.from(section.querySelectorAll('.feature'));
+                let cardMatched = false;
+
+                if (cards.length > 0 && !sectionMatches) {
+                    for (const card of cards) {
+                        const match = (card.textContent || '').toLowerCase().includes(query);
+                        card.hidden = !match;
+                        if (match) cardMatched = true;
+                    }
+                    section.hidden = !cardMatched;
+                } else {
+                    cards.forEach((card) => { card.hidden = false; });
+                    section.hidden = !(section.textContent || '').toLowerCase().includes(query);
+                }
+
+                if (!section.hidden) visibleCount += 1;
+            }
+
+            if (searchCount) {
+                searchCount.textContent = query ? `${visibleCount} of ${helpSections.length} sections` : '';
+            }
+            if (noResults) {
+                noResults.hidden = visibleCount > 0;
+            }
+        }
+
+        searchInput?.addEventListener('input', filterHelpTopics);
+        searchInput?.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && searchInput.value) {
+                searchInput.value = '';
+                filterHelpTopics();
+                event.stopPropagation();
+            }
+        });
 
         const minimizeButton = document.querySelector('.window-control.minimize');
         const maximizeButton = document.querySelector('.window-control.maximize');

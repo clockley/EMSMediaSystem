@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://emsmediasystem.org/schemas/ems-song.v1.json",
+  "$id": "https://ems.church/schemas/ems-song.v1.json",
   "title": "EMS Song",
   "description": "Canonical EMS semantic song AST (schema ems.song.v1).",
   "type": "object",

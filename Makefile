@@ -1055,7 +1055,7 @@ INSTALLER_NAME = EMS Media System $(INSTALLER_VERSION)
 define WINDOWS_INSTALLER_CONFIG
 {
   "win": {
-    "appId": "com.ejaxmediasystem.app.$(INSTALLER_ID_VERSION)",
+    "appId": "church.ems.app.$(INSTALLER_ID_VERSION)",
     "executableName": "$(INSTALLER_NAME)",
     "fileAssociations": [{
       "ext": "emproj",

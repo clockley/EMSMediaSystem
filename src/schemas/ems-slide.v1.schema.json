@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://emsmediasystem.org/schemas/ems-slide.v1.json",
+  "$id": "https://ems.church/schemas/ems-slide.v1.json",
   "title": "EMS Slide Deck",
   "description": "Canonical EMS slide deck AST (schema ems.slideDeck.v1). Text objects reuse the same block/segment grammar as ems.song.v1.",
   "type": "object",

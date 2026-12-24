@@ -16,7 +16,7 @@ test("Windows installer identity and visible names include the release version",
 
   assert.equal(
     installerConfig.win.appId,
-    `com.ejaxmediasystem.app.${identifierVersion}`,
+    `church.ems.app.${identifierVersion}`,
   );
   assert.equal(installerConfig.win.executableName, `EMS Media System ${version}`);
   assert.equal(installerConfig.nsis.shortcutName, `EMS Media System ${version}`);

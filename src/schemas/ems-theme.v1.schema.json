@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://emsmediasystem.invalid/schemas/ems-theme.v1.schema.json",
+  "$id": "https://ems.church/schemas/ems-theme.v1.schema.json",
   "title": "EMS Unified Theme v1",
   "type": "object",
   "required": ["schema", "id", "name", "profiles"],

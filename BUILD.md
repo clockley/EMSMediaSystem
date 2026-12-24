@@ -10,6 +10,8 @@ This guide explains how to build the EMS Media System from source code on differ
 - Make uses `curl` to download missing multilingual E5-small weights and tokenizer files into `models/` and verifies their SHA-256 checksums against `sidecars/songs-rpc/internal/embedding/assets.json`. Both files are Git-ignored. The installer includes them for offline search. [Model source](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)
 - **.NET 8 SDK** builds the F# account and C# Web Bible sidecars and Windows video poster. Both sidecars include their runtimes. Set `DOTNET` to override the SDK path.
 - **Rust and Cargo** build the PPTX thumbnail sidecar.
+- **Free Pascal (`fpc`)** builds the `ems-paradox` helper for legacy EasyWorship Paradox song databases.
+- **Python 3** with `python3-gi` (`Rsvg 2.0`), `cairo`, and `Pillow` is used only when regenerating brand icons with `scripts/generate-brand-assets.py`.
 - **Node.js** (v20 or higher) - [Download from nodejs.org](https://nodejs.org/)
 - **Yarn** package manager - [Install instructions](https://yarnpkg.com/getting-started/install)
 
@@ -79,8 +81,11 @@ yarn dist
 
 **For specific platforms:**
 ```
-# Windows installer
+# Windows NSIS installer
 yarn dist-win
+
+# Windows Store AppX / MSIX package (run on Windows 10/11)
+yarn dist-win-appx
 
 # Linux AppImage
 yarn dist-linux
@@ -89,9 +94,17 @@ yarn dist-linux
 yarn dist-all
 ```
 
+### Brand Assets (GNOME, Windows ICO, Windows Store AppX, PWA & `ems.church`)
+
+Regenerate all raster icons, multi-resolution ICOs, qualified AppX/MSIX tile assets (`build/appx/`), PWA icons, and OpenGraph artwork from the master SVGs in `branding/`:
+
+```bash
+python3 scripts/generate-brand-assets.py
+```
+
 ### Distribution Outputs
-- **Windows**: NSIS installer (`.exe`)
-- **Linux**: AppImage (`.AppImage`)
+- **Windows**: NSIS installer (`.exe`), or AppX/MSIX (`.appx`) when running `yarn dist-win-appx`
+- **Linux**: AppImage (`.AppImage`) with hicolor icons (`build/icons/`) and AppStream metadata (`build/linux/church.ems.app.metainfo.xml`)
 
 Built distributions will be created in the `dist/` directory.
 
@@ -219,25 +232,51 @@ Check the current build status by examining the `derived/` directory for build a
 3. **Test** with `yarn start`
 4. **Package** with `yarn dist`
 
+### Cloudflare Services (`cloud/`)
+
+| Directory | Domain | Purpose |
+| --- | --- | --- |
+| [`cloud/site/`](cloud/site/README.md) | `ems.church` (`www` → apex 301) | Public product site (Workers + Static Assets) |
+| [`cloud/remote-pwa/`](cloud/remote-pwa/README.md) | `remote.ems.church` | Installable WebRTC Mobile Remote web app |
+| [`cloud/remote-api/`](cloud/remote-api/README.md) | `remote-api.ems.church` | Pairing & signaling Durable Object Worker |
+| [`cloud/auth-api/`](cloud/auth-api/README.md) | `auth-api.ems.church` | Clerk OAuth verification, billing grants & `/plans` UI |
+| [`cloud/bible-api/`](cloud/bible-api/README.md) | `bible-api.ems.church` | Commercial API.Bible proxy, cache & FUMS reporting |
+
 ### File Structure
 ```
 emsmediasystem/
-├── src/                    # Source files
-│   ├── main.css           # Main stylesheet
-│   ├── main.mjs           # Main application
-│   └── *.html             # HTML templates
-├── derived/               # Build artifacts (generated)
-├── dist/                  # Distribution packages (generated)
-├── build-scripts/         # Build helper scripts
-├── Makefile              # Build configuration
-└── package.json          # Dependencies and scripts
+├── src/                    # Application source
+│   ├── control-window/    # Operator window UI & workspace controllers
+│   ├── media-window/      # Audience & lower-third presentation renderer
+│   ├── stage-window/      # Experimental stage output renderer
+│   ├── dialogs/           # About, Help, Preferences, Copyright, Theme Manager
+│   ├── main-process/      # Electron main process, IPC, .emproj & sidecar clients
+│   ├── shared/            # Pure domain logic, compositor, themes & utilities
+│   ├── schemas/           # Versioned JSON schemas (songs, slides, themes)
+│   └── main.css           # Main stylesheet
+├── sidecars/              # Native helpers (Go, Rust, .NET 8, Node, Free Pascal)
+├── cloud/                 # Cloudflare Workers & static sites for ems.church
+├── branding/              # Master brand SVGs & Microsoft Store listing graphics
+├── build/                 # Packaging icons, AppX tiles & Linux AppStream XML
+├── build-scripts/         # CSS pruning, import rewriting, launcher & signing
+├── scripts/               # Asset generator & packaging verification scripts
+├── docs/                  # User guide, architecture, behavior & project spec
+├── derived/               # Minified build artifacts & compiled sidecars (generated)
+├── dist/                  # Final distribution packages (generated)
+├── Makefile               # Build orchestration graph
+└── package.json           # Dependencies, scripts & electron-builder config
 ```
 
 ## License
 
 This project is licensed under GPL-3.0-or-later. See the license header in the Makefile and source files for details.
 
-## Support
+## Support & Documentation
+
+- [User Guide (`docs/user-guide.md`)](docs/user-guide.md) — complete operator manual
+- [Architecture (`docs/ems_architecture.md`)](docs/ems_architecture.md) — sidecars, schemas, and cloud services
+- [Program Behavior (`docs/ems_behavior.md`)](docs/ems_behavior.md) — `.emproj` save/open, autosave, and staging rules
+- Website: [ems.church](https://ems.church)
 
 If you encounter build issues:
 1. Check this guide's troubleshooting section

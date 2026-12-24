@@ -1,7 +1,9 @@
 {
   "name": "emsmediasystem",
   "version": "6.6.1",
-  "description": "A simple media player",
+  "description": "Church and worship media presentation software for Linux and Windows",
+  "homepage": "https://ems.church",
+  "desktopName": "church.ems.app.desktop",
   "main": "derived/src/main-process/main.min.mjs",
   "scripts": {
     "start": "yarn build:dev && node build-scripts/launch-electron.mjs",
@@ -26,6 +28,7 @@
     "build-paid": "make -j all-paid",
     "dist": "make -j all && electron-builder",
     "dist-win": "make -j all && electron-builder --win --publish=never",
+    "dist-win-appx": "make -j all && electron-builder --win appx --publish=never",
     "dist-win-signed": "node build-scripts/sign-windows-release.mjs --edition=free",
     "dist-win-paid-signed": "node build-scripts/sign-windows-release.mjs --edition=paid",
     "dist-linux": "make -j all && electron-builder --linux --publish=never",
@@ -67,8 +70,11 @@
   },
   "build": {
     "extends": "file:derived/windows-installer.json",
-    "appId": "com.ejaxmediasystem.app",
+    "appId": "church.ems.app",
     "productName": "EMS Media System",
+    "directories": {
+      "buildResources": "build"
+    },
     "afterPack": "build-scripts/after-pack.cjs",
     "npmRebuild": false,
     "asarUnpack": [
@@ -98,6 +104,9 @@
       "!index.html",
       "!**/*.map",
       "!build-artifacts",
+      "!branding/**/*",
+      "!cloud/**/*",
+      "!sites/**/*",
       "!dist"
     ],
     "win": {
@@ -114,14 +123,30 @@
       "target": [
         "nsis"
       ],
-      "icon": "src/icon.png"
+      "icon": "build/icon.ico"
+    },
+    "appx": {
+      "applicationId": "EMSMediaSystem",
+      "displayName": "EMS Media System",
+      "publisherDisplayName": "Christian Lockley",
+      "backgroundColor": "transparent",
+      "showNameOnTiles": false
     },
     "linux": {
       "target": [
         "AppImage"
       ],
-      "icon": "src/icon.png",
-      "category": "Audio"
+      "icon": "build/icons",
+      "category": "AudioVideo",
+      "syncDesktopName": true,
+      "desktop": {
+        "entry": {
+          "Name": "EMS Media System",
+          "GenericName": "Church Presentation Software",
+          "Comment": "Church and worship media presentation software for Linux and Windows",
+          "Keywords": "church;worship;presentation;media;bible;scripture;lyrics;slides;powerpoint;"
+        }
+      }
     },
     "nsis": {
       "include": "build-scripts/versioned-windows-installer.nsh",

@@ -1,15 +1,15 @@
-EJaxMediaSystem
-EJaxMediaSystem is an Electron-based media presentation tool that provides a dual-window approach to media playback. It allows users to control media presentation from a management window while the content is displayed in a separate presentation window on your selected display.
+EMS Media System
+https://ems.church
+
+EMS Media System is open-source church and worship presentation software for Linux and Windows, built for reliable live services across multiple displays.
 
 Key Features
 
-Two-window presentation system: control window and media display window
-Support for local video and audio playback
-Image display capabilities
-YouTube live stream integration
-Display selection for presentation window
-Loop playback option
-Clean, dedicated presentation window for media content
-Cross-platform support (Windows and Linux)
+- Unified service schedule with cue-ahead preview for video, audio, images, PowerPoint, native slides, and network streams
+- Multi-screen live outputs: audience display, chroma-ready lower thirds, experimental stage/confidence monitor, Black/Clear/Logo Hold, and Windows Aero Peek protection
+- Whole-song editor with custom singing orders, offline multilingual semantic lyric search, EasyWorship import, and CCLI projection CSV reports
+- Eight bundled public-domain Bible translations offline, EasyWorship Bible support, and optional licensed Web Bibles via ems.church
+- Native PowerPoint (.pptx and .ppt) playback with click builds, shape triggers, embedded media, and smooth transitions
+- QR-paired Mobile Remote companion app at https://remote.ems.church, Blackmagic ATEM switcher integration, and portable .emproj service packages
 
-It is perfect for presentations, teaching, or any scenario where you want to manage media playback from one window while presenting clean, distraction-free content on another.
+Licensed under GPL-3.0-or-later. (c) 2019-2026 Christian Lockley.
