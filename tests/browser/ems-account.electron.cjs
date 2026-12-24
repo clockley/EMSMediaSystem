@@ -51,6 +51,34 @@ async function check() {
     },
   ];
   const disabledSet = new Set();
+  const deviceId1 = "11111111-1111-4111-8111-111111111111";
+  const deviceId2 = "22222222-2222-4222-8222-222222222222";
+  const now = Date.now();
+  let pendingList;
+  async function holdDeviceList() {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    pendingList = () => {
+      const snapshot = structuredClone(accountDevices);
+      pendingList = null;
+      started.resolve();
+      return release.promise.then(() => snapshot);
+    };
+    win.webContents.send("bible-providers-changed");
+    await started.promise;
+    return release.resolve;
+  }
+  let accountDevices = {
+    seats: 2,
+    removalsUsed: 1,
+    removalsLimit: 2,
+    removalWindowDays: 30,
+    nextRemovalAt: null,
+    devices: [
+      { deviceId: deviceId1, firstSeen: now - 86_400_000, lastSeen: now, country: "US", current: true },
+      { deviceId: deviceId2, firstSeen: now - 172_800_000, lastSeen: now - 3600_000, country: "CA", current: false },
+    ],
+  };
 
   function versionsPayload() {
     const enabled = allVersions.filter((v) => !disabledSet.has(v.key));
@@ -65,6 +93,18 @@ async function check() {
   ipcMain.handle("bible-rpc", (_event, method, params = []) => {
     if (method === "bible.providers.list") return { providers: [] };
     if (method === "bible.versions.list") return versionsPayload();
+    if (method === "bible.devices.list") return pendingList ? pendingList() : structuredClone(accountDevices);
+    if (method === "bible.devices.remove") {
+      const target = params[1];
+      const removedCurrent = target === deviceId1;
+      accountDevices = {
+        ...accountDevices,
+        removalsUsed: accountDevices.removalsUsed + 1,
+        nextRemovalAt: now + 86_400_000,
+        devices: accountDevices.devices.filter((d) => d.deviceId !== target),
+      };
+      return { ...structuredClone(accountDevices), removed: true, removedCurrent };
+    }
     if (method === "bible.versions.setEnabled") {
       const payload = params[0] || {};
       visibilityCalls.push(payload);
@@ -152,9 +192,79 @@ async function check() {
   await expect("Choose a plan", ["plans", "refresh", "logout"], false, { plansPrimary: true, highlightsVisible: true });
   await click("refresh");
   await expect("Web Bibles included", ["plans", "refresh", "logout"], true, { plansPrimary: false, highlightsVisible: false });
+  // Connected Computers section appears with seat badge, "This computer" badge, and Remove cap enforcement.
+  for (let i = 0; i < 50; i++) {
+    const count = await run(`document.querySelectorAll(".account-device-row").length`);
+    if (count === 2) break;
+    await delay(40);
+  }
+  const devicesBefore = await run(`({
+    visible: !document.getElementById("preferencesAccountDevicesSection").hidden,
+    badge: document.getElementById("preferencesAccountDevicesBadge").textContent,
+    rows: document.querySelectorAll(".account-device-row").length,
+    currentBadge: document.querySelector('.account-device-row[data-device-id="${deviceId1}"]')?.textContent.includes("This computer"),
+    hint: document.getElementById("preferencesAccountDevicesHint").textContent,
+  })`);
+  assert.equal(devicesBefore.visible, true);
+  assert.equal(devicesBefore.badge, "2 of 2 seats");
+  assert.equal(devicesBefore.rows, 2);
+  assert.equal(devicesBefore.currentBadge, true);
+  assert.match(devicesBefore.hint, /1 of 2 removals used in the last 30 days/);
+
+  const releaseOldList = await holdDeviceList();
+  await run(`document.querySelector('[data-remove-device="${deviceId2}"]').click()`);
+  for (let i = 0; i < 50; i++) {
+    if (await run('document.querySelectorAll(".account-device-row").length === 1')) break;
+    await delay(40);
+  }
+  releaseOldList();
+  await delay(60);
+  const devicesAfter = await run(`({
+    badge: document.getElementById("preferencesAccountDevicesBadge").textContent,
+    rows: document.querySelectorAll(".account-device-row").length,
+    removeDisabled: document.querySelector('[data-remove-device="${deviceId1}"]')?.disabled,
+    hint: document.getElementById("preferencesAccountDevicesHint").textContent,
+  })`);
+  assert.equal(devicesAfter.badge, "1 of 2 seats");
+  assert.equal(devicesAfter.rows, 1);
+  assert.equal(devicesAfter.removeDisabled, true);
+  assert.match(devicesAfter.hint, /2 of 2 removals used in the last 30 days/);
+
+  // Verify over-cap devices keep Remove enabled even when removalsUsed >= removalsLimit.
+  accountDevices = {
+    seats: 1,
+    removalsUsed: 2,
+    removalsLimit: 2,
+    removalWindowDays: 30,
+    nextRemovalAt: now + 86_400_000,
+    devices: [
+      { deviceId: deviceId1, firstSeen: now - 86_400_000, lastSeen: now, country: "US", current: true },
+      { deviceId: deviceId2, firstSeen: now - 172_800_000, lastSeen: now - 3600_000, country: "CA", current: false },
+    ],
+  };
+  await click("refresh");
+  for (let i = 0; i < 50; i++) {
+    const badge = await run(`document.getElementById("preferencesAccountDevicesBadge").textContent`);
+    if (badge === "2 of 1 seats") break;
+    await delay(40);
+  }
+  const overCapState = await run(`({
+    badge: document.getElementById("preferencesAccountDevicesBadge").textContent,
+    removeDisabled: document.querySelector('[data-remove-device="${deviceId2}"]')?.disabled,
+    hint: document.getElementById("preferencesAccountDevicesHint").textContent,
+  })`);
+  assert.equal(overCapState.badge, "2 of 1 seats");
+  assert.equal(overCapState.removeDisabled, false);
+  assert.match(overCapState.hint, /Remove 1 unused computer/);
+
+  const releaseBeforeLogout = await holdDeviceList();
   await click("logout");
   await expect("Signed out", ["start", "plans"], false, { highlightsVisible: true });
-  assert.deepEqual(actions, ["status", "start", "verify", "poll", "refresh", "logout"]);
+  releaseBeforeLogout();
+  await delay(60);
+  assert.equal(await run(`document.getElementById("preferencesAccountDevicesSection").hidden`), true);
+  assert.equal(await run(`document.querySelectorAll(".account-device-row").length`), 0);
+  assert.deepEqual(actions, ["status", "start", "verify", "poll", "refresh", "refresh", "logout"]);
 
   // Bible Translations grouping (4 rows: ASV, KJV, ESV [2 editions], RVR60), search filter, toggle, bulk disable fallback, bulk enable.
   for (let i = 0; i < 50; i++) {

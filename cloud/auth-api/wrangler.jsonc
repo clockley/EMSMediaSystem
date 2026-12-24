@@ -7,6 +7,9 @@
   "workers_dev": false,
   "preview_urls": false,
   "routes": [{ "pattern": "auth-api.ems.church", "custom_domain": true }],
+  "vars": {
+    "DEFAULT_PLAN_SEATS": 3
+  },
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": false },

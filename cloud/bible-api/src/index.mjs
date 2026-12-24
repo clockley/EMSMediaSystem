@@ -4,6 +4,9 @@ import { verifyRequestSignature } from "./request-signature.mjs";
 import { availableBibles, bookMetadata, chapterRows, compactCatalog, searchRows } from "./content.mjs";
 import { CATALOG_MAX_AGE, MAX_AGE, shareable } from "./shared-cache.mjs";
 
+export const DEFAULT_ACCOUNT_SEATS = 3;
+export const DEFAULT_DEVICE_REMOVALS_PER_30_DAYS = 2;
+
 const API = "https://rest.api.bible/v1/bibles";
 const DEVICE_TOKEN_TTL = 24 * 60 * 60; // Seconds; response expiry is Unix milliseconds.
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -445,6 +448,34 @@ async function verifyDeviceCredential(env, token, device, keyId, country, now) {
   }
 }
 
+const REMOVED_DEVICE_ERROR = "This computer was removed from your EMS account.";
+
+function parseEnvInt(value) {
+  return typeof value === "string" && /^(0|[1-9]\d*)$/.test(value) ? Number(value) : value;
+}
+
+function resolveAccountSeats(account, env) {
+  if (account?.seats !== undefined) {
+    if (Number.isSafeInteger(account.seats) && account.seats >= 1 && account.seats <= 100) return account.seats;
+    throw new Failure(503, "Invalid account seat limit.");
+  }
+  if (env.DEFAULT_ACCOUNT_SEATS === undefined) return DEFAULT_ACCOUNT_SEATS;
+  const parsed = parseEnvInt(env.DEFAULT_ACCOUNT_SEATS);
+  if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 100) {
+    return parsed;
+  }
+  throw new Failure(503, "Invalid account seat configuration.");
+}
+
+function resolveRemovalLimit(env) {
+  if (env.DEVICE_REMOVALS_PER_30_DAYS === undefined) return DEFAULT_DEVICE_REMOVALS_PER_30_DAYS;
+  const parsed = parseEnvInt(env.DEVICE_REMOVALS_PER_30_DAYS);
+  if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 100) {
+    return parsed;
+  }
+  throw new Failure(503, "Invalid device removal limit configuration.");
+}
+
 async function authenticateDevice(request, env, keyId, country, now) {
   const rawDevice = (request.headers.get("X-EMS-Device") || "").trim();
   const device = rawDevice.toLowerCase();
@@ -454,7 +485,7 @@ async function authenticateDevice(request, env, keyId, country, now) {
     const token = bearer[1];
     // Signed credentials never fall back to the legacy registry on verification failure.
     if (token.startsWith("ems3_")) {
-      if (await verifyDeviceCredential(env, token, device, keyId, country, now)) return device;
+      if (await verifyDeviceCredential(env, token, device, keyId, country, now)) return { device, signed: true };
     } else if (!token.startsWith("ems2_") && env.EMS_DEVICES != null) {
       let devices;
       try {
@@ -467,7 +498,7 @@ async function authenticateDevice(request, env, keyId, country, now) {
       }
       const entry = Object.hasOwn(devices, device) ? devices[device]
         : Object.hasOwn(devices, rawDevice) ? devices[rawDevice] : null;
-      if (entry?.publicKey === keyId && safeEqual(await sha256Hex(token), entry.tokenHash)) return device;
+      if (entry?.publicKey === keyId && safeEqual(await sha256Hex(token), entry.tokenHash)) return { device, signed: false };
     }
   }
   throw new Failure(401, "Check the EMS device ID and Worker access token.");
@@ -541,7 +572,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   if (
     request.method !== "POST" ||
     url.search ||
-    !["/v1/enroll", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"].includes(route)
+    !["/v1/enroll", "/v1/devices", "/v1/devices/remove", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"].includes(route)
   ) {
     throw new Failure(404, "Unknown Bible operation.");
   }
@@ -554,6 +585,9 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     .some((binding) => typeof binding?.limit !== "function")) {
     throw new Failure(503, "Configure the Worker rate limiters.");
   }
+  if (route !== "/v1/view" && env.DEVICE_TOKEN_SECRET && typeof env.ACCOUNT_DEVICES?.getByName !== "function") {
+    throw new Failure(503, "Configure the Worker account device registry.");
+  }
   // Trust only Cloudflare's edge-provided address, never caller-supplied forwarding headers.
   // Missing addresses share a bucket rather than bypassing throttling in local/proxy setups.
   const ip = ipBucket(request.headers);
@@ -561,6 +595,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   await throttle(env.IP_LIMITER, ipKey, "Too many requests from this IP.");
 
   const enrolling = route === "/v1/enroll";
+  const deviceAdmin = route === "/v1/devices" || route === "/v1/devices/remove";
   if (enrolling) {
     if (!env.DEVICE_TOKEN_SECRET) throw new Failure(503, "Public enrollment is not configured.");
     if (typeof env.DEVICE_TOKEN_SECRET !== "string" || env.DEVICE_TOKEN_SECRET.length < 32) {
@@ -572,23 +607,31 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
 
   let body, input;
   try {
-    body = await readBytes(request, enrolling ? 1024 : 8192);
+    body = await readBytes(request, enrolling || deviceAdmin ? 1024 : 8192);
     input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
   } catch {
     throw new Failure(400, "Invalid request.");
   }
-  if (!input || typeof input !== "object" || Array.isArray(input) || (enrolling && Object.keys(input).length)) {
+  if (!input || typeof input !== "object" || Array.isArray(input) ||
+      ((enrolling || route === "/v1/devices") && Object.keys(input).length)) {
     throw new Failure(400, enrolling ? "Enrollment requires an empty JSON object." : "Invalid request.");
   }
+  if (route === "/v1/devices/remove" &&
+      (Object.keys(input).length !== 1 || typeof input.deviceId !== "string" || !UUID.test(input.deviceId.trim()))) {
+    throw new Failure(400, "Invalid device ID.");
+  }
   const hasCredentials = request.headers.has("Authorization");
-  if (hasCredentials !== request.headers.has("X-EMS-Device") || (!enrolling && !hasCredentials) ||
+  if (hasCredentials !== request.headers.has("X-EMS-Device") ||
+      (!enrolling && !deviceAdmin && !hasCredentials) ||
+      (deviceAdmin && hasCredentials) ||
       (hasCredentials && (request.headers.get("Authorization").length > 135 || request.headers.get("X-EMS-Device").length > 36))) {
     throw new Failure(401, "Incomplete EMS device credentials.");
   }
   const proof = await verifyRequestSignature(request, body, signatureNow());
   if (!proof) throw new Failure(403, "Invalid EMS request signature. Update EMS and check the system clock.");
   const country = resolveRequestCountry(request, env);
-  const device = hasCredentials ? await authenticateDevice(request, env, proof.keyId, country, now()) : "";
+  const auth = hasCredentials ? await authenticateDevice(request, env, proof.keyId, country, now()) : { device: "", signed: false };
+  const device = auth.device;
   if (enrolling && !country) throw new Failure(403, "Enrollment requires a known country.");
   if (hasCredentials) await throttle(env.LIMITER, device, "Too many requests.");
   if (route === "/v1/search") {
@@ -603,11 +646,11 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     if (operation !== "view") secret = await challengeSecret(env);
     ticket = secret && submission
       ? await verifyWork(submission, secret, proof.keyId, device, operation, request.headers.get("Content-Digest")) : null;
-    if (operation === "enroll" && !ticket) {
-      // Issue a stateless first challenge. The object checks the key's
-      // required prefix when the client returns a valid solution.
+    if (!hasCredentials && !ticket) {
+      // Enrollment and account management accept previously unseen keys.
+      // Require proof before allocating replay storage for any such key.
       claim = { status: "challenge", count: 0 };
-    } else if (operation === "enroll" && ticket.requestNonce === proof.nonce) {
+    } else if (!hasCredentials && ticket.requestNonce === proof.nonce) {
       claim = { status: "replay" };
     } else {
       claim = await env.REQUEST_NONCES.getByName(proof.keyId)
@@ -645,10 +688,73 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   }
 
   async function success(data, nextDevice = device) {
-    return json(200, data, await challengeHeader(secret, proof.keyId, nextDevice, nextScope(operation)));
+    return json(200, data, await challengeHeader(secret, proof.keyId, nextDevice, nextScope(operation), {
+      requestNonce: proof.nonce,
+    }));
+  }
+  if (deviceAdmin) {
+    if (typeof env.ACCOUNT_DEVICES?.getByName !== "function") {
+      throw new Failure(503, "Configure the Worker account device registry.");
+    }
+    await throttle(env.LIMITER, `acct:${await sha256Hex(account.userId)}`, "Too many requests.");
+    const seats = resolveAccountSeats(account, env);
+    const removalLimit = resolveRemovalLimit(env);
+    const registry = env.ACCOUNT_DEVICES.getByName(account.userId);
+    if (route === "/v1/devices") {
+      let result;
+      try {
+        result = await internalIO(() => registry.list(proof.keyId, seats, removalLimit, now()));
+      } catch {
+        throw new Failure(503, "Account device registry unavailable.");
+      }
+      return success(result, "");
+    }
+    const targetId = input.deviceId.trim().toLowerCase();
+    let result;
+    try {
+      result = await internalIO(() => registry.remove(targetId, proof.keyId, seats, removalLimit, now()));
+    } catch {
+      throw new Failure(503, "Account device registry unavailable.");
+    }
+    if (result?.status === "not_found") throw new Failure(404, "Device not found.");
+    if (result?.status === "removal_limit") {
+      const retryAfter = Number.isSafeInteger(result.nextRemovalAt)
+        ? Math.max(1, Math.ceil((result.nextRemovalAt - now()) / 1000))
+        : 3600;
+      throw new Failure(429, "Device removal limit reached. Try again later.", retryAfter);
+    }
+    if (result?.status !== "ok") throw new Failure(503, "Account device registry unavailable.");
+    const { status: _status, ...payload } = result;
+    return success(payload, "");
   }
   if (enrolling) {
-    const credential = await issueDeviceCredential(env, device || crypto.randomUUID(), proof.keyId, country, now());
+    let deviceId = device;
+    if (typeof env.ACCOUNT_DEVICES?.getByName === "function") {
+      const seats = resolveAccountSeats(account, env);
+      const registry = env.ACCOUNT_DEVICES.getByName(account.userId);
+      let enrolled;
+      try {
+        enrolled = await internalIO(() => registry.enroll(proof.keyId, country, seats, now(), device || null));
+      } catch {
+        throw new Failure(503, "Account device registry unavailable.");
+      }
+      if (enrolled?.status === "device_mismatch") {
+        throw new Failure(401, "Check the EMS device ID and Worker access token.");
+      }
+      if (enrolled?.status === "removed") {
+        throw new Failure(403, REMOVED_DEVICE_ERROR);
+      }
+      if (enrolled?.status === "limit_reached") {
+        throw new Failure(403, "Your plan's device limit is full. Remove an unused computer in Preferences.");
+      }
+      if (enrolled?.status !== "ok" || !UUID.test(enrolled.deviceId || "")) {
+        throw new Failure(503, "Account device registry unavailable.");
+      }
+      deviceId = enrolled.deviceId;
+    } else if (!deviceId) {
+      deviceId = crypto.randomUUID();
+    }
+    const credential = await issueDeviceCredential(env, deviceId, proof.keyId, country, now());
     return success(credential, credential.deviceId);
   }
 
@@ -661,6 +767,29 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
     const { token, uId } = await acceptReceipt(key, input.receipt, now());
     await env.VIEWS.send({ t: token, dId: device, sId: sessionId, ...(uId ? { uId } : {}) });
     return json(202, { accepted: true });
+  }
+
+  if (typeof env.ACCOUNT_DEVICES?.getByName === "function") {
+    const seats = resolveAccountSeats(account, env);
+    const registry = env.ACCOUNT_DEVICES.getByName(account.userId);
+    let checked;
+    try {
+      checked = await internalIO(() => registry.verifyAndTouch(proof.keyId, device, country, seats, now(), !auth.signed));
+    } catch {
+      throw new Failure(503, "Account device registry unavailable.");
+    }
+    if (checked?.status === "removed") {
+      throw new Failure(403, REMOVED_DEVICE_ERROR);
+    }
+    if (checked?.status === "limit_reached") {
+      throw new Failure(403, "Your plan's device limit is full. Remove an unused computer in Preferences.");
+    }
+    if (checked?.status === "unregistered" || checked?.status === "device_mismatch") {
+      throw new Failure(401, "Check the EMS device ID and Worker access token.");
+    }
+    if (checked?.status !== "ok") {
+      throw new Failure(503, "Account device registry unavailable.");
+    }
   }
 
   if (removal.removed.has(input.id)) throw new Failure(403, "Translation unavailable.");
@@ -881,7 +1010,7 @@ export async function serve(request, env, runtime) {
     return await handle(request, env, runtime);
   } catch (error) {
     const route = new URL(request.url).pathname;
-    const operation = ["/v1/health", "/v1/enroll", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"]
+    const operation = ["/v1/health", "/v1/enroll", "/v1/devices", "/v1/devices/remove", "/v1/versions", "/v1/books", "/v1/chapter", "/v1/search", "/v1/view"]
       .includes(route) ? route.slice(4) : "unknown";
     if (!(error instanceof Failure) || error.status >= 500) {
       // Never log request bodies, credentials, Scripture, or subrequest URLs.

@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { ENROLLMENT_BURST, validWorkParameters } from "./altcha.mjs";
 import { decideMiss, liveMisses, missPolicy, WINDOW_MS } from "./miss-policy.mjs";
 import { SharedCache } from "./shared-cache.mjs";
+export { AccountDevices } from "./account-devices.mjs";
 export { default } from "./index.mjs";
 
 const PRUNE_DELAY_MS = 3 * 60_000;

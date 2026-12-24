@@ -195,8 +195,18 @@ polling, idle replenishment or persistent proof cache.
 returns `{origin, token, deviceId, tokenType, expiresAt}`. Omit both optional
 fields for initial registration; include both for authenticated renewal.
 Enrollment validates the origin, disables redirects, caps response bodies at
-4 KiB, and never persists credentials by itself. HTTP 401 maps to RPC `-32001`;
-other network failures use sanitized errors without returning upstream bodies.
+4 KiB, and never persists credentials by itself. HTTP 401 maps to RPC `-32001`.
+A `403` for a removed computer maps to `-32004`. A full plan maps to `-32005`.
+Both denials clear cached content and disconnect the provider. The desktop
+keeps the saved credential for a full plan so it can reconnect when a seat
+opens. Removal deletes the credential and disables automatic reconnection.
+Other network failures use sanitized errors without returning upstream bodies.
+
+`webBible.listDevices` takes `[providerId, origin]` and `webBible.removeDevice`
+takes `[providerId, origin, deviceId]`. Both sign requests with `X-EMS-Access`
+and omit device credentials so an un-enrolled computer blocked by the seat cap
+can manage account devices. When `removeDevice` returns `removedCurrent: true`,
+the sidecar clears its in-memory connection, proofs, and cache.
 
 After account authorization, the desktop registers automatically when Web Bibles are first loaded, stores
 the secret in the native keyring, and keeps only non-secret metadata in settings.

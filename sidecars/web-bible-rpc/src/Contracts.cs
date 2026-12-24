@@ -5,6 +5,8 @@ namespace WebBibleRpc;
 internal sealed class RpcError(int code, string message) : Exception(message)
 {
     public int Code => code;
+    public bool DeviceDenied => Code is -32004 or -32005;
+    public bool InvalidatesConnection => Code == -32001 || DeviceDenied;
     public static RpcError Invalid(string message) => new(-32602, message);
     public static RpcError Runtime(string message) => new(-32000, message);
 }
@@ -54,7 +56,13 @@ internal sealed record UsageResult(bool Accepted, bool Deduplicated, bool Queued
 
 internal sealed record WorkerRequest(
     string? Id = null, string? Chapter = null, string? Query = null, ulong? Limit = null,
-    ulong? Offset = null, string? Receipt = null, string? SessionId = null);
+    ulong? Offset = null, string? Receipt = null, string? SessionId = null, string? DeviceId = null);
+
+internal sealed record AccountDevice(
+    string DeviceId, long FirstSeen, long LastSeen, string Country, bool Current);
+internal sealed record AccountDevicesResult(
+    int Seats, int RemovalsUsed, int RemovalsLimit, int RemovalWindowDays,
+    long? NextRemovalAt, AccountDevice[] Devices, bool? Removed = null, bool? RemovedCurrent = null);
 
 internal sealed record Credential(
     string Origin, SecretToken Token, string? DeviceId = null, string? TokenType = null, long? ExpiresAt = null)
@@ -78,5 +86,6 @@ internal sealed record Credential(
 [JsonSerializable(typeof(SuggestionResult))]
 [JsonSerializable(typeof(SearchResult))]
 [JsonSerializable(typeof(UsageResult))]
+[JsonSerializable(typeof(AccountDevicesResult))]
 [JsonSerializable(typeof(System.Text.Json.Nodes.JsonObject))]
 internal partial class WireJson : JsonSerializerContext;

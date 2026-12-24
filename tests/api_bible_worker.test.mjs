@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
 import { challengeFrom, solve } from "../cloud/bible-api/test/altcha-client.mjs";
-import { newInstallation, nonceStore, signRequest } from "./helpers/bible-signatures.mjs";
+import { accountDevicesStore, newInstallation, nonceStore, signRequest } from "./helpers/bible-signatures.mjs";
 import { deliverViews, serve as handleRequest } from "../cloud/bible-api/src/index.mjs";
 import { SharedCache } from "../cloud/bible-api/src/shared-cache.mjs";
 import { bookMetadata, chapterRows, compactCatalog, isAuthorizedVersionKjv, resolvePublisherInfoUrl } from "../cloud/bible-api/src/content.mjs";
@@ -1176,6 +1176,7 @@ function createPublicEnv(overrides = {}) {
   return createEnv({
     EMS_DEVICES: undefined,
     DEVICE_TOKEN_SECRET: SIGNING_SECRET,
+    ACCOUNT_DEVICES: accountDevicesStore(),
     IP_LIMITER: { async limit() { return { success: true }; } },
     ENROLLMENT_LIMITER: { async limit() { return { success: true }; } },
     ...overrides,
@@ -1193,8 +1194,8 @@ function noContentRuntime(now = ENROLLMENT_TIME) {
   };
 }
 
-async function enroll(env, options = {}, now = ENROLLMENT_TIME) {
-  const res = await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "", ...options }), env, noContentRuntime(now));
+async function enroll(env, options = {}, now = ENROLLMENT_TIME, signer = installation) {
+  const res = await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "", ...options }), env, noContentRuntime(now), signer);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Cache-Control"), "no-store");
   const body = await res.json();
@@ -1209,7 +1210,7 @@ async function enroll(env, options = {}, now = ENROLLMENT_TIME) {
   assert.equal(record.readBigUInt64BE(16), BigInt(body.expiresAt / 1000));
   const country = (options.country ?? "US").trim().toUpperCase();
   assert.deepEqual(record.subarray(24), createHmac("sha256", env.DEVICE_TOKEN_SECRET)
-    .update(`EMS:ems-bible-api:device:ems3:${installation.keyId}:${country}`).update(record.subarray(0, 24)).digest());
+    .update(`EMS:ems-bible-api:device:ems3:${signer.keyId}:${country}`).update(record.subarray(0, 24)).digest());
   assert.equal(body.tokenType, "Bearer");
   assert.equal(body.expiresAt, Math.floor(now / 1000) * 1000 + DAY);
   assert.ok(!JSON.stringify(body).includes(SIGNING_SECRET));
@@ -1220,7 +1221,8 @@ async function enroll(env, options = {}, now = ENROLLMENT_TIME) {
 test("public enrollment works without a registry, authorizes all routes, and renews device-bound views", async () => {
   const { env, queued } = createPublicEnv();
   const credential = await enroll(env);
-  const other = await enroll(env);
+  const otherKey = newInstallation();
+  const other = await enroll(env, {}, ENROLLMENT_TIME, otherKey);
   assert.notEqual(other.deviceId, credential.deviceId);
   const auth = { device: credential.deviceId.toUpperCase(), token: credential.accessToken };
   const upstream = createUpstreamMock();
@@ -1244,15 +1246,16 @@ test("public enrollment works without a registry, authorizes all routes, and ren
   assert.notEqual(renewed.accessToken, credential.accessToken);
   runtime.now = () => ENROLLMENT_TIME + 61_000;
   const view = { receipt, sessionId: SESSION_ID };
-  const forged = await serve(makeWorkerRequest("/v1/view", view, { device: other.deviceId, token: other.accessToken }), env, runtime);
+  const forged = await serve(makeWorkerRequest("/v1/view", view, { device: other.deviceId, token: other.accessToken }), env, runtime, otherKey);
   assert.equal(forged.status, 400);
   const accepted = await serve(makeWorkerRequest("/v1/view", view, { device: renewed.deviceId, token: renewed.accessToken }), env, runtime);
   assert.equal(accepted.status, 202);
   assert.equal(queued[0].dId, credential.deviceId);
-  const abroad = await enroll(env, { country: " gb " }, runtime.now());
+  const abroadKey = newInstallation();
+  const abroad = await enroll(env, { country: " gb " }, runtime.now(), abroadKey);
   const gb = await serve(makeWorkerRequest("/v1/versions", {}, {
     device: abroad.deviceId, token: abroad.accessToken, country: "GB", ip: "192.0.2.2",
-  }), env, runtime);
+  }), env, runtime, abroadKey);
   assert.deepEqual((await gb.json()).versions.map((b) => b.abbreviation), ["CSB"]);
   for (const entry of cache.store.values()) {
     const text = await entry.clone().text();
@@ -1781,6 +1784,13 @@ test("initial enrollment verifies ALTCHA before looking up replay storage", asyn
     },
   } });
   const runtime = noContentRuntime();
+  for (const [path, body] of [["/v1/devices", {}], ["/v1/devices/remove", { deviceId: DEVICE_A }]]) {
+    const request = makeWorkerRequest(path, body, { device: "", token: "" });
+    const response = await handleRequest(await signRequest(request, installation, runtime.now(), SESSION_ID), env, runtime);
+    assert.equal(response.status, 428);
+    assert.equal(challengeFrom(response).parameters.data.requestNonce, SESSION_ID);
+    assert.deepEqual(lookups, [], "device management must also require proof before allocating storage");
+  }
   const submit = async (solution, key = installation, nonce) => {
     const req = makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" });
     if (solution) req.headers.set("X-EMS-Altcha", solution);
@@ -2155,5 +2165,196 @@ test("FUMS receipts bind per-user SHA-256 uId across cached chapters, search, an
       { fetch: upstream.fetchMock, cache, now: () => clock + 3000 },
     );
     assert.equal(badRes.status, 400);
+  }
+});
+
+test("account device registry enforces seat caps, stable deviceIds, self-service removals and missing binding", async () => {
+  const { env: missing } = createPublicEnv({ ACCOUNT_DEVICES: undefined });
+  assert.equal((await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), missing, noContentRuntime())).status, 503);
+
+  const { env, queued } = createPublicEnv({
+    AUTH: {
+      authorize: (token, feature) =>
+        feature === "licensed_bible_translations" && token === "test-access"
+          ? { userId: "user_church", seats: 2 }
+          : null,
+    },
+    DEVICE_REMOVALS_PER_30_DAYS: 2,
+  });
+  const upstream = createUpstreamMock();
+  const runtime = { fetch: upstream.fetchMock, cache: createMemoryCache(), now: () => ENROLLMENT_TIME };
+  const key1 = newInstallation();
+  const key2 = newInstallation();
+  const key3 = newInstallation();
+
+  const d1 = await enroll(env, {}, ENROLLMENT_TIME, key1);
+  const d1Again = await enroll(env, {}, ENROLLMENT_TIME + 5000, key1);
+  assert.equal(d1Again.deviceId, d1.deviceId);
+  const d2 = await enroll(env, {}, ENROLLMENT_TIME, key2);
+
+  // Third distinct key is rejected at the 2-seat cap.
+  const full = await serve(makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }), env, runtime, key3);
+  assert.equal(full.status, 403);
+  assert.equal((await full.json()).error, "Your plan's device limit is full. Remove an unused computer in Preferences.");
+
+  // Copied token without matching private key cannot authenticate.
+  const stolen = await serve(makeWorkerRequest("/v1/versions", {}, { device: d1.deviceId, token: d1.accessToken }), env, runtime, key3);
+  assert.equal(stolen.status, 401);
+
+  // /v1/devices rejects device credentials and works from the un-enrolled key3 PC.
+  assert.equal(
+    (await serve(makeWorkerRequest("/v1/devices", {}, { device: d1.deviceId, token: d1.accessToken }), env, runtime, key1)).status,
+    401,
+  );
+  const listRes = await serve(makeWorkerRequest("/v1/devices", {}, { device: "", token: "" }), env, runtime, key3);
+  assert.equal(listRes.status, 200);
+  const listed = await listRes.json();
+  assert.equal(listed.seats, 2);
+  assert.equal(listed.devices.length, 2);
+  assert.ok(!JSON.stringify(listed).includes(key1.keyId));
+  assert.ok(!JSON.stringify(listed).includes(key2.keyId));
+
+  // Fetch a chapter receipt for d1 before removing it; /v1/view must remain exempt after removal.
+  const chapter = await (await serve(
+    makeWorkerRequest("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" }, { device: d1.deviceId, token: d1.accessToken }),
+    env, runtime, key1,
+  )).json();
+
+  // Remove d1 from key3 -> frees seat, revokes d1 token on content routes, keeps /v1/view working.
+  const rm1 = await serve(
+    makeWorkerRequest("/v1/devices/remove", { deviceId: d1.deviceId }, { device: "", token: "" }),
+    env, runtime, key3,
+  );
+  assert.equal(rm1.status, 200);
+  const rm1Body = await rm1.json();
+  assert.equal(rm1Body.removed, true);
+  assert.equal(rm1Body.removedCurrent, false);
+  assert.equal(rm1Body.removalsUsed, 1);
+
+  const revoked = await serve(
+    makeWorkerRequest("/v1/versions", {}, { device: d1.deviceId, token: d1.accessToken }),
+    env, runtime, key1,
+  );
+  assert.equal(revoked.status, 403);
+  assert.equal((await revoked.json()).error, "This computer was removed from your EMS account.");
+
+  // Removed key cannot re-enroll even while a seat is free.
+  const reEnrollRemoved = await serve(
+    makeWorkerRequest("/v1/enroll", {}, { device: "", token: "" }),
+    env, runtime, key1,
+  );
+  assert.equal(reEnrollRemoved.status, 403);
+  assert.equal((await reEnrollRemoved.json()).error, "This computer was removed from your EMS account.");
+
+  const viewReq = makeWorkerRequest("/v1/view", { receipt: chapter.receipt, sessionId: SESSION_ID }, { device: d1.deviceId, token: d1.accessToken });
+  viewReq.headers.delete("X-EMS-Access");
+  assert.equal((await serve(viewReq, { ...env, ACCOUNT_DEVICES: undefined }, runtime, key1)).status, 202);
+  assert.equal(queued.length, 1);
+
+  // key3 can now enroll.
+  const d3 = await enroll(env, {}, ENROLLMENT_TIME, key3);
+  // Remove d3 (2nd removal used) -> 3rd removal returns 429 with Retry-After.
+  const rm2 = await serve(
+    makeWorkerRequest("/v1/devices/remove", { deviceId: d3.deviceId }, { device: "", token: "" }),
+    env, runtime, key3,
+  );
+  assert.equal(rm2.status, 200);
+  assert.equal((await rm2.json()).removedCurrent, true);
+
+  const rm3 = await serve(
+    makeWorkerRequest("/v1/devices/remove", { deviceId: d2.deviceId }, { device: "", token: "" }),
+    env, runtime, key3,
+  );
+  assert.equal(rm3.status, 429);
+  assert.ok(Number(rm3.headers.get("Retry-After")) > 0);
+  assert.equal((await rm3.json()).error, "Device removal limit reached. Try again later.");
+
+  // Missing deviceId returns 404.
+  const missingDevice = await serve(
+    makeWorkerRequest("/v1/devices/remove", { deviceId: SESSION_ID }, { device: "", token: "" }),
+    env, runtime, key3,
+  );
+  assert.equal(missingDevice.status, 404);
+});
+
+test("numeric string seat vars succeed, invalid strings return 503, and seat downgrade keeps top active devices", async () => {
+  const { env: strEnv } = createPublicEnv({
+    DEFAULT_ACCOUNT_SEATS: "3",
+    DEVICE_REMOVALS_PER_30_DAYS: "2",
+  });
+  const runtime = { fetch: createUpstreamMock().fetchMock, cache: createMemoryCache(), now: () => ENROLLMENT_TIME };
+  const okList = await serve(makeWorkerRequest("/v1/devices", {}, { device: "", token: "" }), strEnv, runtime, newInstallation());
+  assert.equal(okList.status, 200);
+  const okBody = await okList.json();
+  assert.equal(okBody.seats, 3);
+  assert.equal(okBody.removalsLimit, 2);
+
+  for (const bad of ["03", "3x", "-1"]) {
+    const { env: badSeats } = createPublicEnv({ DEFAULT_ACCOUNT_SEATS: bad });
+    assert.equal(
+      (await serve(makeWorkerRequest("/v1/devices", {}, { device: "", token: "" }), badSeats, runtime, newInstallation())).status,
+      503,
+      `DEFAULT_ACCOUNT_SEATS=${bad}`,
+    );
+    const { env: badRemovals } = createPublicEnv({ DEVICE_REMOVALS_PER_30_DAYS: bad });
+    assert.equal(
+      (await serve(makeWorkerRequest("/v1/devices", {}, { device: "", token: "" }), badRemovals, runtime, newInstallation())).status,
+      503,
+      `DEVICE_REMOVALS_PER_30_DAYS=${bad}`,
+    );
+  }
+
+  // Seat downgrade probe: enroll 3 computers at 3 seats, drop grant to 1 seat.
+  let grantSeats = 3;
+  const { env: dgEnv } = createPublicEnv({
+    AUTH: {
+      authorize: (token, feature) =>
+        feature === "licensed_bible_translations" && token === "test-access"
+          ? { userId: "user_dg", seats: grantSeats }
+          : null,
+    },
+    DEVICE_REMOVALS_PER_30_DAYS: 0,
+  });
+  const k1 = newInstallation();
+  const k2 = newInstallation();
+  const k3 = newInstallation();
+  const d1 = await enroll(dgEnv, {}, ENROLLMENT_TIME, k1);
+  const d2 = await enroll(dgEnv, {}, ENROLLMENT_TIME + 1000, k2);
+  const d3 = await enroll(dgEnv, {}, ENROLLMENT_TIME + 2000, k3);
+  grantSeats = 1;
+
+  // Most recently active (k3) can renew and fetch Scripture.
+  const dgRuntime = { fetch: createUpstreamMock().fetchMock, cache: createMemoryCache(), now: () => ENROLLMENT_TIME + 3000 };
+  const k3Renew = await serve(
+    makeWorkerRequest("/v1/enroll", {}, { device: d3.deviceId, token: d3.accessToken }),
+    dgEnv, dgRuntime, k3,
+  );
+  assert.equal(k3Renew.status, 200);
+  const k3Versions = await serve(
+    makeWorkerRequest("/v1/versions", {}, { device: d3.deviceId, token: d3.accessToken }),
+    dgEnv, dgRuntime, k3,
+  );
+  assert.equal(k3Versions.status, 200);
+
+  // Excess computers (k1, k2) are rejected on both renewal and /v1/versions.
+  for (const [k, d] of [[k1, d1], [k2, d2]]) {
+    assert.equal(
+      (await serve(makeWorkerRequest("/v1/enroll", {}, { device: d.deviceId, token: d.accessToken }), dgEnv, dgRuntime, k)).status,
+      403,
+    );
+    assert.equal(
+      (await serve(makeWorkerRequest("/v1/versions", {}, { device: d.deviceId, token: d.accessToken }), dgEnv, dgRuntime, k)).status,
+      403,
+    );
+  }
+
+  // Over-cap removals succeed without counting toward the 30-day cap (even with limit=0).
+  for (const d of [d1, d2]) {
+    const rm = await serve(
+      makeWorkerRequest("/v1/devices/remove", { deviceId: d.deviceId }, { device: "", token: "" }),
+      dgEnv, dgRuntime, k3,
+    );
+    assert.equal(rm.status, 200);
+    assert.equal((await rm.json()).removalsUsed, 0);
   }
 });

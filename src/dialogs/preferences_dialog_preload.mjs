@@ -156,6 +156,10 @@ let bibleTranslationsLanguage = "";
 let bibleTranslationEntries = [];
 let bibleTranslationGroups = [];
 
+let accountDevicesState = null;
+let accountDevicesBusy = false;
+let accountDevicesGeneration = 0;
+
 function switchPreferencesPage(pageName, { section = "", focusTab = false } = {}) {
   const nextPage = PREFERENCES_PAGES.includes(pageName) ? pageName : "general";
   for (const tab of document.querySelectorAll("[data-preferences-tab]")) {
@@ -501,8 +505,205 @@ async function setTranslationKeysEnabled(keys, enabled, { allowFallback = false 
   }
 }
 
+function formatDeviceTimestamp(value) {
+  if (!Number.isFinite(value) || value <= 0) return "Unknown";
+  try {
+    return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  } catch {
+    return "Unknown";
+  }
+}
+
+function setAccountDevicesStatus(message, variant = "") {
+  const statusEl = document.getElementById("preferencesAccountDevicesStatus");
+  if (!statusEl) return;
+  const text = String(message || "");
+  statusEl.textContent = text;
+  statusEl.hidden = text === "";
+  statusEl.classList.toggle("is-error", variant === "error");
+  statusEl.classList.toggle("is-success", variant === "success");
+}
+
+function renderAccountDevices() {
+  const sectionEl = document.getElementById("preferencesAccountDevicesSection");
+  const badgeEl = document.getElementById("preferencesAccountDevicesBadge");
+  const listEl = document.getElementById("preferencesAccountDevicesList");
+  const hintEl = document.getElementById("preferencesAccountDevicesHint");
+  if (!sectionEl) return;
+  sectionEl.hidden = !webBibleAccess;
+  if (!webBibleAccess) {
+    listEl?.replaceChildren();
+    if (hintEl) hintEl.textContent = "";
+    if (badgeEl) {
+      badgeEl.textContent = "Loading…";
+      badgeEl.classList.remove("is-warning");
+    }
+    return;
+  }
+
+  if (!accountDevicesState) {
+    if (badgeEl) badgeEl.textContent = "Unavailable";
+    if (hintEl) hintEl.textContent = "";
+    if (listEl) {
+      const empty = document.createElement("div");
+      empty.className = "account-devices-empty";
+      empty.textContent = "Enrolled computers could not be loaded.";
+      listEl.replaceChildren(empty);
+    }
+    return;
+  }
+
+  const devices = Array.isArray(accountDevicesState.devices) ? accountDevicesState.devices : [];
+  const seats = Number(accountDevicesState.seats) || 0;
+  const removalsUsed = Number(accountDevicesState.removalsUsed) || 0;
+  const removalsLimit = Number(accountDevicesState.removalsLimit) || 0;
+  const removalWindowDays = Number(accountDevicesState.removalWindowDays) || 30;
+  const nextRemovalAt = Number(accountDevicesState.nextRemovalAt) || 0;
+  const overCap = seats > 0 && devices.length > seats;
+  const limitReached = removalsUsed >= removalsLimit;
+  const removalBlocked = !overCap && limitReached;
+
+  if (badgeEl) {
+    badgeEl.textContent = `${devices.length} of ${seats} seats`;
+    badgeEl.classList.toggle("is-warning", seats > 0 && devices.length >= seats);
+  }
+  if (hintEl) {
+    const base = `${removalsUsed} of ${removalsLimit} removals used in the last ${removalWindowDays} days.`;
+    if (overCap) {
+      const excess = devices.length - seats;
+      const noun = excess === 1 ? "computer" : "computers";
+      hintEl.textContent = `Plan limit exceeded. Remove ${excess} unused ${noun} to restore full access. ${base}`;
+    } else if (limitReached && nextRemovalAt > 0) {
+      hintEl.textContent = `${base} Next removal available ${formatDeviceTimestamp(nextRemovalAt)}.`;
+    } else {
+      hintEl.textContent = base;
+    }
+  }
+  if (!listEl) return;
+  if (devices.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "account-devices-empty";
+    empty.textContent = "No computers are currently enrolled.";
+    listEl.replaceChildren(empty);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const device of devices) {
+    const row = document.createElement("div");
+    row.className = "preferences-row account-device-row";
+    row.dataset.deviceId = device.deviceId;
+
+    const info = document.createElement("div");
+    info.className = "account-device-row__info";
+
+    const title = document.createElement("div");
+    title.className = "account-device-row__title";
+    const name = document.createElement("span");
+    name.textContent = `Computer ${String(device.deviceId || "").slice(0, 8)}`;
+    title.appendChild(name);
+
+    if (device.current) {
+      const currentBadge = document.createElement("span");
+      currentBadge.className = "preferences-badge is-accent";
+      currentBadge.textContent = "This computer";
+      title.appendChild(currentBadge);
+    }
+    if (device.country) {
+      const countryBadge = document.createElement("span");
+      countryBadge.className = "bible-translation-badge";
+      countryBadge.textContent = String(device.country).toUpperCase();
+      title.appendChild(countryBadge);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "account-device-row__meta";
+    meta.textContent = `Last active ${formatDeviceTimestamp(device.lastSeen)} · Added ${formatDeviceTimestamp(device.firstSeen)}`;
+
+    info.append(title, meta);
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "pill-button destructive-action";
+    removeBtn.dataset.removeDevice = String(device.deviceId || "");
+    removeBtn.textContent = "Remove";
+    removeBtn.disabled = accountDevicesBusy || removalBlocked;
+    if (removalBlocked) {
+      removeBtn.title = "Removal limit reached for the current window.";
+    }
+
+    row.append(info, removeBtn);
+    fragment.appendChild(row);
+  }
+  listEl.replaceChildren(fragment);
+}
+
+async function loadAccountDevices() {
+  if (!webBibleAccess) {
+    accountDevicesGeneration++;
+    accountDevicesBusy = false;
+    accountDevicesState = null;
+    setAccountDevicesStatus("");
+    renderAccountDevices();
+    return;
+  }
+  // A removal returns its own updated list. Ignore the provider notification
+  // it sends while the IPC response is still in flight.
+  if (accountDevicesBusy) return;
+  const generation = ++accountDevicesGeneration;
+  try {
+    const result = await ipcRenderer.invoke("bible-rpc", "bible.devices.list", ["apibible"]);
+    if (generation !== accountDevicesGeneration) return;
+    accountDevicesState = result && typeof result === "object" ? result : null;
+    setAccountDevicesStatus("");
+    renderAccountDevices();
+  } catch (err) {
+    if (generation !== accountDevicesGeneration) return;
+    accountDevicesState = null;
+    setAccountDevicesStatus(cleanIpcError(err, "Could not load enrolled computers."), "error");
+    renderAccountDevices();
+  }
+}
+
+async function removeAccountDevice(deviceId) {
+  const target = String(deviceId || "").trim();
+  if (!webBibleAccess || accountDevicesBusy || !target) return;
+  const generation = ++accountDevicesGeneration;
+  accountDevicesBusy = true;
+  setAccountDevicesStatus("");
+  renderAccountDevices();
+  try {
+    const result = await ipcRenderer.invoke("bible-rpc", "bible.devices.remove", ["apibible", target]);
+    if (generation !== accountDevicesGeneration) return;
+    if (result?.removed !== true || !Array.isArray(result.devices)) throw new Error("Could not confirm computer removal.");
+    accountDevicesState = result;
+    if (result?.removedCurrent) {
+      setAccountDevicesStatus("Removed this computer from your EMS account.");
+      void loadWebBibleProviderState();
+      void loadBibleTranslationsState();
+    } else {
+      setAccountDevicesStatus("Computer removed.", "success");
+      if (!result.devices.some(device => device.current) && result.devices.length < result.seats) {
+        // An installation previously blocked by the seat cap may now enroll.
+        // Its new registration was absent from the removal response.
+        void loadWebBibleProviderState().then(() => {
+          if (generation === accountDevicesGeneration) void loadAccountDevices();
+        });
+      }
+    }
+  } catch (err) {
+    if (generation !== accountDevicesGeneration) return;
+    setAccountDevicesStatus(cleanIpcError(err, "Could not remove computer."), "error");
+  } finally {
+    if (generation === accountDevicesGeneration) {
+      accountDevicesBusy = false;
+      renderAccountDevices();
+    }
+  }
+}
+
 async function refreshBibleProvidersAndTranslations() {
-  await Promise.all([loadWebBibleProviderState(), loadBibleTranslationsState()]);
+  await Promise.all([loadWebBibleProviderState(), loadBibleTranslationsState(), loadAccountDevices()]);
 }
 
 async function copyPendingDeviceCode() {
@@ -536,6 +737,11 @@ async function openPendingVerificationBrowser() {
 async function updateAccount(action) {
   if (accountBusy) return;
   accountBusy = true;
+  if (action === "logout" || action === "start") {
+    webBibleAccess = false;
+    document.getElementById("preferencesConnectWebBibleBtn").disabled = true;
+    void loadAccountDevices();
+  }
   const status = document.getElementById("accountStatus");
   const deviceCard = document.getElementById("accountDeviceFlowCard");
   const deviceCodeEl = document.getElementById("accountDeviceCode");
@@ -671,6 +877,7 @@ async function connectWebBibleProvider() {
     if (originEl) delete originEl.dataset.dirty;
     applyWebBibleProviderState(info);
     void loadBibleTranslationsState();
+    void loadAccountDevices();
   } catch (err) {
     setWebBibleStatus(cleanIpcError(err, "Could not connect to Bible Worker."), "error");
   } finally {
@@ -686,6 +893,7 @@ async function disconnectWebBibleProvider() {
     const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.configure", ["apibible", null]);
     applyWebBibleProviderState(info);
     void loadBibleTranslationsState();
+    void loadAccountDevices();
   } catch (err) {
     setWebBibleStatus(cleanIpcError(err, "Could not disconnect Bible Worker."), "error");
   } finally {
@@ -979,6 +1187,8 @@ function wirePreferencesDialog() {
     switchPreferencesPage(target?.page || "bibles", { section: target?.section || "" });
   });
   ipcRenderer.on("bible-providers-changed", () => {
+    // The account action will refresh with its new permissions when it returns.
+    if (accountBusy) return;
     void refreshBibleProvidersAndTranslations();
   });
   document.getElementById("preferencesWebBibleOrigin")?.addEventListener("input", (event) => {
@@ -998,6 +1208,11 @@ function wirePreferencesDialog() {
   });
   document.getElementById("preferencesCopyWebBibleDeviceBtn")?.addEventListener("click", () => {
     void copyWebBibleDeviceId().catch(console.error);
+  });
+  document.getElementById("preferencesAccountDevicesList")?.addEventListener("click", (event) => {
+    const button = event.target?.closest?.("[data-remove-device]");
+    if (!button || button.disabled) return;
+    void removeAccountDevice(button.dataset.removeDevice).catch(console.error);
   });
   document.getElementById("preferencesAddAtemBtn")?.addEventListener("click", () => {
     void addSwitcherConnection();

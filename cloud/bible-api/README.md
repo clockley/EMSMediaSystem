@@ -19,6 +19,8 @@ Cloudflare Worker + Cloudflare Queues proxy for commercial API.Bible access in E
 | --- | --- |
 | `GET /v1/health` | Health, domain, protocol, `purgeRevision` and `disabled` |
 | `POST /v1/enroll` | Subscriber enrollment or authenticated renewal; returns a device ID and expiring access token |
+| `POST /v1/devices` | List enrolled computers and removal allowance for the signed-in account (no device credentials) |
+| `POST /v1/devices/remove` | Remove an enrolled computer (`{ deviceId }`) within the rolling 30-day removal cap |
 | `POST /v1/versions` | Authorized & territory-filtered translations for the requesting device |
 | `POST /v1/books` | Book & chapter metadata for an authorized `id` |
 | `POST /v1/chapter` | Verbatim verse rows + encrypted FUMS view receipt for `GEN.1` etc. |
@@ -118,7 +120,7 @@ The tag covers the exact 87-character public key ID from the verified request, t
 
 All signed-token operations, including renewal and view reporting, return `401` if the country changes or cannot be resolved. Changing networks within a country preserves the credential. Verification also rejects invalid or noncanonical encodings, future issuance, expiration and a mismatch with the normalized `X-EMS-Device`. The issuance time is the expiry minus 86,400 seconds.
 
-Both `ems3_` and the obsolete `ems2_` prefixes are reserved. Neither falls back to the static registry. **Rollout invalidates all earlier `ems3_` tokens** because their tags lack the country. The updated desktop replaces rejected managed credentials once and retries the read. Re-enrollment assigns a new device ID, so old view receipts cannot be reused.
+Both `ems3_` and the obsolete `ems2_` prefixes are reserved. Neither falls back to the static registry. Earlier `ems3_` tokens without a country in their tags are invalid. The desktop replaces rejected managed credentials once and retries the read. Re-enrollment with the same registered installation key keeps its device ID.
 
 ### Authenticated Operations And Renewal
 
@@ -134,7 +136,7 @@ Device IDs are case-insensitive for authorization. Sign the exact header value s
 
 Renew using `POST /v1/enroll` with `{}` and **both valid credential headers** before expiry (for example, within the final hour, with jitter). This preserves `deviceId` and existing device-bound view receipts and returns the same response shape with a fresh expiry. The old token remains valid until its original expiry. Valid key-pinned static credentials can use this same call to migrate without changing device identity.
 
-If either credential header is present, authentication is required; missing, invalid, or expired credentials return `401`, never a silent new enrollment. At or after `expiresAt`, an expired signed credential is rejected. After expiry, lost credentials, or signing-key rotation, clear the credential pair and enroll once without either header to get a **new device ID**. Old device-bound receipts cannot be submitted under the new ID; refetch content to obtain new receipts. Prefer pre-expiry renewal when preserving pending receipts matters. Do not automatically replace user-configured legacy credentials on arbitrary errors.
+If either credential header is present, authentication is required. Missing, invalid, or expired credentials return `401`. After expiry, lost credentials, or Worker signing-secret rotation, clear the credential pair and enroll once without either header. A different installation key consumes a separate seat and receives a new device ID. Old device-bound receipts cannot be submitted under a different ID. Do not automatically replace user-configured legacy credentials on arbitrary errors.
 
 Existing operation bodies:
 
@@ -152,11 +154,11 @@ The Worker trims search text and accepts up to 200 UTF-16 code units. A query mu
 
 Errors are JSON `{ "error": "<message>" }` with `Cache-Control: no-store`. Branch on HTTP status, not message text.
 
-- `400`: Invalid JSON/body or view receipt. Enrollment requires exactly `{}` and limits the streamed body to 1,024 bytes, even without `Content-Length`; other bodies remain limited to 8,192 bytes.
+- `400` indicates an invalid request or view receipt. Enrollment and device listing require exactly `{}`. Enrollment and device management accept up to 1,024 bytes, even without `Content-Length`. Other bodies remain limited to 8,192 bytes.
 - `401` indicates missing, mismatched, forged, future-issued, expired or revoked credentials, including a country mismatch. Automatically re-enroll at most once for managed public credentials.
 - `402` requires a fresh account grant or subscription. Never replace the device credential for this response.
-- `403` covers missing, invalid or stale signatures, unknown enrollment country and unavailable or restricted content. Preserve credentials.
-- `404`: Unknown path, wrong method, or query string on an API endpoint.
+- `403` covers invalid signatures, unknown enrollment country, restricted content, seat limits and device removal. Discard credentials only for an explicit device removal. A full plan can regain access when a seat opens.
+- `404` indicates an unknown path, wrong method, query string on an API endpoint or a device missing from the account.
 - `409` means a duplicate or expired request or a previously spent proof. Never resend the same signature. Check whether a side effect already took place before issuing a fresh request.
 - `428` requests a fresh proof. Check the challenge header and retry at most twice with fresh signatures within the original timeout.
 - `429` means throttling. Honor `Retry-After` with jitter or use bounded exponential backoff. Keep the current identity.
@@ -218,6 +220,12 @@ Look for `bible_upstream_budget` in Workers Logs about once per active minute. C
 ### Replay storage
 
 Each signing key has its own replay storage. Every fresh nonce claimed by the Worker resets that key's 24-hour inactivity timer, including authenticated challenge requests and view reports. Stateless enrollment challenges, repeated or expired nonces and public health checks do not reset it. An alarm prunes expired nonces and spent challenge IDs. Once both tables are empty, the alarm waits until the inactivity deadline and calls `deleteAll()` to release the object's storage. A returning key automatically recreates its tables.
+
+### Account device registry
+
+The `AccountDevices` Durable Object (SQLite migration `v3`) keeps one device registry per Clerk `userId`. Distinct P-256 installation keys (`key_id`) count toward the account's seat cap, read from the `seats` claim in the `X-EMS-Access` grant (defaulting to `DEFAULT_ACCOUNT_SEATS`, `3`; canonical integer strings are also accepted for dashboard overrides). Re-enrolling the same signing key reuses its existing `deviceId` instead of minting a new UUID. New enrollments above the seat cap return `403`. On a seat downgrade, the most recently active `seats` computers retain access and renewal while excess computers receive `403` on both renewal and content routes. Content routes (`/v1/versions`, `/v1/books`, `/v1/chapter`, `/v1/search`) verify registration and refresh `last_seen` and `country`; `/v1/view` stays exempt so queued FUMS reports can finish.
+
+`POST /v1/devices` (`{}`) and `POST /v1/devices/remove` (`{ "deviceId": "<uuid>" }`) accept `X-EMS-Access`, an RFC 9421 signature, and an ALTCHA `0000` proof, and reject `Authorization`/`X-EMS-Device` so an un-enrolled computer blocked by the seat cap can still manage devices. Responses omit `key_id` and return `{ seats, removalsUsed, removalsLimit, removalWindowDays, nextRemovalAt, devices: [{ deviceId, firstSeen, lastSeen, country, current }] }`. Removals are capped per rolling 30-day window (`DEVICE_REMOVALS_PER_30_DAYS`, default `2`), returning `429` with `Retry-After` when exhausted; removals while over the seat cap are exempted from the cap so downgraded accounts can always remove excess devices. Removed keys receive `403` on both content routes and `/v1/enroll` until the 30-day removal window expires.
 
 After an upgrade, objects with a pending alarm and no recorded deadline start a full 24-hour window at the next pruning run. Older objects that already stopped scheduling alarms pick up the new cleanup policy on their next fresh request.
 

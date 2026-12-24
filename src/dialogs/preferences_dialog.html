@@ -649,6 +649,44 @@
       grid-column: 1 / -1;
     }
 
+    .account-devices-list {
+      margin-top: 2px;
+    }
+
+    .account-device-row {
+      padding: 12px 16px;
+      min-height: 52px;
+    }
+
+    .account-device-row__info {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .account-device-row__title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--window-fg-color);
+    }
+
+    .account-device-row__meta {
+      font-size: 12px;
+      color: color-mix(in srgb, var(--window-fg-color) 62%, transparent);
+    }
+
+    .account-devices-empty {
+      padding: 18px 16px;
+      text-align: center;
+      color: color-mix(in srgb, var(--window-fg-color) 62%, transparent);
+      font-size: 13px;
+    }
+
   </style>
 </head>
 
@@ -849,6 +887,17 @@
                 <p class="preferences-row__hint">EMS renews access automatically. Signing out clears Web Bible text from this computer and connected displays.</p>
               </div>
             </div>
+          </section>
+
+          <section class="preferences-group" id="preferencesAccountDevicesSection" aria-labelledby="preferences-account-devices-title" hidden>
+            <div class="preferences-group__header-row">
+              <h2 class="preferences-group__title" id="preferences-account-devices-title">Connected Computers</h2>
+              <span id="preferencesAccountDevicesBadge" class="preferences-badge">Loading…</span>
+            </div>
+            <p class="preferences-group__description">Removing a computer from your Web Bibles plan blocks it from rejoining this account for 30 days.</p>
+            <div id="preferencesAccountDevicesStatus" class="preferences-clear-status bible-translations-status" role="status" aria-live="polite" hidden></div>
+            <div id="preferencesAccountDevicesList" class="preferences-list account-devices-list" aria-labelledby="preferences-account-devices-title"></div>
+            <p id="preferencesAccountDevicesHint" class="preferences-row__hint" style="margin: 8px 4px 0;"></p>
           </section>
 
           <section class="preferences-group" id="preferencesBibleTranslationsSection" aria-labelledby="preferences-bible-translations-title">

@@ -39,6 +39,7 @@ async function localWorker(t, { outboundService, entry = "../src/worker.mjs", bi
     durableObjects: {
       REQUEST_NONCES: { className: "RequestNonces", useSQLite: true },
       UPSTREAM_BREAKER: { className: "UpstreamBreaker", useSQLite: true },
+      ACCOUNT_DEVICES: { className: "AccountDevices", useSQLite: true },
     },
     queueProducers: { VIEWS: "test-views" },
     ratelimits: {
@@ -252,7 +253,7 @@ test("renewal and fresh enrollment keep the key's budget while another installat
   assert.equal(renewed.auth.deviceId, first.auth.deviceId);
   assert.equal((await renewed.readBooks()).status, 429);
   const replacement = await connect(key);
-  assert.notEqual(replacement.auth.deviceId, first.auth.deviceId);
+  assert.equal(replacement.auth.deviceId, first.auth.deviceId);
   assert.equal((await replacement.readBooks()).status, 429);
   assert.equal(books, 0);
   const other = await connect(newInstallation());
@@ -793,4 +794,118 @@ test("UpstreamBreaker accepts positive integer strings and rejects invalid limit
     const ns = await invalid.worker.getDurableObjectNamespace("UPSTREAM_BREAKER");
     assert.equal(await ns.getByName("api.bible").reserveAt(0, "chapter", "a".repeat(32)), null, JSON.stringify(bad));
   }
+});
+
+test("AccountDevices persists seat caps, stable deviceIds, revocations and 30-day removal window across restarts", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("ACCOUNT_DEVICES");
+  let stub = ns.getByName("user_registry");
+  const t0 = Date.UTC(2026, 11, 1);
+
+  const first = await stub.enrollAt(t0, "key-1", "US", 2);
+  assert.equal(first.status, "ok");
+  assert.equal(first.reused, false);
+  const reEnroll = await stub.enrollAt(t0 + 1000, "key-1", "CA", 2);
+  assert.equal(reEnroll.status, "ok");
+  assert.equal(reEnroll.reused, true);
+  assert.equal(reEnroll.deviceId, first.deviceId);
+
+  const second = await stub.enrollAt(t0 + 2000, "key-2", "US", 2);
+  assert.equal(second.status, "ok");
+  assert.notEqual(second.deviceId, first.deviceId);
+  assert.equal((await stub.enrollAt(t0 + 3000, "key-3", "US", 2)).status, "limit_reached");
+
+  await assert.rejects(stub.resetInstance(), /test restart/);
+  stub = ns.getByName("user_registry");
+
+  const listed = await stub.listAt(t0 + 4000, "key-1", 2, 2);
+  assert.equal(listed.seats, 2);
+  assert.equal(listed.devices.length, 2);
+  assert.equal(listed.devices[0].deviceId, first.deviceId);
+  assert.equal(listed.devices[0].current, true);
+  assert.equal(listed.devices[0].country, "CA");
+  assert.ok(!JSON.stringify(listed).includes("key-1"));
+  assert.ok(!JSON.stringify(listed).includes("key-2"));
+
+  // Remove key-2 (1 of 2 removals used).
+  const rm1 = await stub.removeAt(t0 + 5000, second.deviceId, "key-1", 2, 2);
+  assert.equal(rm1.status, "ok");
+  assert.equal(rm1.removedCurrent, false);
+  assert.equal(rm1.removalsUsed, 1);
+  assert.equal((await stub.verifyAt(t0 + 6000, "key-2", second.deviceId, "US", 2)).status, "removed");
+  assert.equal((await stub.enrollAt(t0 + 6500, "key-2", "US", 2)).status, "removed");
+
+  // Enroll key-3 and remove it (2 of 2 removals used).
+  const third = await stub.enrollAt(t0 + 7000, "key-3", "US", 2);
+  assert.equal(third.status, "ok");
+  const rm2 = await stub.removeAt(t0 + 8000, third.deviceId, "key-1", 2, 2);
+  assert.equal(rm2.status, "ok");
+  assert.equal(rm2.removalsUsed, 2);
+  assert.equal(rm2.nextRemovalAt, t0 + 5000 + 30 * 24 * 60 * 60_000);
+  assert.equal((await stub.listAt(t0 + 8000, "key-1", 2, 1)).nextRemovalAt, t0 + 8000 + 30 * 24 * 60 * 60_000);
+  assert.equal((await stub.listAt(t0 + 8000, "key-1", 2, 0)).nextRemovalAt, null);
+
+  // Third removal within 30 days is denied; after window expires removed key can re-enroll and removal succeeds.
+  assert.equal((await stub.removeAt(t0 + 9000, first.deviceId, "key-1", 2, 2)).status, "removal_limit");
+  const afterWindow = t0 + 5000 + 30 * 24 * 60 * 60_000;
+  const key2Reenrolled = await stub.enrollAt(afterWindow, "key-2", "US", 2);
+  assert.equal(key2Reenrolled.status, "ok");
+  assert.equal(key2Reenrolled.reused, false);
+  const rm3 = await stub.removeAt(afterWindow + 1000, first.deviceId, "key-1", 2, 2);
+  assert.equal(rm3.status, "ok");
+  assert.equal(rm3.removedCurrent, true);
+  assert.equal(rm3.removalsUsed, 2);
+
+  // Seat downgrade (3 enrolled -> 1 seat): most recently active device keeps access/renewal,
+  // excess devices get limit_reached and can be removed even when normal removal quota is full.
+  const dgStub = ns.getByName("user_downgrade");
+  const dA = await dgStub.enrollAt(t0, "kA", "US", 3);
+  const dB = await dgStub.enrollAt(t0 + 1000, "kB", "US", 3);
+  const dC = await dgStub.enrollAt(t0 + 2000, "kC", "US", 3);
+  // Make kB the most recently active.
+  assert.equal((await dgStub.verifyAt(t0 + 3000, "kB", dB.deviceId, "US", 3)).status, "ok");
+  // A delayed touch or renewal must not change the winner of a downgrade.
+  await dgStub.verifyAt(t0 + 1500, "kB", dB.deviceId, "CA", 3);
+  await dgStub.enrollAt(t0 + 1800, "kB", "CA", 3);
+  const latest = (await dgStub.listAt(t0 + 3200, "kB", 3, 2)).devices[0];
+  assert.equal(latest.lastSeen, t0 + 3000);
+  assert.equal(latest.country, "US");
+  // Drop to 1 seat.
+  assert.equal((await dgStub.enrollAt(t0 + 4000, "kB", "US", 1, dB.deviceId)).status, "ok");
+  assert.equal((await dgStub.verifyAt(t0 + 4100, "kB", dB.deviceId, "US", 1)).status, "ok");
+  assert.equal((await dgStub.enrollAt(t0 + 4200, "kA", "US", 1, dA.deviceId)).status, "limit_reached");
+  assert.equal((await dgStub.verifyAt(t0 + 4300, "kA", dA.deviceId, "US", 1)).status, "limit_reached");
+  assert.equal((await dgStub.enrollAt(t0 + 4400, "kC", "US", 1, dC.deviceId)).status, "limit_reached");
+  assert.equal((await dgStub.verifyAt(t0 + 4500, "kC", dC.deviceId, "US", 1)).status, "limit_reached");
+  // Over-cap removals bypass removalLimit=0 and do not increment removalsUsed.
+  const dgRm1 = await dgStub.removeAt(t0 + 5000, dA.deviceId, "kB", 1, 0);
+  assert.equal(dgRm1.status, "ok");
+  assert.equal(dgRm1.removalsUsed, 0);
+  const dgRm2 = await dgStub.removeAt(t0 + 5100, dC.deviceId, "kB", 1, 0);
+  assert.equal(dgRm2.status, "ok");
+  assert.equal(dgRm2.removalsUsed, 0);
+  // Once back at cap (1 of 1), removalLimit=0 applies again.
+  assert.equal((await dgStub.removeAt(t0 + 5200, dB.deviceId, "kB", 1, 0)).status, "removal_limit");
+  // Removed excess keys cannot re-enroll during the 30-day window.
+  assert.equal((await dgStub.verifyAt(t0 + 5300, "kA", dA.deviceId, "US", 1)).status, "removed");
+  assert.equal((await dgStub.enrollAt(t0 + 5400, "kA", "US", 2)).status, "removed");
+});
+
+test("concurrent registry requests share the last seat and the last removal allowance", async t => {
+  const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
+  const ns = await worker.getDurableObjectNamespace("ACCOUNT_DEVICES");
+  const stub = ns.getByName("user_concurrent");
+  const now = Date.now();
+  const first = await stub.enrollAt(now, "first", "US", 2);
+  const attempts = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+    stub.enrollAt(now + 1, "key-" + i, "US", 2)));
+  assert.equal(attempts.filter(result => result.status === "ok").length, 1);
+  assert.equal(attempts.filter(result => result.status === "limit_reached").length, 7);
+  const winner = attempts.find(result => result.status === "ok");
+  const removals = await Promise.all([first, winner].map(({ deviceId }) =>
+    stub.removeAt(now + 2, deviceId, "other", 2, 1)));
+  assert.deepEqual(removals.map(result => result.status).sort(), ["ok", "removal_limit"]);
+  const list = await stub.listAt(now + 3, "other", 2, 1);
+  assert.equal(list.removalsUsed, 1);
+  assert.equal(list.devices.length, 1);
 });

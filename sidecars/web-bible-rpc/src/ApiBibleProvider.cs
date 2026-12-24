@@ -13,7 +13,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
     private readonly string sessionId = Guid.NewGuid().ToString();
     private Credential? connection;
     private string deviceId = "";
-    private string? authenticationError;
+    private RpcError? authenticationError;
     private string? purgeRevision;
 
     private sealed record Cached<T>(T Value, long Expires);
@@ -28,7 +28,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
 
     public ProviderStatus Status => new(Id, "API.Bible (ems.church)", Validation.DefaultOrigin,
         connection?.Origin ?? Validation.DefaultOrigin, deviceId, connection != null,
-        versions?.Value.Length ?? 0, chapters.Count, pending.Count, authenticationError, purgeRevision);
+        versions?.Value.Length ?? 0, chapters.Count, pending.Count, authenticationError?.Message, purgeRevision);
 
     public void Dispose()
     {
@@ -38,7 +38,38 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
 
     public void SetAccess(string? grant) => worker.SetAccess(grant);
 
-    public Task<Credential> Enroll(JsonElement options) => worker.Enroll(options);
+    public async Task<Credential> Enroll(JsonElement options)
+    {
+        try { return await worker.Enroll(options); }
+        catch (RpcError ex) when (ex.DeviceDenied)
+        {
+            // The denial applies to the installation, including the connection
+            // still serving cached reads while its token was being renewed.
+            if (connection?.Origin == Validation.Origin(options.Field("origin").StringValue(), allowLoopback))
+                Disconnect(ex);
+            throw;
+        }
+    }
+
+    public Task<AccountDevicesResult> ListDevices(string origin) => worker.ListDevices(origin);
+
+    public async Task<AccountDevicesResult> RemoveDevice(string origin, string targetDeviceId)
+    {
+        var result = await worker.RemoveDevice(origin, targetDeviceId);
+        if (result.RemovedCurrent == true) Disconnect();
+        return result;
+    }
+
+    private void Disconnect(RpcError? error = null)
+    {
+        connection?.Dispose();
+        connection = null;
+        deviceId = "";
+        worker.ClearProofs();
+        authenticationError = error;
+        PurgeCache();
+        purgeRevision = null;
+    }
 
     public void PurgeCache()
     {
@@ -60,14 +91,8 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
     {
         if (config.IsMissing())
         {
-            connection?.Dispose();
-            connection = null;
-            deviceId = "";
             worker.SetAccess(null);
-            worker.ClearProofs();
-            authenticationError = null;
-            PurgeCache();
-            purgeRevision = null;
+            Disconnect();
             return Status;
         }
 
@@ -83,7 +108,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         var candidate = new Credential(origin, token, device);
         try
         {
-            // A failed probe leaves the previously verified connection in place.
+            // Keep the previous connection on probe failure unless this installation lost access.
             var (available, revision) = await Post("versions", new(), r =>
                 (ReadVersions(r), Nonempty(Optional(r, "purgeRevision"))), candidate);
             if (available.Length == 0) throw RpcError.Runtime("No enabled API.Bible translations for this device.");
@@ -108,19 +133,13 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
     {
         // Requests already waiting on the RPC loop must see the same rejection
         // until the desktop installs a new credential.
-        if (candidate == null && authenticationError != null) throw new RpcError(-32001, authenticationError);
+        if (candidate == null && authenticationError != null) throw new RpcError(authenticationError.Code, authenticationError.Message);
         var auth = candidate ?? connection ?? throw RpcError.Runtime("Connect the ems.church Bible Worker first.");
         try { return await worker.Post(auth, operation, request, parse, cancellation); }
-        catch (RpcError ex) when (ex.Code == -32001)
+        catch (RpcError ex) when (ex.InvalidatesConnection)
         {
-            worker.ClearProofs();
-            if (candidate == null)
-            {
-                auth.Dispose();
-                connection = null;
-                authenticationError = ex.Message;
-                PurgeCache();
-            }
+            if (candidate == null || ex.DeviceDenied && connection?.Origin == candidate.Origin) Disconnect(ex);
+            else worker.ClearProofs();
             throw;
         }
     }
@@ -338,7 +357,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
             try { if (await SendView(receipt, budget.Token)) continue; }
             // Post clears all receipts on 401. The old device's reports cannot
             // be delivered after re-enrollment.
-            catch (RpcError ex) when (ex.Code != -32001) { /* Retry on a later cache miss or report. */ }
+            catch (RpcError ex) when (!ex.InvalidatesConnection) { /* Retry on a later cache miss or report. */ }
             pending.Enqueue(receipt);
             break;
         }
@@ -362,7 +381,7 @@ internal sealed class ApiBibleProvider(bool allowLoopback, CredentialStore crede
         bool queued = false;
         bool accepted;
         try { accepted = await SendView(receipt); }
-        catch (RpcError ex) when (ex.Code != -32001)
+        catch (RpcError ex) when (!ex.InvalidatesConnection)
         {
             if (pending.Count >= 64) throw RpcError.Runtime("Bible view retry queue is full.");
             pending.Enqueue(receipt);

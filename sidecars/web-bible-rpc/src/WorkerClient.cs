@@ -32,7 +32,10 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
     public void ClearProofs() => work.Clear();
     private readonly RequestSigner signer = new(credentials, allowLoopback);
     private const int EnrollmentLimit = 4096;
+    private const int DeviceListLimit = 64 * 1024;
     private const string AuthenticationError = "Bible Worker authorization expired or was rejected; automatic reconnect is required.";
+    private const string RemovedDeviceError = "This computer was removed from your EMS account.";
+    private const string SeatLimitError = "Your plan's device limit is full. Remove an unused computer in Preferences.";
     private readonly HttpClient client = new(handler);
 
     public void Dispose()
@@ -74,6 +77,59 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 throw bad;
             return new Credential(origin, SecretToken.Read(root.Field("accessToken"), bad), id, "Bearer", expires);
         });
+    }
+
+    public Task<AccountDevicesResult> ListDevices(string origin, CancellationToken cancellation = default)
+    {
+        string validated = Validation.Origin(origin, allowLoopback, strict: true);
+        return Send(validated, null, "devices", new(), ParseAccountDevices, cancellation);
+    }
+
+    public Task<AccountDevicesResult> RemoveDevice(string origin, string deviceId, CancellationToken cancellation = default)
+    {
+        string validated = Validation.Origin(origin, allowLoopback, strict: true);
+        string normalized = Validation.DeviceId(deviceId) ?? throw RpcError.Invalid("Invalid EMS device ID.");
+        return Send(validated, null, "devices/remove", new(DeviceId: normalized), root =>
+        {
+            var result = ParseAccountDevices(root);
+            if (result.Removed != true || result.RemovedCurrent == null ||
+                result.Devices.Any(d => d.DeviceId == normalized || result.RemovedCurrent == true && d.Current))
+                throw InvalidResponse(false);
+            return result;
+        }, cancellation);
+    }
+
+    private static AccountDevicesResult ParseAccountDevices(JsonElement root)
+    {
+        var bad = InvalidResponse(false);
+        if (root.ValueKind != JsonValueKind.Object) throw bad;
+        int seats = root.GetProperty("seats").GetInt32();
+        int removalsUsed = root.GetProperty("removalsUsed").GetInt32();
+        int removalsLimit = root.GetProperty("removalsLimit").GetInt32();
+        int removalWindowDays = root.GetProperty("removalWindowDays").GetInt32();
+        if (seats < 1 || removalsUsed < 0 || removalsLimit < 0 || removalWindowDays < 1) throw bad;
+        long? nextRemovalAt = null;
+        if (root.TryGetProperty("nextRemovalAt", out var nextProp) && nextProp.ValueKind != JsonValueKind.Null)
+        {
+            if (nextProp.ValueKind != JsonValueKind.Number) throw bad;
+            nextRemovalAt = nextProp.GetInt64();
+        }
+        var devicesElement = root.GetProperty("devices");
+        if (devicesElement.ValueKind != JsonValueKind.Array) throw bad;
+        var devices = new List<AccountDevice>();
+        foreach (var item in devicesElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) throw bad;
+            string deviceId = Validation.DeviceId(item.Field("deviceId").StringValue()) ?? throw bad;
+            long firstSeen = item.GetProperty("firstSeen").GetInt64();
+            long lastSeen = item.GetProperty("lastSeen").GetInt64();
+            string country = item.Field("country").StringValue() ?? throw bad;
+            bool current = item.GetProperty("current").GetBoolean();
+            devices.Add(new(deviceId, firstSeen, lastSeen, country, current));
+        }
+        bool? removed = root.TryGetProperty("removed", out var removedProp) ? removedProp.GetBoolean() : null;
+        bool? removedCurrent = root.TryGetProperty("removedCurrent", out var currentProp) ? currentProp.GetBoolean() : null;
+        return new(seats, removalsUsed, removalsLimit, removalWindowDays, nextRemovalAt, [.. devices], removed, removedCurrent);
     }
 
     public Task<T> Post<T>(Credential credentials, string operation, WorkerRequest body, Func<JsonElement, T> parse,
@@ -150,12 +206,17 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 throw new RpcError(-32003, "Web Bibles requires an active EMS subscription. Refresh access in Preferences.");
             if (status == 401)
                 throw new RpcError(-32001, enrollment ? "Bible Worker enrollment credentials were rejected." : AuthenticationError);
-            if (enrollment && status == 403)
-                throw await WorkerError(response, ct);
-            if (enrollment && status != 200)
+            if (enrollment && status is not (200 or 403))
                 throw RpcError.Runtime($"Bible Worker enrollment failed (HTTP {status}).");
             if (!response.IsSuccessStatusCode)
-                throw await WorkerError(response, ct);
+            {
+                var error = await WorkerError(response, ct);
+                if (status == 403 && error.Message == RemovedDeviceError)
+                    throw new RpcError(-32004, error.Message);
+                if (status == 403 && error.Message == SeatLimitError)
+                    throw new RpcError(-32005, error.Message);
+                throw error;
+            }
 
             string? preparing = null;
             try
@@ -165,13 +226,14 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 int limit = operation switch
                 {
                     "enroll" or "view" => EnrollmentLimit,
+                    "devices" or "devices/remove" => DeviceListLimit,
                     "versions" => 8 * 1024 * 1024,
                     _ => 2 * 1024 * 1024
                 };
                 ct.ThrowIfCancellationRequested();
                 // ResponseHeadersRead lets the next solve overlap the body
                 // transfer and parsing. Enrollment must first verify the device.
-                bool content = !enrollment && operation != "view";
+                bool content = !enrollment && operation is not ("view" or "devices" or "devices/remove");
                 if (content && response.Content.Headers.ContentLength.GetValueOrDefault() <= limit)
                 {
                     var next = operation switch { "versions" => "books", "books" => "chapter", _ => operation };
@@ -236,8 +298,6 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
 
     private static async Task<RpcError> WorkerError(HttpResponseMessage response, CancellationToken ct)
     {
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            return RpcError.Runtime("Bible Worker request limit reached. Please wait a moment.");
         // Only known, static messages may pass through to Electron and its logs.
         try
         {
@@ -246,9 +306,15 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 "Invalid or expired view." or "Invalid search query." or "Invalid chapter." or
                 "Enrollment requires a known country." or "Invalid EMS request signature. Update EMS and check the system clock." or
                 "API.Bible request timed out. Please try again." or "API.Bible content unavailable." or
-                "Bible service temporarily unavailable.") return RpcError.Runtime(message);
+                "Bible service temporarily unavailable." or
+                SeatLimitError or
+                RemovedDeviceError or
+                "Device removal limit reached. Try again later." or
+                "Device not found.") return RpcError.Runtime(message);
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException) { }
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            return RpcError.Runtime("Bible Worker request limit reached. Please wait a moment.");
         return RpcError.Runtime(response.StatusCode == HttpStatusCode.Forbidden
             ? "Translation or location unavailable." : $"Bible Worker request failed (HTTP {(int)response.StatusCode}).");
     }

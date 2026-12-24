@@ -146,6 +146,7 @@ test("workerd runs the Clerk SDK with mocked Clerk endpoints and verifies privat
   const binding = (await worker.getBindings()).AUTH;
   const token = state.grants.licensed_bible_translations.token;
   assert.equal((await binding.authorize(token, "licensed_bible_translations")).userId, account);
+  assert.equal((await binding.authorize(token, "licensed_bible_translations")).seats, 3);
   assert.equal(await binding.authorize(token, "cloud_sync"), null);
   assert.equal((await send("/v1/logout", options)).status, 200);
   assert.equal(calls.length, 4);
@@ -156,7 +157,85 @@ test("a grant expires after five minutes even when the OAuth and billing periods
   const state = await session(clerk(), env, oauth);
   const grant = state.grants.licensed_bible_translations;
   assert.equal(grant.expiresAt, Math.floor(now / 1000) * 1000 + 300000);
-  assert.deepEqual(await authorize(env, grant.token, "licensed_bible_translations"), { userId: account });
+  assert.deepEqual(await authorize(env, grant.token, "licensed_bible_translations"), { userId: account, seats: 3 });
   t.mock.timers.tick(300000);
   assert.equal(await authorize(env, grant.token, "licensed_bible_translations"), null);
+});
+
+test("seat limits resolve from feature slugs, PLAN_SEATS, DEFAULT_PLAN_SEATS, and fail closed when invalid", async () => {
+  const { SignJWT } = await import("jose");
+  const makeClerk = items => ({
+    idPOAuthAccessToken: { verify: async () => access },
+    users: { getUser: async () => ({ id: account }) },
+    billing: { getUserBillingSubscription: async () => ({ subscriptionItems: items }) },
+  });
+  const item = (slug, extraFeatures = []) => ({
+    status: "active", periodStart: now - 60_000, periodEnd: now + 86400_000,
+    plan: {
+      isDefault: false, forPayerType: "user", slug,
+      features: [{ slug: "licensed_bible_translations" }, ...extraFeatures.map(f => ({ slug: f }))],
+    },
+  });
+
+  // Feature slug seats_<N> and bible_seats_<N>.
+  const s1 = await session(makeClerk([item("basic", ["seats_5"])]), env, oauth);
+  assert.equal((await authorize(env, s1.grants.licensed_bible_translations.token, "licensed_bible_translations")).seats, 5);
+  const s2 = await session(makeClerk([item("small", ["bible_seats_2"])]), env, oauth);
+  assert.equal((await authorize(env, s2.grants.licensed_bible_translations.token, "licensed_bible_translations")).seats, 2);
+
+  // PLAN_SEATS mapping and DEFAULT_PLAN_SEATS fallback.
+  const customEnv = { ...env, DEFAULT_PLAN_SEATS: 4, PLAN_SEATS: JSON.stringify({ church: 10, solo: 1 }) };
+  const s3 = await session(makeClerk([item("unmapped")]), customEnv, oauth);
+  assert.equal((await authorize(customEnv, s3.grants.licensed_bible_translations.token, "licensed_bible_translations")).seats, 4);
+  const s4 = await session(makeClerk([item("solo"), item("church")]), customEnv, oauth);
+  assert.equal((await authorize(customEnv, s4.grants.licensed_bible_translations.token, "licensed_bible_translations")).seats, 10);
+
+  // Max explicit seat count wins across multiple qualifying items.
+  const s5 = await session(makeClerk([item("solo"), item("other", ["seats_7"])]), customEnv, oauth);
+  assert.equal((await authorize(customEnv, s5.grants.licensed_bible_translations.token, "licensed_bible_translations")).seats, 7);
+
+  // An overlapping lower tier must not prolong the higher tier's grant.
+  const end = Math.floor(now / 1000) * 1000 + 60_000;
+  const overlap = await session(makeClerk([
+    item("solo"), { ...item("church"), periodEnd: end - 15_000 },
+    { ...item("other", ["seats_10"]), periodEnd: end }, item("unmapped"),
+  ]), customEnv, oauth);
+  const grant = overlap.grants.licensed_bible_translations;
+  assert.equal(grant.expiresAt, end);
+  assert.equal((await authorize(customEnv, grant.token, "licensed_bible_translations")).seats, 10);
+
+  // String DEFAULT_PLAN_SEATS matches Wrangler dashboard overrides.
+  const stringEnv = { ...env, DEFAULT_PLAN_SEATS: "4" };
+  const s6 = await session(makeClerk([item("unmapped")]), stringEnv, oauth);
+  assert.equal((await authorize(stringEnv, s6.grants.licensed_bible_translations.token, "licensed_bible_translations")).seats, 4);
+
+  // Invalid config fails closed.
+  for (const badEnv of [
+    { ...env, DEFAULT_PLAN_SEATS: 0 },
+    { ...env, DEFAULT_PLAN_SEATS: 101 },
+    { ...env, DEFAULT_PLAN_SEATS: "0" },
+    { ...env, DEFAULT_PLAN_SEATS: "-1" },
+    { ...env, DEFAULT_PLAN_SEATS: "3.5" },
+    { ...env, DEFAULT_PLAN_SEATS: "3x" },
+    { ...env, DEFAULT_PLAN_SEATS: "03" },
+    { ...env, DEFAULT_PLAN_SEATS: "" },
+    { ...env, DEFAULT_PLAN_SEATS: "101" },
+    { ...env, PLAN_SEATS: "not-json" },
+    { ...env, PLAN_SEATS: JSON.stringify({ church: 0 }) },
+    { ...env, PLAN_SEATS: "[]" },
+  ]) {
+    await assert.rejects(() => session(makeClerk([item("church")]), badEnv, oauth));
+  }
+
+  // Tampered/invalid seats claim fails authorize().
+  const key = new TextEncoder().encode(env.ACCESS_SECRET);
+  for (const badSeats of [0, 101, "3", null]) {
+    const forged = await new SignJWT({ seats: badSeats })
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setSubject(account).setIssuer("https://auth-api.ems.church")
+      .setAudience("https://bible-api.ems.church")
+      .setIssuedAt(Math.floor(now / 1000)).setExpirationTime(Math.floor(now / 1000) + 60)
+      .sign(key);
+    assert.equal(await authorize(env, forged, "licensed_bible_translations"), null);
+  }
 });

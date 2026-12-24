@@ -376,3 +376,70 @@ test("translation, passage, search, caching, view retries and deduplication shar
   assert.equal(disconnected.deviceId, "");
   assert.equal(disconnected.pendingViews, 0);
 });
+
+test("device list and remove RPCs omit device headers, surface static errors and clear state on removedCurrent", async t => {
+  const h = await setup(t);
+  const { origin, call } = h;
+  const now = Date.now();
+  const devicePayload = {
+    seats: 3, removalsUsed: 1, removalsLimit: 2, removalWindowDays: 30, nextRemovalAt: null,
+    devices: [{ deviceId, firstSeen: now - 5000, lastSeen: now, country: "US", current: true }],
+  };
+  h.reply = (path) => {
+    if (path === "/v1/versions") return { data: { versions: [{ id: "test", abbreviation: "T", name: "Test", notice: "N", shortText: "T", infoUrl: "" }] } };
+    if (path === "/v1/devices") return { data: devicePayload };
+    if (path === "/v1/devices/remove") return { data: { ...devicePayload, devices: [], removalsUsed: 2, removed: true, removedCurrent: true } };
+    return { status: 404, data: { error: privateText } };
+  };
+  await call("webBible.setAccess", "apibible", "test-access");
+  await call("webBible.configureProvider", "apibible", { origin, token, deviceId });
+
+  const listed = await call("webBible.listDevices", "apibible", origin);
+  assert.equal(listed.seats, 3);
+  assert.equal(listed.devices[0].current, true);
+  assert.equal(h.requests.at(-1).headers.authorization, undefined);
+  assert.equal(h.requests.at(-1).headers["x-ems-device"], undefined);
+  assert.equal(h.requests.at(-1).headers["x-ems-access"], "test-access");
+
+  const reply = h.reply;
+  h.reply = () => ({ data: devicePayload });
+  await assert.rejects(call("webBible.removeDevice", "apibible", origin, deviceId), rejects(-32000));
+  assert.equal((await call("webBible.listProviders"))[0].connected, true);
+  h.reply = reply;
+  const removed = await call("webBible.removeDevice", "apibible", origin, deviceId.toUpperCase());
+  assert.equal(removed.removedCurrent, true);
+  assert.deepEqual(h.requests.at(-1).body, { deviceId });
+  assert.equal(h.requests.at(-1).headers.authorization, undefined);
+  assert.equal(h.requests.at(-1).headers["x-ems-device"], undefined);
+  const [afterRemove] = await call("webBible.listProviders");
+  assert.equal(afterRemove.connected, false);
+  assert.equal(afterRemove.deviceId, "");
+
+  h.reply = () => ({ status: 429, data: { error: "Device removal limit reached. Try again later." } });
+  await assert.rejects(call("webBible.removeDevice", "apibible", origin, deviceId), {
+    code: -32000, message: "Device removal limit reached. Try again later.",
+  });
+
+  h.reply = () => ({ status: 403, data: { error: "Your plan's device limit is full. Remove an unused computer in Preferences." } });
+  await assert.rejects(h.enroll(), {
+    code: -32005, message: "Your plan's device limit is full. Remove an unused computer in Preferences.",
+  });
+
+  h.reply = () => ({ status: 403, data: { error: "This computer was removed from your EMS account." } });
+  await assert.rejects(h.enroll(), {
+    code: -32004, message: "This computer was removed from your EMS account.",
+  });
+  h.reply = reply;
+  await call("webBible.configureProvider", "apibible", { origin, token, deviceId });
+  h.reply = () => ({ status: 403, data: { error: "This computer was removed from your EMS account." } });
+  await assert.rejects(h.enroll({ origin, token, deviceId }), rejects(-32004));
+  await assert.rejects(call("bible.getVersions", "apibible"), rejects(-32004));
+  assert.equal((await call("webBible.listProviders"))[0].connected, false);
+
+  h.reply = (path) => path === "/v1/versions"
+    ? { data: { versions: [{ id: "test", abbreviation: "T", name: "Test", notice: "N", shortText: "T", infoUrl: "" }] } }
+    : { status: 403, data: { error: "This computer was removed from your EMS account." } };
+  await call("webBible.configureProvider", "apibible", { origin, token, deviceId });
+  await assert.rejects(call("bible.getBookMetadata", "apibible.test"), rejects(-32004));
+  await assert.rejects(call("bible.getVersions", "apibible"), rejects(-32004));
+});

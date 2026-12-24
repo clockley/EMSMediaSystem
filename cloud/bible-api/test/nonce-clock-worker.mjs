@@ -1,7 +1,25 @@
 // Test-only entry point. Advance time in this isolated Worker without waiting
 // for real alarms or adding maintenance methods to the production RPC surface.
-import { RequestNonces as Nonces, UpstreamBreaker as Breaker } from "../src/worker.mjs";
+import { AccountDevices as Devices, RequestNonces as Nonces, UpstreamBreaker as Breaker } from "../src/worker.mjs";
 export { default } from "../src/worker.mjs";
+
+export class AccountDevices extends Devices {
+  async enrollAt(time, ...args) {
+    return this.enroll(args[0], args[1], args[2], time, args[3] ?? null);
+  }
+  async verifyAt(time, ...args) {
+    return this.verifyAndTouch(args[0], args[1], args[2], args[3], time, args[4] ?? false);
+  }
+  async listAt(time, ...args) {
+    return this.list(args[0], args[1], args[2], time);
+  }
+  async removeAt(time, ...args) {
+    return this.remove(args[0], args[1], args[2], args[3], time);
+  }
+  resetInstance() {
+    this.ctx.abort("test restart");
+  }
+}
 
 export class UpstreamBreaker extends Breaker {
   // Keep the simulated clock ahead of the runtime's real alarm scheduler.

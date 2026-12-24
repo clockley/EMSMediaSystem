@@ -6,12 +6,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "REQUEST_NONCES", "class_name": "RequestNonces" },
-      { "name": "UPSTREAM_BREAKER", "class_name": "UpstreamBreaker" }
+      { "name": "UPSTREAM_BREAKER", "class_name": "UpstreamBreaker" },
+      { "name": "ACCOUNT_DEVICES", "class_name": "AccountDevices" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RequestNonces"] },
-    { "tag": "v2", "new_sqlite_classes": ["UpstreamBreaker"] }
+    { "tag": "v2", "new_sqlite_classes": ["UpstreamBreaker"] },
+    { "tag": "v3", "new_sqlite_classes": ["AccountDevices"] }
   ],
   "compatibility_date": "2026-12-18",
   "workers_dev": false,
@@ -41,6 +43,9 @@
     // One signing key across all locations, connections and credential renewals.
     "INSTALLATION_MISSES_PER_MINUTE": 24,
     "INSTALLATION_SEARCHES_PER_MINUTE": 6,
+    // Account device registry defaults (overridden by the auth grant's seats claim).
+    "DEFAULT_ACCOUNT_SEATS": 3,
+    "DEVICE_REMOVALS_PER_30_DAYS": 2,
     // Exact upstream IDs for takedowns, or the string "*" for termination.
     "REMOVED_BIBLES": []
   },

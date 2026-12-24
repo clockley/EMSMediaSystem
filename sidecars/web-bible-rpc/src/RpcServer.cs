@@ -10,6 +10,8 @@ internal interface IWebBibleProvider
     ProviderStatus Status { get; }
     void SetAccess(string? grant);
     Task<Credential> Enroll(JsonElement options);
+    Task<AccountDevicesResult> ListDevices(string origin);
+    Task<AccountDevicesResult> RemoveDevice(string origin, string deviceId);
     Task<ProviderStatus> Configure(JsonElement config);
     void PurgeCache();
     Task<BibleVersion[]> Versions();
@@ -68,6 +70,12 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                 if (args.Length != 2) throw RpcError.Invalid("Invalid enrollment parameters.");
                 var enrolling = Find(args[0].StringValue()) ?? throw RpcError.Invalid("Unknown enrollment provider.");
                 return await enrolling.Enroll(args[1]);
+            case "webBible.listDevices":
+                if (args.Length != 2) throw RpcError.Invalid("Invalid device list parameters.");
+                return await Provider(Text(0, "providerId")).ListDevices(Text(1, "origin"));
+            case "webBible.removeDevice":
+                if (args.Length != 3) throw RpcError.Invalid("Invalid device removal parameters.");
+                return await Provider(Text(0, "providerId")).RemoveDevice(Text(1, "origin"), Text(2, "deviceId"));
             case "webBible.configureProvider":
                 return await Provider(Text(0, "providerId")).Configure(args.ElementAtOrDefault(1));
             case "webBible.purgeCache":
@@ -83,7 +91,7 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                     if (providerId != null && p.Id != providerId) continue;
                     try { versions.AddRange(await p.Versions()); }
                     // Only a provider-specific request can identify which credential to replace.
-                    catch (RpcError ex) when (providerId == null || ex.Code is not (-32001 or -32003)) { /* Omit unavailable providers. */ }
+                    catch (RpcError ex) when (providerId == null || !ex.InvalidatesConnection && ex.Code != -32003) { /* Omit unavailable providers. */ }
                 }
                 return versions.ToArray();
             case "bible.reportUsage":
@@ -93,7 +101,7 @@ internal sealed partial class RpcServer(CredentialStore credentials, params IWeb
                 foreach (var p in providers)
                 {
                     try { return await p.ReportUsage(usage); }
-                    catch (RpcError ex) when (ex.Code != -32001) { /* A receipt without a version can belong to any provider. */ }
+                    catch (RpcError ex) when (!ex.InvalidatesConnection) { /* A receipt without a version can belong to any provider. */ }
                 }
                 throw RpcError.Runtime("Bible view receipt was not found or has expired.");
         }

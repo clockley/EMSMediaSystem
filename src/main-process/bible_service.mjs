@@ -66,6 +66,8 @@ const CONTROL_RPC_METHODS = new Set([
   "bible.providers.list",
   "bible.providers.configure",
   "bible.providers.purgeCache",
+  "bible.devices.list",
+  "bible.devices.remove",
   "bible.versions.list",
   "bible.versions.setEnabled",
 ]);
@@ -237,6 +239,8 @@ export class BibleService {
     this.allowedAttributionUrls = new Map();
     this.connectionErrors = new Map();
     this.retryAfter = new Map();
+    this.credentialGeneration = 0;
+    this.accountGeneration = 0;
     this.providerOperation = Promise.resolve();
 
     if (this.webBibleRpcClient && !this.webBibleRpcClient.onSessionStart) {
@@ -341,9 +345,13 @@ export class BibleService {
 
   async authorizeWebBible(origin, invoke) {
     const generation = this.purgeGeneration;
+    const account = this.accountGeneration;
     const { token } = await this.getWebBibleGrant(origin);
-    if (generation !== this.purgeGeneration || this.closed) throw new Error("Web Bible cache was cleared.");
+    if (account !== this.accountGeneration || generation !== this.purgeGeneration || this.closed) {
+      throw new Error("Web Bible cache was cleared.");
+    }
     await invoke("webBible.setAccess", [API_BIBLE_PROVIDER_ID, token]);
+    if (account !== this.accountGeneration || this.closed) throw new Error("Web Bible account changed.");
   }
 
   async accountChanged(hasAccess) {
@@ -354,6 +362,7 @@ export class BibleService {
     }
     if (!hasAccess) {
       // Discard in-flight reads, the short-lived grant and all cached Scripture.
+      this.accountGeneration++;
       this.webBibleRpcClient.stop();
       if (this.purgeDeadline) await this.purgeProviderCache(API_BIBLE_PROVIDER_ID, "account");
     }
@@ -364,6 +373,7 @@ export class BibleService {
 
   async connectWebProvider(provider, input, { rawCall, rejectedDeviceId } = {}) {
     const invoke = rawCall || ((method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true }));
+    const account = this.accountGeneration;
     try {
       // The local ID scopes keyring entries; the server-issued ID identifies API requests.
       const localId = await this.ensureDeviceId();
@@ -424,14 +434,51 @@ export class BibleService {
         this.purgeRevision ??= status?.purgeRevision;
         this.watchWebCache();
       }
+      this.credentialGeneration += 1;
       this.connectionErrors.delete(provider.id);
       this.retryAfter.delete(provider.id);
     } catch (error) {
+      if (this.closed || account !== this.accountGeneration) throw error;
+      if (error.code === -32004 || error.code === -32005) {
+        await this.dropDeviceAccess(provider, invoke, error);
+        throw error;
+      }
       this.connectionErrors.set(provider.id, error?.message || "Could not connect to Web Bible.");
       this.retryAfter.set(provider.id, Date.now() + 60_000);
       await provider.configure(null, invoke).catch(() => {});
       throw error;
     }
+  }
+
+  // Called inside the provider queue, including during startup and renewal.
+  // A full plan can recover with the saved credential. Removal revokes it.
+  async dropDeviceAccess(provider, invoke, error = null) {
+    const removed = error?.code !== -32005;
+    const current = this.readStoredWebSettings().providers?.[provider.id];
+    this.credentialGeneration++;
+    this.forgetAttributionUrls(provider.id);
+    if (error) this.connectionErrors.set(provider.id, error.message);
+    else this.connectionErrors.delete(provider.id);
+    if (removed) this.retryAfter.delete(provider.id);
+    else this.retryAfter.set(provider.id, Date.now() + 60_000);
+
+    // Disconnect already clears the sidecar cache. Start blanking displays
+    // immediately, without queuing a second mutation behind this one.
+    const disconnect = provider.configure(null, invoke);
+    if (provider.id === API_BIBLE_PROVIDER_ID && this.purgeDeadline && !this.purging) {
+      await this.purgeProviderCache(provider.id, removed ? "removed" : "seat-limit", { disconnect })
+        .catch(() => {});
+    } else {
+      await disconnect.catch(() => this.webBibleRpcClient.stop());
+    }
+    if (removed && !current?.disabled) {
+      const localId = await this.ensureDeviceId();
+      await invoke("webBible.credentials.delete", [provider.id, localId]).catch(() => {
+        this.connectionErrors.set(provider.id, "Computer removed. Could not delete the saved Web Bible credential.");
+      });
+      await this.saveProviderRecord(provider.id, { origin: current?.origin || provider.defaultOrigin, disabled: true });
+    }
+    this.onProvidersChanged();
   }
 
   async prepareWebProviders() {
@@ -454,6 +501,8 @@ export class BibleService {
     if (!provider.nativeCredentials) return request();
     const record = this.readStoredWebSettings().providers?.[provider.id];
     const generation = this.purgeGeneration;
+    const credentialGeneration = this.credentialGeneration;
+    const account = this.accountGeneration;
     try {
       if (!reporting) {
         await this.authorizeWebBible(record?.origin || provider.defaultOrigin,
@@ -462,22 +511,32 @@ export class BibleService {
       }
       return await request();
     } catch (error) {
+      if (this.closed || account !== this.accountGeneration) throw error;
       if ([-32002, -32003].includes(error.code) && this.purgeDeadline) await this.accountChanged(false);
-      if (error.code !== -32001) throw error;
+      if (error.code === -32004 || error.code === -32005) {
+        await this.serializeProviderOperation(async () => {
+          // Multiple reads can fail on one credential while a reconnect is in flight.
+          if (this.closed || account !== this.accountGeneration || credentialGeneration !== this.credentialGeneration) return;
+          const invoke = (method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true });
+          await this.dropDeviceAccess(provider, invoke, error);
+        });
+        throw error;
+      }
+      if (error.code !== -32001 || !afterRecovery) throw error;
       // The replacement credential can have a different territorial catalog.
       this.forgetAttributionUrls(provider.id);
       if (!record?.expiresAt) throw error;
       await this.serializeProviderOperation(async () => {
         const current = this.readStoredWebSettings().providers?.[provider.id];
-        if (this.closed || generation !== this.purgeGeneration || !current?.expiresAt ||
+        if (this.closed || account !== this.accountGeneration || generation !== this.purgeGeneration || !current?.expiresAt ||
             current.origin !== record.origin || this.connectionErrors.has(provider.id)) throw error;
-        // Concurrent reads can all receive a 401 for the same old device.
-        if (current.deviceId === record.deviceId && current.expiresAt === record.expiresAt) {
+        // Concurrent reads can all receive a 401 for the same credential generation.
+        if (this.credentialGeneration === credentialGeneration) {
           await this.connectWebProvider(provider, {}, { rejectedDeviceId: record.deviceId });
         }
       });
       if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
-      return afterRecovery();
+      return this.withCredentialRecovery(provider, afterRecovery, null, reporting);
     }
   }
 
@@ -599,6 +658,15 @@ export class BibleService {
     }
     const all = await this.collectAllVersions();
     const allKeys = all.map(versionKeyOf).filter(Boolean);
+    // Visibility and credentials share one settings record. Only queue the
+    // read-modify-write so loading versions can still seed the sidecar.
+    const keptFallbackVersion = await this.serializeProviderOperation(() => this.saveVersionVisibility(payload, allKeys));
+    this.onProvidersChanged();
+    const result = await this.listVersions();
+    return keptFallbackVersion ? { ...result, keptFallbackVersion } : result;
+  }
+
+  async saveVersionVisibility(payload, allKeys) {
     const nextDisabled = new Set(this.readDisabledVersionSet());
 
     if (Array.isArray(payload.disabledVersions)) {
@@ -639,14 +707,12 @@ export class BibleService {
         disabledVersions: [...nextDisabled].sort(),
       },
     });
-    this.onProvidersChanged();
-    const result = await this.listVersions();
-    return keptFallbackVersion ? { ...result, keptFallbackVersion } : result;
+    return keptFallbackVersion;
   }
 
   async listProviders() {
     await this.prepareWebProviders().catch(() => {});
-    const deviceId = await this.ensureDeviceId();
+    const deviceId = await this.serializeProviderOperation(() => this.ensureDeviceId());
     const stored = this.readStoredWebSettings();
     const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
 
@@ -705,6 +771,7 @@ export class BibleService {
         await this.webBibleRpcClient.call("webBible.credentials.delete", [providerId, localId], { skipSeed: true });
         await provider.configure(null);
         await this.saveProviderRecord(providerId, { origin: record?.origin || provider.defaultOrigin, disabled: true });
+        this.credentialGeneration++;
         this.connectionErrors.delete(providerId);
         this.retryAfter.delete(providerId);
       } else {
@@ -716,6 +783,51 @@ export class BibleService {
     }
     this.onProvidersChanged();
     return this.listProviders();
+  }
+
+  async listAccountDevices(providerId = API_BIBLE_PROVIDER_ID) {
+    return this.manageAccountDevices(providerId);
+  }
+
+  async removeAccountDevice(providerId = API_BIBLE_PROVIDER_ID, deviceId) {
+    const targetId = typeof deviceId === "string" ? deviceId.trim().toLowerCase() : "";
+    if (!UUID_PATTERN.test(targetId)) throw new Error("Invalid EMS device ID.");
+    return this.manageAccountDevices(providerId, targetId);
+  }
+
+  async manageAccountDevices(providerId, targetId = null) {
+    const provider = this.providers.get(providerId);
+    if (!provider || provider.kind !== "web" || !provider.nativeCredentials) {
+      throw new Error(`Unknown web Bible provider: ${providerId}`);
+    }
+    if (!this.webBibleRpcClient?.isAvailable?.()) {
+      throw new Error("Web Bible sidecar binary is not built.");
+    }
+    const account = this.accountGeneration;
+    // Startup seeds providers through the same queue. Wait for it outside.
+    await this.webBibleRpcClient.ready();
+    return this.serializeProviderOperation(async () => {
+      if (this.closed || account !== this.accountGeneration) throw new Error("Web Bible account changed.");
+      const invoke = (method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true });
+      const record = this.readStoredWebSettings().providers?.[provider.id];
+      const origin = normalizeEmsBibleWorkerOrigin(record?.origin || provider.defaultOrigin, {
+        allowLoopbackHttp: this.allowLoopbackHttp,
+      });
+      await this.authorizeWebBible(origin, invoke);
+      const result = targetId
+        ? await invoke("webBible.removeDevice", [provider.id, origin, targetId])
+        : await invoke("webBible.listDevices", [provider.id, origin]);
+      if (this.closed || account !== this.accountGeneration) throw new Error("Web Bible account changed.");
+      if (targetId && result?.removedCurrent === true) {
+        await this.dropDeviceAccess(provider, invoke);
+      } else if (targetId) {
+        // A seat may have opened. Keep the failure marker so a disconnected
+        // provider with saved credentials gets probed on the next refresh.
+        this.retryAfter.delete(provider.id);
+        this.onProvidersChanged();
+      }
+      return result;
+    });
   }
 
   // The first delivery starts a fixed window. Cache hits, health checks and
@@ -763,7 +875,7 @@ export class BibleService {
     });
   }
 
-  async purgeProviderCache(providerId = API_BIBLE_PROVIDER_ID, reason = "operator") {
+  async purgeProviderCache(providerId = API_BIBLE_PROVIDER_ID, reason = "operator", { disconnect } = {}) {
     const targets = [...this.providers.values()].filter(p => p.kind === "web" && (!providerId || p.id === providerId));
     if (!targets.length) {
       throw new Error(`Unknown web Bible provider: ${providerId}`);
@@ -782,6 +894,7 @@ export class BibleService {
     // Never wait for the sidecar (possibly stalled on network I/O) to blank displays.
     this.purging = Promise.allSettled([
       ...targets.map(async provider => {
+        if (disconnect && provider.id === providerId) return disconnect;
         // Finish any credential refresh before clearing the catalog it loaded.
         const result = provider.nativeCredentials
           ? await this.serializeProviderOperation(() => provider.purgeCache())
@@ -916,6 +1029,10 @@ export class BibleService {
         return this.configureProvider(String(params[0] || API_BIBLE_PROVIDER_ID), params[1] ?? null);
       case "bible.providers.purgeCache":
         return this.purgeProviderCache(params[0] ? String(params[0]) : "");
+      case "bible.devices.list":
+        return this.listAccountDevices(String(params[0] || API_BIBLE_PROVIDER_ID));
+      case "bible.devices.remove":
+        return this.removeAccountDevice(String(params[0] || API_BIBLE_PROVIDER_ID), params[1]);
       case "bible.reportUsage":
         return this.reportUsage(params[0]);
       case "bible.openAttributionUrl":

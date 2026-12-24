@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { newInstallation, nonceStore } from "./helpers/bible-signatures.mjs";
+import { accountDevicesStore, newInstallation, nonceStore } from "./helpers/bible-signatures.mjs";
 import { serve } from "../cloud/bible-api/src/index.mjs";
 import { BibleService, WEB_BIBLE_SETTINGS_KEY } from "../src/main-process/bible_service.mjs";
 import { WebBibleRpcClient } from "../src/main-process/web_bible_rpc_client.mjs";
@@ -107,6 +107,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
 
   const workerEnv = {
     REQUEST_NONCES: nonceStore(),
+    ACCOUNT_DEVICES: accountDevicesStore(),
     UPSTREAM_BREAKER: { getByName: () => ({ reserve: async () => ({ status: "ok" }) }) },
     WORKER_DOMAIN: "bible-api.ems.church",
     PLAN_KIND: "commercial",
@@ -898,7 +899,7 @@ test("a country change during active use re-enrolls once and retries the read", 
   const read = () => harness.service.handleRpc("bible.getBookInfo", [version, "John"]);
   assert.deepEqual(await Promise.all([read(), read()]), [3, 3]);
   assert.equal(harness.issued.length, 2);
-  assert.notEqual(harness.issued[1].deviceId, harness.issued[0].deviceId);
+  assert.equal(harness.issued[1].deviceId, harness.issued[0].deviceId);
   assert.equal(harness.credential.token, harness.issued[1].accessToken);
   assert.ok(harness.requests.some(r => r.path === "/v1/books" && r.status === 401));
 
@@ -1007,7 +1008,7 @@ test("signed credentials renew, expire, and recover from Worker signing-key rota
           path: "/v1/enroll", authorization: `Bearer ${initial.accessToken}`, deviceId: initial.deviceId, status: 200,
         }]);
       } else {
-        assert.notEqual(renewed.deviceId, initial.deviceId);
+        assert.equal(renewed.deviceId, initial.deviceId);
         assert.deepEqual(enrollments.at(-1), {
           path: "/v1/enroll", authorization: null, deviceId: null, status: 200,
         });
@@ -1092,7 +1093,7 @@ test("disabled providers stay disabled across sidecar and application restarts u
   assert.equal(enabled.connected, true);
   assert.equal(enabled.disabled, false);
   assert.equal(harness.issued.length, 2);
-  assert.notEqual(enabled.deviceId, initial.deviceId);
+  assert.equal(enabled.deviceId, initial.deviceId);
   assert.equal(harness.localId, localId);
   assertNoSecrets(harness, enabled);
 });
@@ -1192,4 +1193,191 @@ test("subscription changes gate a warm chapter, purge displays and preserve loca
   await service.accountChanged(false);
   assert.equal(cleared, 2);
   assert.equal(webClient.child, null);
+});
+
+test("account device listing, self-removal, and remote removal (-32004) work end to end", async (t) => {
+  const harness = await createHarness(t);
+  let purged = 0;
+  harness.service.onCachePurge = () => { purged++; return { operator: true, remote: true, live: true }; };
+  assert.equal((await harness.status()).connected, true);
+  const initial = harness.issued[0];
+
+  const listed = await harness.service.handleRpc("bible.devices.list", ["apibible"], OPERATOR);
+  assert.equal(listed.seats, 3);
+  assert.equal(listed.devices.length, 1);
+  assert.equal(listed.devices[0].deviceId, initial.deviceId);
+  assert.equal(listed.devices[0].current, true);
+  assert.ok(!JSON.stringify(listed).includes(installation.keyId));
+
+  // Self-removal disconnects, deletes credential, disables auto-reconnect, and purges cache.
+  const removed = await harness.service.handleRpc("bible.devices.remove", ["apibible", initial.deviceId], OPERATOR);
+  assert.equal(removed.removedCurrent, true);
+  assert.equal(harness.credentials.entries.size, 0);
+  assert.equal(harness.record.disabled, true);
+  assert.equal(purged, 1);
+  assert.equal((await harness.status()).connected, false);
+
+  // Attempting to reconnect the removed key is rejected by the Worker even when a seat is free.
+  await assert.rejects(
+    () => harness.configure({}),
+    /This computer was removed from your EMS account\./,
+  );
+  assert.equal(harness.issued.length, 1);
+
+  // Remote removal in a separate account triggers -32004 on next read, disables without auto-re-enroll, and blocks reconnect.
+  const remoteHarness = await createHarness(t);
+  assert.equal((await remoteHarness.status()).connected, true);
+  const enrolled = remoteHarness.issued[0];
+  const registry = remoteHarness.workerEnv.ACCOUNT_DEVICES.getByName("user_test");
+  await registry.remove(enrolled.deviceId, "other-key", 3, 2, Date.now());
+  const version = "apibible." + remoteHarness.catalog[0].id;
+  await assert.rejects(
+    () => remoteHarness.service.handleRpc("bible.getBookInfo", [version, "John"]),
+    { code: -32004 },
+  );
+  assert.equal(remoteHarness.credentials.entries.size, 0);
+  assert.equal(remoteHarness.record.disabled, true);
+  assert.equal(remoteHarness.issued.length, 1, "remote removal must not silently re-enroll");
+  assert.equal((await remoteHarness.status()).connected, false);
+  await assert.rejects(
+    () => remoteHarness.configure({}),
+    /This computer was removed from your EMS account\./,
+  );
+});
+
+test("removal during renewal or startup clears the saved credential and displays exactly once", async t => {
+  for (const path of ["renewal", "startup"]) {
+    await t.test(path, async t => {
+      const clock = useClock(t);
+      const h = await createHarness(t);
+      const { deviceId } = await h.status();
+      if (path === "renewal") {
+        // Start a fresh display window shortly before the 24-hour token expires.
+        clock.now = h.record.expiresAt - 60 * 60_000;
+        await h.service.handleRpc("bible.getVersions");
+      }
+      const purges = [];
+      h.service.logPurge = entry => purges.push(entry.reason);
+      await h.workerEnv.ACCOUNT_DEVICES.getByName("user_test").remove(deviceId, "other", 3, 2, clock.now);
+      if (path === "renewal") clock.now = h.record.expiresAt - 60_000;
+      else await h.restart();
+      const [status] = await Promise.all([h.status(), h.service.getVersions()]);
+      assert.equal(status.connected, false);
+      assert.match(status.lastError, /computer was removed/);
+      assert.equal(h.record.disabled, true);
+      assert.equal(h.credentials.entries.size, 0);
+      assert.deepEqual(purges, ["removed"]);
+      assert.equal(h.credentials.calls.filter(c => c.operation === "delete").length, 1);
+      await h.status();
+      assert.equal(h.issued.length, 1);
+    });
+  }
+});
+
+test("a seat downgrade evicts cached data and freeing a seat reconnects a saved provider", async t => {
+  const h = await createHarness(t);
+  const purges = [];
+  h.service.logPurge = entry => purges.push(entry.reason);
+  const { deviceId } = await h.status();
+  const other = await h.workerEnv.ACCOUNT_DEVICES.getByName("user_test").enroll("other", "CA", 3, Date.now() + 1000);
+  h.workerEnv.DEFAULT_ACCOUNT_SEATS = 1;
+  const version = "apibible." + h.catalog[0].id;
+  await assert.rejects(h.service.handleRpc("bible.getBookInfo", [version, "John"]), { code: -32005 });
+  assert.deepEqual(purges, ["seat-limit"]);
+  assert.equal((await h.status()).connected, false);
+  assert.equal(h.record.deviceId, deviceId);
+  assert.equal(h.credential.token, h.issued[0].accessToken);
+  await h.service.handleRpc("bible.devices.remove", ["apibible", other.deviceId], OPERATOR);
+  assert.equal((await h.status()).connected, true);
+  assert.equal(h.issued.length, 1);
+});
+
+test("late and duplicate removal errors cannot disconnect a replacement credential or purge twice", async t => {
+  const h = await createHarness(t);
+  const purges = [];
+  h.service.logPurge = entry => purges.push(entry.reason);
+  const { deviceId } = await h.status();
+  const provider = h.service.providers.get("apibible");
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const obsolete = h.service.withCredentialRecovery(provider, () => {
+    started.resolve();
+    return pending.promise;
+  });
+  await started.promise;
+  await h.configure({});
+  const removed = Object.assign(new Error("This computer was removed from your EMS account."), { code: -32004 });
+  pending.reject(removed);
+  await assert.rejects(obsolete, { code: -32004 });
+  assert.equal(h.record.deviceId, deviceId);
+  assert.equal((await h.status()).connected, true);
+  assert.deepEqual(purges, []);
+
+  const bothReading = Promise.withResolvers();
+  let readers = 0;
+  const fail = () => h.service.withCredentialRecovery(provider, async () => {
+    if (++readers === 2) bothReading.resolve();
+    await bothReading.promise;
+    throw removed;
+  });
+  await Promise.all([assert.rejects(fail(), { code: -32004 }), assert.rejects(fail(), { code: -32004 })]);
+  assert.equal(h.credentials.calls.filter(c => c.operation === "delete").length, 1);
+  assert.deepEqual(purges, ["removed"]);
+});
+
+test("a queued device removal cannot follow the operator into a different account", async t => {
+  const h = await createHarness(t);
+  const waiting = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  t.mock.method(h.webClient, "ready", async () => { started.resolve(); await waiting.promise; });
+  const remove = () => h.service.handleRpc("bible.devices.remove", ["apibible", LOCAL_DEVICE_ID], OPERATOR);
+  await assert.rejects(h.service.handleRpc("bible.devices.remove", ["apibible", LOCAL_DEVICE_ID]), /operator window/);
+  const pending = remove();
+  await started.promise;
+  await h.service.accountChanged(false);
+  await h.service.accountChanged(true);
+  waiting.resolve();
+  await assert.rejects(pending, /account changed/);
+  assert.equal(h.requests.length, 0);
+});
+
+test("a delayed translation preference write cannot restore a removed computer", async () => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const settings = {
+    [WEB_BIBLE_SETTINGS_KEY]: {
+      deviceId: LOCAL_DEVICE_ID,
+      providers: { apibible: { keyring: true, deviceId: LOCAL_DEVICE_ID } },
+    },
+  };
+  const service = new BibleService({
+    readSettings: () => settings,
+    writeSettings: async patch => {
+      if (patch[WEB_BIBLE_SETTINGS_KEY].disabledVersions && !patch[WEB_BIBLE_SETTINGS_KEY].providers.apibible.disabled) {
+        started.resolve();
+        await release.promise;
+      }
+      Object.assign(settings, patch);
+    },
+    getWebBibleGrant: async () => ({ token: "test-access" }),
+    onCachePurge: () => ({ operator: true, remote: true, live: true }),
+    webBibleRpcClient: {
+      isAvailable: () => true,
+      ready: async () => true,
+      call: async method => {
+        if (method === "webBible.removeDevice") return { removed: true, removedCurrent: true, devices: [] };
+        if (method === "bible.getVersions") return ["ASV", "KJV"].map(abbreviation => ({ abbreviation, provider: "apibible" }));
+        return {};
+      },
+    },
+  });
+  const visibility = service.setVersionsEnabled({ versions: ["ASV"], enabled: false });
+  await started.promise;
+  const removal = service.removeAccountDevice("apibible", LOCAL_DEVICE_ID);
+  await new Promise(resolve => setImmediate(resolve));
+  release.resolve();
+  await Promise.all([visibility, removal]);
+  assert.deepEqual(settings[WEB_BIBLE_SETTINGS_KEY].disabledVersions, ["ASV"]);
+  assert.equal(settings[WEB_BIBLE_SETTINGS_KEY].providers.apibible.disabled, true);
+  service.close();
 });

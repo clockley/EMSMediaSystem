@@ -42,9 +42,9 @@ export async function challengeSecret(env) {
 export async function challengeHeader(secret, keyId, device, scope, { count = 0, pressure = false, requestNonce, extraDigest } = {}) {
   // Omitting counter selects ALTCHA v2 probabilistic mode. All metadata is ASCII.
   const data = { scope, keyId, device };
-  // Initial enrollment has no stored nonce yet. Sign it into the challenge
+  // Requests without device credentials have no stored nonce yet. Sign it into the challenge
   // so the solution still has to arrive with a fresh request signature.
-  if (scope === "enroll") data.requestNonce = requestNonce;
+  if (!device) data.requestNonce = requestNonce;
   // A second proof is issued only after the first was spent on a real miss.
   if (extraDigest) data.extraDigest = extraDigest;
   const challenge = await createChallenge({
@@ -65,7 +65,7 @@ export async function verifyWork(encoded, secret, keyId, device, scope, digest) 
         !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= Date.now() / 1000 ||
         p.data?.scope !== scope || p.data.keyId !== keyId || p.data.device !== device ||
         (p.data.extraDigest !== undefined && (!digest || p.data.extraDigest !== digest)) ||
-        (scope === "enroll" && (typeof p.data.requestNonce !== "string" || !p.data.requestNonce)) ||
+        (!device && (typeof p.data.requestNonce !== "string" || !p.data.requestNonce)) ||
         !hex(p.nonce, 32) || !hex(p.salt, 32) ||
         !hex(challenge.signature, 64) || !hex(solution.derivedKey, 64) || !solution.derivedKey.startsWith(p.keyPrefix) ||
         !Number.isSafeInteger(solution.counter) || solution.counter < 0 || solution.counter > 0xffffffff) return null;
