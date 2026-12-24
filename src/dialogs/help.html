@@ -471,7 +471,12 @@
                 <div class="feature">
                     <h3>Native Slide Decks</h3>
                     <ul>
-                        <li>Open the <strong>Slides</strong> workspace on the navigation rail to create and manage reusable EMS slide decks shared across services and previewed on stage and Mobile Remote.</li>
+                        <li><strong>Ready to type on open</strong>: Opening the <strong>Slides</strong> workspace immediately opens an editable starter first slide with a centered text box—no need to press <strong>+</strong> first. The untouched draft stays clean so clicking a saved deck opens without a discard prompt. New decks and added slides also include a ready-to-edit text box.</li>
+                        <li><strong>Workspace &amp; filmstrip</strong>: Toggle the deck library sidebar from the headerbar for more canvas space. Drag slides in the <strong>Slides</strong> filmstrip to reorder them, and add, duplicate, or delete slides directly from the filmstrip header or right-click menu.</li>
+                        <li><strong>Insert &amp; formatting toolbar</strong>: Insert <strong>Text Box</strong>, <strong>Image</strong> (file or Media library), <strong>Shape</strong> (Rectangle, Rounded Rectangle, Ellipse, Line), or a slide <strong>Layout</strong>. Format with font family, size stepper, toggleable Bold/Italic/Underline, text color, horizontal/vertical text alignment, one-click <strong>Center</strong> on slide buttons, and the <strong>Arrange</strong> menu (z-order, align, distribute).</li>
+                        <li><strong>Direct canvas editing</strong>: Click to select and drag with live smart snap guides (hold <kbd>Alt</kbd> to bypass snapping). Double-click a text box (or press <kbd>Enter</kbd> / <kbd>F2</kbd>) to edit text; drag near the outer border to move while editing. Use all 8 resize handles (<kbd>Shift</kbd> locks aspect ratio), the top rotation handle (<kbd>Shift</kbd> snaps 15°), and <kbd>Shift</kbd>-click or drag-marquee multi-select. Video backgrounds play muted inline on the canvas.</li>
+                        <li><strong>Right-click context menus</strong>: Native popover menus work on empty canvas, objects, text boxes (preserving active text selection for formatting/alignment strips), slide thumbnails, and deck rows.</li>
+                        <li><strong>Tabbed inspector (Object / Slide / Deck)</strong>: Use the <strong>Object</strong> tab for the interactive <strong>Layers</strong> list (select, bring forward, lock, show/hide), Text Box card styling (padding, corner radius, border, shadow toggle, spacing, case, fill/media), Image fit/corners, Shape fill/stroke/corners, and Frame %/Rotation/Opacity; <strong>Slide</strong> for templates, background, notes, and transitions; and <strong>Deck</strong> for theme defaults and song metadata.</li>
                     </ul>
                 </div>
             </section>
@@ -634,6 +639,30 @@
                             <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd></td><td>Save project</td></tr>
                             <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save project as</td></tr>
                             <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Q</kbd></td><td>Close the main window</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+                <h3>Slide Editor Shortcuts</h3>
+                <div class="help-table-wrap">
+                    <table class="help-table">
+                        <thead>
+                            <tr>
+                                <th>Shortcut</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>B</kbd> / <kbd>I</kbd> / <kbd>U</kbd></td><td>Toggle Bold, Italic, or Underline (selection or whole text box)</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>L</kbd> / <kbd>E</kbd> / <kbd>R</kbd></td><td>Align text left, center, or right</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>D</kbd></td><td>Duplicate selected object</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd></td><td>Copy, cut, or paste selected object (when not editing text)</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Z</kbd> / <kbd>Ctrl/Cmd</kbd>+<kbd>Y</kbd> (<kbd>Shift</kbd>+<kbd>Z</kbd>)</td><td>Undo or redo slide edit (outside text fields)</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>A</kbd></td><td>Select all visible objects on the slide (when not editing text)</td></tr>
+                            <tr><td><kbd>Enter</kbd> / <kbd>F2</kbd></td><td>Enter text editing on the selected text box</td></tr>
+                            <tr><td><kbd>Esc</kbd></td><td>Close context menu, exit text editing, or clear selection</td></tr>
+                            <tr><td><kbd>Arrow</kbd> / <kbd>Shift</kbd>+<kbd>Arrow</kbd></td><td>Nudge selected objects by 1 px or 10 px</td></tr>
+                            <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Delete selected unlocked objects (outside text fields)</td></tr>
+                            <tr><td><kbd>Tab</kbd> / <kbd>Shift</kbd>+<kbd>Tab</kbd></td><td>Cycle through visible objects on the slide</td></tr>
                         </tbody>
                     </table>
                 </div>

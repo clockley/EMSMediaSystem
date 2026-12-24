@@ -15,13 +15,16 @@ The authoritative layout and open/save rules are in [`spec.md`](./spec.md). Summ
 
 
 ## 2. Slides AST (Abstract Syntax Tree)
-The slides AST is defined by the `ems.slideDeck.v1` schema (`https://ems.church/schemas/ems-slide.v1.json`). It serves as a unified JSON format to represent any presentation document, including songs and standard slide decks.
-- **Root Element**: Contains metadata (`id`, `title`), `canvas` dimensions, and the global `theme` (font family, colors, backgrounds).
-- **Page Sequence**: `pageSequence` is the ordered list of page ids used for display, playback, thumbnails, search indexing, and drag/drop reordering.
-- **Pages**: An array of `Page` records keyed by `id`, each representing a single slide. A page specifies its transition, duration, background, and objects.
-- **Objects**: The visual elements on a slide, which can be of kind `text`, `image`, or `shape`.
-  - **Text Objects**: Use a block/segment grammar (shared with `ems.song.v1`) to represent lyric lines, spacers, and formatting. They include properties for `autofit`, alignment, and opacity.
-  - **Image Objects**: Define how an image asset fits its bounding box (cover, contain, fill).
+The slides AST is defined by the `ems.slideDeck.v1` schema (`https://ems.church/schemas/ems-slide.v1.json`, types in `src/schemas/ems-slide.types.mjs`). It serves as a unified JSON format to represent any presentation document, including songs and standard slide decks.
+- **Root Element**: Contains metadata (`id`, `title`), `canvas` dimensions (with optional `safeMargins`), and the global `theme` (font family, colors, backgrounds).
+- **Page Sequence**: `pageSequence` is the ordered list of page ids used for display, playback, thumbnails, search indexing, and drag/drop reordering via `reorderDeckPage()`.
+- **Pages**: An array of `Page` records keyed by `id`, each representing a single slide. A page specifies its transition, duration, background (`color`, `image`, or `video`), notes, and `objects`.
+- **Objects**: The visual elements on a slide, of kind `text`, `image`, or `shape`.
+  - **Common Properties**: Normalized `frame` (`x`, `y`, `width`, `height` in `0..1`), `zIndex`, `opacity`, and optional `name` (layer label), `rotation` (degrees), `locked` (prevents move/resize/delete in the editor), and `hidden` (preserved in the AST and layers panel, excluded from `deckPagesToSongSections()` and output renderers).
+  - **Text Objects**: Reuse the `ems.song.v1` block/segment grammar for lyric lines, spacers, per-paragraph `align`, and inline segment styles. Optional `style` fields include `align` (`left`, `center`, `right`, `justify`), `verticalAlign` (`top`, `center`, `bottom`), `fontFamily`, `fontSize`, `minFontSize`, `fontWeight`, `fontStyle`, `textDecoration`, `lineHeight`, `letterSpacing`, `textTransform` (`none`, `uppercase`, `lowercase`, `capitalize`), `padding`, `borderRadius`, `borderColor`, `borderWidth`, and `textShadow` (defaults to `true` when omitted), plus `autofit` and optional box `background` (`color`, `image`, or `video`).
+  - **Image Objects**: Define source `path` / `assetId`, fit mode (`cover`, `contain`, `fill`), and optional corner `radius`.
+  - **Shape Objects**: Define `type` (`rect`, `ellipse`, `line`), `fill`, `stroke`, `strokeWidth`, and corner `radius`.
+- **Editor & Renderer Architecture**: Opening the Slides workspace initializes an editable, clean starter first slide (`createStarterDeck()` / `createStarterSlidePage()`). Geometry, smart snap guides, 8-handle resizing, alignment, and distribution live in pure helpers (`src/shared/slide-editor-geometry.mjs`). Context menus use the native HTML Popover API (`src/control-window/slide-editor-context-menu.mjs`). Object rendering and `hidden` filtering stay consistent across the editor preview, `src/shared/native-slide-renderer.mjs` (stage/thumbnails), and `src/media-window/media.mjs` (audience output).
 
 ## 3. Sidecar Services
 EMS isolates database, media indexing, rendering, credential storage, and remote signaling in dedicated helper processes under `sidecars/` so heavy work never blocks the Electron operator UI.
