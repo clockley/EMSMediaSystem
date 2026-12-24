@@ -484,6 +484,48 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
   assert.equal(queuedViews.length, 1);
   assert.equal(queuedViews[0].t, "fums-live-sidecar-token");
   assert.equal(queuedViews[0].dId, deviceId);
+  assert.equal(queuedViews[0].uId, sha256("user_test"));
+
+  // Report browse, stage, remote-browse, remote-slides, remote-live, and search usage!
+  for (const displayKind of ["browse", "stage", "remote-browse", "remote-slides", "remote-live"]) {
+    const result = await bibleService.handleRpc(
+      "bible.reportUsage",
+      [
+        {
+          version: "apibible.a556c5305ee15c3f-01",
+          viewId: apiPassage.attribution.viewId,
+          displayKind,
+          reference: `John 3:16 (${displayKind})`,
+        },
+      ],
+      { isPrivilegedSender: true },
+    );
+    assert.equal(result.accepted, true);
+  }
+  const searchResponse = await bibleService.handleRpc("bible.searchText", [
+    "apibible.a556c5305ee15c3f-01",
+    "loved",
+  ]);
+  assert.ok(searchResponse.results[0].attribution?.viewId);
+  const searchUsage = await bibleService.handleRpc(
+    "bible.reportUsage",
+    [
+      {
+        version: "apibible.a556c5305ee15c3f-01",
+        viewId: searchResponse.results[0].attribution.viewId,
+        displayKind: "search",
+        reference: "loved",
+      },
+    ],
+    { isPrivilegedSender: true },
+  );
+  assert.equal(searchUsage.accepted, true);
+  assert.equal(queuedViews.length, 7);
+  assert.equal(queuedViews.at(-1).t, "fums-search-sidecar-token");
+  for (const view of queuedViews) {
+    assert.equal(view.dId, deviceId);
+    assert.equal(view.uId, sha256("user_test"));
+  }
   for (const request of harness.requests.filter((request) => request.path !== "/v1/enroll")) {
     assert.equal(request.deviceId, deviceId);
     assert.equal(request.authorization, `Bearer ${accessToken}`);

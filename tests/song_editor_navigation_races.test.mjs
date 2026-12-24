@@ -177,7 +177,7 @@ function navigationHarness() {
     "markSongEditorChanged", "restoreSongWorkspaceView", "closeSongSlidesOverview", "hideMediaLibraryWorkspace",
     "showMediaLibraryWorkspace", "syncPreviewStackSurface", "setBibleStyleEditorVisible",
     "setMediaCountdownOverlayVisible", "setMediaCountdownText", "setPreviewStackSurface",
-    "syncLowerThirdFeatureAvailability", "installBibleWorkspaceEventGuards",
+    "syncLowerThirdFeatureAvailability", "installBibleWorkspaceEventGuards", "reportVisibleBibleWorkspaceUsage",
     "installSlidesWorkspaceEventGuards", "bindDeckPagesResize", "pauseInactivePreviewBehindWorkspace",
   ]) context[name] = () => {};
   vm.runInContext([

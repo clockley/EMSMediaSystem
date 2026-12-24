@@ -655,7 +655,7 @@ func (s *Service) onOpen(lp *livePeer) {
 		}
 	})
 	lp.mu.Unlock()
-	s.cfg.Main.Notify("remote.deviceConnected", map[string]any{"deviceId": lp.deviceID, "name": lp.name})
+	s.cfg.Main.Notify("remote.deviceConnected", map[string]any{"deviceId": lp.deviceID, "name": lp.name, "ready": lp.sentInitialState})
 	s.mu.Unlock()
 }
 
@@ -676,13 +676,15 @@ func (s *Service) peerClosed(lp *livePeer) {
 	s.mu.Unlock()
 }
 
-func (s *Service) send(lp *livePeer, b []byte) {
+func (s *Service) send(lp *livePeer, b []byte) bool {
 	if lp.ctx.Err() != nil {
-		return
+		return false
 	}
 	if err := lp.c().SendText(b); err != nil {
 		lp.c().Close()
+		return false
 	}
+	return true
 }
 
 func (s *Service) onMessage(lp *livePeer, raw []byte) {
@@ -743,8 +745,17 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 			lp.helloTimer.Stop()
 		}
 		lp.mu.Unlock()
-		s.send(lp, protocol.Hello(msg.RequestID))
-		s.sendCurrentLocked(lp, msg.SnapshotToken)
+		if !s.send(lp, protocol.Hello(msg.RequestID)) || !s.sendCurrentLocked(lp, msg.SnapshotToken) {
+			return
+		}
+		// Opening the transport alone does not deliver any live Scripture.
+		// Publish readiness once, in order with disconnects and replacements.
+		s.mu.Lock()
+		if s.running && s.peers[lp.peerID] == lp && lp.ctx.Err() == nil && !lp.sentInitialState {
+			lp.sentInitialState = true
+			s.cfg.Main.Notify("remote.devicesChanged", map[string]any{"devices": s.devicesLocked()})
+		}
+		s.mu.Unlock()
 	case protocol.TypeSelect, protocol.TypeDisplay, protocol.TypeStop, protocol.TypeThumbnailGet, protocol.TypeBible, protocol.TypeSlides:
 		lp.mu.Lock()
 		ready := lp.helloed
@@ -775,7 +786,7 @@ func (s *Service) onMessage(lp *livePeer, raw []byte) {
 }
 
 // Caller holds publication through both messages.
-func (s *Service) sendCurrentLocked(lp *livePeer, cachedToken string) {
+func (s *Service) sendCurrentLocked(lp *livePeer, cachedToken string) bool {
 	s.mu.Lock()
 	st := s.state
 	snapshot, token := s.snapshot, s.snapshotToken
@@ -785,8 +796,8 @@ func (s *Service) sendCurrentLocked(lp *livePeer, cachedToken string) {
 	} else if snapshot == nil {
 		snapshot, _ = protocol.Snapshot(st.ScheduleRevision, st.Items)
 	}
-	s.send(lp, snapshot)
-	s.send(lp, protocol.State(st.StateRevision, st.ScheduleRevision, st.SelectedItemID, st.LiveItemID, st.Scripture, st.Slides))
+	return s.send(lp, snapshot) &&
+		s.send(lp, protocol.State(st.StateRevision, st.ScheduleRevision, st.SelectedItemID, st.LiveItemID, st.Scripture, st.Slides))
 }
 
 // Keep slow renderer work outside publication. A purge either follows the

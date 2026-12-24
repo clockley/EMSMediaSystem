@@ -33,7 +33,7 @@ replies travel over WebRTC, which the phone checks independently.
 | `remote.start` | `{apiUrl?, resumeSlot?}` | `{sessionId, pairUrl, pairingExpiresAt, expiresAt, resumed, remembered, devices}` |
 | `remote.stop` | `{apiUrl?, resumeSlot?}` | `{ok}` |
 | `remote.createPairing` | `{pairingExpiresAt?}` | current link if the supplied expiry has already been replaced, otherwise newly rotated pairing info |
-| `remote.listDevices` | none | `{devices:[{deviceId,name,status,connected}]}` |
+| `remote.listDevices` | none | `{devices:[{deviceId,name,status,connected,ready}]}` |
 | `remote.approveDevice` / `rejectDevice` / `revokeDevice` | `{deviceId}` | `{ok}` |
 | `remote.updateState` (notification) | `{scheduleRevision,stateRevision,items?,stateOnly?,purgeBible?,selectedItemId,liveItemId,scripture,slides}` | none |
 
@@ -100,6 +100,10 @@ Notifications: `remote.statusChanged {state,message?}`,
 `remote.pairingChanged {pairUrl,pairingExpiresAt}` (empty URL on expiry or use, refreshed URL on successful rotation),
 `remote.pairingRequested {deviceId,name,expiresAt}`,
 `remote.devicesChanged`, `remote.deviceConnected`, `remote.deviceDisconnected`.
+
+`remote.deviceConnected` signals an open transport. The host sends
+`remote.devicesChanged` with `ready: true` after sending the initial schedule
+and presentation state in response to the phone's first successful `hello`.
 
 Stable action codes: `bad_request`, `stale_schedule`, `not_found`,
 `not_displayable`, `not_live`, `rate_limited`, `busy`, `unavailable`,

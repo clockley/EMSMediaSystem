@@ -291,6 +291,8 @@ async function decryptPayload(key, bytes, additionalData) {
 // A short-lived encrypted receipt lets any Cloudflare PoP report a FUMS view,
 // even after cache eviction, without letting clients forge FUMS tokens or share
 // receipts across devices.
+const HEX_SHA256 = /^[a-f0-9]{64}$/;
+
 async function receiptKey(env, device) {
   const secret = env.RECEIPT_SECRET || env.API_BIBLE_KEY;
   return deriveAesKey(`view:v1:${device.toLowerCase()}`, secret);
@@ -301,18 +303,23 @@ async function cacheEncryptionKey(env) {
   return deriveAesKey(`cache:v2:${revision}`, env.API_BIBLE_KEY);
 }
 
-async function issueReceipt(key, token, expires) {
+async function issueReceipt(key, token, expires, userId) {
   // Only small receipts go on the wire as Base64. Leave room for the
   // session ID and JSON framing inside the 8 KiB signed request limit.
-  const bytes = await encryptPayload(key, { token, expires }, undefined, 5900);
+  const uId = await sha256Hex(userId.trim());
+  const bytes = await encryptPayload(key, { token, expires, uId }, undefined, 5900);
   return bytesToBase64(bytes);
 }
 
 async function acceptReceipt(key, value, now) {
   try {
     const record = await decryptPayload(key, base64ToBytes(value));
-    if (record?.expires > now && typeof record.token === "string" && record.token) {
-      return record.token;
+    if (
+      record?.expires > now &&
+      typeof record.token === "string" && record.token &&
+      (record.uId === undefined || (typeof record.uId === "string" && HEX_SHA256.test(record.uId)))
+    ) {
+      return { token: record.token, ...(record.uId ? { uId: record.uId } : {}) };
     }
   } catch {}
   throw new Failure(400, "Invalid or expired view.");
@@ -622,9 +629,9 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
 
   // Both static and automatically enrolled devices need a paid account.
   // Usage reporting can finish after expiration. It never returns content.
+  let account;
   if (operation !== "view") {
     const grant = request.headers.get("X-EMS-Access");
-    let account;
     if (grant) {
       try {
         account = await internalIO(() => env.AUTH.authorize(grant, "licensed_bible_translations"));
@@ -632,7 +639,9 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
         throw new Failure(503, "Account service unavailable.");
       }
     }
-    if (!account?.userId) throw new Failure(402, "Web Bibles requires an active EMS subscription.");
+    if (typeof account?.userId !== "string" || !account.userId.trim()) {
+      throw new Failure(402, "Web Bibles requires an active EMS subscription.");
+    }
   }
 
   async function success(data, nextDevice = device) {
@@ -649,8 +658,8 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       throw new Failure(400, "Invalid view.");
     }
     const key = await receiptKey(env, device);
-    const token = await acceptReceipt(key, input.receipt, now());
-    await env.VIEWS.send({ t: token, dId: device, sId: sessionId });
+    const { token, uId } = await acceptReceipt(key, input.receipt, now());
+    await env.VIEWS.send({ t: token, dId: device, sId: sessionId, ...(uId ? { uId } : {}) });
     return json(202, { accepted: true });
   }
 
@@ -821,7 +830,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       bible.updatedAt, { cacheScope: scope },
     );
     const key = await receiptKey(env, device);
-    const receipt = await issueReceipt(key, searchRecord.data.token, searchRecord.at + 2 * MAX_AGE);
+    const receipt = await issueReceipt(key, searchRecord.data.token, searchRecord.at + 2 * MAX_AGE, account.userId);
     return contentSuccess({
       results: searchRecord.data.results,
       total: searchRecord.data.total,
@@ -863,7 +872,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
   );
   const { rows, token, copyright } = chapter.data;
   const key = await receiptKey(env, device);
-  const receipt = await issueReceipt(key, token, chapter.at + 2 * MAX_AGE);
+  const receipt = await issueReceipt(key, token, chapter.at + 2 * MAX_AGE, account.userId);
   return contentSuccess({ rows, receipt, copyright, maxAgeMs: MAX_AGE });
 }
 
@@ -895,8 +904,9 @@ export async function deliverViews(batch, send = fetch) {
           throw new Error();
         }
         const params = new URLSearchParams({ t: body.t });
-        if (typeof body.dId === "string") params.set("dId", body.dId);
-        if (typeof body.sId === "string") params.set("sId", body.sId);
+        if (typeof body.dId === "string" && body.dId) params.set("dId", body.dId);
+        if (typeof body.sId === "string" && body.sId) params.set("sId", body.sId);
+        if (typeof body.uId === "string" && HEX_SHA256.test(body.uId)) params.set("uId", body.uId);
         const url = new URL("https://fums.api.bible/f3");
         url.search = params.toString();
         const res = await send(url.href, {

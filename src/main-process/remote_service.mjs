@@ -19,6 +19,7 @@ import {
   RPC_REJECTED,
   RemoteRpcError,
 } from "./remote_rpc_client.mjs";
+import { createBibleUsageReporter } from "../shared/bible-usage.mjs";
 import {
   RemoteStateTracker,
   isValidRemoteId,
@@ -77,6 +78,15 @@ function remoteError(remoteCode, message) {
   return new RemoteRpcError(RPC_REJECTED, message, { remoteCode });
 }
 
+function extractBibleUsage(raw) {
+  const u = raw?.usage;
+  if (!u || typeof u !== "object") return null;
+  const version = typeof u.version === "string" ? u.version.trim() : "";
+  const viewId = typeof u.viewId === "string" ? u.viewId.trim() : "";
+  const reference = typeof u.reference === "string" ? u.reference.trim() : "";
+  return version && viewId ? { version, viewId, reference } : null;
+}
+
 function sanitizeDevice(raw) {
   if (!raw || typeof raw !== "object" || typeof raw.deviceId !== "string" || !raw.deviceId || raw.deviceId.length > 128) {
     return null;
@@ -86,6 +96,7 @@ function sanitizeDevice(raw) {
     name: sanitizeRemoteName(raw.name) || "Phone",
     status: typeof raw.status === "string" ? raw.status.slice(0, 16) : "pending",
     connected: raw.connected === true,
+    ready: raw.connected === true && raw.ready !== false,
   };
 }
 
@@ -95,6 +106,7 @@ export class RemoteService {
     sendToRenderer,
     getApiUrl = () => "",
     thumbnails = null,
+    onBibleUsage = null,
     actionTimeoutMs = ACTION_TIMEOUT_MS,
     startTimeoutMs = START_TIMEOUT_MS,
     maxRestarts = MAX_RESTARTS,
@@ -107,6 +119,9 @@ export class RemoteService {
     this.sendToRenderer = sendToRenderer;
     this.getApiUrl = getApiUrl;
     this.thumbnails = thumbnails;
+    this.bibleUsage = createBibleUsageReporter(onBibleUsage);
+    this.liveScriptureUsage = null;
+    this.stateSent = false;
     this.thumbnailsRunning = 0;
     this.actionTimeoutMs = actionTimeoutMs;
     this.startTimeoutMs = startTimeoutMs;
@@ -252,6 +267,7 @@ export class RemoteService {
     };
     this.devices.clear();
     this.locallyRevoked.clear();
+    this.stateSent = false;
     this.state = "on";
     for (const raw of result.devices || []) {
       const device = sanitizeDevice(raw);
@@ -286,6 +302,8 @@ export class RemoteService {
     await this.client.stop().catch(() => {});
     this.state = "off";
     this.tracker = new RemoteStateTracker();
+    this.liveScriptureUsage = null;
+    this.bibleUsage.clear();
     this.thumbnails?.clear?.();
     this.locallyRevoked.clear();
     this.message = "";
@@ -384,19 +402,46 @@ export class RemoteService {
     } else {
       snapshot = sanitizeRemoteSnapshot(raw);
     }
-    if (!this.tracker.update(snapshot, { stateOnly })) return false;
-    this.pushState(stateOnly);
-    return true;
+    const changed = this.tracker.update(snapshot, { stateOnly });
+    return this.publishTrackedState(raw.scripture, changed, stateOnly);
+  }
+
+  publishTrackedState(scripture, changed, stateOnly) {
+    // Private metadata is excluded from the tracker's comparison. Even a
+    // duplicate presentation can replace or remove a receipt for late joiners.
+    this.liveScriptureUsage = this.tracker.scripture?.text?.trim() ? extractBibleUsage(scripture) : null;
+    if (changed || !this.stateSent) this.pushState(stateOnly);
+    else this.reportLiveScriptureUsage();
+    return changed;
+  }
+
+  reportBibleUsage(usage, displayKind, deviceId) {
+    if (!usage) return;
+    void this.bibleUsage.report({ ...usage, displayKind, reference: `${deviceId}:${usage.reference}` });
+  }
+
+  reportLiveScriptureUsage(devices = this.devices.values()) {
+    if (this.state !== "on" || !this.stateSent || !this.liveScriptureUsage) return;
+    for (const device of devices) {
+      if (device.status !== "approved" || !device.connected || !device.ready) continue;
+      this.reportBibleUsage(this.liveScriptureUsage, "remote-live", device.deviceId);
+    }
   }
 
   pushState(stateOnly = false) {
     if (this.state !== "on" || !this.tracker.hasState) return;
-    this.client.notify("remote.updateState", this.tracker.toRpc({ stateOnly }));
+    // A dropped update needs a full schedule on the next publish. Until then
+    // the sidecar cannot show this snapshot, even to a newly connected phone.
+    const snapshot = this.tracker.toRpc({ stateOnly: stateOnly && this.stateSent });
+    this.stateSent = this.client.notify("remote.updateState", snapshot);
+    this.reportLiveScriptureUsage();
   }
 
   purgeBible() {
     // A previously requested slide list or command reply can also carry text.
     this.failRendererRequests();
+    this.liveScriptureUsage = null;
+    this.bibleUsage.clear();
     const tracker = this.tracker;
     const items = tracker.items.map(item => {
       if (item.kind !== "scripture") return item;
@@ -411,22 +456,22 @@ export class RemoteService {
     });
     // Send even when the schedule is unchanged. A phone can be browsing an
     // unrelated chapter without any Scripture on the live display.
-    if (this.state === "on" &&
-        !this.client.notify("remote.updateState", { ...tracker.toRpc(), purgeBible: true })) {
-      throw new Error("Could not send remote Bible purge.");
+    if (this.state === "on") {
+      this.stateSent = this.client.notify("remote.updateState", { ...tracker.toRpc(), purgeBible: true });
+      if (!this.stateSent) throw new Error("Could not send remote Bible purge.");
     }
   }
 
   // ---- Phone actions (requested by the sidecar) --------------------------
 
   /** The approved, currently connected device behind a request, or a rejection. */
-  authorize(params, generation = this.lookupGeneration) {
+  authorize(params, generation = this.lookupGeneration, connection = null) {
     if (this.state !== "on" || generation !== this.lookupGeneration) {
       throw remoteError("unavailable", "Remote access is unavailable.");
     }
     const deviceId = params?.deviceId;
     const device = typeof deviceId === "string" ? this.devices.get(deviceId) : null;
-    if (!device || device.status !== "approved" || !device.connected) {
+    if (!device || device.status !== "approved" || !device.connected || (connection && device !== connection)) {
       throw remoteError("unauthorized", "This device is not authorized.");
     }
     return device;
@@ -487,7 +532,7 @@ export class RemoteService {
 
   /** Read-only lookups: translations, books of a translation, one chapter. */
   async runBibleQuery(params) {
-    this.authorize(params);
+    const connection = this.authorize(params);
     const op = params?.op;
     if (!BIBLE_QUERY_OPS.has(op)) throw new RemoteRpcError(-32602, "invalid params");
     let request;
@@ -498,7 +543,7 @@ export class RemoteService {
     }
     const generation = this.lookupGeneration;
     const response = await this.askRenderer(`bible.${op}`, request);
-    this.authorize(params, generation);
+    this.authorize(params, generation, connection);
     if (response.timedOut || !response.ok || !response.data) {
       const code = response.code === "not_found" ? "not_found" : "unavailable";
       throw remoteError(code, "EMS could not look that up.");
@@ -515,6 +560,9 @@ export class RemoteService {
     }
     if (op === BIBLE_OP_BOOKS && data.books.length === 0) throw remoteError("not_found", "No such Bible.");
     if (op === BIBLE_OP_CHAPTER && data.verses.length === 0) throw remoteError("not_found", "No such chapter.");
+    if (op === BIBLE_OP_CHAPTER) {
+      this.reportBibleUsage(extractBibleUsage(response.data), "remote-browse", params.deviceId);
+    }
     return { op, data };
   }
 
@@ -550,7 +598,7 @@ export class RemoteService {
 
   /** Read-only slide list lookup for a scheduled or live presentation. */
   async runSlidesQuery(params) {
-    this.authorize(params);
+    const connection = this.authorize(params);
     const op = params?.op;
     if (!SLIDES_QUERY_OPS.has(op)) throw new RemoteRpcError(-32602, "invalid params");
     let request;
@@ -565,7 +613,7 @@ export class RemoteService {
     const generation = this.lookupGeneration;
     const revision = this.tracker.scheduleRevision;
     const response = await this.askRenderer(`slides.${op}`, request);
-    this.authorize(params, generation);
+    this.authorize(params, generation, connection);
     if (request.itemId && revision !== this.tracker.scheduleRevision) {
       throw remoteError("stale_schedule", "The schedule changed.");
     }
@@ -573,11 +621,16 @@ export class RemoteService {
       const code = ["not_found", "not_live"].includes(response.code) ? response.code : "unavailable";
       throw remoteError(code, "EMS could not read slides for that item.");
     }
+    let data;
     try {
-      return { op, data: sanitizeSlidesListResult(response.data) };
+      data = sanitizeSlidesListResult(response.data);
     } catch {
       throw remoteError("scripture_unavailable", "EMS could not send the complete passage.");
     }
+    if (data.kind === "scripture" && data.slides.length > 0) {
+      this.reportBibleUsage(extractBibleUsage(response.data), "remote-slides", params.deviceId);
+    }
+    return { op, data };
   }
 
   /** Step forward/back in the live presentation or jump to a specific slide. */
@@ -716,7 +769,8 @@ export class RemoteService {
               (pending.action !== "slides.step" && pending.action !== "bible.step")) {
             throw new TypeError("Missing remote command state");
           }
-          if (this.tracker.updateSlideState(payload.slideState)) this.pushState(true);
+          const changed = this.tracker.updateSlideState(payload.slideState);
+          this.publishTrackedState(payload.slideState.scripture, changed, true);
         }
       } catch {
         payload = { requestId: payload.requestId, ok: false, code: "unavailable" };
@@ -761,17 +815,28 @@ export class RemoteService {
         device.connected = false;
         if (device.status === "approved" || device.status === "pending") device.status = "revoking";
       }
-      next.set(device.deviceId, device);
+      // A roster refresh can rename a phone without replacing its connection.
+      const previous = this.devices.get(device.deviceId);
+      if (previous?.connected && device.connected && previous.status === device.status) {
+        next.set(device.deviceId, Object.assign(previous, device));
+      } else {
+        next.set(device.deviceId, device);
+      }
     }
     this.devices = next;
     this.emitStatus();
+    this.reportLiveScriptureUsage();
   }
 
   onConnection(params, connected) {
-    const device = typeof params?.deviceId === "string" ? this.devices.get(params.deviceId) : null;
-    if (!device) return;
-    device.connected = connected && device.status === "approved";
+    const previous = typeof params?.deviceId === "string" ? this.devices.get(params.deviceId) : null;
+    if (!previous) return;
+    // A replacement peer can open before the previous peer reports a close.
+    const approved = connected && previous.status === "approved";
+    const device = { ...previous, connected: approved, ready: approved && params.ready !== false };
+    this.devices.set(device.deviceId, device);
     this.emitStatus();
+    if (device.connected) this.reportLiveScriptureUsage([device]);
   }
 
   onStatusChanged(params) {
@@ -860,6 +925,8 @@ export class RemoteService {
     this.baseMessage = "";
     this.degraded = false;
     this.tracker = new RemoteStateTracker();
+    this.liveScriptureUsage = null;
+    this.bibleUsage.clear();
     this.thumbnails?.clear?.();
     this.cancelRestart();
     this.failRendererRequests();

@@ -11,7 +11,7 @@ Cloudflare Worker + Cloudflare Queues proxy for commercial API.Bible access in E
 - **Automatic catalog discovery:** Fetches all Bibles authorized for `API_BIBLE_KEY` with `GET /v1/bibles?include-full-details=true`; no manual translation list is required. The encrypted upstream catalog is cached for 30 minutes per Cloudflare data center, shared across devices and countries. Availability and attribution are applied per request.
 - **Encrypted content cache** keeps book, chapter and search records for up to six hours. An edge miss can reuse an encrypted record from another data center. Current catalog permissions are checked before serving cached content.
 - **Territorial & commercial enforcement:** Uses `request.cf.country` at the Cloudflare edge to enforce per-translation `countries` allowlists and Crown Copyright restrictions on the King James / Authorized Version (`GB`, `IM`, `JE`, `GG`, and UK Overseas Territories).
-- **FUMS v3 reporting:** Issues short-lived device-bound AES-GCM view receipts for every returned Scripture/search response and delivers actual view reports (`t`, `dId`, `sId`) asynchronously to `https://fums.api.bible/f3` via the `ems-bible-views` Cloudflare Queue with subrequest URL tracing disabled.
+- **FUMS v3 reporting** uses short-lived device-bound AES-GCM receipts for Scripture and search responses. Each receipt contains the FUMS token and a SHA-256 hash of the authenticated user ID (`uId`). The `ems-bible-views` Cloudflare Queue delivers view reports (`t`, `dId`, `sId`, `uId`) to `https://fums.api.bible/f3` with subrequest URL tracing disabled. Legacy receipts without `uId` remain valid until they expire.
 
 ## Endpoints
 

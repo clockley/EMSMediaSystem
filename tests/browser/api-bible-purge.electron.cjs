@@ -62,13 +62,16 @@ async function desktop() {
     bundle: true, platform: "browser", format: "iife", write: false,
   });
   await run(`
-    window.calls = {};
+    window.calls = { views: [] };
     window.windowControls = {};
-    window.electron = { webUtils: {}, attachCubicWaveShaper() {}, ipcRenderer: {
-      on: (channel, fn) => { calls[channel] = fn; },
-      send: (...args) => { if (args[0] === "bible-purge-complete") window.ack = args; },
-      invoke: async channel => channel === "get-setting" ? new Promise(() => {}) : {},
-    }};
+    window.electron = { webUtils: {}, attachCubicWaveShaper() {},
+      bibleAPI: { reportUsage(event) { calls.views.push(event); return { accepted: true }; } },
+      ipcRenderer: {
+        on: (channel, fn) => { calls[channel] = fn; },
+        send: (...args) => { if (args[0] === "bible-purge-complete") window.ack = args; },
+        invoke: async channel => channel === "get-setting" ? new Promise(() => {}) : {},
+      },
+    };
     ${bundle.outputFiles[0].text}
   `);
   const version = "apibible.a556c5305ee15c3f-01";
@@ -94,6 +97,10 @@ async function desktop() {
       el.id = id;
       el.textContent = entry.text;
     }
+    const workspace = document.getElementById("bibleWorkspace") || document.body.appendChild(document.createElement("div"));
+    workspace.id = "bibleWorkspace";
+    workspace.hidden = true;
+    r.bibleSearchState.active = true;
     r.scripturePresentation.dispatch({ type: "TAKE_REQUESTED", source: { id: "schedule:x", origin: "schedule", scheduleIndex: 0 } });
   })()`);
   // Search can show arbitrarily long matches. Check the actual layout at a
@@ -104,13 +111,20 @@ async function desktop() {
     results.hidden = false;
     results.style.cssText = "position:fixed;top:0;left:0;width:300px;height:200px;overflow:auto";
     const text = "fixture-removed <b>  語 ".repeat(90) + "last line";
-    renderSearch({ results: [{ version: "${version}", attribution: { abbreviation: "TEST" },
+    renderSearch({ results: [{ version: "${version}", attribution: { abbreviation: "TEST", viewId: "fixture-removed" },
       reference: "John 3:16", text }] });
     const span = results.querySelector(".bible-search-result-text");
     return span.textContent === text && !span.children.length && span.clientHeight > 100 &&
       span.scrollHeight <= span.clientHeight + 1 && results.scrollHeight > results.clientHeight &&
       results.querySelector(".bible-search-result-version").textContent === "TEST";
   })()`), true, "a full search result is readable in the scrolling list");
+  assert.equal(await run("calls.views.length"), 0);
+  assert.deepEqual(await run(`(() => {
+    document.getElementById("bibleWorkspace").hidden = false;
+    renderer.reportVisibleBibleWorkspaceUsage();
+    renderer.reportVisibleBibleWorkspaceUsage();
+    return calls.views.map(v => [v.viewId, v.displayKind]);
+  })()`), [["fixture-removed", "search"]]);
   const audience = hiddenWindow();
   const lower = hiddenWindow();
   const stage = await stageFixture();
@@ -119,7 +133,7 @@ async function desktop() {
   const ipcMain = new EventEmitter();
   const cleared = [];
   const context = {
-    mediaWindow: audience, lowerThirdWindow: lower, mediaWindowSlipstreamGeneration: 1,
+    mediaWindow: audience, lowerThirdWindow: lower, copyrightWindow: null, mediaWindowSlipstreamGeneration: 1,
     stageLayerCommands: new Map(), hasActiveAlerts: () => false,
     remoteService: { purgeBible: () => cleared.push("remote") },
     sendOutputLayer: (...args) => {
@@ -134,10 +148,13 @@ async function desktop() {
       );
     } } },
   };
-  vm.runInNewContext(source.slice(source.indexOf("const apiBibleOutputs"), source.indexOf("const bibleService =")), context);
+  const purgeEnd = source.indexOf("\n}", source.indexOf("async function purgeWebBibleDisplays()"));
+  vm.runInNewContext(source.slice(source.indexOf("const apiBibleOutputs"), purgeEnd + 2), context);
   for (const win of [audience, lower]) context.trackBibleOutput(win, { version });
   const outcome = await context.purgeWebBibleDisplays();
   assert.ok(outcome.remote && outcome.live && outcome.operator);
+  assert.equal(await run("renderer.reportVisibleBibleWorkspaceUsage(); calls.views.length"), 1,
+    "a purge must not resubmit a removed search view");
   assert.ok(audience.isDestroyed() && lower.isDestroyed());
   assert.deepEqual(cleared, ["remote", ["stage", "content", null]]);
   await stage.sent;

@@ -189,6 +189,7 @@ type DeviceInfo struct {
 	Name      string `json:"name"`
 	Status    string `json:"status"`
 	Connected bool   `json:"connected"`
+	Ready     bool   `json:"ready"`
 }
 
 // StartResult describes the freshly created pairing session.
@@ -228,6 +229,7 @@ type livePeer struct {
 	conn                   PeerConn
 	signaling              SignalConn    // protected by Service.mu, only during negotiation
 	ready                  chan struct{} // closed once conn is assigned
+	sentInitialState       bool          // protected by Service.mu
 
 	mu           sync.Mutex
 	open         bool
@@ -620,7 +622,8 @@ func (s *Service) devicesLocked() []DeviceInfo {
 		if s.revoked[d.PeerID] && (d.Status == "pending" || d.Status == "approved") {
 			d.Status = "revoking"
 		}
-		out = append(out, DeviceInfo{DeviceID: d.DeviceID, Name: protocol.SanitizeName(d.Name), Status: d.Status, Connected: connected})
+		out = append(out, DeviceInfo{DeviceID: d.DeviceID, Name: protocol.SanitizeName(d.Name), Status: d.Status,
+			Connected: connected, Ready: connected && lp.sentInitialState})
 	}
 	return sortedDevices(out)
 }

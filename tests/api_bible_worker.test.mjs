@@ -1076,6 +1076,21 @@ test("FUMS delivery uses manual redirects and retries rather than forwarding vie
   assert.equal(retried, true);
 });
 
+test("FUMS delivery omits malformed account IDs and still delivers legacy views", async () => {
+  const urls = [];
+  const messages = [undefined, "user_private", "A".repeat(64), sha256("user_test")].map((uId, index) => ({
+    body: { t: String(index), uId },
+    ack() {},
+    retry() { assert.fail("unexpected retry"); },
+  }));
+  await deliverViews({ messages }, async (url) => {
+    const { searchParams } = new URL(url);
+    urls[Number(searchParams.get("t"))] = searchParams.get("uId");
+    return new Response();
+  });
+  assert.deepEqual(urls, [null, null, null, sha256("user_test")]);
+});
+
 test("optional cache failures do not block freshly authorized Bible results", async (t) => {
   for (const operation of ["match", "delete", "put"]) {
     await t.test(operation, async (t) => {
@@ -1569,6 +1584,7 @@ test("Worker encrypts edge cache, enforces KJV UK Crown Copyright territory, and
     t: "fums-secret-token-jhn-3",
     dId: DEVICE_A,
     sId: SESSION_ID,
+    uId: sha256("user_test"),
   });
 
   const fumsDeliveries = [];
@@ -1596,6 +1612,8 @@ test("Worker encrypts edge cache, enforces KJV UK Crown Copyright territory, and
   assert.equal(parsedFums.searchParams.get("t"), "fums-secret-token-jhn-3");
   assert.equal(parsedFums.searchParams.get("dId"), DEVICE_A);
   assert.equal(parsedFums.searchParams.get("sId"), SESSION_ID);
+  assert.equal(parsedFums.searchParams.get("uId"), sha256("user_test"));
+  assert.ok(!fumsDeliveries[0].includes("user_test"));
 });
 
 test("chapterRows matches USX start markers to dotted text IDs and skips displayed verse numbers", () => {
@@ -2034,4 +2052,108 @@ test("account grants gate enrollment, renewal and all cached content, including 
   delete h.env.AUTH;
   assert.equal((await h.request()).status, 503);
   assert.equal(h.upstream.calls.length, count);
+});
+
+test("FUMS receipts bind per-user SHA-256 uId across cached chapters, search, and grant expiry", async () => {
+  const users = new Map([
+    ["grant-user-1", "user_alpha123"],
+    ["grant-user-2", "user_beta456"],
+  ]);
+  const { env, queued } = createEnv({
+    RECEIPT_SECRET: "test-receipt-secret-for-uid-binding-32b",
+    AUTH: {
+      authorize: (token, feature) =>
+        feature === "licensed_bible_translations" && users.has(token)
+          ? { userId: users.get(token) }
+          : null,
+    },
+  });
+  const cache = createMemoryCache();
+  const upstream = createUpstreamMock();
+  const clock = 1_700_000_000_000;
+
+  // User 1 fetches chapter and search; User 2 hits the same encrypted edge cache entry.
+  const chap1Req = makeWorkerRequest("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" });
+  chap1Req.headers.set("X-EMS-Access", "grant-user-1");
+  const chap1 = await (await serve(chap1Req, env, { fetch: upstream.fetchMock, cache, now: () => clock })).json();
+
+  const search1Req = makeWorkerRequest("/v1/search", { id: CSB_ID, query: "world" });
+  search1Req.headers.set("X-EMS-Access", "grant-user-1");
+  const search1 = await (await serve(search1Req, env, { fetch: upstream.fetchMock, cache, now: () => clock })).json();
+
+  const chap2Req = makeWorkerRequest("/v1/chapter", { id: CSB_ID, chapter: "JHN.3" });
+  chap2Req.headers.set("X-EMS-Access", "grant-user-2");
+  const chap2 = await (await serve(chap2Req, env, { fetch: upstream.fetchMock, cache, now: () => clock + 1000 })).json();
+
+  // Edge cache never stores raw user IDs or hashed user IDs.
+  for (const cachedResp of cache.store.values()) {
+    const rawCachedText = await cachedResp.clone().text();
+    for (const rawId of users.values()) {
+      assert.ok(!rawCachedText.includes(rawId));
+      assert.ok(!rawCachedText.includes(sha256(rawId)));
+    }
+  }
+
+  // /v1/view works without X-EMS-Access (after grant expiry) and preserves the receipt's uId.
+  for (const receipt of [chap1.receipt, search1.receipt, chap2.receipt]) {
+    const viewReq = makeWorkerRequest("/v1/view", { receipt, sessionId: SESSION_ID });
+    viewReq.headers.delete("X-EMS-Access");
+    const res = await serve(viewReq, env, { fetch: upstream.fetchMock, cache, now: () => clock + 2000 });
+    assert.equal(res.status, 202);
+  }
+  assert.deepEqual(queued, [
+    { t: "fums-secret-token-jhn-3", dId: DEVICE_A, sId: SESSION_ID, uId: sha256("user_alpha123") },
+    { t: "fums-secret-token-search", dId: DEVICE_A, sId: SESSION_ID, uId: sha256("user_alpha123") },
+    { t: "fums-secret-token-jhn-3", dId: DEVICE_A, sId: SESSION_ID, uId: sha256("user_beta456") },
+  ]);
+
+  // Verify search view delivery sends uId to fums.api.bible/f3 without leaking PII.
+  const sentUrls = [];
+  await deliverViews(
+    { messages: [{ body: queued[1], attempts: 1, ack() {}, retry() { throw new Error("unexpected retry"); } }] },
+    async (fumsUrl) => {
+      sentUrls.push(fumsUrl);
+      return new Response("", { status: 200 });
+    },
+  );
+  const parsedSearch = new URL(sentUrls[0]);
+  assert.equal(parsedSearch.searchParams.get("t"), "fums-secret-token-search");
+  assert.equal(parsedSearch.searchParams.get("uId"), sha256("user_alpha123"));
+  assert.ok(!sentUrls[0].includes("user_alpha123"));
+
+  // Legacy receipts without uId stay valid during rolling deploy; invalid uId values are rejected.
+  const { webcrypto } = await import("node:crypto");
+  const keyMaterial = await webcrypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`EMS:view:v1:${DEVICE_A.toLowerCase()}:${env.RECEIPT_SECRET}`),
+  );
+  const aesKey = await webcrypto.subtle.importKey("raw", keyMaterial, "AES-GCM", false, ["encrypt"]);
+  async function mint(payload) {
+    const iv = webcrypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(
+      await webcrypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, new TextEncoder().encode(JSON.stringify(payload))),
+    );
+    const out = new Uint8Array(iv.length + ct.length);
+    out.set(iv, 0);
+    out.set(ct, iv.length);
+    return Buffer.from(out).toString("base64");
+  }
+  const legacyReceipt = await mint({ token: "legacy-token", expires: clock + 60_000 });
+  const legacyRes = await serve(
+    makeWorkerRequest("/v1/view", { receipt: legacyReceipt, sessionId: SESSION_ID }),
+    env,
+    { fetch: upstream.fetchMock, cache, now: () => clock + 3000 },
+  );
+  assert.equal(legacyRes.status, 202);
+  assert.deepEqual(queued.at(-1), { t: "legacy-token", dId: DEVICE_A, sId: SESSION_ID });
+
+  for (const badUid of ["user_alpha123", "", "not-hex", "a".repeat(63), "A".repeat(64)]) {
+    const badReceipt = await mint({ token: "bad-token", expires: clock + 60_000, uId: badUid });
+    const badRes = await serve(
+      makeWorkerRequest("/v1/view", { receipt: badReceipt, sessionId: SESSION_ID }),
+      env,
+      { fetch: upstream.fetchMock, cache, now: () => clock + 3000 },
+    );
+    assert.equal(badRes.status, 400);
+  }
 });

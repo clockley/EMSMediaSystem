@@ -28,7 +28,7 @@ function harness() {
   const state = {
     mediaQueue: queue, currentQueueIndex: 0, previewCueIndex: -1,
     stageContentCache: {}, stageContentUpdateRevision: 0, stageWidgetsOwnerItem: null,
-    stageContentUpdatePending: null, stageNotesRefreshRevision: 0,
+    stageContentUpdatePending: null, stageNotesRefreshRevision: 0, stageLayerRevisions: new Map(),
     sent: [], mergeStageNotes, stageContentFromPresentation,
     setSharedRendererState(patch) { Object.assign(state, patch); },
     currentLiveQueueItem: () => state.mediaQueue[state.currentQueueIndex] || null,
@@ -48,7 +48,7 @@ function harness() {
     state[`isQueueItem${type}`] = (item) => item?.type === type.toLowerCase();
   }
   vm.createContext(state);
-  for (const name of ["beginStageContentUpdate", "finishStageContentUpdate",
+  for (const name of ["beginStageContentUpdate", "finishStageContentUpdate", "nextStageRevision",
     "stageNextContentForItem", "clearStageWidgetsIfLiveItemChanged",
     "syncStageContentFromQueueItem", "syncStageContentFromAudienceMessage", "refreshStageNotesForLiveItem"]) {
     vm.runInContext(productionFunction(name), state);
@@ -177,6 +177,39 @@ test("a delayed outgoing text update cannot overwrite the new audio Current", as
   assert.equal(await outgoing, false);
   assert.equal(s.stageContentCache.current, "Cued audio");
   assert.equal(s.stageContentCache.currentMedia.kind, "audio");
+});
+
+test("the stage snapshots its private view ID when it resolves the displayed text", async () => {
+  const s = harness();
+  const thumbnail = deferred();
+  s.resolveStageNextMedia = () => thumbnail.promise;
+  const message = { version: "apibible.test", text: "First verse", reference: "John 3", attribution: { viewId: "first" } };
+  const pending = s.syncStageContentFromAudienceMessage("bible", message);
+  message.attribution.viewId = "second";
+  message.reference = "John 4";
+  thumbnail.resolve(null);
+  await pending;
+  assert.deepEqual({ ...s.stageWebBibleUsage }, { version: "apibible.test", viewId: "first", reference: "John 3" });
+  assert.equal(s.sent[0].current, "First verse");
+  assert.equal(s.sent[0].apiBible, true);
+  assert.doesNotMatch(JSON.stringify(s.sent), /viewId|attribution/);
+});
+
+test("a purge cancels a pending Bible cue even before the stage cache changes", async () => {
+  const s = harness();
+  vm.runInContext(productionFunction("purgeApiBibleStageContent"), s);
+  const thumbnail = deferred();
+  s.stageContentCache.current = "Existing local cue";
+  s.resolveStageNextMedia = () => thumbnail.promise;
+  const pending = s.syncStageContentFromAudienceMessage("bible", {
+    version: "apibible.test", text: "Old chapter", attribution: { viewId: "removed" },
+  });
+  await s.purgeApiBibleStageContent({ stage: false, audience: false });
+  assert.equal(s.stageContentUpdatePending, null);
+  thumbnail.resolve(null);
+  assert.equal(await pending, false);
+  assert.equal(s.stageContentCache.current, "Existing local cue");
+  assert.equal(s.sent.length, 0);
 });
 
 test("standalone Show Now retains its own notes when the old schedule row changes", async () => {
@@ -385,6 +418,69 @@ function stageLayerHarness(sessionId = "old-session") {
   }
   return state;
 }
+
+test("stage delivery reports the sent passage even if a new cue is waiting for status", async () => {
+  const s = stageLayerHarness();
+  const views = [];
+  s.reportWebBibleUsage = event => views.push(event);
+  const reply = deferred();
+  s.deliverCommand = () => reply.promise;
+  const old = { version: "apibible.test", viewId: "old", reference: "John 3" };
+  s.stageWebBibleUsage = old;
+  const sent = s.sendStageLayer("content", { apiBible: true, current: "Old verse" });
+  assert.equal(views.length, 0);
+  assert.equal("viewId" in s.commands[0].payload, false);
+  s.stageWebBibleUsage = { ...old, viewId: "new", reference: "John 4" };
+  reply.resolve({ delivered: true });
+  await sent;
+  assert.deepEqual(views.map(event => ({ ...event })), [{ ...old, displayKind: "stage" }]);
+
+  await s.sendStageLayer("widgets", { apiBible: true });
+  await s.sendStageLayer("content", { apiBible: true }, "layer.clear");
+  await s.sendStageLayer("content", { apiBible: false });
+  await s.sendStageLayer("content", { apiBible: true, profile: "clock" });
+  s.deliverCommand = async () => ({ delivered: false, reason: "stage-closed" });
+  await s.sendStageLayer("content", { apiBible: true });
+  assert.equal(views.length, 1);
+});
+
+test("a stage session refresh cannot replay a replaced Bible cue", async () => {
+  for (const waitingForStatus of [false, true]) {
+    const s = stageLayerHarness(waitingForStatus ? "" : "old-session");
+    const reply = deferred();
+    const views = [];
+    s.reportWebBibleUsage = event => views.push(event);
+    if (waitingForStatus) s.getStatus = () => reply.promise;
+    else s.deliverCommand = () => reply.promise;
+    s.stageWebBibleUsage = waitingForStatus ? { viewId: "old" } : null;
+    const pending = s.sendStageLayer("content", { apiBible: true, current: "Old verse" });
+    s.stageWebBibleUsage = { viewId: "new" };
+    reply.resolve({ delivered: false, reason: "session-mismatch", sessionId: "new-session" });
+    assert.equal((await pending).reason, "superseded");
+    assert.equal(s.commands.length, waitingForStatus ? 0 : 1);
+    assert.equal(views.length, 0);
+  }
+});
+
+test("resetting stage invalidates Bible acknowledgements before the reset status arrives", async () => {
+  const s = stageLayerHarness();
+  vm.runInContext(productionFunction("resetStageContentForProjectChange"), s);
+  const status = deferred();
+  const reply = deferred();
+  const views = [];
+  Object.assign(s, {
+    stageContentUpdateRevision: 1, stageContentUpdatePending: null,
+    stageWebBibleUsage: { viewId: "old" }, reportWebBibleUsage: event => views.push(event),
+    getStatus: () => status.promise, deliverCommand: () => reply.promise,
+  });
+  const sent = s.sendStageLayer("content", { apiBible: true, current: "Old verse" });
+  const reset = s.resetStageContentForProjectChange();
+  reply.resolve({ delivered: true });
+  assert.equal((await sent).reason, "superseded");
+  assert.equal(views.length, 0);
+  status.resolve({ sessionId: "old-session" });
+  await reset;
+});
 
 test("stage revisions are reserved before reversed initial status responses", async () => {
   const s = stageLayerHarness("");

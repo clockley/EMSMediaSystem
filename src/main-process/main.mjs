@@ -379,6 +379,7 @@ const remoteRpcClient = new RemoteRpcClient({ app, devRoot: derivedRoot });
 // The control window restores the operator’s local Mobile Remote preference.
 const remoteService = new RemoteService({
   client: remoteRpcClient,
+  onBibleUsage: (event) => bibleService.reportUsage(event),
   sendToRenderer(channel, payload) {
     // Until the control window clears its copy, even a new lookup could
     // republish an old passage from the schedule.

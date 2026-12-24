@@ -512,6 +512,10 @@ func TestHelloSendsSnapshotAndState(t *testing.T) {
 	r := newRig(t)
 	r.pushState(4, 9)
 	p, _ := r.pairAndConnect()
+	if device := r.svc.Devices()[0]; !device.Connected || device.Ready {
+		t.Fatalf("unexpected device before hello: %+v", device)
+	}
+	before := r.main.count("remote.devicesChanged")
 	r.say(p, `{"v":1,"type":"hello","requestId":"h1"}`)
 	got := p.sentTypes()
 	want := []string{"hello", "schedule.snapshot", "presentation.state"}
@@ -526,6 +530,13 @@ func TestHelloSendsSnapshotAndState(t *testing.T) {
 		t.Fatal("state must carry the authoritative selection")
 	}
 	eventually(t, "deviceConnected", func() bool { return r.main.count("remote.deviceConnected") == 1 })
+	if !r.svc.Devices()[0].Ready || r.main.count("remote.devicesChanged") != before+1 {
+		t.Fatal("the initial presentation must mark the device ready")
+	}
+	r.say(p, `{"v":1,"type":"hello","requestId":"h2"}`)
+	if r.main.count("remote.devicesChanged") != before+1 {
+		t.Fatal("repeated hello must not announce the same connection again")
+	}
 }
 
 func TestActionsRequireHello(t *testing.T) {

@@ -92,6 +92,7 @@ import {
   normalizeScriptureReference,
   parseScriptureReference,
 } from "../shared/app-bible-reference-utils.mjs";
+import { createBibleUsageReporter } from "../shared/bible-usage.mjs";
 import { applyOperatorSelectionContrast } from "../shared/operator-selection-contrast.mjs";
 import {
   bindTransportTimeDisplay,
@@ -524,6 +525,7 @@ import {
   refreshBibleLookupPreview,
   renderBibleReferenceSuggestions,
   renderRecentScriptures,
+  reportVisibleBibleWorkspaceUsage,
   chooseBibleVersion,
   resolvedBibleEntryForItem,
   resolvedBibleStyleDefaults,
@@ -746,6 +748,7 @@ import {
   sendAudienceTextMessage,
   sendCachedStageContent,
   refreshStageNotesForLiveItem,
+  purgeApiBibleStageContent,
   resetStageContentForProjectChange,
   sendStageLayer,
   shouldApplyLiveTextClearState,
@@ -978,7 +981,6 @@ function attachElectronBridge() {
   on("bible-purge", async (_event, request) => {
     let ok = false;
     try {
-      reportedLiveWebBibleViews.clear();
       if (queueClearUndoSnapshot?.items.some(item => item.bible?.version?.startsWith("apibible."))) {
         invalidateQueueUndoToastAfterMutation();
       }
@@ -2713,25 +2715,18 @@ function dataTransferHasType(dataTransfer, mimeType) {
  * it in legacy/non-media modes instead of leaving a dead control.
  */
 
-const reportedLiveWebBibleViews = new Set();
+const { report: reportWebBibleUsage, clear: clearReportedWebBibleViews } =
+  createBibleUsageReporter((event) => bibleAPI.reportUsage(event));
 
 function reportLiveWebBibleUsage(type, payload) {
   const viewId = payload?.attribution?.viewId;
   if (!viewId || !String(payload?.bodyText || payload?.text || "").trim()) return;
-  const displayKind = type === "lower-third" ? "lower-third" : "live";
-  const reference = String(payload.reference || payload.referenceText || "").trim();
-  const dedupKey = `${viewId}:${displayKind}:${reference}`;
-  if (reportedLiveWebBibleViews.has(dedupKey)) return;
-  if (reportedLiveWebBibleViews.size >= 512) reportedLiveWebBibleViews.clear();
-  reportedLiveWebBibleViews.add(dedupKey);
-  void bibleAPI
-    ?.reportUsage?.({
-      version: String(payload.version || ""),
-      viewId: String(viewId),
-      displayKind,
-      reference,
-    })
-    ?.catch?.(() => {});
+  reportWebBibleUsage({
+    version: payload.version,
+    viewId,
+    displayKind: type === "lower-third" ? "lower-third" : "live",
+    reference: payload.reference || payload.referenceText || "",
+  });
 }
 
 function audienceTextMessageForSend(type, message, options = {}) {
@@ -4570,6 +4565,7 @@ export {
   restoreLivePreview,
   sendCachedStageContent,
   refreshStageNotesForLiveItem,
+  purgeApiBibleStageContent,
   resetStageContentForProjectChange,
   setPreviewStackSurface,
   stageContentCache,
@@ -4718,6 +4714,7 @@ export {
   refreshBibleLookupPreview,
   renderBibleReferenceSuggestions,
   renderRecentScriptures,
+  reportVisibleBibleWorkspaceUsage,
   chooseBibleVersion,
   resolvedBibleEntryForItem,
   resolvedBibleStyleDefaults,
@@ -4869,6 +4866,7 @@ export {
   currentMode,
   blocksToText,
   clampLowerThirdSegmentIndex,
+  clearReportedWebBibleViews,
   clearSongDragVisualState,
   clearTextFromPresentationMessage,
   clearTextObjectInlineStyles,
@@ -4966,6 +4964,7 @@ export {
   renderLowerThirdPreview,
   renderOperatorPreviewState,
   renderQueue,
+  reportWebBibleUsage,
   recordScheduledMediaPaths,
   resolveMediaLibraryDragItem,
   resolvedPreviewMessagesMatch,

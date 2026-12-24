@@ -129,6 +129,15 @@ export function currentRemoteScripture() {
     ...view,
     canPrev: source === "bible" || view.index > 0,
     canNext: source === "bible" || view.index < view.count - 1,
+    ...(message?.attribution?.viewId && view.text?.trim()
+      ? {
+          usage: {
+            version: String(message.version || ""),
+            viewId: String(message.attribution.viewId),
+            reference: String(view.reference || message.reference || "").trim(),
+          },
+        }
+      : {}),
   };
 }
 

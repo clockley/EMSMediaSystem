@@ -369,6 +369,7 @@ test("opening a project clears stage content and countdown before changing proje
     stageContentUpdateRevision: 0,
     stageContentUpdatePending: null,
     stageWidgetsOwnerItem: { id: "old" },
+    nextStageRevision(layer) { assert.equal(layer, "content"); },
     setSharedRendererState: (patch) => applied.push(patch),
     invoke: async () => ({ sessionId: "stage-session" }),
     sendStageLayer: async (...args) => layers.push(args),

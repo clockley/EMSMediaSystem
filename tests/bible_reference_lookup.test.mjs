@@ -368,6 +368,9 @@ test("Shift-click skips missing rows and late replies cannot restore a previous 
   const { context: c, api } = harness();
   Object.assign(c.state, { version, book: "John", chapter: 3 });
   const list = new Element();
+  list.hidden = false;
+  const views = [];
+  let visible = false;
   const handlers = new Map();
   list.addEventListener = (event, handler) => handlers.set(event, handler);
   list.querySelectorAll = () => list.children;
@@ -375,14 +378,17 @@ test("Shift-click skips missing rows and late replies cannot restore a previous 
   c.document.getElementById = id => id === "bibleVerseList" ? list : null;
   Object.assign(c, {
     biblePurgeGeneration: 0, bibleVerseListRequestId: 0, MAX_WEB_BIBLE_SELECTED_VERSES: 100,
+    bibleSearchState: { active: false }, isBibleWorkspaceVisible: () => visible,
+    reportWebBibleUsage: event => views.push(event),
     cancelBibleVersePreviewSync() {}, syncBibleVerseListSelection() {}, scheduleSelectedBibleVersePreview() {},
     escapeHtml: text => text,
   });
   vm.runInContext([
+    section("let renderedBibleBrowseView", "// A normal \"clear text\""),
     section("function selectedBibleVerseNumbers()", "function syncBibleVerseListSelection()"),
     section("async function renderBibleVerseList(", "async function refreshBibleBrowser("),
   ].join("\n"), c);
-  const chapter = { version, chapter: "3", verseRows: [
+  const chapter = { version, chapter: "3", attribution: { viewId: "third" }, verseRows: [
     { verseNumber: 1, verseEnd: 2, text: "Combined" }, { verseNumber: 4, text: "Fourth" },
   ] };
   api.getText = async () => chapter;
@@ -397,12 +403,17 @@ test("Shift-click skips missing rows and late replies cannot restore a previous 
   c.state.chapter = 4;
   const older = c.renderBibleVerseList();
   assert.equal(list.children.length, 0, "no clickable John 3 rows while loading John 4");
+  visible = true;
+  c.reportVisibleBibleWorkspaceUsage();
+  assert.equal(views.length, 0, "opening an empty list cannot report the removed chapter");
   c.state.chapter = 5;
-  api.getText = async () => ({ version, chapter: "5", verseRows: [{ verseNumber: 2, text: "New" }] });
+  api.getText = async () => ({ version, chapter: "5", attribution: { viewId: "fifth" },
+    verseRows: [{ verseNumber: 2, text: "New" }] });
   await c.renderBibleVerseList();
   slow.resolve({ ...chapter, chapter: "4" });
   assert.equal(await older, false);
   assert.deepEqual(list.children.map(row => row.dataset.text), ["New"]);
+  assert.deepEqual(views.map(view => [view.viewId, view.displayKind, view.reference]), [["fifth", "browse", "John 5"]]);
 });
 
 test("typing a new reference supersedes a verse click even if the original row is still selected", async () => {

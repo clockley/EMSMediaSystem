@@ -79,6 +79,7 @@ import {
   queueItemStageLabel,
   renderSongLowerThirdControls,
   renderSongSectionPreview,
+  reportWebBibleUsage,
   resolveQueueItemMediaPath,
   resolveThemeForTarget,
   resolvedAudienceBackgroundFields,
@@ -125,6 +126,7 @@ let stageWidgetsOwnerItem = null;
 let stageContentUpdateRevision = 0;
 let stageContentUpdatePending = null;
 let stageNotesRefreshRevision = 0;
+let stageWebBibleUsage = null;
 
 function beginStageContentUpdate() {
   const previous = stageContentUpdatePending;
@@ -317,11 +319,26 @@ async function clearStageWidgetsIfLiveItemChanged(item, nextServiceItem) {
   await sendStageLayer("widgets", {}, "layer.clear");
 }
 
+function purgeApiBibleStageContent({ stage, audience }) {
+  if (stage || audience || stageContentCache.apiBible) {
+    return resetStageContentForProjectChange(stageContentCache.profile);
+  }
+  // A cue waiting on a thumbnail or widget clear isn't in either cache yet.
+  // Cancel it without blanking the unrelated cue currently on stage.
+  if (stageContentUpdatePending?.apiBible) {
+    stageContentUpdateRevision++;
+    finishStageContentUpdate(stageContentUpdatePending);
+  }
+}
+
 async function resetStageContentForProjectChange(profile = "current-next") {
   const updateRevision = ++stageContentUpdateRevision;
+  // Invalidate outstanding content sends before waiting for the stage status.
+  nextStageRevision("content");
   stageContentUpdatePending?.complete();
   stageContentUpdatePending = null;
   stageWidgetsOwnerItem = null;
+  stageWebBibleUsage = null;
   const empty = {
     current: "Waiting for live content",
     currentMedia: null,
@@ -565,6 +582,7 @@ async function syncStageContentFromAudienceMessage(
   const update = beginStageContentUpdate();
   const updateRevision = update.revision;
   try {
+    update.apiBible = type === "bible" && String(message?.version || "").startsWith("apibible.");
     const presentation = livePresentationForStage(type, message, item);
     const itemIndex = item ? mediaQueue.indexOf(item) : -1;
     const payload = stageContentFromPresentation(
@@ -576,6 +594,15 @@ async function syncStageContentFromAudienceMessage(
         slides: presentation?.slides,
       },
     );
+    const usage = update.apiBible &&
+      message?.attribution?.viewId &&
+      String(message?.bodyText || message?.text || "").trim()
+        ? {
+            version: message.version,
+            viewId: String(message.attribution.viewId),
+            reference: String(message.reference || message.referenceText || payload.serviceItem || "").trim(),
+          }
+        : null;
     const nextSlide = payload.nextIsItem ? "" : payload.next || "";
     const nextContent = stageNextContentForItem(item, {
       nextSlide,
@@ -589,11 +616,12 @@ async function syncStageContentFromAudienceMessage(
     if (updateRevision !== stageContentUpdateRevision) return false;
     await clearStageWidgetsIfLiveItemChanged(item, payload.serviceItem);
     if (updateRevision !== stageContentUpdateRevision) return false;
+    stageWebBibleUsage = usage;
     setSharedRendererState({
       stageContentCache: {
         ...stageContentCache,
         ...payload,
-        apiBible: type === "bible" && String(message.version || "").startsWith("apibible."),
+        apiBible: update.apiBible,
         ...nextContent,
         nextMedia,
       },
@@ -629,6 +657,7 @@ async function syncStageContentFromQueueItem(
     // This generic path is also used when a text cue is lower-third-only and no
     // audience payload exists to build richer stage content. Explicitly reset
     // slide notes so content from the previous cue cannot linger.
+    stageWebBibleUsage = null;
     setSharedRendererState({
       stageContentCache: {
         ...stageContentCache,
@@ -732,14 +761,19 @@ async function sendStageLayer(
   allowSessionRefresh = true,
   reservedRevision = nextStageRevision(layer),
 ) {
+  // A newer cue can replace the cache before its own status lookup finishes.
+  // Keep this command's receipt private and paired with its original payload.
+  const apiBible = layer === "content" && type === "layer.set" && payload?.apiBible === true;
+  const usage = apiBible ? stageWebBibleUsage : null;
   if (!stageSessionIdCache) {
     const status = await invoke("get-output-status").catch(() => null);
-    if (stageLayerRevisions.get(layer) !== reservedRevision) {
+    if (stageLayerRevisions.get(layer) !== reservedRevision || (apiBible && usage !== stageWebBibleUsage)) {
       return { delivered: false, reason: "superseded" };
     }
     setSharedRendererState({ stageSessionIdCache: status?.sessionId || "" });
   }
   if (!stageSessionIdCache) return { delivered: false, reason: "stage-closed" };
+  const showsScripture = usage && payload.profile !== "clock";
   const command = createOutputCommand({
     commandId: globalThis.crypto?.randomUUID?.() || `stage-${Date.now()}-${Math.random()}`,
     sessionId: stageSessionIdCache,
@@ -757,12 +791,16 @@ async function sendStageLayer(
     return { delivered: false, reason: "superseded" };
   }
   if (result?.reason === "session-mismatch" && allowSessionRefresh) {
+    if (apiBible && usage !== stageWebBibleUsage) return { delivered: false, reason: "superseded" };
     // The stage window was recreated while this command was in flight (for
     // example the operator enabled the stage output mid-presentation). Adopt
     // the new session and resend once with the original revision so an older
     // payload cannot overtake a newer update to the same layer.
     setSharedRendererState({ stageSessionIdCache: result.sessionId || "" });
     return sendStageLayer(layer, payload, type, false, reservedRevision);
+  }
+  if (result?.delivered === true && showsScripture) {
+    reportWebBibleUsage({ ...usage, displayKind: "stage" });
   }
   return result;
 }
@@ -1584,6 +1622,7 @@ export {
   populateStageDisplaySelect,
   recentAlertMessages,
   refreshStageNotesForLiveItem,
+  purgeApiBibleStageContent,
   resetStageContentForProjectChange,
   rememberAudienceTextMessage,
   rememberRecentAlertMessage,

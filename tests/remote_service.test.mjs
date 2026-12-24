@@ -1026,3 +1026,260 @@ test("incomplete Scripture reads fail explicitly across the remote RPC boundary"
   }), "scripture_unavailable");
   await rejects(r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "list", itemId: "verse" }), "scripture_unavailable");
 });
+
+test("remote Scripture browsing, slide lists, and live views report FUMS usage without exposing metadata", async () => {
+  const usage = [];
+  const r = await connectedRig({ options: { onBibleUsage: (event) => usage.push(event) } });
+  const version = "apibible.a556c5305ee15c3f-01";
+  const chapterUsage = { version, viewId: "view-chapter-1", reference: "John 3" };
+  const slidesUsage = { version, viewId: "view-slides-1", reference: "John 3:16" };
+  const liveUsage = { version, viewId: "view-live-1", reference: "John 3:16" };
+
+  let onRequest = ({ action }) => {
+    if (action === "bible.chapter") {
+      return {
+        ok: true,
+        data: { verses: [{ n: 16, text: "For God so loved the world" }], credit: "CSB © Holman", usage: chapterUsage },
+      };
+    }
+    if (action === "slides.list") {
+      return {
+        ok: true,
+        data: {
+          kind: "scripture",
+          title: "John 3:16",
+          credit: "CSB © Holman",
+          count: 1,
+          slides: [{ index: 0, label: "John 3:16", text: "For God so loved the world" }],
+          usage: slidesUsage,
+        },
+      };
+    }
+    return { ok: true };
+  };
+  answerRenderer(r, (payload) => onRequest(payload));
+
+  // remote-browse reports usage and strips internal usage metadata from the response.
+  const chapter = await r.client.fromSidecar("bible.query", {
+    deviceId: "dev1", op: "chapter", version, book: "John", chapter: 3,
+  });
+  assert.equal("usage" in chapter.data, false);
+  assert.deepEqual(usage.at(-1), {
+    version, viewId: "view-chapter-1", displayKind: "remote-browse", reference: "dev1:John 3",
+  });
+
+  // remote-slides reports usage and strips internal usage metadata from the response.
+  const slides = await r.client.fromSidecar("slides.query", { deviceId: "dev1", op: "list", itemId: "verse" });
+  assert.equal("usage" in slides.data, false);
+  assert.deepEqual(usage.at(-1), {
+    version, viewId: "view-slides-1", displayKind: "remote-slides", reference: "dev1:John 3:16",
+  });
+
+  // remote-live reports once per connected approved phone and strips usage from toRpc().
+  const scripture = {
+    source: "schedule",
+    itemId: "verse",
+    reference: "John 3:16",
+    version: "CSB",
+    text: "For God so loved the world",
+    credit: "CSB © Holman",
+    index: 0,
+    count: 1,
+    canPrev: false,
+    canNext: false,
+    usage: liveUsage,
+  };
+  r.service.publishState(snapshot({ liveItemId: "verse", scripture }));
+  assert.equal("usage" in r.client.notifications.at(-1).params.scripture, false);
+  assert.deepEqual(usage.at(-1), {
+    version, viewId: "view-live-1", displayKind: "remote-live", reference: "dev1:John 3:16",
+  });
+  const countAfterFirst = usage.length;
+  // Repeat publish for same device/view does not double count.
+  r.service.publishState(snapshot({ liveItemId: "verse", scripture }));
+  assert.equal(usage.length, countAfterFirst);
+
+  // Late-connecting second approved device receives its own remote-live report.
+  r.client.note("remote.devicesChanged", {
+    devices: [
+      { deviceId: "dev1", name: "Phone 1", status: "approved", connected: true },
+      { deviceId: "dev2", name: "Phone 2", status: "approved", connected: false },
+    ],
+  });
+  assert.equal(usage.length, countAfterFirst);
+  r.client.note("remote.deviceConnected", { deviceId: "dev2", ready: false });
+  assert.equal(usage.length, countAfterFirst, "opening a channel does not send Scripture until hello");
+  r.client.note("remote.devicesChanged", {
+    devices: [
+      { deviceId: "dev1", status: "approved", connected: true, ready: true },
+      { deviceId: "dev2", status: "approved", connected: true, ready: true },
+    ],
+  });
+  assert.deepEqual(usage.at(-1), {
+    version, viewId: "view-live-1", displayKind: "remote-live", reference: "dev2:John 3:16",
+  });
+
+  // textUnavailable does not report live usage.
+  const countBeforeUnavailable = usage.length;
+  r.service.publishState(snapshot({
+    liveItemId: "verse",
+    scripture: { ...scripture, text: "", textUnavailable: true },
+  }));
+  assert.equal(usage.length, countBeforeUnavailable);
+
+  // Compact slide step updates liveScriptureUsage and reports new viewId.
+  const steppedUsage = { version, viewId: "view-live-2", reference: "John 3:17" };
+  r.service.publishState(snapshot({
+    liveItemId: "verse",
+    scripture: { ...scripture, count: 2, canNext: true },
+    slides: { ...scripture, kind: "scripture", title: "John 3:16", label: "John 3:16", count: 2, canNext: true },
+  }));
+  const countBeforeStep = usage.length;
+  onRequest = () => ({
+    ok: true,
+    slideState: {
+      slides: {
+        source: "schedule", itemId: "verse", kind: "scripture", title: "John 3:17", label: "John 3:17",
+        text: "For God did not send", credit: "CSB © Holman", index: 1, count: 2, canPrev: true, canNext: false,
+      },
+      scripture: {
+        source: "schedule", itemId: "verse", reference: "John 3:17", version: "CSB",
+        text: "For God did not send", credit: "CSB © Holman", index: 1, count: 2, canPrev: true, canNext: false,
+        usage: steppedUsage,
+      },
+    },
+  });
+  await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "verse" });
+  assert.deepEqual(usage.slice(countBeforeStep), [
+    { version, viewId: "view-live-2", displayKind: "remote-live", reference: "dev1:John 3:17" },
+    { version, viewId: "view-live-2", displayKind: "remote-live", reference: "dev2:John 3:17" },
+  ]);
+
+  // purgeBible clears pending liveScriptureUsage so later connections cannot report purged views.
+  const countBeforePurge = usage.length;
+  r.service.purgeBible();
+  r.client.note("remote.deviceConnected", { deviceId: "dev2" });
+  assert.equal(usage.length, countBeforePurge);
+});
+
+test("duplicate snapshots and compact steps remove obsolete usage data for late connections", async () => {
+  for (const step of [false, true]) {
+    const usage = [];
+    const r = await connectedRig({ options: { onBibleUsage: event => usage.push(event) } });
+    const scripture = {
+      source: "schedule", itemId: "verse", text: "Test verse", reference: "John 3:16", count: 2, canNext: true,
+    };
+    const slides = { ...scripture, kind: "scripture" };
+    r.service.publishState(snapshot({
+      liveItemId: "verse", slides, scripture: { ...scripture,
+        usage: { version: "apibible.test", viewId: "old", reference: scripture.reference } },
+    }));
+    assert.equal(usage.length, 1);
+    if (step) {
+      answerRenderer(r, () => ({ ok: true, slideState: { slides, scripture } }));
+      await r.client.fromSidecar("slides.act", { deviceId: "dev1", op: "step", direction: 1, itemId: "verse" });
+    } else {
+      assert.equal(r.service.publishState(snapshot({ liveItemId: "verse", slides, scripture })), false);
+    }
+    r.client.note("remote.devicesChanged", {
+      devices: [{ deviceId: "dev2", status: "approved", connected: true }],
+    });
+    assert.equal(usage.length, 1);
+  }
+});
+
+test("a dropped remote publication waits for a successful full snapshot before reporting", async () => {
+  const usage = [];
+  const r = await connectedRig({ options: { onBibleUsage: event => usage.push(event) } });
+  const notify = r.client.notify;
+  r.client.notify = () => false;
+  const state = { stateOnly: true, scripture: {
+    source: "bible", text: "Test verse", usage: { version: "apibible.test", viewId: "view" },
+  } };
+  r.service.publishState(state);
+  r.client.note("remote.deviceConnected", { deviceId: "dev1" });
+  assert.equal(usage.length, 0);
+  r.client.notify = notify;
+  r.service.publishState(state);
+  assert.ok(r.client.notifications.at(-1).params.items);
+  assert.equal(usage.length, 1);
+});
+
+test("a reporting failure cannot fail a remote request or suppress the next attempt", async () => {
+  let attempts = 0;
+  const r = await connectedRig({ options: { onBibleUsage() {
+    attempts++;
+    if (attempts === 1) throw new Error("offline");
+    if (attempts === 2) return Promise.reject(new Error("disconnected"));
+    return { accepted: true };
+  } } });
+  const version = "apibible.test";
+  answerRenderer(r, () => ({ ok: true, data: {
+    verses: [{ n: 1, text: "Test verse" }], usage: { version, viewId: "view" },
+  } }));
+  for (let i = 0; i < 4; i++) {
+    const result = await r.client.fromSidecar("bible.query", {
+      deviceId: "dev1", op: "chapter", version, book: "John", chapter: 3,
+    });
+    assert.equal(result.data.verses[0].text, "Test verse");
+  }
+  assert.equal(attempts, 3);
+});
+
+test("only the requesting connection can finish a remote Scripture lookup", async () => {
+  const version = "apibible.test";
+  for (const [method, request, data] of [
+    ["bible.query", { op: "chapter", version, book: "John", chapter: 3 }, { verses: [{ n: 1, text: "Verse" }] }],
+    ["slides.query", { op: "list", itemId: "verse" }, { kind: "scripture", slides: [{ index: 0, text: "Verse" }] }],
+  ]) {
+    for (const change of ["disconnect", "reconnect", "replace", "refresh"]) {
+      const usage = [];
+      const r = await connectedRig({ options: { onBibleUsage: event => usage.push(event) } });
+      const deviceId = "dev1";
+      const pending = r.client.fromSidecar(method, { deviceId, ...request });
+      const requestId = r.sent.at(-1).payload.requestId;
+      r.service.handleRendererResponse({ requestId, ok: true, data: { ...data, usage: { version, viewId: "view" } } });
+      if (change === "disconnect" || change === "reconnect") r.client.note("remote.deviceDisconnected", { deviceId });
+      if (change === "reconnect" || change === "replace") r.client.note("remote.deviceConnected", { deviceId });
+      if (change === "refresh") {
+        r.client.note("remote.devicesChanged", { devices: [{ deviceId, name: "Renamed", status: "approved", connected: true }] });
+        await pending;
+        assert.equal(usage.length, 1);
+      } else {
+        await rejects(pending, "unauthorized");
+        assert.equal(usage.length, 0);
+      }
+    }
+  }
+});
+
+test("failed or purged remote Scripture queries do not report FUMS usage", async () => {
+  const usage = [];
+  const r = await connectedRig({ options: { onBibleUsage: (event) => usage.push(event) } });
+  const version = "apibible.a556c5305ee15c3f-01";
+  const chapterUsage = { version, viewId: "view-fail", reference: "John 3" };
+
+  // Validation failure (incomplete chapter) must not report usage.
+  answerRenderer(r, () => ({
+    ok: true,
+    data: { verses: [{ n: 1, text: "words" }, { n: 2, text: "語".repeat(100000) }], usage: chapterUsage },
+  }));
+  await rejects(r.client.fromSidecar("bible.query", {
+    deviceId: "dev1", op: "chapter", version, book: "John", chapter: 3,
+  }), "scripture_unavailable");
+  assert.equal(usage.length, 0);
+
+  // Purge during query must not report usage.
+  const pending = r.client.fromSidecar("bible.query", {
+    deviceId: "dev1", op: "chapter", version, book: "John", chapter: 3,
+  });
+  const reqId = r.sent.at(-1).payload.requestId;
+  r.service.handleRendererResponse({
+    requestId: reqId,
+    ok: true,
+    data: { verses: [{ n: 1, text: "words" }], credit: "CSB", usage: chapterUsage },
+  });
+  r.service.purgeBible();
+  await rejects(pending, "unavailable");
+  assert.equal(usage.length, 0);
+});

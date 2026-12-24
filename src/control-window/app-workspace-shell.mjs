@@ -137,6 +137,7 @@ import {
   renderDeckPageStrip,
   renderGlobalNavigationState,
   renderRecentScriptures,
+  reportVisibleBibleWorkspaceUsage,
   renderSlideCanvas,
   renderSlideEditorState,
   renderSongSectionPreview,
@@ -532,6 +533,7 @@ function showBibleWorkspace() {
   setPreviewStackSurface(PREVIEW_SURFACE_BIBLE);
   installBibleWorkspaceEventGuards();
   pauseInactivePreviewBehindWorkspace();
+  reportVisibleBibleWorkspaceUsage();
 }
 
 function hideBibleWorkspace() {
@@ -746,6 +748,7 @@ function installBibleMediaControls() {
   const searchScopeSelect = document.getElementById("bibleSearchScopeSelect");
   if (!versionSelect || versionSelect.dataset.bibleBound === "1") return;
   versionSelect.dataset.bibleBound = "1";
+  document.addEventListener("visibilitychange", reportVisibleBibleWorkspaceUsage);
   installBibleVerseNavigation();
   installBibleWorkspaceEventGuards();
   installSongsWorkspaceEventGuards();
