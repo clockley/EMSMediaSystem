@@ -22,11 +22,10 @@ export class AuthService {
     this.pendingVerificationUrl = "";
   }
 
-  // Only the trusted main process can request grants. Never send one to an
-  // alternate Worker configured in Preferences, including a loopback server.
+  // Only the official Bible service may receive a subscription grant.
   webBibleGrant(origin) {
     if (origin !== DEFAULT_EMS_BIBLE_WORKER_ORIGIN) {
-      throw new Error("Use https://bible-api.ems.church to access Web Bibles.");
+      throw new Error("Invalid Web Bible service address.");
     }
     return this.client.call("auth.grant", ["licensed_bible_translations"]);
   }

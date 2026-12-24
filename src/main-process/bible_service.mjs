@@ -12,7 +12,6 @@ import {
   API_BIBLE_PROVIDER_ID,
   DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
   LOCAL_BIBLE_PROVIDER_ID,
-  normalizeEmsBibleWorkerOrigin,
   parseBibleProviderVersion,
   registerKnownWebBibleProviderId,
 } from "../shared/bible-providers.mjs";
@@ -129,14 +128,14 @@ export function createSidecarWebBibleProvider({
       const list = await webBibleRpcClient.call("bible.getVersions", [providerId]);
       return Array.isArray(list) ? list.filter((v) => v?.provider === providerId) : [];
     },
-    async status({ deviceId, isConfigured, savedOrigin }) {
+    async status({ deviceId, isConfigured }) {
       if (!webBibleRpcClient?.isAvailable?.()) {
         return {
           providerId,
           kind: "web",
           displayName,
           defaultOrigin,
-          origin: savedOrigin || defaultOrigin,
+          origin: defaultOrigin,
           deviceId,
           connected: false,
           configured: Boolean(isConfigured),
@@ -153,7 +152,7 @@ export function createSidecarWebBibleProvider({
           kind: "web",
           displayName,
           defaultOrigin,
-          origin: savedOrigin || defaultOrigin,
+          origin: defaultOrigin,
           deviceId,
           connected: false,
           configured: false,
@@ -172,7 +171,7 @@ export function createSidecarWebBibleProvider({
         kind: "web",
         displayName,
         defaultOrigin,
-        origin: match?.origin || savedOrigin || defaultOrigin,
+        origin: defaultOrigin,
         deviceId,
         connected: Boolean(match?.connected),
         configured: true,
@@ -217,7 +216,6 @@ export class BibleService {
     onProvidersChanged = () => {},
     onCachePurge = async () => {},
     logPurge = async () => {},
-    allowLoopbackHttp = false,
     platform = process.platform,
   }) {
     this.bibleRpcClient = bibleRpcClient;
@@ -233,7 +231,6 @@ export class BibleService {
     this.purgeGeneration = 0;
     this.purgeRevision = null;
     this.purgeDeadline = 0;
-    this.allowLoopbackHttp = Boolean(allowLoopbackHttp);
     this.platform = platform;
     this.providers = new Map();
     this.allowedAttributionUrls = new Map();
@@ -378,9 +375,8 @@ export class BibleService {
       // The local ID scopes keyring entries; the server-issued ID identifies API requests.
       const localId = await this.ensureDeviceId();
       const record = this.readStoredWebSettings().providers?.[provider.id] || {};
-      const origin = normalizeEmsBibleWorkerOrigin(input.origin || record.origin || provider.defaultOrigin, {
-        allowLoopbackHttp: this.allowLoopbackHttp,
-      });
+      // The provider owns the endpoint. Older settings and IPC calls may still include an origin.
+      const origin = provider.defaultOrigin;
       await this.authorizeWebBible(origin, invoke);
       const saved = record.encrypted
         ? this.decryptSecretObject(record.encrypted)
@@ -415,7 +411,7 @@ export class BibleService {
       let status;
       if (suppliedToken) status = await provider.configure({ origin, token, deviceId }, invoke);
       if (changed) await invoke("webBible.credentials.set", [provider.id, localId, { origin, token }]);
-      await this.saveProviderRecord(provider.id, { origin, keyring: true, deviceId, expiresAt });
+      await this.saveProviderRecord(provider.id, { keyring: true, deviceId, expiresAt });
       if (!suppliedToken) {
         try {
           status = await provider.configure({ origin, token, deviceId }, invoke);
@@ -425,7 +421,7 @@ export class BibleService {
           enrolled = await invoke("webBible.enrollProvider", [provider.id, { origin }]);
           await invoke("webBible.credentials.set", [provider.id, localId, { origin, token: enrolled.token }]);
           await this.saveProviderRecord(provider.id, {
-            origin, keyring: true, deviceId: enrolled.deviceId, expiresAt: enrolled.expiresAt,
+            keyring: true, deviceId: enrolled.deviceId, expiresAt: enrolled.expiresAt,
           });
           status = await provider.configure({ origin, token: enrolled.token, deviceId: enrolled.deviceId }, invoke);
         }
@@ -476,7 +472,7 @@ export class BibleService {
       await invoke("webBible.credentials.delete", [provider.id, localId]).catch(() => {
         this.connectionErrors.set(provider.id, "Computer removed. Could not delete the saved Web Bible credential.");
       });
-      await this.saveProviderRecord(provider.id, { origin: current?.origin || provider.defaultOrigin, disabled: true });
+      await this.saveProviderRecord(provider.id, { disabled: true });
     }
     this.onProvidersChanged();
   }
@@ -505,7 +501,7 @@ export class BibleService {
     const account = this.accountGeneration;
     try {
       if (!reporting) {
-        await this.authorizeWebBible(record?.origin || provider.defaultOrigin,
+        await this.authorizeWebBible(provider.defaultOrigin,
           (method, params) => this.webBibleRpcClient.call(method, params));
         if (generation !== this.purgeGeneration) throw new Error("Web Bible cache was cleared.");
       }
@@ -529,7 +525,7 @@ export class BibleService {
       await this.serializeProviderOperation(async () => {
         const current = this.readStoredWebSettings().providers?.[provider.id];
         if (this.closed || account !== this.accountGeneration || generation !== this.purgeGeneration || !current?.expiresAt ||
-            current.origin !== record.origin || this.connectionErrors.has(provider.id)) throw error;
+            this.connectionErrors.has(provider.id)) throw error;
         // Concurrent reads can all receive a 401 for the same credential generation.
         if (this.credentialGeneration === credentialGeneration) {
           await this.connectWebProvider(provider, {}, { rejectedDeviceId: record.deviceId });
@@ -720,13 +716,11 @@ export class BibleService {
     for (const provider of this.providers.values()) {
       const record = providerRecords[provider.id];
       const isConfigured = Boolean(record?.keyring || record?.encrypted);
-      const savedOrigin = typeof record?.origin === "string" ? record.origin : "";
       try {
         statuses.push(
           { ...await provider.status({
             deviceId: record?.deviceId || deviceId,
             isConfigured,
-            savedOrigin,
           }),
             disabled: Boolean(record?.disabled),
             ...(this.connectionErrors.has(provider.id) ? { lastError: this.connectionErrors.get(provider.id) } : {}),
@@ -738,7 +732,7 @@ export class BibleService {
           kind: provider.kind,
           displayName: provider.displayName,
           defaultOrigin: provider.defaultOrigin || DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
-          origin: savedOrigin || provider.defaultOrigin || DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
+          origin: provider.defaultOrigin || DEFAULT_EMS_BIBLE_WORKER_ORIGIN,
           deviceId,
           connected: false,
           configured: isConfigured,
@@ -767,10 +761,9 @@ export class BibleService {
     await this.serializeProviderOperation(async () => {
       if (input === null) {
         const localId = await this.ensureDeviceId();
-        const record = this.readStoredWebSettings().providers?.[providerId];
         await this.webBibleRpcClient.call("webBible.credentials.delete", [providerId, localId], { skipSeed: true });
         await provider.configure(null);
-        await this.saveProviderRecord(providerId, { origin: record?.origin || provider.defaultOrigin, disabled: true });
+        await this.saveProviderRecord(providerId, { disabled: true });
         this.credentialGeneration++;
         this.connectionErrors.delete(providerId);
         this.retryAfter.delete(providerId);
@@ -809,10 +802,7 @@ export class BibleService {
     return this.serializeProviderOperation(async () => {
       if (this.closed || account !== this.accountGeneration) throw new Error("Web Bible account changed.");
       const invoke = (method, params) => this.webBibleRpcClient.call(method, params, { skipSeed: true });
-      const record = this.readStoredWebSettings().providers?.[provider.id];
-      const origin = normalizeEmsBibleWorkerOrigin(record?.origin || provider.defaultOrigin, {
-        allowLoopbackHttp: this.allowLoopbackHttp,
-      });
+      const origin = provider.defaultOrigin;
       await this.authorizeWebBible(origin, invoke);
       const result = targetId
         ? await invoke("webBible.removeDevice", [provider.id, origin, targetId])
@@ -845,8 +835,7 @@ export class BibleService {
     let reason = "expiry";
     if (Date.now() < this.purgeDeadline) {
       try {
-        const record = this.readStoredWebSettings().providers?.[API_BIBLE_PROVIDER_ID];
-        const origin = normalizeEmsBibleWorkerOrigin(record?.origin, { allowLoopbackHttp: this.allowLoopbackHttp });
+        const origin = this.providers.get(API_BIBLE_PROVIDER_ID).defaultOrigin;
         try {
           await this.getWebBibleGrant(origin);
         } catch (error) {

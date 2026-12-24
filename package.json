@@ -1,6 +1,6 @@
 {
   "name": "emsmediasystem",
-  "version": "6.6.1",
+  "version": "6.6.3-beta.1",
   "description": "Church and worship media presentation software for Linux and Windows",
   "homepage": "https://ems.church",
   "desktopName": "church.ems.app.desktop",

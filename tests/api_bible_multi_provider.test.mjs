@@ -10,13 +10,12 @@ import test from "node:test";
 
 import { accountDevicesStore, newInstallation, nonceStore } from "./helpers/bible-signatures.mjs";
 import { serve } from "../cloud/bible-api/src/index.mjs";
-import { BibleService, WEB_BIBLE_SETTINGS_KEY } from "../src/main-process/bible_service.mjs";
+import { BibleService, createSidecarWebBibleProvider, WEB_BIBLE_SETTINGS_KEY } from "../src/main-process/bible_service.mjs";
 import { WebBibleRpcClient } from "../src/main-process/web_bible_rpc_client.mjs";
 import { loadEmprojSnapshot, saveEmprojSnapshot } from "../src/main-process/emproj.mjs";
 import { scriptureDisplayReference } from "../src/shared/app-bible-reference-utils.mjs";
 import {
   bibleVersionOptionLabel,
-  normalizeEmsBibleWorkerOrigin,
   parseBibleProviderVersion,
   registerKnownWebBibleProviderId,
 } from "../src/shared/bible-providers.mjs";
@@ -49,19 +48,7 @@ function createFakeSafeStorage({ backend = "gnome_libsecret", available = true }
   };
 }
 
-test("ems.church Worker origin validator and multi-provider version helpers", () => {
-  assert.equal(normalizeEmsBibleWorkerOrigin(""), "https://bible-api.ems.church");
-  assert.equal(
-    normalizeEmsBibleWorkerOrigin("https://bible-api.ems.church/"),
-    "https://bible-api.ems.church",
-  );
-  assert.equal(
-    normalizeEmsBibleWorkerOrigin("https://eu-bible.ems.church"),
-    "https://eu-bible.ems.church",
-  );
-  assert.throws(() => normalizeEmsBibleWorkerOrigin("https://api.example.org"), /ems\.church/);
-  assert.throws(() => normalizeEmsBibleWorkerOrigin("http://bible-api.ems.church"), /HTTPS/);
-
+test("multi-provider version helpers", () => {
   assert.deepEqual(parseBibleProviderVersion("KJV"), {
     providerId: "local",
     remoteVersionId: "KJV",
@@ -237,8 +224,7 @@ async function createHarness(t, { safeStorage = null } = {}) {
     assert.deepEqual(serverErrors, []);
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
-  // Set only the test origin before startup; no token or device is provisioned.
-  const settingsState = { [WEB_BIBLE_SETTINGS_KEY]: { providers: { apibible: { origin } } } };
+  const settingsState = { [WEB_BIBLE_SETTINGS_KEY]: { providers: { apibible: {} } } };
   const settingsWrites = [];
 
   const localClient = {
@@ -315,9 +301,9 @@ async function createHarness(t, { safeStorage = null } = {}) {
       safeStorage,
       onCachePurge: () => ({ operator: true, remote: true, live: true }),
       openExternal: async (url) => { openedUrls.push(url); },
-      allowLoopbackHttp: true,
       platform: "linux",
     });
+    bibleService.registerProvider(createSidecarWebBibleProvider({ webBibleRpcClient: webClient, defaultOrigin: origin }));
     const service = bibleService;
     t.after(async () => {
       const child = service.webBibleRpcClient.child;
@@ -359,6 +345,31 @@ function assertNoSecrets(harness, ...values) {
     if (secret) assert.ok(!serialized.includes(secret), "Settings and public results must not expose secrets");
   }
 }
+
+test("Web Bibles ignore saved and renderer-supplied URLs and replace credentials for other origins", async t => {
+  const h = await createHarness(t);
+  const oldOrigin = "https://other.ems.church";
+  h.settingsState[WEB_BIBLE_SETTINGS_KEY].deviceId = LOCAL_DEVICE_ID;
+  Object.assign(h.record, { origin: oldOrigin, keyring: true });
+  h.credentials.entries.set("apibible:" + LOCAL_DEVICE_ID, { origin: oldOrigin, token: LEGACY_TOKEN });
+
+  const status = await h.status();
+  assert.equal(status.connected, true);
+  assert.equal(status.origin, h.origin);
+  assert.equal(h.requests[0].authorization, null);
+  assert.equal(h.credential.origin, h.origin);
+  assert.notEqual(h.credential.token, LEGACY_TOKEN);
+  assert.ok(!("origin" in h.record));
+
+  await h.configure({ origin: oldOrigin });
+  assert.equal(h.issued.length, 1);
+  assert.ok(!("origin" in h.record));
+  h.record.origin = oldOrigin;
+  await h.service.listAccountDevices();
+  const health = t.mock.method(globalThis, "fetch", async () => ({ ok: false }));
+  await h.service.checkWebCache();
+  assert.equal(health.mock.calls[0].arguments[0], h.origin + "/v1/health");
+});
 
 test("BibleService automatically enrolls and routes across local, API.Bible, and custom providers", async (t) => {
   const harness = await createHarness(t, { safeStorage: createFakeSafeStorage({ backend: "basic_text" }) });
@@ -418,7 +429,7 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
   const { deviceId, accessToken, expiresAt } = harness.issued[0];
   assert.notEqual(initialProviders.deviceId, deviceId);
   assert.equal(apiStatus.deviceId, deviceId);
-  assert.deepEqual(harness.record, { origin: harness.origin, keyring: true, deviceId, expiresAt });
+  assert.deepEqual(harness.record, { keyring: true, deviceId, expiresAt });
   assert.deepEqual(harness.credential, { origin: harness.origin, token: accessToken });
   assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["get", "set"]);
   assert.deepEqual(harness.handshakes, ["/v1/enroll"], "version discovery uses the prepared proof");
@@ -720,7 +731,7 @@ test("legacy encrypted credentials migrate to native storage once and survive ap
   assert.equal(status.deviceId, LOCAL_DEVICE_ID);
   assert.deepEqual(harness.credential, { origin: harness.origin, token: LEGACY_TOKEN });
   assert.deepEqual(harness.record, {
-    origin: harness.origin, keyring: true, deviceId: LOCAL_DEVICE_ID, expiresAt: 0,
+    keyring: true, deviceId: LOCAL_DEVICE_ID, expiresAt: 0,
   });
   assert.equal(harness.issued.length, 0);
   assert.deepEqual(harness.credentials.calls.map((call) => call.operation), ["set"]);
@@ -788,7 +799,7 @@ test("native storage read/write failures keep local Bibles available and back of
       assert.equal(status.configured, false);
       assert.equal(status.lastError, NATIVE_STORAGE_ERROR);
       assert.equal(harness.credentials.entries.size, 0);
-      assert.deepEqual(harness.record, { origin: harness.origin });
+      assert.deepEqual(harness.record, {});
       assert.equal(harness.issued.length, operation === "get" ? 0 : 1);
       assert.ok(harness.requests.every((request) => request.path === "/v1/enroll"));
       const callsBeforeRetry = harness.credentials.calls.length;
@@ -824,7 +835,7 @@ test("Worker enrollment failures surface sanitized errors and explicit retry byp
       assert.equal(status.lastError, `Bible Worker enrollment failed (HTTP ${httpStatus}).`);
       assert.deepEqual(harness.requests.map((request) => [request.path, request.status]), [["/v1/enroll", httpStatus]]);
       assert.equal(harness.credentials.entries.size, 0);
-      assert.deepEqual(harness.record, { origin: harness.origin });
+      assert.deepEqual(harness.record, {});
       assert.deepEqual((await harness.service.handleRpc("bible.getVersions", [])).map((version) => version.abbreviation), ["KJV"]);
       assert.equal(harness.requests.length, 1);
       await assert.rejects(() => harness.configure({}), new RegExp(`HTTP ${httpStatus}`));
@@ -998,7 +1009,7 @@ test("signed credentials renew, expire, and recover from Worker signing-key rota
       assert.equal(status.deviceId, renewed.deviceId);
       assert.equal(harness.credential.token, renewed.accessToken);
       assert.deepEqual(harness.record, {
-        origin: harness.origin, keyring: true, deviceId: renewed.deviceId, expiresAt: renewed.expiresAt,
+        keyring: true, deviceId: renewed.deviceId, expiresAt: renewed.expiresAt,
       });
       const enrollments = harness.requests.filter((request) => request.path === "/v1/enroll").slice(1);
       if (scenario === "renewal") {
@@ -1071,7 +1082,7 @@ test("disabled providers stay disabled across sidecar and application restarts u
 
   await harness.configure(null);
   assert.equal(harness.credentials.entries.size, 0);
-  assert.deepEqual(harness.record, { origin: harness.origin, disabled: true });
+  assert.deepEqual(harness.record, { disabled: true });
   assert.equal(harness.credentials.calls.at(-1).operation, "delete");
   const callsBeforeRestart = harness.credentials.calls.length;
   const requestsBeforeRestart = harness.requests.length;

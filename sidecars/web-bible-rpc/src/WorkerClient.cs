@@ -152,6 +152,8 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
             var started = Stopwatch.GetTimestamp();
             timeout.CancelAfter(remaining);
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{origin}/v1/{operation}");
+            if (origin != Validation.DefaultOrigin && !(allowLoopback && request.RequestUri!.IsLoopback))
+                throw RpcError.Invalid("Invalid Web Bible service address.");
             request.Content = new ByteArrayContent(payload);
             request.Content.Headers.ContentType = new("application/json");
             request.Headers.Accept.Add(new("application/json"));
@@ -162,8 +164,7 @@ internal sealed class WorkerClient(bool allowLoopback, CredentialStore credentia
                 request.Headers.Add("X-EMS-Device", auth.DeviceId);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Encoding.ASCII.GetString(auth.Token.Bytes));
             }
-            if (operation != "view" && access != null &&
-                (origin == Validation.DefaultOrigin || allowLoopback && request.RequestUri!.IsLoopback))
+            if (operation != "view" && access != null)
                 request.Headers.Add("X-EMS-Access", access);
             if (solution != null) request.Headers.Add("X-EMS-Altcha", solution);
             var keyId = signer.Sign(request, payload);

@@ -10,7 +10,6 @@ the Free Software Foundation, either version 3 of the License, or
 export const LOCAL_BIBLE_PROVIDER_ID = "local";
 export const API_BIBLE_PROVIDER_ID = "apibible";
 export const DEFAULT_EMS_BIBLE_WORKER_ORIGIN = "https://bible-api.ems.church";
-export const EMS_CHURCH_DOMAIN = "ems.church";
 export const MAX_WEB_BIBLE_SELECTED_VERSES = 100;
 
 const PROVIDER_PREFIX_PATTERN = /^([a-z0-9][a-z0-9-]{1,15})\.([A-Za-z0-9][A-Za-z0-9_+-]{1,48})$/;
@@ -50,45 +49,6 @@ export function parseBibleProviderVersion(version) {
 
 export function isWebBibleVersion(version) {
   return parseBibleProviderVersion(version).isWeb;
-}
-
-export function normalizeEmsBibleWorkerOrigin(rawOrigin, { allowLoopbackHttp = false } = {}) {
-  const trimmed = typeof rawOrigin === "string" ? rawOrigin.trim() : "";
-  if (!trimmed) return DEFAULT_EMS_BIBLE_WORKER_ORIGIN;
-
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error("Enter a valid https://*.ems.church Worker URL (e.g. https://bible-api.ems.church).");
-  }
-
-  if (
-    parsed.username ||
-    parsed.password ||
-    (parsed.pathname !== "/" && parsed.pathname !== "") ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error("Worker origin must include only scheme and host (e.g. https://bible-api.ems.church).");
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (parsed.protocol === "https:") {
-    const isEmsChurch =
-      host === EMS_CHURCH_DOMAIN ||
-      (host.endsWith(`.${EMS_CHURCH_DOMAIN}`) && host.length > EMS_CHURCH_DOMAIN.length + 1);
-    if (!isEmsChurch) {
-      throw new Error("Worker origin must use the ems.church domain (e.g. https://bible-api.ems.church).");
-    }
-    return parsed.origin;
-  }
-
-  if (allowLoopbackHttp && parsed.protocol === "http:" && host === "127.0.0.1") {
-    return parsed.origin;
-  }
-
-  throw new Error("Worker origin must use HTTPS on ems.church (https://bible-api.ems.church).");
 }
 
 export function bibleVersionOptionLabel(metadata, collisionAbbreviations = new Set()) {

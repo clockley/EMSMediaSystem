@@ -281,7 +281,6 @@ const bibleRpcClient = new BibleRpcClient({
 const webBibleRpcClient = new WebBibleRpcClient({
   app,
   devRoot: derivedRoot,
-  allowLoopbackHttp: !app.isPackaged,
 });
 const apiBibleOutputs = new WeakSet();
 let awaitingBiblePurgeAck = false;
@@ -359,7 +358,6 @@ const bibleService = new BibleService({
   writeSettings: (patch) => writeSettings(patch),
   safeStorage,
   openExternal: (url) => shell.openExternal(url),
-  allowLoopbackHttp: !app.isPackaged,
   onCachePurge: purgeWebBibleDisplays,
   logPurge: entry => appendFile(path.join(app.getPath("userData"), "bible-purge.jsonl"),
     JSON.stringify(entry) + "\n", { mode: 0o600 }),

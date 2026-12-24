@@ -157,7 +157,8 @@ test("enrollment rejects malformed inputs before network access", async t => {
     { origin, deviceId: null, token: null }, { origin, token, deviceId: " " + deviceId },
     { origin, token: token + "\r\nX-Test: 1", deviceId }, { origin, token: "X".repeat(129), deviceId },
     { origin, extra: privateText }]) await assert.rejects(h.enroll(options), rejects(-32602));
-  for (const bad of ["", " ", "/", "https://example.com", "https://evil-ems.church", "https://ems.church.evil",
+  for (const bad of ["", " ", "/", "https://ems.church", "https://other.ems.church", "https://bible-api.ems.church:8443",
+    "https://example.com", "https://evil-ems.church", "https://ems.church.evil",
     "http://ems.church", "https://secret@ems.church", "https://-test.ems.church", "https://b..ems.church",
     "https://ems.church:0", "https://ems.church:65536", "https://ems.church//", "http://localhost:8788",
     "http://127.0.0.2", "http://[::1]", origin + "/v1", origin + "?x", origin + "#x", "x".repeat(2049)])

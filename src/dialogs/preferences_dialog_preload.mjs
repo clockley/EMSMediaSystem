@@ -821,7 +821,6 @@ function setWebBibleStatus(message, variant = "") {
 
 function applyWebBibleProviderState(info) {
   const deviceEl = document.getElementById("preferencesWebBibleDeviceId");
-  const originEl = document.getElementById("preferencesWebBibleOrigin");
   const disconnectBtn = document.getElementById("preferencesDisconnectWebBibleBtn");
   const connectBtn = document.getElementById("preferencesConnectWebBibleBtn");
   const apiBible = Array.isArray(info?.providers)
@@ -830,9 +829,6 @@ function applyWebBibleProviderState(info) {
 
   if (deviceEl) {
     deviceEl.textContent = apiBible?.deviceId || info?.deviceId || "Unavailable";
-  }
-  if (originEl && !originEl.dataset.dirty) {
-    originEl.value = apiBible?.origin || info?.defaultOrigin || "https://bible-api.ems.church";
   }
   const connected = Boolean(apiBible?.connected);
   const configured = Boolean(apiBible?.configured || connected);
@@ -845,9 +841,9 @@ function applyWebBibleProviderState(info) {
   } else if (connected) {
     const count = Number(apiBible?.versionCount) || 0;
     const label = count === 1 ? "1 translation active" : `${count} translations active`;
-    setWebBibleStatus(`Connected to ${apiBible.origin} (${label}).`, "success");
+    setWebBibleStatus(`Connected. ${label}.`, "success");
   } else if (configured) {
-    setWebBibleStatus("Saved credentials could not reach Worker. Click Reconnect to retry.", "error");
+    setWebBibleStatus("Could not connect to Web Bibles. Click Reconnect to retry.", "error");
   } else {
     setWebBibleStatus(apiBible?.disabled ? "Automatic connection disabled. Click Connect to enable." : "Not connected. Click Connect to retry automatic registration.");
   }
@@ -863,23 +859,17 @@ async function loadWebBibleProviderState() {
 }
 
 async function connectWebBibleProvider() {
-  const originEl = document.getElementById("preferencesWebBibleOrigin");
   const connectBtn = document.getElementById("preferencesConnectWebBibleBtn");
   if (connectBtn?.disabled) return;
   if (connectBtn) connectBtn.disabled = true;
-  setWebBibleStatus("Connecting to ems.church Bible Worker…");
+  setWebBibleStatus("Connecting to Web Bibles…");
   try {
-    const origin = (originEl?.value || "https://bible-api.ems.church").trim();
-    const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.configure", [
-      "apibible",
-      { origin },
-    ]);
-    if (originEl) delete originEl.dataset.dirty;
+    const info = await ipcRenderer.invoke("bible-rpc", "bible.providers.configure", ["apibible", {}]);
     applyWebBibleProviderState(info);
     void loadBibleTranslationsState();
     void loadAccountDevices();
   } catch (err) {
-    setWebBibleStatus(cleanIpcError(err, "Could not connect to Bible Worker."), "error");
+    setWebBibleStatus(cleanIpcError(err, "Could not connect to Web Bibles."), "error");
   } finally {
     if (connectBtn) connectBtn.disabled = !webBibleAccess;
   }
@@ -895,7 +885,7 @@ async function disconnectWebBibleProvider() {
     void loadBibleTranslationsState();
     void loadAccountDevices();
   } catch (err) {
-    setWebBibleStatus(cleanIpcError(err, "Could not disconnect Bible Worker."), "error");
+    setWebBibleStatus(cleanIpcError(err, "Could not disconnect Web Bibles."), "error");
   } finally {
     if (disconnectBtn) disconnectBtn.disabled = false;
   }
@@ -1190,9 +1180,6 @@ function wirePreferencesDialog() {
     // The account action will refresh with its new permissions when it returns.
     if (accountBusy) return;
     void refreshBibleProvidersAndTranslations();
-  });
-  document.getElementById("preferencesWebBibleOrigin")?.addEventListener("input", (event) => {
-    if (event.target) event.target.dataset.dirty = "1";
   });
   document.getElementById("preferencesConnectWebBibleBtn")?.addEventListener("click", () => {
     void connectWebBibleProvider().catch(console.error);
