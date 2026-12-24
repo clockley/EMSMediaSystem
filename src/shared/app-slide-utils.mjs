@@ -83,6 +83,11 @@ export function createTextObject({
   style = null,
   background = null,
   zIndex = 1,
+  name = "",
+  rotation = 0,
+  locked = false,
+  hidden = false,
+  autofit = "fit",
 } = {}) {
   return {
     id: shortId("obj"),
@@ -91,8 +96,12 @@ export function createTextObject({
     frame: { ...frame },
     zIndex,
     opacity: 1,
-    autofit: "fit",
-    style: style || {},
+    ...(name ? { name: String(name) } : {}),
+    ...(Number.isFinite(Number(rotation)) && Number(rotation) !== 0 ? { rotation: Number(rotation) } : {}),
+    ...(locked === true ? { locked: true } : {}),
+    ...(hidden === true ? { hidden: true } : {}),
+    autofit: autofit === "normalize" || autofit === "none" ? autofit : "fit",
+    style: style && typeof style === "object" ? { ...style } : {},
     ...(background ? { background: normalizeBackground(background) } : {}),
     blocks: textToSegmentsBlocks(text),
   };
@@ -102,16 +111,31 @@ export function createImageObject({
   path = "",
   assetId = null,
   fit = "contain",
+  radius = 0,
   frame = { x: 0, y: 0, width: 1, height: 1 },
   zIndex = 0,
+  name = "",
+  rotation = 0,
+  locked = false,
+  hidden = false,
 } = {}) {
+  const safeRadius = Number.isFinite(Number(radius)) && Number(radius) > 0 ? Number(radius) : 0;
   return {
     id: shortId("obj"),
     kind: "image",
     frame: { ...frame },
     zIndex,
     opacity: 1,
-    image: { path, ...(assetId ? { assetId } : {}), fit },
+    ...(name ? { name: String(name) } : {}),
+    ...(Number.isFinite(Number(rotation)) && Number(rotation) !== 0 ? { rotation: Number(rotation) } : {}),
+    ...(locked === true ? { locked: true } : {}),
+    ...(hidden === true ? { hidden: true } : {}),
+    image: {
+      path,
+      ...(assetId ? { assetId } : {}),
+      fit: fit === "cover" || fit === "fill" ? fit : "contain",
+      ...(safeRadius > 0 ? { radius: safeRadius } : {}),
+    },
   };
 }
 
@@ -123,6 +147,10 @@ export function createShapeObject({
   radius = 0,
   frame = { x: 0.1, y: 0.1, width: 0.8, height: 0.8 },
   zIndex = 0,
+  name = "",
+  rotation = 0,
+  locked = false,
+  hidden = false,
 } = {}) {
   return {
     id: shortId("obj"),
@@ -130,6 +158,10 @@ export function createShapeObject({
     frame: { ...frame },
     zIndex,
     opacity: 1,
+    ...(name ? { name: String(name) } : {}),
+    ...(Number.isFinite(Number(rotation)) && Number(rotation) !== 0 ? { rotation: Number(rotation) } : {}),
+    ...(locked === true ? { locked: true } : {}),
+    ...(hidden === true ? { hidden: true } : {}),
     shape: { type, fill, ...(stroke ? { stroke } : {}), strokeWidth, radius },
   };
 }
@@ -244,22 +276,69 @@ function normalizeFrame(frame) {
   };
 }
 
+function normalizeObjectStyle(style) {
+  if (!style || typeof style !== "object") return {};
+  const next = { ...style };
+  if (next.align !== undefined && !["left", "center", "right", "justify"].includes(next.align)) {
+    next.align = "center";
+  }
+  if (next.verticalAlign !== undefined && !["top", "center", "bottom"].includes(next.verticalAlign)) {
+    next.verticalAlign = "center";
+  }
+  if (next.padding !== undefined) {
+    const p = Number(next.padding);
+    if (Number.isFinite(p) && p >= 0) next.padding = p;
+    else delete next.padding;
+  }
+  if (next.borderRadius !== undefined) {
+    const r = Number(next.borderRadius);
+    if (Number.isFinite(r) && r >= 0) next.borderRadius = r;
+    else delete next.borderRadius;
+  }
+  if (next.borderWidth !== undefined) {
+    const w = Number(next.borderWidth);
+    if (Number.isFinite(w) && w >= 0) next.borderWidth = w;
+    else delete next.borderWidth;
+  }
+  if (next.borderColor !== undefined) {
+    if (typeof next.borderColor === "string" && next.borderColor.trim()) next.borderColor = next.borderColor.trim();
+    else delete next.borderColor;
+  }
+  if (next.textShadow !== undefined) {
+    next.textShadow = next.textShadow !== false;
+  }
+  if (next.letterSpacing !== undefined) {
+    const ls = Number(next.letterSpacing);
+    if (Number.isFinite(ls)) next.letterSpacing = ls;
+    else delete next.letterSpacing;
+  }
+  if (next.textTransform !== undefined && !["none", "uppercase", "lowercase", "capitalize"].includes(next.textTransform)) {
+    delete next.textTransform;
+  }
+  return next;
+}
+
 function normalizeObject(obj) {
   if (!obj || typeof obj !== "object") return null;
   const kind = obj.kind === "image" || obj.kind === "shape" ? obj.kind : "text";
+  const rotation = Number(obj.rotation);
   const base = {
     id: obj.id || shortId("obj"),
     kind,
     frame: normalizeFrame(obj.frame),
     zIndex: Number.isFinite(obj.zIndex) ? obj.zIndex : 0,
     opacity: Number.isFinite(obj.opacity) ? obj.opacity : 1,
+    ...(typeof obj.name === "string" && obj.name.trim() ? { name: obj.name.trim() } : {}),
+    ...(Number.isFinite(rotation) && rotation !== 0 ? { rotation } : {}),
+    ...(obj.locked === true ? { locked: true } : {}),
+    ...(obj.hidden === true ? { hidden: true } : {}),
   };
   if (kind === "text") {
     return {
       ...base,
       role: obj.role || "body",
       autofit: obj.autofit || "fit",
-      style: obj.style && typeof obj.style === "object" ? { ...obj.style } : {},
+      style: normalizeObjectStyle(obj.style),
       ...(obj.background && typeof obj.background === "object"
         ? { background: normalizeBackground(obj.background) }
         : {}),
@@ -291,12 +370,14 @@ function normalizeObject(obj) {
   }
   if (kind === "image") {
     const img = obj.image && typeof obj.image === "object" ? obj.image : {};
+    const radius = Number(img.radius);
     return {
       ...base,
       image: {
         path: typeof img.path === "string" ? img.path : "",
         ...(img.assetId ? { assetId: String(img.assetId) } : {}),
         fit: img.fit === "cover" || img.fit === "fill" ? img.fit : "contain",
+        ...(Number.isFinite(radius) && radius > 0 ? { radius } : {}),
       },
     };
   }
@@ -485,6 +566,43 @@ export function normalizeDeckPageSequence(deck) {
   return deck.pageSequence;
 }
 
+/**
+ * Reorder a page in a deck's pageSequence (and align deck.pages to match).
+ * If the deck carries a song playOrder with matching sectionIds, it is left
+ * intact except when reordering plain slide decks where pageSequence is canonical.
+ */
+export function reorderDeckPage(deck, pageId, targetIndex) {
+  if (!deck || typeof deck !== "object" || !Array.isArray(deck.pages) || !pageId) {
+    return Array.isArray(deck?.pageSequence) ? [...deck.pageSequence] : [];
+  }
+  const sequence = normalizePageSequence(deck.pages, deck.pageSequence);
+  const fromIndex = sequence.indexOf(pageId);
+  if (fromIndex < 0) return sequence;
+  const clampedTarget = Math.max(0, Math.min(sequence.length - 1, Math.round(Number(targetIndex))));
+  if (!Number.isFinite(clampedTarget) || clampedTarget === fromIndex) {
+    deck.pageSequence = sequence;
+    return sequence;
+  }
+  const [moved] = sequence.splice(fromIndex, 1);
+  sequence.splice(clampedTarget, 0, moved);
+  deck.pageSequence = sequence;
+  const byId = new Map(deck.pages.map((page) => [page?.id, page]));
+  deck.pages = sequence.map((id) => byId.get(id)).filter(Boolean);
+  if (Array.isArray(deck.playOrder) && deck.playOrder.length > 0 &&
+      deck.playOrder.length === sequence.length) {
+    const orderBySection = new Map();
+    for (const entry of deck.playOrder) {
+      if (entry?.sectionId && !orderBySection.has(entry.sectionId)) {
+        orderBySection.set(entry.sectionId, entry);
+      }
+    }
+    if (orderBySection.size === sequence.length) {
+      deck.playOrder = sequence.map((id) => orderBySection.get(id)).filter(Boolean);
+    }
+  }
+  return [...deck.pageSequence];
+}
+
 /* ── Search text (FTS-friendly) ─────────────────────────────── */
 
 export function slideDeckToSearchText(deck) {
@@ -540,7 +658,7 @@ function orderedTextObjects(page) {
 }
 
 function primaryTextObject(page) {
-  return pageTextObjects(page)[0] || null;
+  return pageTextObjects(page).find((object) => !object.hidden) || null;
 }
 
 function frameToTextBoxPosition(frame) {
@@ -554,11 +672,16 @@ function frameToTextBoxPosition(frame) {
 }
 
 function objectPresentationBase(obj) {
+  const rotation = Number(obj.rotation);
   return {
     id: obj.id,
     kind: obj.kind,
     zIndex: Number.isFinite(obj.zIndex) ? obj.zIndex : 0,
     opacity: Number.isFinite(obj.opacity) ? Math.max(0, Math.min(1, obj.opacity)) : 1,
+    ...(typeof obj.name === "string" && obj.name.trim() ? { name: obj.name.trim() } : {}),
+    ...(Number.isFinite(rotation) && rotation !== 0 ? { rotation } : {}),
+    ...(obj.locked === true ? { locked: true } : {}),
+    ...(obj.hidden === true ? { hidden: true } : {}),
     textBoxPosition: frameToTextBoxPosition(obj.frame || DEFAULT_TEXT_FRAME),
   };
 }
@@ -570,6 +693,10 @@ function textObjectPresentation(obj, theme = DEFAULT_DECK_THEME) {
   const themeFontSize = Number(theme.fontSize);
   const minFontSize = Number(style.minFontSize);
   const themeMinFontSize = Number(theme.minFontSize);
+  const padding = Number(style.padding);
+  const borderRadius = Number(style.borderRadius);
+  const borderWidth = Number(style.borderWidth);
+  const letterSpacing = Number(style.letterSpacing);
   return {
     ...objectPresentationBase(obj),
     blocks: Array.isArray(obj.blocks) ? obj.blocks : textToSegmentsBlocks(""),
@@ -586,12 +713,21 @@ function textObjectPresentation(obj, theme = DEFAULT_DECK_THEME) {
       : Number.isFinite(themeMinFontSize)
         ? themeMinFontSize
         : DEFAULT_DECK_THEME.minFontSize,
-    align: style.align || "center",
+    align: ["left", "center", "right", "justify"].includes(style.align) ? style.align : "center",
     verticalAlign: style.verticalAlign || "center",
     fontWeight: style.fontWeight || undefined,
     fontStyle: style.fontStyle || undefined,
     textDecoration: style.textDecoration || undefined,
     lineHeight: Number.isFinite(style.lineHeight) ? style.lineHeight : undefined,
+    ...(Number.isFinite(padding) && padding >= 0 ? { padding } : {}),
+    ...(Number.isFinite(borderRadius) && borderRadius >= 0 ? { borderRadius } : {}),
+    ...(typeof style.borderColor === "string" && style.borderColor.trim() ? { borderColor: style.borderColor.trim() } : {}),
+    ...(Number.isFinite(borderWidth) && borderWidth >= 0 ? { borderWidth } : {}),
+    ...(style.textShadow === false ? { textShadow: false } : style.textShadow === true ? { textShadow: true } : {}),
+    ...(Number.isFinite(letterSpacing) ? { letterSpacing } : {}),
+    ...(typeof style.textTransform === "string" && ["none", "uppercase", "lowercase", "capitalize"].includes(style.textTransform)
+      ? { textTransform: style.textTransform }
+      : {}),
     background: obj.background && typeof obj.background === "object"
       ? normalizeBackground(obj.background)
       : null,
@@ -601,12 +737,14 @@ function textObjectPresentation(obj, theme = DEFAULT_DECK_THEME) {
 function imageObjectPresentation(obj) {
   if (!obj || obj.kind !== "image") return null;
   const image = obj.image && typeof obj.image === "object" ? obj.image : {};
+  const radius = Number(image.radius);
   return {
     ...objectPresentationBase(obj),
     image: {
       path: typeof image.path === "string" ? image.path : "",
       ...(image.assetId ? { assetId: String(image.assetId) } : {}),
       fit: image.fit === "cover" || image.fit === "fill" ? image.fit : "contain",
+      ...(Number.isFinite(radius) && radius > 0 ? { radius } : {}),
     },
   };
 }
@@ -657,8 +795,9 @@ export function deckPagesToSongSections(deck) {
   const norm = normalizeSlideDeck(deck);
   if (!norm) return [];
   return orderedDeckPages(norm).map((page, idx) => {
-    const textObjects = orderedTextObjects(page);
-    const slideObjects = orderedPageObjects(page)
+    const visibleObjects = orderedPageObjects(page).filter((obj) => obj && obj.hidden !== true);
+    const textObjects = visibleObjects.filter((obj) => obj.kind === "text");
+    const slideObjects = visibleObjects
       .map((obj) => slideObjectPresentation(obj, norm.theme || DEFAULT_DECK_THEME))
       .filter(Boolean);
     const slideTextObjects = slideObjects.filter((obj) => obj.kind === "text");
@@ -855,21 +994,28 @@ function importedSongFontSize(section, theme) {
 function deckObjectFromSongSlideObject(object, { fallbackText = "", fallbackFrame = DEFAULT_TEXT_FRAME, index = 0 } = {}) {
   if (!object || typeof object !== "object") return null;
   const kind = object.kind === "image" || object.kind === "shape" ? object.kind : "text";
+  const rotation = Number(object.rotation);
   const base = {
     id: object.id || shortId("obj"),
     kind,
     frame: frameFromTextBoxPosition(object.textBoxPosition || {}, fallbackFrame),
     zIndex: Number.isFinite(object.zIndex) ? object.zIndex : index + 1,
     opacity: Number.isFinite(object.opacity) ? object.opacity : 1,
+    ...(typeof object.name === "string" && object.name.trim() ? { name: object.name.trim() } : {}),
+    ...(Number.isFinite(rotation) && rotation !== 0 ? { rotation } : {}),
+    ...(object.locked === true ? { locked: true } : {}),
+    ...(object.hidden === true ? { hidden: true } : {}),
   };
   if (kind === "image") {
     const image = object.image && typeof object.image === "object" ? object.image : {};
+    const radius = Number(image.radius);
     return {
       ...base,
       image: {
         path: typeof image.path === "string" ? image.path : "",
         ...(image.assetId ? { assetId: String(image.assetId) } : {}),
         fit: image.fit === "cover" || image.fit === "fill" ? image.fit : "contain",
+        ...(Number.isFinite(radius) && radius > 0 ? { radius } : {}),
       },
     };
   }
@@ -901,6 +1047,13 @@ function deckObjectFromSongSlideObject(object, { fallbackText = "", fallbackFram
       fontStyle: object.fontStyle,
       textDecoration: object.textDecoration,
       lineHeight: Number.isFinite(Number(object.lineHeight)) ? Number(object.lineHeight) : undefined,
+      padding: Number.isFinite(Number(object.padding)) && Number(object.padding) >= 0 ? Number(object.padding) : undefined,
+      borderRadius: Number.isFinite(Number(object.borderRadius)) && Number(object.borderRadius) >= 0 ? Number(object.borderRadius) : undefined,
+      borderColor: typeof object.borderColor === "string" && object.borderColor.trim() ? object.borderColor.trim() : undefined,
+      borderWidth: Number.isFinite(Number(object.borderWidth)) && Number(object.borderWidth) >= 0 ? Number(object.borderWidth) : undefined,
+      textShadow: typeof object.textShadow === "boolean" ? object.textShadow : undefined,
+      letterSpacing: Number.isFinite(Number(object.letterSpacing)) ? Number(object.letterSpacing) : undefined,
+      textTransform: typeof object.textTransform === "string" ? object.textTransform : undefined,
     }),
     ...(object.background && typeof object.background === "object"
       ? { background: normalizeBackground(object.background) }

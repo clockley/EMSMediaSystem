@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Slide Editor Browser Harness</title>
+  <link rel="stylesheet" href="../../src/main.css">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+    #stage { position: relative; width: 1280px; height: 720px; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="slidesCanvas" class="slides-canvas" style="width:960px;height:540px;position:relative;">
+      <div id="slidesCanvasBackground" class="slides-canvas-background"></div>
+      <div id="slidesTextLayer" class="slides-canvas-text-layer"></div>
+      <div id="slidesCanvasGuides" class="slides-canvas-guides"></div>
+      <div id="slidesCanvasMarquee" class="slides-canvas-marquee" hidden></div>
+    </div>
+    <div id="slidesEditorContextMenu" class="slides-popover-menu" popover="auto" role="menu"></div>
+  </div>
+  <script type="module" src="./slide-editor.browser.mjs"></script>
+</body>
+</html>

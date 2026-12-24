@@ -3591,7 +3591,7 @@ function renderSlideObjects(textContent, objects, message) {
     })
     .map(({ object }) => object);
   for (const object of safeObjects) {
-    if (!object) continue;
+    if (!object || object.hidden === true) continue;
     const kind = object.kind === "image" || object.kind === "shape" ? object.kind : "text";
     const position = object?.textBoxPosition || {};
     const box = document.createElement("div");
@@ -3602,9 +3602,17 @@ function renderSlideObjects(textContent, objects, message) {
     box.style.height = position.height || "80%";
     box.style.zIndex = String(Number.isFinite(object.zIndex) ? object.zIndex : 0);
     box.style.opacity = String(Math.max(0, Math.min(1, Number.isFinite(Number(object.opacity)) ? Number(object.opacity) : 1)));
+    const rotation = Number(object.rotation);
+    if (Number.isFinite(rotation) && rotation !== 0) {
+      box.style.transform = `rotate(${rotation}deg)`;
+    }
 
     if (kind === "image") {
       const image = object.image && typeof object.image === "object" ? object.image : {};
+      const imageRadius = Number(image.radius);
+      if (Number.isFinite(imageRadius) && imageRadius > 0) {
+        box.style.borderRadius = `${imageRadius}px`;
+      }
       const src = image.imageUrl || image.url || image.src || "";
       if (src) {
         const img = document.createElement("img");
@@ -3613,6 +3621,9 @@ function renderSlideObjects(textContent, objects, message) {
         img.alt = "";
         img.draggable = false;
         img.style.objectFit = image.fit === "cover" || image.fit === "fill" ? image.fit : "contain";
+        if (Number.isFinite(imageRadius) && imageRadius > 0) {
+          img.style.borderRadius = `${imageRadius}px`;
+        }
         box.appendChild(img);
       }
       textContent.appendChild(box);
@@ -3644,15 +3655,28 @@ function renderSlideObjects(textContent, objects, message) {
       continue;
     }
 
-    box.style.textAlign = object.align || "center";
+    const alignValue = ["left", "center", "right", "justify"].includes(object.align) ? object.align : "center";
+    box.style.textAlign = alignValue;
     box.style.alignItems =
-      object.align === "left" ? "flex-start" : object.align === "right" ? "flex-end" : "center";
+      alignValue === "left" ? "flex-start" : alignValue === "right" ? "flex-end" : alignValue === "justify" ? "stretch" : "center";
     box.style.justifyContent =
       object.verticalAlign === "top"
         ? "flex-start"
         : object.verticalAlign === "bottom"
           ? "flex-end"
           : "center";
+    const padding = Number(object.padding);
+    if (Number.isFinite(padding) && padding > 0) {
+      box.style.padding = `${padding}px`;
+    }
+    const borderRadius = Number(object.borderRadius);
+    if (Number.isFinite(borderRadius) && borderRadius > 0) {
+      box.style.borderRadius = `${borderRadius}px`;
+    }
+    const borderWidth = Number(object.borderWidth);
+    if (Number.isFinite(borderWidth) && borderWidth > 0 && object.borderColor) {
+      box.style.border = `${borderWidth}px solid ${object.borderColor}`;
+    }
 
     renderSlideTextObjectBackground(box, object);
 
@@ -3666,6 +3690,16 @@ function renderSlideObjects(textContent, objects, message) {
     body.style.fontStyle = object.fontStyle || "";
     body.style.textDecoration = object.textDecoration || "";
     body.style.lineHeight = String(object.lineHeight || message.lineHeight || SCRIPTURE_LINE_HEIGHT);
+    const letterSpacing = Number(object.letterSpacing);
+    if (Number.isFinite(letterSpacing) && letterSpacing !== 0) {
+      body.style.letterSpacing = `${letterSpacing}em`;
+    }
+    if (["uppercase", "lowercase", "capitalize", "none"].includes(object.textTransform) && object.textTransform !== "none") {
+      body.style.textTransform = object.textTransform;
+    }
+    if (object.textShadow === false) {
+      body.style.textShadow = "none";
+    }
     body.innerHTML = renderSongSectionHTML(object.blocks);
     const fitBaseSize = bodyFontSize;
     const fitMinSize = normalizeScriptureFontSize(

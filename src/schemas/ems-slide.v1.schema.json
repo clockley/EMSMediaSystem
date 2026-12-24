@@ -123,6 +123,10 @@
         },
         "zIndex": { "type": "integer" },
         "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "name": { "type": "string" },
+        "rotation": { "type": "number" },
+        "locked": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
         "autofit": { "type": "string", "enum": ["fit", "normalize", "none"] },
         "role": { "type": "string" },
         "style": {
@@ -130,11 +134,21 @@
           "properties": {
             "fontFamily": { "type": "string" },
             "fontSize": { "type": "number" },
+            "minFontSize": { "type": "number" },
             "color": { "type": "string" },
-            "align": { "type": "string", "enum": ["left", "center", "right"] },
+            "align": { "type": "string", "enum": ["left", "center", "right", "justify"] },
             "verticalAlign": { "type": "string", "enum": ["top", "center", "bottom"] },
             "fontWeight": { "type": "string" },
-            "lineHeight": { "type": "number" }
+            "fontStyle": { "type": "string" },
+            "textDecoration": { "type": "string" },
+            "lineHeight": { "type": "number" },
+            "padding": { "type": "number", "minimum": 0 },
+            "borderRadius": { "type": "number", "minimum": 0 },
+            "borderColor": { "type": "string" },
+            "borderWidth": { "type": "number", "minimum": 0 },
+            "textShadow": { "type": "boolean" },
+            "letterSpacing": { "type": "number" },
+            "textTransform": { "type": "string", "enum": ["none", "uppercase", "lowercase", "capitalize"] }
           },
           "additionalProperties": true
         },
@@ -158,7 +172,8 @@
           "properties": {
             "path": { "type": "string" },
             "assetId": { "type": "string" },
-            "fit": { "type": "string", "enum": ["cover", "contain", "fill"] }
+            "fit": { "type": "string", "enum": ["cover", "contain", "fill"] },
+            "radius": { "type": "number", "minimum": 0 }
           },
           "additionalProperties": true
         },

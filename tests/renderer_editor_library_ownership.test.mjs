@@ -11,7 +11,7 @@ const [songs, media] = await Promise.all([
 ]);
 
 function functionSource(source, name) {
-  const match = source.match(new RegExp(`^(?:export )?(?:async )?function ${name}\\([^]*?^\\}`, "m"));
+  const match = source.match(new RegExp(`^(?:export )?(?:async )?function ${name}\\([^]*?^\\}$`, "m"));
   assert.ok(match, `missing ${name}`);
   return match[0].replace(/^export /, "");
 }
@@ -32,16 +32,146 @@ function deckHarness() {
   const context = vm.createContext({
     currentDeck: { id: "a", title: "Deck A" }, deckDirty: false, deckEditRevision: 0,
     deckLibraryActivationGate: createLatestRequestGate(),
+    deckMutationGate: createLatestRequestGate(),
+    currentDeckPageId: "first", SONG_DECK_DOCUMENT_TYPE: "song",
+    document: { getElementById: () => null },
+    refreshSlidesList: async () => {}, renderSlideEditorState() {},
+    setDeckDirty(value) { context.deckDirty = value; },
+    clearSlideUndoHistory() { context.undoCleared = true; },
     slidesAPI: { get() { lookups++; return lookup.promise; } },
     showRendererConfirm() { confirmations++; return confirmation.promise; },
     normalizeSlideDeck: (deck) => deck,
     loadDeckIntoWorkspace: (deck) => loads.push(deck),
     console, showGnomeToast() {},
   });
-  vm.runInContext(functionSource(songs, "activateDeckFromLibrary"), context);
+  for (const name of [
+    "activateDeckFromLibrary", "duplicateCurrentDeck",
+    "confirmDeckDeletion", "deleteCurrentDeck", "deleteLibraryDeck",
+  ]) {
+    vm.runInContext(functionSource(songs, name), context);
+  }
   return { context, lookup, confirmation, loads,
     get confirmations() { return confirmations; }, get lookups() { return lookups; } };
 }
+
+test("duplicating a library deck requires permission to replace unsaved work", async () => {
+  const h = deckHarness();
+  h.context.deckDirty = true;
+  let copies = 0;
+  h.context.slidesAPI.duplicate = async () => { copies++; return { id: "copy" }; };
+  const pending = h.context.duplicateCurrentDeck("b");
+  assert.equal(h.confirmations, 1);
+  h.confirmation.resolve(false);
+  await pending;
+  assert.equal(copies, 0);
+  assert.deepEqual(h.loads, []);
+});
+
+test("duplicating the current draft uses the ID assigned by save", async () => {
+  const h = deckHarness();
+  h.context.deckDirty = true;
+  h.context.saveCurrentDeck = async () => {
+    h.context.currentDeck.id = "saved";
+    h.context.deckDirty = false;
+    return true;
+  };
+  h.context.slidesAPI.duplicate = async (id) => ({ id: id + "-copy" });
+  const pending = h.context.duplicateCurrentDeck();
+  h.confirmation.resolve(true);
+  await pending;
+  assert.deepEqual(h.loads, [{ id: "saved-copy" }]);
+});
+
+test("a late duplicate cannot replace edits, a reopened deck, or a newer library request", async () => {
+  for (const change of ["edit", "reopen", "activate"]) {
+    const h = deckHarness();
+    const copy = deferred();
+    let refreshed = false;
+    h.context.slidesAPI.duplicate = () => copy.promise;
+    h.context.refreshSlidesList = async () => { refreshed = true; };
+    const pending = h.context.duplicateCurrentDeck("b");
+    if (change === "edit") h.context.deckEditRevision++;
+    if (change === "reopen") h.context.currentDeck = { id: "a" };
+    if (change === "activate") h.context.deckLibraryActivationGate.begin("c");
+    copy.resolve({ id: "copy" });
+    await pending;
+    assert.deepEqual(h.loads, [], change);
+    assert.equal(refreshed, true);
+  }
+});
+
+test("library deletion only clears an unchanged editor after a successful delete", async () => {
+  for (const outcome of ["failed", "edit", "reopen", "activate", "success"]) {
+    const h = deckHarness();
+    const deletion = deferred();
+    h.context.console = { error() {} };
+    h.context.slidesAPI.delete = () => deletion.promise;
+    const pending = h.context.deleteLibraryDeck({ id: "a" });
+    h.confirmation.resolve(true);
+    await new Promise(setImmediate);
+    if (outcome === "reopen") h.context.currentDeck = { id: "a" };
+    if (outcome === "edit") h.context.deckEditRevision++;
+    if (outcome === "activate") h.context.deckLibraryActivationGate.begin("b");
+    const owner = h.context.currentDeck;
+    deletion.resolve(outcome !== "failed");
+    await pending;
+    assert.equal(h.context.currentDeck, outcome === "success" ? null : owner, outcome);
+    assert.equal(Boolean(h.context.undoCleared), outcome === "success", outcome);
+  }
+});
+
+test("deleting a different row never clears a deck opened while deletion is pending", async () => {
+  const h = deckHarness();
+  const deletion = deferred();
+  h.context.slidesAPI.delete = () => deletion.promise;
+  const pending = h.context.deleteLibraryDeck({ id: "b" });
+  h.confirmation.resolve(true);
+  await new Promise(setImmediate);
+  const reopened = { id: "b" };
+  h.context.currentDeck = reopened;
+  h.context.deckDirty = true;
+  deletion.resolve(true);
+  await pending;
+  assert.equal(h.context.currentDeck, reopened);
+  assert.equal(h.context.deckDirty, true);
+  assert.ok(!h.context.undoCleared);
+});
+
+test("media insertion and replacement belong to the original page and object", async () => {
+  const picks = [];
+  const changes = [];
+  const context = vm.createContext({
+    currentDeck: { id: "a" },
+    page: { image: { id: "image" } },
+    currentPage: () => context.page,
+    slideObjectById: (page) => page.image,
+    slideObjectMediaGate: createLatestRequestGate(),
+    openMediaLibraryPicker() {
+      const request = deferred();
+      picks.push(request);
+      return request.promise;
+    },
+    addSlideImageObject: (path) => changes.push(path),
+    replaceSlideImageObject: (id, path) => changes.push([id, path]),
+    showGnomeToast: assert.fail,
+  });
+  vm.runInContext(functionSource(songs, "chooseSlideObjectImage"), context);
+  const choose = (targetId) => context.chooseSlideObjectImage({ fromLibrary: true, targetId });
+  const first = choose();
+  context.page = { image: { id: "image" } };
+  picks[0].resolve({ localPath: "/old.jpg" });
+  await first;
+  const second = choose("image");
+  context.page.image = { id: "image" };
+  picks[1].resolve({ localPath: "/stale.jpg" });
+  await second;
+  const superseded = choose();
+  const latest = choose("image");
+  picks[3].resolve({ localPath: "/latest.jpg" });
+  picks[2].resolve({ localPath: "/superseded.jpg" });
+  await Promise.all([superseded, latest]);
+  assert.deepEqual(changes, [["image", "/latest.jpg"]]);
+});
 
 test("deck activation preserves edits made while loading a library deck", async () => {
   const h = deckHarness();

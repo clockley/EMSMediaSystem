@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import { createLatestRequestGate } from "../src/shared/async-operation-ownership.mjs";
+import { orderedDeckPages } from "../src/shared/app-slide-utils.mjs";
 
 const [schedule, shell, songs] = await Promise.all(
   ["app-schedule-controller", "app-workspace-shell", "app-song-slides-workspace"].map(
@@ -296,6 +297,12 @@ test("a native deck thumbnail never takes live, and updates live output only whe
   const context = vm.createContext({
     currentDeck: { id: "deck-1", pages: [{ id: "second" }] },
     currentDeckPageId: "first",
+    orderedDeckPages,
+    selectedSlideObjectIds: new Set(),
+    editingSlideTextObjectId: null,
+    slideInspectorTabManual: false,
+    slideObjectMediaGate: createLatestRequestGate(),
+    ensureSlideContextMenu: () => ({ open() {} }),
     activeSlideTextObjectId: null,
     currentSongQueueItem: deckItem,
     mediaQueue: [deckItem, otherItem],
@@ -310,6 +317,7 @@ test("a native deck thumbnail never takes live, and updates live output only whe
         return {
           dataset: {},
           style: {},
+          setAttribute() {},
           appendChild() {},
           addEventListener(name, handler) { listeners[name] = handler; },
           dispatch(name) { listeners[name]?.({ detail: 1, preventDefault() {}, stopPropagation() {} }); },
@@ -319,7 +327,6 @@ test("a native deck thumbnail never takes live, and updates live output only whe
     hasLiveAudienceTextPresentation: (kind) => isLive && kind === "song",
     isQueueItemSong: () => true,
     commitSlideUndoTransaction() {},
-    flushSlideEditorTextToModel() {},
     renderSlideEditorState() {},
     renderDeckPageThumbnail() {},
     syncCurrentDeckQueueItemSnapshot() {
@@ -362,9 +369,15 @@ test("a native deck thumbnail never takes live, and updates live output only whe
   assert.equal(cuedPage, "second");
   assert.deepEqual(liveSyncs, []);
 
-  // This deck is live: clicking a thumbnail updates the audience slide.
+  // Opening another page's menu must not cue or present it.
   context.currentQueueIndex = 0;
   context.currentDeckPageId = "first";
+  row.dispatch("contextmenu");
+  await flush();
+  assert.equal(context.currentDeckPageId, "first");
+  assert.deepEqual(liveSyncs, []);
+
+  // This deck is live: clicking a thumbnail updates the audience slide.
   row.dispatch("click");
   await flush();
   assert.deepEqual(liveSyncs, ["second"]);

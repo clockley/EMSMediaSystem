@@ -235,6 +235,11 @@ export function chunkSongSection(song, section, options = {}) {
     manualBreakIds(song, section, options),
     chunking.spacerBreaks,
   );
+  // A deck page with no visible text still presents its background and
+  // graphics. Song lyric grouping normally trims spacer-only sections.
+  if (explicitBoundaries && !groups.length && blocks.every((block) => block.type === "spacer")) {
+    groups.push({ blocks, endedByManualBreak: false });
+  }
   const results = [];
   let sourceBlockOffset = 0;
 

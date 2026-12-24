@@ -469,6 +469,20 @@ test("standalone object helper cleans old videos before rebuilding", () => {
   h.renderer.dispose();
 });
 
+test("slide text must fit between the top and bottom padding", () => {
+  const h = harness();
+  const box = h.document.createElement("div");
+  const body = h.document.createElement("div");
+  box._width = 960;
+  box._height = 270;
+  box.style.padding = "100px";
+  box.appendChild(body);
+  body.textContent = "Line 1\nLine 2";
+  fitTextElementToBox(box, body, { baseSize: 96, minSize: 36 });
+  assert.ok(body.scrollHeight <= 71);
+  h.renderer.dispose();
+});
+
 test("font fitting uses actual frame bounds and emergency floor, even with autosize none", () => {
   const h = harness();
   const box = h.document.createElement("div"), body = h.document.createElement("div");

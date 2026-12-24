@@ -1,6 +1,17 @@
 import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
 import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
 import { readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput } from "./song-editor-style-controls.mjs";
+import { fitTextElementToBox } from "../shared/native-slide-renderer.mjs";
+import { createSlideContextMenu } from "./slide-editor-context-menu.mjs";
+import {
+  alignObjectFrames,
+  clampFrame,
+  computeResizeFrame,
+  computeSnapGuides,
+  distributeObjectFrames,
+  nudgeFrame,
+  smartNextTextBoxFrame,
+} from "../shared/slide-editor-geometry.mjs";
 
 let songLyricsEditor = null;
 let songLyricsEditorOriginal = null;
@@ -406,7 +417,7 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
     })
     .map(({ object }) => object);
   for (const object of orderedObjects) {
-    if (!object) continue;
+    if (!object || object.hidden === true) continue;
     const kind = object?.kind === "image" || object?.kind === "shape" ? object.kind : "text";
     const position = object?.textBoxPosition || {};
     const box = document.createElement("div");
@@ -421,9 +432,17 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
     box.style.pointerEvents = "none";
     box.style.zIndex = String(Number.isFinite(object.zIndex) ? object.zIndex : 0);
     box.style.opacity = String(clampSlideOpacity(object.opacity, 1));
+    const rotation = Number(object.rotation);
+    if (Number.isFinite(rotation) && rotation !== 0) {
+      box.style.transform = `rotate(${rotation}deg)`;
+    }
 
     if (kind === "image") {
       const image = object.image && typeof object.image === "object" ? object.image : {};
+      const imageRadius = Number(image.radius);
+      if (Number.isFinite(imageRadius) && imageRadius > 0) {
+        box.style.borderRadius = `${imageRadius * previewScale}px`;
+      }
       const src = image.imageUrl || image.url || (image.path ? pathToUrlSafe(image.path) : "");
       if (src) {
         const img = document.createElement("img");
@@ -435,6 +454,9 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
         img.style.height = "100%";
         img.style.display = "block";
         img.style.objectFit = image.fit === "cover" || image.fit === "fill" ? image.fit : "contain";
+        if (Number.isFinite(imageRadius) && imageRadius > 0) {
+          img.style.borderRadius = `${imageRadius * previewScale}px`;
+        }
         box.appendChild(img);
       }
       preview.appendChild(box);
@@ -450,27 +472,29 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
       if (shape.type === "ellipse") {
         shapeEl.style.borderRadius = "999px";
       } else if (Number.isFinite(shape.radius) && shape.radius > 0) {
-        shapeEl.style.borderRadius = `${shape.radius}px`;
+        shapeEl.style.borderRadius = `${shape.radius * previewScale}px`;
       }
       shapeEl.style.backgroundColor = shape.type === "line" ? "transparent" : (shape.fill || "#ffffff");
       if (shape.stroke || Number.isFinite(shape.strokeWidth)) {
         const strokeWidth = Number.isFinite(shape.strokeWidth) ? shape.strokeWidth : 1;
-        shapeEl.style.border = `${strokeWidth}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
+        shapeEl.style.border = `${strokeWidth * previewScale}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
       }
       if (shape.type === "line") {
         const strokeWidth = Number.isFinite(shape.strokeWidth) && shape.strokeWidth > 0 ? shape.strokeWidth : 4;
         shapeEl.style.inset = "50% 0 auto 0";
         shapeEl.style.height = "0";
         shapeEl.style.border = "none";
-        shapeEl.style.borderTop = `${strokeWidth}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
+        shapeEl.style.borderTop = `${strokeWidth * previewScale}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
       }
       box.appendChild(shapeEl);
       preview.appendChild(box);
       continue;
     }
 
+    const alignValue = ["left", "center", "right", "justify"].includes(object.align) ? object.align : "center";
     box.style.display = "flex";
     box.style.flexDirection = "column";
+    box.style.boxSizing = "border-box";
     box.style.justifyContent =
       object.verticalAlign === "top"
         ? "flex-start"
@@ -478,8 +502,20 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
           ? "flex-end"
           : "center";
     box.style.alignItems =
-      object.align === "left" ? "flex-start" : object.align === "right" ? "flex-end" : "center";
-    box.style.textAlign = object.align || "center";
+      alignValue === "left" ? "flex-start" : alignValue === "right" ? "flex-end" : alignValue === "justify" ? "stretch" : "center";
+    box.style.textAlign = alignValue;
+    const padding = Number(object.padding);
+    if (Number.isFinite(padding) && padding > 0) {
+      box.style.padding = `${padding * previewScale}px`;
+    }
+    const borderRadius = Number(object.borderRadius);
+    if (Number.isFinite(borderRadius) && borderRadius > 0) {
+      box.style.borderRadius = `${borderRadius * previewScale}px`;
+    }
+    const borderWidth = Number(object.borderWidth);
+    if (Number.isFinite(borderWidth) && borderWidth > 0 && object.borderColor) {
+      box.style.border = `${borderWidth * previewScale}px solid ${object.borderColor}`;
+    }
     box.style.color = object.color || message.color || "#ffffff";
     box.style.fontFamily = songFontFamilyCSS(object.fontFamily || message.fontFamily);
     box.style.fontWeight = object.fontWeight || message.fontWeight || "";
@@ -491,6 +527,16 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
     );
     box.style.fontSize = `${objectFontSize}px`;
     box.style.lineHeight = object.lineHeight || message.lineHeight || SCRIPTURE_LINE_HEIGHT;
+    const letterSpacing = Number(object.letterSpacing);
+    if (Number.isFinite(letterSpacing) && letterSpacing !== 0) {
+      box.style.letterSpacing = `${letterSpacing}em`;
+    }
+    if (["uppercase", "lowercase", "capitalize"].includes(object.textTransform)) {
+      box.style.textTransform = object.textTransform;
+    }
+    if (object.textShadow === false) {
+      box.style.textShadow = "none";
+    }
 
     const bg = object.background && typeof object.background === "object" ? object.background : null;
     if (bg?.type === "color") {
@@ -4278,9 +4324,13 @@ let currentDeckPageId = null;
 let currentDeckFolderFilter = null;
 let currentDeckDocumentType = "deck";
 let activeSlideTextObjectId = null;
-let slideTextObjectBackgroundTargetId = null;
-let slideObjectImageTargetId = null;
-let slideObjectImageInsertPoint = null;
+let selectedSlideObjectIds = new Set();
+let editingSlideTextObjectId = null;
+let slideContextMenu = null;
+let slideInspectorTab = "object";
+let slideInspectorTabManual = false;
+let draggingSlidePageId = null;
+const slideObjectMediaGate = createLatestRequestGate();
 let slideTextSelectionState = null;
 let slideObjectClipboard = null;
 let slideObjectPasteCount = 0;
@@ -4494,10 +4544,9 @@ function commitSlideUndoTransaction() {
   return true;
 }
 
-function recordSlideUndoCheckpoint(label = "Edit slide", { flush = true } = {}) {
+function recordSlideUndoCheckpoint(label = "Edit slide") {
   if (slideUndoRestoring || !currentDeck) return;
   commitSlideUndoTransaction();
-  if (flush) flushSlideEditorTextToModel({ recordUndo: false });
   pushSlideUndoCheckpoint({
     ...createSlideEditorCheckpoint(),
     label,
@@ -4542,6 +4591,8 @@ function restoreSlideEditorCheckpoint(checkpoint) {
     activeSlideTextObjectId = slideObjectById(page, checkpoint.activeObjectId)
       ? checkpoint.activeObjectId
       : orderedSlideObjects(page)[0]?.id || null;
+    selectedSlideObjectIds = activeSlideTextObjectId ? new Set([activeSlideTextObjectId]) : new Set();
+    editingSlideTextObjectId = null;
     setDeckDirty(Boolean(checkpoint.dirty));
     syncSlidesDeckFolderSelect();
     renderSlidesList();
@@ -4611,16 +4662,53 @@ function deckSummaryFromDeck(deck) {
   };
 }
 
+function createStarterSlidePage({ label = "Page 1", theme = DEFAULT_DECK_THEME } = {}) {
+  const safeTheme = theme && typeof theme === "object" ? theme : DEFAULT_DECK_THEME;
+  return createBlankPage({
+    label,
+    objects: [
+      createTextObject({
+        text: "",
+        frame: smartNextTextBoxFrame([]),
+        style: {
+          fontFamily: safeTheme.fontFamily || DEFAULT_DECK_THEME.fontFamily,
+          fontSize: Number(safeTheme.fontSize) || DEFAULT_DECK_THEME.fontSize,
+          color: safeTheme.textColor || DEFAULT_DECK_THEME.textColor,
+          align: safeTheme.align || "center",
+          verticalAlign: safeTheme.verticalAlign || "center",
+        },
+        zIndex: 1,
+      }),
+    ],
+  });
+}
+
+function createStarterDeck({ folderId = null } = {}) {
+  return createBlankDeck({
+    folderId,
+    pages: [createStarterSlidePage({ label: "Page 1" })],
+  });
+}
+
 async function openSlidesWorkspaceFromButton() {
   deckLibraryActivationGate.invalidate();
   deckMutationGate.invalidate();
-  currentDeck = null;
-  currentDeckPageId = null;
+  const draftDeck = createStarterDeck({ folderId: currentDeckFolderFilter || null });
+  const firstTextId = draftDeck.pages[0]?.objects?.[0]?.id || null;
+  currentDeck = draftDeck;
+  currentDeckPageId = draftDeck.pages[0].id;
   currentDeckDocumentType = "deck";
+  activeSlideTextObjectId = firstTextId;
+  selectedSlideObjectIds = firstTextId ? new Set([firstTextId]) : new Set();
+  editingSlideTextObjectId = firstTextId;
+  slideInspectorTabManual = false;
   clearSlideUndoHistory();
   clearSlideThumbnailState();
   setDeckDirty(false);
   showSlidesWorkspace();
+  syncSlidesDeckFolderSelect();
+  renderSlideEditorState();
+  if (firstTextId) enterSlideTextEdit(firstTextId);
   try {
     await slidesAPI.waitForReady();
   } catch (err) {
@@ -4628,7 +4716,10 @@ async function openSlidesWorkspaceFromButton() {
   }
   await refreshSlidesFolderList();
   await refreshSlidesList();
-  renderSlideEditorState();
+  if (currentDeck === draftDeck) {
+    syncSlidesDeckFolderSelect();
+    queueAllSlideThumbnailRenders(250);
+  }
 }
 
 async function refreshSlidesList(query = "") {
@@ -4679,6 +4770,32 @@ function renderSlidesList() {
     });
     item.addEventListener("dblclick", () => {
       void activateDeckFromLibrary(summary.id).catch(console.error);
+    });
+    item.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const menu = ensureSlideContextMenu();
+      const isCurrent = Boolean(currentDeck && currentDeck.id === summary.id);
+      menu.open(event.clientX, event.clientY, [
+        {
+          label: "Open Deck",
+          onSelect: () => { void activateDeckFromLibrary(summary.id).catch(console.error); },
+        },
+        ...(isCurrent ? [{
+          label: "Rename…",
+          onSelect: () => { void renameCurrentDeck().catch(console.error); },
+        }] : []),
+        {
+          label: "Duplicate",
+          onSelect: () => { void duplicateCurrentDeck(summary.id).catch(console.error); },
+        },
+        { type: "separator" },
+        {
+          label: "Delete",
+          destructive: true,
+          onSelect: () => { void deleteLibraryDeck(summary).catch(console.error); },
+        },
+      ], { ariaLabel: `Actions for ${summary.title || "deck"}` });
     });
     host.appendChild(item);
   }
@@ -4813,6 +4930,9 @@ function loadDeckIntoWorkspace(deck, opts = {}) {
       ? requestedPageId
       : deck?.pages?.[0]?.id || null;
   activeSlideTextObjectId = null;
+  selectedSlideObjectIds.clear();
+  editingSlideTextObjectId = null;
+  slideInspectorTabManual = false;
   if (Object.prototype.hasOwnProperty.call(opts, "queueItem")) {
     currentSongQueueItem = opts.queueItem || null;
   } else if (!queueItemMatchesDeck(currentSongQueueItem, deck)) {
@@ -4841,21 +4961,25 @@ async function createNewDeck() {
   deckMutationGate.invalidate();
   clearSlideThumbnailState();
   clearSlideUndoHistory();
-  const deck = createBlankDeck({ folderId: currentDeckFolderFilter || null });
+  const deck = createStarterDeck({ folderId: currentDeckFolderFilter || null });
+  const firstTextId = deck.pages[0]?.objects?.[0]?.id || null;
   currentDeck = deck;
   currentDeckDocumentType = "deck";
   currentDeckPageId = deck.pages[0].id;
-  activeSlideTextObjectId = null;
+  activeSlideTextObjectId = firstTextId;
+  selectedSlideObjectIds = firstTextId ? new Set([firstTextId]) : new Set();
+  editingSlideTextObjectId = firstTextId;
+  slideInspectorTabManual = false;
   setDeckDirty(true);
   syncSlidesDeckFolderSelect();
   renderSlideEditorState();
+  if (firstTextId) enterSlideTextEdit(firstTextId);
   queueAllSlideThumbnailRenders(250);
 }
 
 async function saveCurrentDeck() {
   if (!currentDeck) return;
   commitSlideUndoTransaction();
-  flushSlideEditorTextToModel();
   const deckToSave = currentDeck;
   const deckIdToSave = deckToSave.id;
   const pageIdToSave = currentDeckPageId;
@@ -5007,20 +5131,43 @@ function resetCurrentSongToThemeDefault() {
   showGnomeToast(`Reset ${currentDeck.title || "song"} to “${theme.name || "Theme"}”`);
 }
 
-async function deleteCurrentDeck() {
-  if (!currentDeck) return;
-  const deckToDelete = currentDeck;
-  if (!(await showRendererConfirm(`Delete "${deckToDelete.title || "Untitled Deck"}"?`, {
+function confirmDeckDeletion(deck) {
+  return showRendererConfirm(`Delete "${deck.title || "Untitled Deck"}"?`, {
     title: "Delete deck?",
     confirmLabel: "Delete",
     type: "warning",
-  }))) return;
+  });
+}
+
+async function deleteLibraryDeck(summary) {
+  if (currentDeck?.id === summary.id) return deleteCurrentDeck();
+  if (!(await confirmDeckDeletion(summary))) return;
+  if (currentDeck?.id === summary.id) return;
+  try {
+    const deleted = await slidesAPI.delete(summary.id);
+    if (!deleted) throw new Error("The deck could not be found in the slide library");
+    await refreshSlidesList(document.getElementById("slidesSearchInput")?.value || "");
+  } catch (err) {
+    showGnomeToast(`Delete failed: ${err.message || err}`);
+  }
+}
+
+async function deleteCurrentDeck() {
+  if (!currentDeck) return;
+  const deckToDelete = currentDeck;
+  const editRevision = deckEditRevision;
+  const request = deckLibraryActivationGate.begin(deckToDelete.id);
+  if (!(await confirmDeckDeletion(deckToDelete))) return;
   // A confirmation dialog yields to the event loop.  If the operator selected
   // a different document while it was open, the destructive command belongs
   // to the old selection and must not continue against the new one.
   if (currentDeck !== deckToDelete) return;
+  if (deckEditRevision !== editRevision || !deckLibraryActivationGate.isCurrent(request)) return;
   const operation = deckMutationGate.begin(deckToDelete);
-  const stillOwnsEditor = () => deckMutationGate.owns(operation, currentDeck);
+  const stillOwnsEditor = () =>
+    deckMutationGate.owns(operation, currentDeck) &&
+    deckLibraryActivationGate.isCurrent(request) &&
+    deckEditRevision === editRevision;
   const deletingSongDocument =
     deckToDelete.documentType === SONG_DECK_DOCUMENT_TYPE ||
     deckToDelete.type === SONG_DECK_DOCUMENT_TYPE;
@@ -5049,14 +5196,16 @@ async function deleteCurrentDeck() {
   try {
     const deleted = await slidesAPI.delete(deckToDelete.id);
     if (!deleted) throw new Error("The deck could not be found in the slide library");
-    if (!stillOwnsEditor()) return false;
-    currentDeck = null;
-    currentDeckPageId = null;
-    clearSlideUndoHistory();
-    setDeckDirty(false);
+    const clearEditor = stillOwnsEditor();
+    if (clearEditor) {
+      currentDeck = null;
+      currentDeckPageId = null;
+      clearSlideUndoHistory();
+      setDeckDirty(false);
+      renderSlideEditorState();
+    }
     await refreshSlidesList(document.getElementById("slidesSearchInput")?.value || "");
-    renderSlideEditorState();
-    return true;
+    return clearEditor;
   } catch (err) {
     console.error("Failed to delete deck:", err);
     if (stillOwnsEditor()) showGnomeToast(`Delete failed: ${err.message || err}`);
@@ -5064,29 +5213,41 @@ async function deleteCurrentDeck() {
   }
 }
 
-async function duplicateCurrentDeck() {
-  if (!currentDeck) return;
-  const deckToDuplicate = currentDeck;
-  if (
-    deckDirty &&
-    !(await showRendererConfirm("Save changes before duplicating? Duplicating will save first.", {
-      title: "Save before duplicating?",
-      confirmLabel: "Save and duplicate",
-    }))
-  ) return;
-  if (currentDeck !== deckToDuplicate) return;
-  if (deckDirty && !(await saveCurrentDeck())) return;
-  if (currentDeck !== deckToDuplicate) return;
-  const operation = deckMutationGate.begin(deckToDuplicate);
+async function duplicateCurrentDeck(deckId = currentDeck?.id) {
+  if (!deckId) return;
+  const owner = currentDeck;
+  const editRevision = deckEditRevision;
+  const request = deckLibraryActivationGate.begin(deckId);
+  const stillOwnsEditor = () =>
+    deckLibraryActivationGate.isCurrent(request) &&
+    currentDeck === owner && deckEditRevision === editRevision;
+  const duplicatingCurrent = owner?.id === deckId;
+  if (owner && deckDirty) {
+    const confirmed = duplicatingCurrent
+      ? await showRendererConfirm("Save changes before duplicating? Duplicating will save first.", {
+          title: "Save before duplicating?",
+          confirmLabel: "Save and duplicate",
+        })
+      : await showRendererConfirm("Discard unsaved changes to the current deck?", {
+          title: "Discard changes?",
+          confirmLabel: "Discard",
+          type: "warning",
+        });
+    if (!confirmed || !stillOwnsEditor()) return;
+    if (duplicatingCurrent && !(await saveCurrentDeck())) return;
+    if (!stillOwnsEditor() || (duplicatingCurrent && deckDirty)) return;
+  }
+  const operation = deckMutationGate.begin(owner);
   try {
-    const copy = await slidesAPI.duplicate(deckToDuplicate.id, {});
-    if (copy && deckMutationGate.owns(operation, currentDeck)) {
+    // Saving a draft may have assigned it a permanent library ID.
+    const copy = await slidesAPI.duplicate(duplicatingCurrent ? owner.id : deckId, {});
+    if (copy && stillOwnsEditor() && deckMutationGate.owns(operation, currentDeck)) {
       loadDeckIntoWorkspace(normalizeSlideDeck(copy));
     }
     await refreshSlidesList(document.getElementById("slidesSearchInput")?.value || "");
   } catch (err) {
     console.error("Failed to duplicate deck:", err);
-    if (deckMutationGate.owns(operation, currentDeck)) {
+    if (stillOwnsEditor() && deckMutationGate.owns(operation, currentDeck)) {
       showGnomeToast(`Duplicate failed: ${err.message || err}`);
     }
   }
@@ -5101,31 +5262,49 @@ function currentPage() {
 
 function selectDeckPage(pageId, { syncLive = true } = {}) {
   commitSlideUndoTransaction();
-  flushSlideEditorTextToModel();
+  slideObjectMediaGate.invalidate();
   currentDeckPageId = pageId;
   activeSlideTextObjectId = null;
+  selectedSlideObjectIds.clear();
+  editingSlideTextObjectId = null;
+  slideInspectorTabManual = false;
   renderSlideEditorState();
   if (syncLive) return syncActiveDeckPresentation().catch(console.error);
   syncCurrentDeckQueueItemSnapshot();
 }
 
-function addDeckPage() {
+function addDeckPage({ afterPageId = currentDeckPageId } = {}) {
   if (!currentDeck) return;
   recordSlideUndoCheckpoint("Add page");
-  const page = createBlankPage({ label: `Page ${currentDeck.pages.length + 1}` });
-  currentDeck.pages.push(page);
+  const ordered = orderedDeckPages(currentDeck);
+  const page = createStarterSlidePage({
+    label: `Page ${ordered.length + 1}`,
+    theme: currentDeck.theme || DEFAULT_DECK_THEME,
+  });
+  const firstTextId = page.objects?.[0]?.id || null;
+  const afterIdx = afterPageId ? ordered.findIndex((p) => p.id === afterPageId) : -1;
+  const insertIdx = afterIdx >= 0 ? afterIdx + 1 : ordered.length;
+  ordered.splice(insertIdx, 0, page);
+  currentDeck.pages = ordered;
+  currentDeck.pageSequence = ordered.map((p) => p.id);
   if (currentDeckIsSongDocument()) {
     currentDeck.playOrder = reconcileSongPlayOrder(currentDeck.playOrder, currentDeck.pages);
   }
   currentDeckPageId = page.id;
-  activeSlideTextObjectId = null;
+  activeSlideTextObjectId = firstTextId;
+  selectedSlideObjectIds = firstTextId ? new Set([firstTextId]) : new Set();
+  editingSlideTextObjectId = firstTextId;
   setDeckDirty(true);
   renderSlideEditorState();
+  if (firstTextId) enterSlideTextEdit(firstTextId);
+  announceSlideStatus(`Added slide ${insertIdx + 1}`);
 }
 
-function duplicateDeckPage() {
+function duplicateDeckPage(targetPageId = currentDeckPageId) {
   if (!currentDeck) return;
-  const page = currentPage();
+  const ordered = orderedDeckPages(currentDeck);
+  const idx = ordered.findIndex((p) => p.id === targetPageId);
+  const page = idx >= 0 ? ordered[idx] : currentPage();
   if (!page) return;
   recordSlideUndoCheckpoint("Duplicate page");
   const copy = JSON.parse(JSON.stringify(page));
@@ -5133,34 +5312,59 @@ function duplicateDeckPage() {
   for (const obj of copy.objects || []) {
     obj.id = `obj_${(crypto.randomUUID?.() || String(Math.random())).replace(/-/g, "").slice(0, 12)}`;
   }
-  const idx = currentDeck.pages.findIndex((p) => p.id === page.id);
-  currentDeck.pages.splice(idx + 1, 0, copy);
+  const insertIdx = idx >= 0 ? idx + 1 : ordered.length;
+  ordered.splice(insertIdx, 0, copy);
+  currentDeck.pages = ordered;
+  currentDeck.pageSequence = ordered.map((p) => p.id);
   if (currentDeckIsSongDocument()) {
     currentDeck.playOrder = reconcileSongPlayOrder(currentDeck.playOrder, currentDeck.pages);
   }
   currentDeckPageId = copy.id;
   activeSlideTextObjectId = null;
+  selectedSlideObjectIds.clear();
+  editingSlideTextObjectId = null;
   setDeckDirty(true);
   renderSlideEditorState();
+  announceSlideStatus("Duplicated slide");
 }
 
-function deleteDeckPage() {
+function deleteDeckPage(targetPageId = currentDeckPageId) {
   if (!currentDeck) return;
-  if (currentDeck.pages.length <= 1) {
+  const ordered = orderedDeckPages(currentDeck);
+  if (ordered.length <= 1) {
     showGnomeToast("A deck must have at least one page");
     return;
   }
-  const idx = currentDeck.pages.findIndex((p) => p.id === currentDeckPageId);
+  const idx = ordered.findIndex((p) => p.id === targetPageId);
   if (idx < 0) return;
   recordSlideUndoCheckpoint("Delete page");
-  currentDeck.pages.splice(idx, 1);
+  ordered.splice(idx, 1);
+  currentDeck.pages = ordered;
+  currentDeck.pageSequence = ordered.map((p) => p.id);
   if (currentDeckIsSongDocument()) {
     currentDeck.playOrder = reconcileSongPlayOrder(currentDeck.playOrder, currentDeck.pages);
   }
-  currentDeckPageId = currentDeck.pages[Math.min(idx, currentDeck.pages.length - 1)].id;
+  currentDeckPageId = ordered[Math.min(idx, ordered.length - 1)].id;
   activeSlideTextObjectId = null;
+  selectedSlideObjectIds.clear();
+  editingSlideTextObjectId = null;
   setDeckDirty(true);
   renderSlideEditorState();
+  announceSlideStatus("Deleted slide");
+}
+
+function moveDeckPage(pageId, targetIndex) {
+  if (!currentDeck || !pageId) return;
+  const before = orderedDeckPages(currentDeck).map((p) => p.id);
+  const clamped = Math.max(0, Math.min(before.length - 1, targetIndex));
+  if (before.indexOf(pageId) === clamped) return;
+  recordSlideUndoCheckpoint("Reorder slides");
+  reorderDeckPage(currentDeck, pageId, clamped);
+  setDeckDirty(true);
+  renderDeckPageStrip();
+  updateSlideStatusBar();
+  announceSlideStatus(`Moved slide to position ${clamped + 1}`);
+  void syncActiveDeckPresentation().catch(console.error);
 }
 
 /* ── Editor render ────────────────────────────────────────── */
@@ -5172,9 +5376,9 @@ function renderSlideEditorState() {
 
   syncSlidesWorkspaceTitle();
   const themeEditorGroup = document.getElementById("slidesThemeEditorGroup");
-  const propertiesPanel = document.querySelector(".slides-workspace__properties");
-  if (themeEditorGroup && propertiesPanel && themeEditorGroup.parentElement !== propertiesPanel) {
-    propertiesPanel.prepend(themeEditorGroup);
+  const deckPanel = document.getElementById("slidesPanelDeck");
+  if (themeEditorGroup && deckPanel && themeEditorGroup.parentElement !== deckPanel) {
+    deckPanel.appendChild(themeEditorGroup);
   }
   const themeEditorTitle = themeEditorGroup?.querySelector(".boxed-list-title");
   if (themeEditorTitle) {
@@ -5280,7 +5484,10 @@ function renderSlideEditorState() {
     "slidesDeletePageBtn",
     "slidesAddTextBoxBtn",
     "slidesAddImageBtn",
+    "slidesShapeMenuBtn",
+    "slidesLayoutMenuBtn",
     "slidesAddRectBtn",
+    "slidesAddRoundedRectBtn",
     "slidesAddEllipseBtn",
     "slidesAddLineBtn",
   ]) {
@@ -5294,6 +5501,8 @@ function renderSlideEditorState() {
 
   renderDeckPageStrip();
   renderSlideCanvas();
+  renderSlideInspector();
+  updateSlideStatusBar();
 }
 
 function applyDeckPageThumbnailBackground(thumb, page) {
@@ -5319,6 +5528,10 @@ function applyDeckPageThumbnailObjectBox(el, object) {
   el.style.height = `${frame.height * 100}%`;
   el.style.zIndex = String(Number.isFinite(object?.zIndex) ? object.zIndex : 0);
   el.style.opacity = String(clampSlideOpacity(object?.opacity, 1));
+  const rotation = Number(object?.rotation);
+  if (Number.isFinite(rotation) && rotation !== 0) {
+    el.style.transform = `rotate(${rotation}deg)`;
+  }
 }
 
 function deckFontSizeToThumbCqw(fontSizePx, deckWidth) {
@@ -5335,6 +5548,9 @@ function createDeckPageThumbnailObject(object, deck = currentDeck) {
 
   if (kind === "image") {
     const image = object.image && typeof object.image === "object" ? object.image : {};
+    if (Number.isFinite(Number(image.radius)) && Number(image.radius) > 0) {
+      el.style.borderRadius = `${Math.max(1, Number(image.radius) / 8)}px`;
+    }
     if (image.path) {
       const img = document.createElement("img");
       img.src = pathToUrlSafe(image.path);
@@ -5373,26 +5589,34 @@ function createDeckPageThumbnailObject(object, deck = currentDeck) {
   }
 
   const style = object.style && typeof object.style === "object" ? object.style : {};
+  const alignValue = ["left", "center", "right", "justify"].includes(style.align) ? style.align : "center";
   el.style.color = style.color || deck?.theme?.textColor || "#ffffff";
   el.style.fontFamily = songFontFamilyCSS(style.fontFamily || deck?.theme?.fontFamily);
-  // Thumbnails render before they're attached to the DOM, so pixel widths
-  // can't be measured here. Express font sizes as container-query width
-  // units instead (relative to the deck's own coordinate system), so text
-  // scales correctly with the actual rendered thumbnail width - whatever
-  // that ends up being - the same way the PPTX renderer's SVGs always
-  // scale cleanly to their container regardless of size.
   const deckWidth = Number(deck?.canvas?.width) || 1920;
   el.style.fontSize = deckFontSizeToThumbCqw(Number(style.fontSize) || Number(deck?.theme?.fontSize) || 72, deckWidth);
   el.style.lineHeight = String(style.lineHeight || 1.15);
-  el.style.textAlign = style.align || "center";
+  el.style.textAlign = alignValue;
   el.style.alignItems =
-    style.align === "left" ? "flex-start" : style.align === "right" ? "flex-end" : "center";
+    alignValue === "left" ? "flex-start" : alignValue === "right" ? "flex-end" : alignValue === "justify" ? "stretch" : "center";
   el.style.justifyContent =
     style.verticalAlign === "top"
       ? "flex-start"
       : style.verticalAlign === "bottom"
         ? "flex-end"
         : "center";
+  if (Number.isFinite(Number(style.borderRadius)) && Number(style.borderRadius) > 0) {
+    el.style.borderRadius = `${Math.max(1, Number(style.borderRadius) / 8)}px`;
+  }
+  if (style.textShadow === false) el.style.textShadow = "none";
+  if (Number.isFinite(Number(style.letterSpacing)) && Number(style.letterSpacing) !== 0) {
+    el.style.letterSpacing = `${Number(style.letterSpacing)}em`;
+  }
+  if (["uppercase", "lowercase", "capitalize"].includes(style.textTransform)) {
+    el.style.textTransform = style.textTransform;
+  }
+  if (object.background?.type === "color" && object.background.color) {
+    el.style.backgroundColor = object.background.color;
+  }
   const blocks = Array.isArray(object.blocks) ? object.blocks : [];
   for (const block of blocks) {
     const line = document.createElement("div");
@@ -5438,19 +5662,7 @@ function renderDeckPageThumbnail(thumb, page, deck = currentDeck) {
   }
   thumb.classList.remove("slides-page-list__thumb--rendered");
   applyDeckPageThumbnailBackground(thumb, page);
-  const objects = orderedSlideObjects(page);
-  if (!objects.length) {
-    const txt = getPagePrimaryText(page);
-    const fallback = document.createElement("div");
-    fallback.className = "slides-page-list__thumb-object slides-page-list__thumb-object--text";
-    fallback.style.inset = "0";
-    fallback.style.alignItems = "center";
-    fallback.style.justifyContent = "center";
-    fallback.style.color = deck?.theme?.textColor || "#ffffff";
-    fallback.textContent = txt.length > 80 ? `${txt.slice(0, 77)}...` : txt;
-    thumb.appendChild(fallback);
-    return;
-  }
+  const objects = orderedSlideObjects(page).filter((obj) => obj && obj.hidden !== true);
   for (const object of objects) {
     thumb.appendChild(createDeckPageThumbnailObject(object, deck));
   }
@@ -5461,9 +5673,18 @@ function renderDeckPageStrip() {
   if (!host) return;
   host.innerHTML = "";
   if (!currentDeck) return;
-  currentDeck.pages.forEach((page, idx) => {
+  const pages = orderedDeckPages(currentDeck);
+  const clearDropClasses = () => {
+    host.querySelectorAll(".is-drag-over-before, .is-drag-over-after").forEach((el) => {
+      el.classList.remove("is-drag-over-before", "is-drag-over-after");
+    });
+  };
+  pages.forEach((page, idx) => {
     const row = document.createElement("div");
     row.className = "slides-page-list__item";
+    row.draggable = true;
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", page.id === currentDeckPageId ? "true" : "false");
     if (page.id === currentDeckPageId) row.classList.add("is-active");
     row.dataset.pageId = page.id;
 
@@ -5493,6 +5714,59 @@ function renderDeckPageStrip() {
     row.addEventListener("dblclick", (event) => {
       event.preventDefault();
       event.stopPropagation();
+    });
+    row.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const menu = ensureSlideContextMenu();
+      menu.open(event.clientX, event.clientY, [
+        { label: "New Slide After", onSelect: () => addDeckPage({ afterPageId: page.id }) },
+        { label: "Duplicate Slide", onSelect: () => duplicateDeckPage(page.id) },
+        { type: "separator" },
+        { label: "Move Up", disabled: idx === 0, onSelect: () => moveDeckPage(page.id, idx - 1) },
+        { label: "Move Down", disabled: idx === pages.length - 1, onSelect: () => moveDeckPage(page.id, idx + 1) },
+        { type: "separator" },
+        { label: "Delete Slide", destructive: true, disabled: pages.length <= 1, onSelect: () => deleteDeckPage(page.id) },
+      ], { ariaLabel: `Actions for slide ${idx + 1}` });
+    });
+    row.addEventListener("dragstart", (event) => {
+      draggingSlidePageId = page.id;
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", page.id);
+      }
+      row.style.opacity = "0.55";
+    });
+    row.addEventListener("dragend", () => {
+      draggingSlidePageId = null;
+      row.style.opacity = "";
+      clearDropClasses();
+    });
+    row.addEventListener("dragover", (event) => {
+      if (!draggingSlidePageId || draggingSlidePageId === page.id) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      const rect = row.getBoundingClientRect();
+      const before = event.clientY < rect.top + rect.height / 2;
+      clearDropClasses();
+      row.classList.add(before ? "is-drag-over-before" : "is-drag-over-after");
+    });
+    row.addEventListener("dragleave", () => {
+      row.classList.remove("is-drag-over-before", "is-drag-over-after");
+    });
+    row.addEventListener("drop", (event) => {
+      if (!draggingSlidePageId || draggingSlidePageId === page.id) return;
+      event.preventDefault();
+      const rect = row.getBoundingClientRect();
+      const before = event.clientY < rect.top + rect.height / 2;
+      const fromId = draggingSlidePageId;
+      draggingSlidePageId = null;
+      clearDropClasses();
+      const currentOrdered = orderedDeckPages(currentDeck).map((p) => p.id);
+      const fromIdx = currentOrdered.indexOf(fromId);
+      let targetIdx = idx + (before ? 0 : 1);
+      if (fromIdx >= 0 && fromIdx < targetIdx) targetIdx -= 1;
+      moveDeckPage(fromId, targetIdx);
     });
     host.appendChild(row);
   });
@@ -5652,11 +5926,19 @@ async function drawSlideThumbnailBackground(ctx, page, deck) {
 }
 
 async function drawSlideThumbnailObject(ctx, object, deck) {
-  if (!object) return;
+  if (!object || object.hidden === true) return;
   const kind = object.kind === "image" || object.kind === "shape" ? object.kind : "text";
   const rect = slideThumbnailRectForFrame(object.frame);
   ctx.save();
   ctx.globalAlpha = clampSlideOpacity(object.opacity, 1);
+  const rotation = Number(object.rotation);
+  if (Number.isFinite(rotation) && rotation !== 0) {
+    const cx = rect.x + rect.width / 2;
+    const cy = rect.y + rect.height / 2;
+    ctx.translate(cx, cy);
+    ctx.rotate((rotation * Math.PI) / 180);
+    ctx.translate(-cx, -cy);
+  }
   ctx.beginPath();
   ctx.rect(rect.x, rect.y, rect.width, rect.height);
   ctx.clip();
@@ -5920,61 +6202,143 @@ function offsetSlideObjectFrame(frame, { clientX = null, clientY = null } = {}) 
   };
 }
 
-function selectSlideObject(objectId, { focus = false } = {}) {
-  activeSlideTextObjectId = objectId || null;
+function announceSlideStatus(message) {
+  const region = document.getElementById("slidesEditorLiveStatus");
+  if (!region) return;
+  region.textContent = "";
+  queueMicrotask(() => {
+    region.textContent = String(message || "");
+  });
+}
+
+function ensureSlideContextMenu() {
+  if (!slideContextMenu) {
+    slideContextMenu = createSlideContextMenu({
+      menuEl: document.getElementById("slidesEditorContextMenu"),
+    });
+  }
+  return slideContextMenu;
+}
+
+function syncSlideObjectDomClasses() {
   document.querySelectorAll(".slides-canvas-text-object").forEach((el) => {
-    const active = Boolean(objectId) && el.dataset.objectId === objectId;
-    el.classList.toggle("is-active", active);
-    if (active && focus) {
-      el.querySelector(".slides-canvas-text-input")?.focus({ preventScroll: true });
+    const id = el.dataset.objectId || "";
+    const isSelected = Boolean(id) && selectedSlideObjectIds.has(id);
+    const isPrimary = Boolean(activeSlideTextObjectId) && id === activeSlideTextObjectId;
+    const isEditing = Boolean(editingSlideTextObjectId) && id === editingSlideTextObjectId;
+    el.classList.toggle("is-selected", isSelected);
+    el.classList.toggle("is-active", isPrimary);
+    el.classList.toggle("is-editing", isEditing);
+    const editor = el.querySelector(".slides-canvas-text-input");
+    if (editor) {
+      editor.contentEditable = isEditing ? "true" : "false";
     }
   });
+}
+
+function selectedSlideObjects(page = currentPage()) {
+  if (!page) return [];
+  const objects = orderedSlideObjects(page);
+  const selected = objects.filter((obj) => selectedSlideObjectIds.has(obj.id));
+  if (selected.length) return selected;
+  if (activeSlideTextObjectId) {
+    const single = slideObjectById(page, activeSlideTextObjectId);
+    if (single) return [single];
+  }
+  return [];
+}
+
+function enterSlideTextEdit(objectId, { selectAll = false, cursorAtEnd = true } = {}) {
+  const page = currentPage();
+  const obj = slideTextObjectById(page, objectId);
+  if (!obj || obj.locked === true || obj.hidden === true) return false;
+  activeSlideTextObjectId = obj.id;
+  selectedSlideObjectIds = new Set([obj.id]);
+  editingSlideTextObjectId = obj.id;
+  slideTextSelectionState = null;
+  syncSlideObjectDomClasses();
+  const editor = slideTextInputForObject(obj.id);
+  if (editor) {
+    editor.focus({ preventScroll: true });
+    try {
+      const sel = window.getSelection?.();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        if (!selectAll) range.collapse(!cursorAtEnd);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } catch {}
+  }
+  syncSlideToolbarState();
+  renderSlideInspector();
+  updateSlideStatusBar();
+  return true;
+}
+
+function exitSlideTextEdit({ commit = true } = {}) {
+  if (!editingSlideTextObjectId) return false;
+  editingSlideTextObjectId = null;
+  slideTextSelectionState = null;
+  if (commit) commitSlideUndoTransaction();
+  syncSlideObjectDomClasses();
+  syncSlideToolbarState();
+  updateSlideStatusBar();
+  return true;
+}
+
+function clearSlideObjectSelection() {
+  exitSlideTextEdit();
+  activeSlideTextObjectId = null;
+  selectedSlideObjectIds.clear();
+  syncSlideObjectDomClasses();
+  syncSlideToolbarState();
+  renderSlideInspector();
+  updateSlideStatusBar();
+}
+
+function selectSlideObject(objectId, { focus = false, additive = false, edit = false } = {}) {
+  const page = currentPage();
+  const obj = objectId ? slideObjectById(page, objectId) : null;
+  if (editingSlideTextObjectId && editingSlideTextObjectId !== objectId) {
+    exitSlideTextEdit();
+  }
+  if (!obj) {
+    if (!additive) clearSlideObjectSelection();
+    return;
+  }
+  if (additive) {
+    if (selectedSlideObjectIds.has(obj.id)) {
+      selectedSlideObjectIds.delete(obj.id);
+      if (activeSlideTextObjectId === obj.id) {
+        activeSlideTextObjectId = Array.from(selectedSlideObjectIds).at(-1) || null;
+      }
+    } else {
+      selectedSlideObjectIds.add(obj.id);
+      activeSlideTextObjectId = obj.id;
+    }
+  } else {
+    selectedSlideObjectIds = new Set([obj.id]);
+    activeSlideTextObjectId = obj.id;
+  }
+  slideInspectorTabManual = false;
+  syncSlideObjectDomClasses();
+  if ((focus || edit) && obj.kind === "text" && obj.locked !== true && obj.hidden !== true) {
+    enterSlideTextEdit(obj.id);
+    return;
+  }
+  syncSlideToolbarState();
+  renderSlideInspector();
+  updateSlideStatusBar();
 }
 
 function selectSlideTextObject(objectId, opts = {}) {
   selectSlideObject(objectId, opts);
 }
 
-function slideTextFrameFromDom(objectEl) {
-  const canvas = document.getElementById("slidesCanvas");
-  const textObj = objectEl || document.querySelector(".slides-canvas-text-object.is-active");
-  if (!canvas || !textObj || textObj.style.display === "none") return null;
-  const canvasRect = canvas.getBoundingClientRect();
-  const textRect = textObj.getBoundingClientRect();
-  if (!canvasRect.width || !canvasRect.height || !textRect.width || !textRect.height) {
-    return null;
-  }
-  const x = clampSlideFrame((textRect.left - canvasRect.left) / canvasRect.width);
-  const y = clampSlideFrame((textRect.top - canvasRect.top) / canvasRect.height);
-  return {
-    x,
-    y,
-    width: Math.max(0.01, Math.min(1 - x, textRect.width / canvasRect.width)),
-    height: Math.max(0.01, Math.min(1 - y, textRect.height / canvasRect.height)),
-  };
-}
-
-function slideFramesEqual(a, b) {
-  if (!a || !b) return false;
-  const epsilon = 0.0005;
-  return (
-    Math.abs(Number(a.x) - Number(b.x)) < epsilon &&
-    Math.abs(Number(a.y) - Number(b.y)) < epsilon &&
-    Math.abs(Number(a.width) - Number(b.width)) < epsilon &&
-    Math.abs(Number(a.height) - Number(b.height)) < epsilon
-  );
-}
-
 function slideTextObjectText(object) {
   return blocksToText(object?.blocks || []);
-}
-
-function slideBlocksEqual(a, b) {
-  try {
-    return JSON.stringify(a || []) === JSON.stringify(b || []);
-  } catch {
-    return false;
-  }
 }
 
 function renderSlideTextInputFromBlocks(editor, blocks) {
@@ -5985,6 +6349,9 @@ function renderSlideTextInputFromBlocks(editor, blocks) {
     const lineEl = document.createElement("div");
     lineEl.className = "slides-canvas-text-line";
     if (block?.id) lineEl.dataset.blockId = block.id;
+    if (block?.align && ["left", "center", "right", "justify"].includes(block.align)) {
+      lineEl.style.textAlign = block.align;
+    }
     const segments = block?.type === "lyricLine" && Array.isArray(block.primary?.segments)
       ? block.primary.segments
       : [];
@@ -6070,44 +6437,73 @@ function slideTextBlocksFromInput(editor, previousBlocks = []) {
   if (!editor) return textToSegmentsBlocks("");
   const childNodes = Array.from(editor.childNodes);
   const hasDirectBlocks = childNodes.some(isSlideTextBlockElement);
-  const lines = [];
+  const entries = [];
   if (hasDirectBlocks) {
     for (const child of childNodes) {
       if (isSlideTextBlockElement(child)) {
-        lines.push(...collectRichTextLines(child));
+        const align = ["left", "center", "right", "justify"].includes(child.style?.textAlign)
+          ? child.style.textAlign
+          : null;
+        const blockId = child.dataset?.blockId || null;
+        for (const [index, segments] of collectRichTextLines(child).entries()) {
+          entries.push({ segments, align, blockId: index === 0 ? blockId : null, line: index === 0 ? child : null });
+        }
       } else {
         const collected = collectRichTextLines(child);
-        if (collected.some((line) => line.length > 0)) lines.push(...collected);
+        if (collected.some((line) => line.length > 0)) {
+          for (const lineSegments of collected) {
+            entries.push({ segments: lineSegments, align: null, blockId: null });
+          }
+        }
       }
     }
   } else {
-    lines.push(...collectRichTextLines(editor));
+    for (const lineSegments of collectRichTextLines(editor)) {
+      entries.push({ segments: lineSegments, align: null, blockId: null });
+    }
   }
-  const normalizedLines = lines.length ? lines : [[]];
-  return normalizedLines.map((segments, index) => {
-    const previous = previousBlocks[index] || {};
+  const normalizedEntries = entries.length ? entries : [{ segments: [], align: null, blockId: null }];
+  // Enter can clone a line's data-block-id. Only the first occurrence owns
+  // that line's translations and annotations. Reserve IDs of later lines too.
+  const previousById = new Map(previousBlocks.map((block) => [block.id, block]));
+  const reserved = new Set(normalizedEntries.map((entry) => entry.blockId).filter(Boolean));
+  const used = new Set();
+  return normalizedEntries.map(({ segments, align, blockId, line }, index) => {
+    const candidate = blockId ? previousById.get(blockId) : previousBlocks[index];
+    const previous = candidate && !used.has(candidate.id) && (blockId || !reserved.has(candidate.id))
+      ? candidate : {};
+    const id = previous.id || `block_${(crypto.randomUUID?.() || String(Math.random())).replace(/-/g, "").slice(0, 8)}`;
+    used.add(id);
+    if (line && line.dataset.blockId !== id) line.dataset.blockId = id;
     const normalizedSegments = normalizeSongSegments(segments);
+    const preservedAlign = align || (["left", "center", "right", "justify"].includes(previous.align) ? previous.align : null);
+    const preservedParagraphStyle = previous.paragraphStyle && typeof previous.paragraphStyle === "object"
+      ? structuredClone(previous.paragraphStyle)
+      : null;
+    const baseMeta = {
+      id,
+      ...(preservedAlign ? { align: preservedAlign } : {}),
+      ...(preservedParagraphStyle ? { paragraphStyle: preservedParagraphStyle } : {}),
+      translations: Array.isArray(previous.translations) ? previous.translations : [],
+      annotations: Array.isArray(previous.annotations) ? previous.annotations : [],
+    };
     if (!normalizedSegments.length) {
       return {
         type: "spacer",
-        id: previous.id || `block_${(crypto.randomUUID?.() || String(Math.random())).replace(/-/g, "").slice(0, 8)}`,
+        ...baseMeta,
         primary: {
           lang: previous.primary?.lang || "en",
           segments: [],
         },
-        translations: Array.isArray(previous.translations) ? previous.translations : [],
-        annotations: Array.isArray(previous.annotations) ? previous.annotations : [],
       };
     }
     return {
       type: "lyricLine",
-      id: previous.id || `block_${(crypto.randomUUID?.() || String(Math.random())).replace(/-/g, "").slice(0, 8)}`,
+      ...baseMeta,
       primary: {
         lang: previous.primary?.lang || "en",
         segments: normalizedSegments,
       },
-      translations: Array.isArray(previous.translations) ? previous.translations : [],
-      annotations: Array.isArray(previous.annotations) ? previous.annotations : [],
     };
   });
 }
@@ -6150,29 +6546,6 @@ function selectedSlideTextRange(objectId) {
   return null;
 }
 
-function fitTextElementToBox(box, textEl, { baseSize, minSize, mode = "fit" } = {}) {
-  if (!box || !textEl) return;
-  const boxWidth = Math.max(1, box.clientWidth || box.getBoundingClientRect().width || 0);
-  const boxHeight = Math.max(1, box.clientHeight || box.getBoundingClientRect().height || 0);
-  if (!boxWidth || !boxHeight) return;
-  let size = Math.max(1, Number(baseSize) || 1);
-  const min = Math.max(1, Math.min(size, Number(minSize) || size));
-  const hardMin = Math.min(size, 8);
-  textEl.style.fontSize = `${size}px`;
-  const overflows = () =>
-    textEl.scrollHeight > Math.ceil(boxHeight) + 1 ||
-    textEl.scrollWidth > Math.ceil(boxWidth) + 1;
-  const normalMin = mode === "none" ? size : min;
-  while (size > normalMin && overflows()) {
-    size = Math.max(normalMin, Math.floor(size * 0.92));
-    textEl.style.fontSize = `${size}px`;
-  }
-  while (size > hardMin && overflows()) {
-    size = Math.max(hardMin, Math.floor(size * 0.92));
-    textEl.style.fontSize = `${size}px`;
-  }
-}
-
 function fitSlideTextEditorElement(el, object, scale) {
   const editor = el?.querySelector(".slides-canvas-text-input");
   if (!el || !editor || object?.kind !== "text") return;
@@ -6188,7 +6561,7 @@ function fitSlideTextEditorElement(el, object, scale) {
     : Number(currentDeck?.theme?.minFontSize) || DEFAULT_DECK_THEME.minFontSize;
   const audienceBaseSize = normalizeScriptureFontSize(baseSize, DEFAULT_DECK_THEME.fontSize);
   const audienceMinSize = normalizeScriptureMinFontSize(minSize, audienceBaseSize);
-  fitTextElementToBox(el, editor, {
+  fitTextElementToBox(editor.parentElement, editor, {
     baseSize: Math.max(8, audienceBaseSize * scale),
     minSize: Math.max(6, audienceMinSize * scale),
     mode: object.autofit || currentDeck?.theme?.autosizeMode || "fit",
@@ -6198,7 +6571,7 @@ function fitSlideTextEditorElement(el, object, scale) {
 function applySlideTextObjectFormatting(style, objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideTextObjectById(page, objectId);
-  if (!obj || !style || typeof style !== "object") return;
+  if (!obj || obj.locked || !style || typeof style !== "object") return;
   const selected = selectedSlideTextRange(obj.id);
   if (!selected) {
     updateSlideTextObjectStyle(style, obj.id);
@@ -6216,11 +6589,6 @@ function applySlideTextObjectFormatting(style, objectId = activeSlideTextObjectI
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
-  const editor = slideTextInputForObject(obj.id);
-  if (editor) {
-    editor.focus({ preventScroll: true });
-    restoreSongEditorCursorPosition(editor, selected);
-  }
   void syncActiveDeckPresentation().catch(console.error);
 }
 
@@ -6260,6 +6628,27 @@ function applySlideTextObjectBackground(el, object) {
   }
 }
 
+function renderSlideSnapGuides(guides = []) {
+  const host = document.getElementById("slidesCanvasGuides");
+  if (!host) return;
+  host.innerHTML = "";
+  for (const guide of guides) {
+    const line = document.createElement("div");
+    line.className = `slides-canvas-guide slides-canvas-guide--${guide.axis} slides-canvas-guide--${guide.kind || "object"}`;
+    if (guide.axis === "x") {
+      line.style.left = `${guide.position * 100}%`;
+    } else {
+      line.style.top = `${guide.position * 100}%`;
+    }
+    host.appendChild(line);
+  }
+}
+
+function clearSlideSnapGuides() {
+  const host = document.getElementById("slidesCanvasGuides");
+  if (host) host.innerHTML = "";
+}
+
 function applySlideObjectElementBoxStyle(el, object) {
   const frame = normalizeSlideTextObjectFrame(object.frame);
   object.frame = frame;
@@ -6269,6 +6658,9 @@ function applySlideObjectElementBoxStyle(el, object) {
   el.style.height = `${frame.height * 100}%`;
   el.style.zIndex = String(Number.isFinite(object.zIndex) ? object.zIndex : 1);
   el.style.setProperty("--slide-object-opacity", String(clampSlideOpacity(object.opacity, 1)));
+  const rotation = Number(object.rotation);
+  el.style.transform = Number.isFinite(rotation) && rotation !== 0 ? `rotate(${rotation}deg)` : "";
+  el.classList.toggle("is-locked", object.locked === true);
 }
 
 function applySlideTextObjectElementStyle(el, editor, object, scale) {
@@ -6282,6 +6674,29 @@ function applySlideTextObjectElementStyle(el, editor, object, scale) {
       ? deckFontSize
       : DEFAULT_DECK_THEME.fontSize;
   const audienceFontSize = normalizeScriptureFontSize(fontSize, DEFAULT_DECK_THEME.fontSize);
+  const alignValue = ["left", "center", "right", "justify"].includes(style.align) ? style.align : "center";
+  const clip = el.querySelector(".slides-canvas-object__clip");
+  const viewport = el.querySelector(".slides-canvas-text-viewport");
+  const borderRadius = Number(style.borderRadius);
+  const borderWidth = Number(style.borderWidth);
+  const padding = Number(style.padding);
+  if (clip) {
+    clip.style.borderRadius = Number.isFinite(borderRadius) && borderRadius > 0 ? `${borderRadius * scale}px` : "";
+    clip.style.border = Number.isFinite(borderWidth) && borderWidth > 0 && style.borderColor
+      ? `${borderWidth * scale}px solid ${style.borderColor}`
+      : "";
+  }
+  if (viewport) {
+    viewport.style.padding = Number.isFinite(padding) && padding > 0 ? `${padding * scale}px` : "";
+    viewport.style.justifyContent =
+      style.verticalAlign === "top"
+        ? "flex-start"
+        : style.verticalAlign === "bottom"
+          ? "flex-end"
+          : "center";
+    viewport.style.alignItems =
+      alignValue === "left" ? "flex-start" : alignValue === "right" ? "flex-end" : "stretch";
+  }
   editor.style.fontFamily =
     style.fontFamily || currentDeck?.theme?.fontFamily || DEFAULT_DECK_THEME.fontFamily;
   editor.style.fontSize = `${Math.max(8, audienceFontSize * scale)}px`;
@@ -6290,17 +6705,246 @@ function applySlideTextObjectElementStyle(el, editor, object, scale) {
   editor.style.fontStyle = style.fontStyle || currentDeck?.theme?.fontStyle || "normal";
   editor.style.textDecoration = style.textDecoration || "";
   editor.style.lineHeight = String(style.lineHeight || currentDeck?.theme?.lineHeight || SCRIPTURE_LINE_HEIGHT);
-  editor.style.textShadow = `0 ${2 * scale}px ${14 * scale}px rgba(0, 0, 0, 0.72)`;
-  editor.style.textAlign = style.align || "center";
-  editor.style.alignItems =
-    style.align === "left" ? "flex-start" : style.align === "right" ? "flex-end" : "center";
-  editor.style.justifyContent =
-    style.verticalAlign === "top"
-      ? "flex-start"
-      : style.verticalAlign === "bottom"
-        ? "flex-end"
-        : "center";
+  const letterSpacing = Number(style.letterSpacing);
+  editor.style.letterSpacing = Number.isFinite(letterSpacing) && letterSpacing !== 0 ? `${letterSpacing}em` : "";
+  editor.style.textTransform = ["uppercase", "lowercase", "capitalize"].includes(style.textTransform)
+    ? style.textTransform
+    : "";
+  editor.style.textShadow = style.textShadow === false
+    ? "none"
+    : `0 ${2 * scale}px ${14 * scale}px rgba(0, 0, 0, 0.72)`;
+  editor.style.textAlign = alignValue;
   applySlideTextObjectBackground(el, object);
+}
+
+function pointerIsNearObjectBorder(event, el, borderPx = 8) {
+  const rect = el.getBoundingClientRect();
+  return (
+    event.clientX - rect.left <= borderPx ||
+    rect.right - event.clientX <= borderPx ||
+    event.clientY - rect.top <= borderPx ||
+    rect.bottom - event.clientY <= borderPx
+  );
+}
+
+function attachSlideObjectDragResizeRotate(el, object) {
+  el.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    if (event.target.closest?.(".slides-canvas-text-handle, .slides-canvas-rotate-handle")) return;
+    const isEditingThis = editingSlideTextObjectId === object.id;
+    if (isEditingThis && !pointerIsNearObjectBorder(event, el, 8)) return;
+    const canvas = document.getElementById("slidesCanvas");
+    if (!canvas) return;
+    if (event.shiftKey) {
+      selectSlideObject(object.id, { additive: true });
+      event.stopPropagation();
+      return;
+    }
+    if (!selectedSlideObjectIds.has(object.id)) {
+      selectSlideObject(object.id);
+    } else if (activeSlideTextObjectId !== object.id) {
+      activeSlideTextObjectId = object.id;
+      syncSlideObjectDomClasses();
+      syncSlideToolbarState();
+      renderSlideInspector();
+    }
+    if (object.locked === true) return;
+    const page = currentPage();
+    const movingObjects = selectedSlideObjects(page).filter((obj) => obj && obj.locked !== true);
+    if (!movingObjects.length) return;
+    const movingIds = new Set(movingObjects.map((obj) => obj.id));
+    const otherFrames = orderedSlideObjects(page)
+      .filter((obj) => obj && obj.hidden !== true && !movingIds.has(obj.id))
+      .map((obj) => normalizeSlideTextObjectFrame(obj.frame));
+    const startFrames = new Map(
+      movingObjects.map((obj) => [obj.id, normalizeSlideTextObjectFrame(obj.frame)]),
+    );
+    const primaryStart = startFrames.get(object.id) || normalizeSlideTextObjectFrame(object.frame);
+    const canvasRect = canvas.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const w = Math.max(1, canvasRect.width);
+    const h = Math.max(1, canvasRect.height);
+    const dragThreshold = 4;
+    let dragging = false;
+    try {
+      el.setPointerCapture(event.pointerId);
+    } catch {}
+    const move = (e) => {
+      const pixelDx = e.clientX - startX;
+      const pixelDy = e.clientY - startY;
+      if (!dragging) {
+        if (Math.hypot(pixelDx, pixelDy) < dragThreshold) return;
+        dragging = true;
+        beginSlideUndoTransaction(movingObjects.length > 1 ? "Move objects" : "Move object");
+        el.classList.add("slides-canvas-drag-overlay");
+      }
+      e.preventDefault();
+      let dx = pixelDx / w;
+      let dy = pixelDy / h;
+      const proposedPrimary = {
+        ...primaryStart,
+        x: Math.max(0, Math.min(1 - primaryStart.width, primaryStart.x + dx)),
+        y: Math.max(0, Math.min(1 - primaryStart.height, primaryStart.y + dy)),
+      };
+      if (!e.altKey) {
+        const snapped = computeSnapGuides({
+          movingFrame: proposedPrimary,
+          otherFrames,
+          canvasWidth: w,
+          canvasHeight: h,
+          safeMargins: currentDeck?.canvas?.safeMargins || undefined,
+          thresholdPx: 6,
+        });
+        dx = snapped.frame.x - primaryStart.x;
+        dy = snapped.frame.y - primaryStart.y;
+        renderSlideSnapGuides(snapped.guides);
+      } else {
+        clearSlideSnapGuides();
+      }
+      for (const moving of movingObjects) {
+        const base = startFrames.get(moving.id);
+        if (!base) continue;
+        moving.frame = clampFrame({
+          ...base,
+          x: base.x + dx,
+          y: base.y + dy,
+        }, 0.01);
+        const targetEl = slideTextObjectElementById(moving.id);
+        if (targetEl) {
+          targetEl.style.left = `${moving.frame.x * 100}%`;
+          targetEl.style.top = `${moving.frame.y * 100}%`;
+        }
+      }
+      setDeckDirty(true);
+      syncSlideGeometryInputs();
+    };
+    const up = (e) => {
+      clearSlideSnapGuides();
+      if (dragging) {
+        e.preventDefault();
+        e.stopPropagation();
+        void syncActiveDeckPresentation().catch(console.error);
+      }
+      commitSlideUndoTransaction();
+      try {
+        el.releasePointerCapture(event.pointerId);
+      } catch {}
+      el.classList.remove("slides-canvas-drag-overlay");
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      updateSlideStatusBar();
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }, true);
+
+  for (const handle of el.querySelectorAll(".slides-canvas-text-handle")) {
+    handle.addEventListener("pointerdown", (event) => {
+      if (object.locked === true) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const canvas = document.getElementById("slidesCanvas");
+      if (!canvas) return;
+      selectSlideObject(object.id);
+      const which = handle.dataset.handle || "se";
+      const canvasRect = canvas.getBoundingClientRect();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const startFrame = normalizeSlideTextObjectFrame(object.frame);
+      const w = Math.max(1, canvasRect.width);
+      const h = Math.max(1, canvasRect.height);
+      const scale = w / (currentDeck?.canvas?.width || 1920);
+      beginSlideUndoTransaction("Resize object");
+      try {
+        handle.setPointerCapture(event.pointerId);
+      } catch {}
+      const move = (e) => {
+        const dx = (e.clientX - startX) / w;
+        const dy = (e.clientY - startY) / h;
+        const nextFrame = computeResizeFrame({
+          startFrame,
+          handle: which,
+          dx,
+          dy,
+          preserveAspect: e.shiftKey || object.kind === "image" && e.shiftKey,
+          minSize: 0.04,
+        });
+        object.frame = nextFrame;
+        el.style.left = `${nextFrame.x * 100}%`;
+        el.style.top = `${nextFrame.y * 100}%`;
+        el.style.width = `${nextFrame.width * 100}%`;
+        el.style.height = `${nextFrame.height * 100}%`;
+        if (object.kind === "text") {
+          fitSlideTextEditorElement(el, object, scale);
+        }
+        setDeckDirty(true);
+        syncSlideGeometryInputs();
+      };
+      const up = () => {
+        commitSlideUndoTransaction();
+        try {
+          handle.releasePointerCapture(event.pointerId);
+        } catch {}
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        handle.removeEventListener("pointercancel", up);
+        updateSlideStatusBar();
+        void syncActiveDeckPresentation().catch(console.error);
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+      handle.addEventListener("pointercancel", up);
+    });
+  }
+
+  const rotateHandle = el.querySelector(".slides-canvas-rotate-handle");
+  if (rotateHandle) {
+    rotateHandle.addEventListener("pointerdown", (event) => {
+      if (object.locked === true) return;
+      event.preventDefault();
+      event.stopPropagation();
+      selectSlideObject(object.id);
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      beginSlideUndoTransaction("Rotate object");
+      try {
+        rotateHandle.setPointerCapture(event.pointerId);
+      } catch {}
+      const move = (e) => {
+        const angleRad = Math.atan2(e.clientY - cy, e.clientX - cx);
+        let deg = (angleRad * 180) / Math.PI + 90;
+        if (e.shiftKey) {
+          deg = Math.round(deg / 15) * 15;
+        } else {
+          deg = Math.round(deg);
+        }
+        if (deg > 180) deg -= 360;
+        if (deg < -180) deg += 360;
+        if (deg === 0) delete object.rotation;
+        else object.rotation = deg;
+        el.style.transform = deg !== 0 ? `rotate(${deg}deg)` : "";
+        setDeckDirty(true);
+        syncSlideGeometryInputs();
+      };
+      const up = () => {
+        commitSlideUndoTransaction();
+        try {
+          rotateHandle.releasePointerCapture(event.pointerId);
+        } catch {}
+        rotateHandle.removeEventListener("pointermove", move);
+        rotateHandle.removeEventListener("pointerup", up);
+        rotateHandle.removeEventListener("pointercancel", up);
+        void syncActiveDeckPresentation().catch(console.error);
+      };
+      rotateHandle.addEventListener("pointermove", move);
+      rotateHandle.addEventListener("pointerup", up);
+      rotateHandle.addEventListener("pointercancel", up);
+    });
+  }
 }
 
 function bindSlideTextObjectElement(el, editor, object) {
@@ -6308,11 +6952,17 @@ function bindSlideTextObjectElement(el, editor, object) {
   renderSlideTextInputFromBlocks(editor, object.blocks);
   delete editor.dataset.suppress;
 
-  const activate = () => selectSlideTextObject(object.id);
-  el.addEventListener("pointerdown", activate);
-  editor.addEventListener("focus", activate);
+  el.addEventListener("dblclick", (event) => {
+    if (object.locked === true) return;
+    event.preventDefault();
+    event.stopPropagation();
+    enterSlideTextEdit(object.id);
+  });
+
   editor.addEventListener("input", () => {
-    if (editor.dataset.suppress === "1") return;
+    // Text input and pointer operations write directly to the model. Rebuilding
+    // or saving must never infer content or unrotated frames from the preview.
+    if (editor.dataset.suppress === "1" || !editor.isConnected || object.locked) return;
     beginSlideUndoTransaction("Edit text");
     object.blocks = slideTextBlocksFromInput(editor, object.blocks);
     setDeckDirty(true);
@@ -6323,8 +6973,9 @@ function bindSlideTextObjectElement(el, editor, object) {
     void syncActiveDeckPresentation().catch(console.error);
   });
   editor.addEventListener("blur", () => {
-    object.blocks = slideTextBlocksFromInput(editor, object.blocks);
-    commitSlideUndoTransaction();
+    if (editingSlideTextObjectId === object.id) {
+      commitSlideUndoTransaction();
+    }
   });
   editor.addEventListener("paste", (event) => {
     const text = event.clipboardData?.getData("text/plain") || "";
@@ -6332,258 +6983,38 @@ function bindSlideTextObjectElement(el, editor, object) {
     event.preventDefault();
     document.execCommand("insertText", false, text);
   });
-  editor.addEventListener("keyup", () => captureSlideTextSelection(object.id));
-  editor.addEventListener("mouseup", () => captureSlideTextSelection(object.id));
-  editor.addEventListener("contextmenu", (event) => {
+  editor.addEventListener("keyup", () => {
     captureSlideTextSelection(object.id);
-    showSlideTextObjectContextMenu(event, object.id);
+    syncSlideToolbarState();
   });
-  el.addEventListener("contextmenu", (event) => {
+  editor.addEventListener("mouseup", () => {
     captureSlideTextSelection(object.id);
-    showSlideTextObjectContextMenu(event, object.id);
+    syncSlideToolbarState();
   });
 
-  el.addEventListener("pointerdown", (event) => {
-    if (
-      event.button !== 0 ||
-      event.target.closest?.(".slides-canvas-text-handle") ||
-      event.target.closest?.(".slides-canvas-text-input")
-    ) return;
-    const canvas = document.getElementById("slidesCanvas");
-    if (!canvas) return;
-    selectSlideTextObject(object.id);
-    const canvasRect = canvas.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const startFrame = normalizeSlideTextObjectFrame(object.frame);
-    const w = canvasRect.width;
-    const h = canvasRect.height;
-    const dragThreshold = 4;
-    let dragging = false;
-    try {
-      el.setPointerCapture(event.pointerId);
-    } catch {}
-    const move = (e) => {
-      const pixelDx = e.clientX - startX;
-      const pixelDy = e.clientY - startY;
-      if (!dragging) {
-        if (Math.hypot(pixelDx, pixelDy) < dragThreshold) return;
-        dragging = true;
-        beginSlideUndoTransaction("Move object");
-        el.classList.add("slides-canvas-drag-overlay");
-      }
-      e.preventDefault();
-      const dx = pixelDx / w;
-      const dy = pixelDy / h;
-      object.frame = {
-        ...startFrame,
-        x: Math.max(0, Math.min(1 - startFrame.width, startFrame.x + dx)),
-        y: Math.max(0, Math.min(1 - startFrame.height, startFrame.y + dy)),
-      };
-      el.style.left = `${object.frame.x * 100}%`;
-      el.style.top = `${object.frame.y * 100}%`;
-      setDeckDirty(true);
-    };
-    const up = (e) => {
-      if (dragging) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      commitSlideUndoTransaction();
-      try {
-        el.releasePointerCapture(event.pointerId);
-      } catch {}
-      el.classList.remove("slides-canvas-drag-overlay");
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  }, true);
-
-  for (const handle of el.querySelectorAll(".slides-canvas-text-handle")) {
-    handle.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const canvas = document.getElementById("slidesCanvas");
-      if (!canvas) return;
-      selectSlideTextObject(object.id);
-      const which = handle.dataset.handle;
-      const canvasRect = canvas.getBoundingClientRect();
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const startFrame = normalizeSlideTextObjectFrame(object.frame);
-      const w = canvasRect.width;
-      const h = canvasRect.height;
-      beginSlideUndoTransaction("Resize object");
-      handle.setPointerCapture(event.pointerId);
-      const move = (e) => {
-        const dx = (e.clientX - startX) / w;
-        const dy = (e.clientY - startY) / h;
-        let { x, y, width, height } = startFrame;
-        if (which.includes("e")) width = Math.max(0.05, startFrame.width + dx);
-        if (which.includes("s")) height = Math.max(0.05, startFrame.height + dy);
-        if (which.includes("w")) {
-          width = Math.max(0.05, startFrame.width - dx);
-          x = Math.min(startFrame.x + startFrame.width - 0.05, startFrame.x + dx);
-        }
-        if (which.includes("n")) {
-          height = Math.max(0.05, startFrame.height - dy);
-          y = Math.min(startFrame.y + startFrame.height - 0.05, startFrame.y + dy);
-        }
-        if (x + width > 1) width = 1 - x;
-        if (y + height > 1) height = 1 - y;
-        object.frame = { x, y, width, height };
-        el.style.left = `${x * 100}%`;
-        el.style.top = `${y * 100}%`;
-        el.style.width = `${width * 100}%`;
-        el.style.height = `${height * 100}%`;
-        setDeckDirty(true);
-      };
-      const up = () => {
-        commitSlideUndoTransaction();
-        try {
-          handle.releasePointerCapture(event.pointerId);
-        } catch {}
-        handle.removeEventListener("pointermove", move);
-        handle.removeEventListener("pointerup", up);
-        handle.removeEventListener("pointercancel", up);
-      };
-      handle.addEventListener("pointermove", move);
-      handle.addEventListener("pointerup", up);
-      handle.addEventListener("pointercancel", up);
-    });
-  }
+  attachSlideObjectDragResizeRotate(el, object);
 }
 
 function bindSlideObjectBoxInteractions(el, object) {
-  const activate = () => selectSlideObject(object.id);
-  el.addEventListener("pointerdown", activate);
-  el.addEventListener("contextmenu", (event) => {
-    showSlideObjectContextMenu(event, object.id);
-  });
-
-  el.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || event.target.closest?.(".slides-canvas-text-handle")) return;
-    const canvas = document.getElementById("slidesCanvas");
-    if (!canvas) return;
-    selectSlideObject(object.id);
-    const canvasRect = canvas.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const startFrame = normalizeSlideTextObjectFrame(object.frame);
-    const w = canvasRect.width;
-    const h = canvasRect.height;
-    const dragThreshold = 4;
-    let dragging = false;
-    try {
-      el.setPointerCapture(event.pointerId);
-    } catch {}
-    const move = (e) => {
-      const pixelDx = e.clientX - startX;
-      const pixelDy = e.clientY - startY;
-      if (!dragging) {
-        if (Math.hypot(pixelDx, pixelDy) < dragThreshold) return;
-        dragging = true;
-        beginSlideUndoTransaction("Move object");
-        el.classList.add("slides-canvas-drag-overlay");
-      }
-      e.preventDefault();
-      const dx = pixelDx / w;
-      const dy = pixelDy / h;
-      object.frame = {
-        ...startFrame,
-        x: Math.max(0, Math.min(1 - startFrame.width, startFrame.x + dx)),
-        y: Math.max(0, Math.min(1 - startFrame.height, startFrame.y + dy)),
-      };
-      el.style.left = `${object.frame.x * 100}%`;
-      el.style.top = `${object.frame.y * 100}%`;
-      setDeckDirty(true);
-    };
-    const up = (e) => {
-      if (dragging) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      commitSlideUndoTransaction();
-      try {
-        el.releasePointerCapture(event.pointerId);
-      } catch {}
-      el.classList.remove("slides-canvas-drag-overlay");
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      el.removeEventListener("pointercancel", up);
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-  }, true);
-
-  for (const handle of el.querySelectorAll(".slides-canvas-text-handle")) {
-    handle.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const canvas = document.getElementById("slidesCanvas");
-      if (!canvas) return;
-      selectSlideObject(object.id);
-      const which = handle.dataset.handle;
-      const canvasRect = canvas.getBoundingClientRect();
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const startFrame = normalizeSlideTextObjectFrame(object.frame);
-      const w = canvasRect.width;
-      const h = canvasRect.height;
-      beginSlideUndoTransaction("Resize object");
-      handle.setPointerCapture(event.pointerId);
-      const move = (e) => {
-        const dx = (e.clientX - startX) / w;
-        const dy = (e.clientY - startY) / h;
-        let { x, y, width, height } = startFrame;
-        if (which.includes("e")) width = Math.max(0.05, startFrame.width + dx);
-        if (which.includes("s")) height = Math.max(0.05, startFrame.height + dy);
-        if (which.includes("w")) {
-          width = Math.max(0.05, startFrame.width - dx);
-          x = Math.min(startFrame.x + startFrame.width - 0.05, startFrame.x + dx);
-        }
-        if (which.includes("n")) {
-          height = Math.max(0.05, startFrame.height - dy);
-          y = Math.min(startFrame.y + startFrame.height - 0.05, startFrame.y + dy);
-        }
-        if (x + width > 1) width = 1 - x;
-        if (y + height > 1) height = 1 - y;
-        object.frame = { x, y, width, height };
-        el.style.left = `${x * 100}%`;
-        el.style.top = `${y * 100}%`;
-        el.style.width = `${width * 100}%`;
-        el.style.height = `${height * 100}%`;
-        setDeckDirty(true);
-      };
-      const up = () => {
-        commitSlideUndoTransaction();
-        try {
-          handle.releasePointerCapture(event.pointerId);
-        } catch {}
-        handle.removeEventListener("pointermove", move);
-        handle.removeEventListener("pointerup", up);
-        handle.removeEventListener("pointercancel", up);
-      };
-      handle.addEventListener("pointermove", move);
-      handle.addEventListener("pointerup", up);
-      handle.addEventListener("pointercancel", up);
-    });
-  }
+  attachSlideObjectDragResizeRotate(el, object);
 }
 
 function slideObjectHandles() {
-  return ["se", "sw", "ne", "nw"].map((handleName) => {
+  const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((handleName) => {
     const handle = document.createElement("div");
     handle.className = "slides-canvas-text-handle";
     handle.dataset.handle = handleName;
     handle.setAttribute("aria-hidden", "true");
     return handle;
   });
+  const stem = document.createElement("div");
+  stem.className = "slides-canvas-rotate-stem";
+  stem.setAttribute("aria-hidden", "true");
+  const rotate = document.createElement("div");
+  rotate.className = "slides-canvas-rotate-handle";
+  rotate.title = "Drag to rotate (Shift snaps 15°)";
+  rotate.setAttribute("aria-hidden", "true");
+  return [...handles, stem, rotate];
 }
 
 function createSlideTextObjectElement(object, scale) {
@@ -6591,32 +7022,47 @@ function createSlideTextObjectElement(object, scale) {
   el.className = "slides-canvas-text-object slides-canvas-object slides-canvas-object--text";
   el.tabIndex = -1;
   el.dataset.objectId = object.id;
+  if (selectedSlideObjectIds.has(object.id)) el.classList.add("is-selected");
   if (object.id === activeSlideTextObjectId) el.classList.add("is-active");
+  if (object.id === editingSlideTextObjectId) el.classList.add("is-editing");
+
+  const clip = document.createElement("div");
+  clip.className = "slides-canvas-object__clip";
 
   const bgEl = document.createElement("div");
   bgEl.className = "slides-canvas-text-object-bg";
+  const viewport = document.createElement("div");
+  viewport.className = "slides-canvas-text-viewport";
   const textarea = document.createElement("div");
   textarea.className = "slides-canvas-text-input";
-  textarea.contentEditable = "true";
+  textarea.contentEditable = object.id === editingSlideTextObjectId ? "true" : "false";
   textarea.dataset.placeholder = "Type slide text...";
   textarea.setAttribute("role", "textbox");
   textarea.setAttribute("aria-multiline", "true");
-  textarea.setAttribute("aria-label", "Slide text");
-  const handles = slideObjectHandles();
-  el.append(bgEl, textarea, ...handles);
+  textarea.setAttribute("aria-label", object.name || "Slide text");
+  viewport.appendChild(textarea);
+  clip.append(bgEl, viewport);
+  el.append(clip, ...slideObjectHandles());
   applySlideTextObjectElementStyle(el, textarea, object, scale);
   bindSlideTextObjectElement(el, textarea, object);
   return el;
 }
 
-function createSlideImageObjectElement(object) {
+function createSlideImageObjectElement(object, scale = 1) {
   const el = document.createElement("div");
   el.className = "slides-canvas-text-object slides-canvas-object slides-canvas-object--image";
   el.tabIndex = -1;
   el.dataset.objectId = object.id;
+  if (selectedSlideObjectIds.has(object.id)) el.classList.add("is-selected");
   if (object.id === activeSlideTextObjectId) el.classList.add("is-active");
 
+  const clip = document.createElement("div");
+  clip.className = "slides-canvas-object__clip";
   const image = object.image && typeof object.image === "object" ? object.image : {};
+  const radius = Number(image.radius);
+  if (Number.isFinite(radius) && radius > 0) {
+    clip.style.borderRadius = `${radius * scale}px`;
+  }
   const img = document.createElement("img");
   img.className = "slides-canvas-object__image";
   if (image.path) img.src = pathToUrlSafe(image.path);
@@ -6624,40 +7070,41 @@ function createSlideImageObjectElement(object) {
   img.draggable = false;
   const fit = image.fit === "cover" || image.fit === "fill" ? image.fit : "contain";
   img.style.objectFit = fit === "fill" ? "fill" : fit;
-  el.append(img, ...slideObjectHandles());
+  clip.appendChild(img);
+  el.append(clip, ...slideObjectHandles());
   applySlideObjectElementBoxStyle(el, object);
   bindSlideObjectBoxInteractions(el, object);
   return el;
 }
 
-function createSlideShapeObjectElement(object) {
+function createSlideShapeObjectElement(object, scale = 1) {
   const el = document.createElement("div");
   el.className = "slides-canvas-text-object slides-canvas-object slides-canvas-object--shape";
   el.tabIndex = -1;
   el.dataset.objectId = object.id;
+  if (selectedSlideObjectIds.has(object.id)) el.classList.add("is-selected");
   if (object.id === activeSlideTextObjectId) el.classList.add("is-active");
 
   const shape = object.shape && typeof object.shape === "object" ? object.shape : {};
   const shapeEl = document.createElement("div");
   shapeEl.className = "slides-canvas-object__shape";
-  const opacity = `var(--slide-object-opacity, 1)`;
-  shapeEl.style.opacity = opacity;
+  shapeEl.style.opacity = `var(--slide-object-opacity, 1)`;
   if (shape.type === "ellipse") {
     shapeEl.style.borderRadius = "999px";
   } else if (shape.type === "line") {
     shapeEl.classList.add("slides-canvas-object__shape--line");
   } else if (Number.isFinite(shape.radius) && shape.radius > 0) {
-    shapeEl.style.borderRadius = `${shape.radius}px`;
+    shapeEl.style.borderRadius = `${shape.radius * scale}px`;
   }
   shapeEl.style.backgroundColor = shape.type === "line" ? "transparent" : (shape.fill || "#ffffff");
   if (shape.stroke || Number.isFinite(shape.strokeWidth)) {
     const strokeWidth = Number.isFinite(shape.strokeWidth) ? shape.strokeWidth : 1;
-    shapeEl.style.border = `${strokeWidth}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
+    shapeEl.style.border = `${strokeWidth * scale}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
   }
   if (shape.type === "line") {
     const strokeWidth = Number.isFinite(shape.strokeWidth) && shape.strokeWidth > 0 ? shape.strokeWidth : 4;
     shapeEl.style.border = "none";
-    shapeEl.style.borderTop = `${strokeWidth}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
+    shapeEl.style.borderTop = `${strokeWidth * scale}px solid ${shape.stroke || shape.fill || "#ffffff"}`;
   }
   el.append(shapeEl, ...slideObjectHandles());
   applySlideObjectElementBoxStyle(el, object);
@@ -6666,8 +7113,8 @@ function createSlideShapeObjectElement(object) {
 }
 
 function createSlideObjectElement(object, scale) {
-  if (object?.kind === "image") return createSlideImageObjectElement(object);
-  if (object?.kind === "shape") return createSlideShapeObjectElement(object);
+  if (object?.kind === "image") return createSlideImageObjectElement(object, scale);
+  if (object?.kind === "shape") return createSlideShapeObjectElement(object, scale);
   return createSlideTextObjectElement(object, scale);
 }
 
@@ -6708,30 +7155,93 @@ function renderSlideCanvas() {
     return;
   }
 
-  // Background
+  // Background (supports color, image, and muted looping video)
   const bg = page.background || {};
-  if (bg.type === "image" && bg.path) {
+  const existingVideo = bgEl.querySelector("video.slides-canvas-bg-video");
+  if (bg.type === "video" && bg.path) {
     bgEl.style.backgroundColor = "#000";
-    bgEl.style.backgroundImage = `url("${pathToUrlSafe(bg.path)}")`;
-  } else {
-    bgEl.style.backgroundColor = bg.color || currentDeck.theme?.backgroundColor || "#000";
     bgEl.style.backgroundImage = "";
+    const src = pathToUrlSafe(bg.path);
+    if (!existingVideo || existingVideo.getAttribute("src") !== src) {
+      if (existingVideo) {
+        existingVideo.pause();
+        existingVideo.removeAttribute("src");
+        existingVideo.load();
+        existingVideo.remove();
+      }
+      const videoEl = document.createElement("video");
+      videoEl.className = "slides-canvas-bg-video";
+      videoEl.src = src;
+      videoEl.autoplay = true;
+      videoEl.loop = true;
+      videoEl.muted = true;
+      videoEl.defaultMuted = true;
+      videoEl.playsInline = true;
+      Object.assign(videoEl.style, {
+        position: "absolute",
+        inset: "0",
+        width: "100%",
+        height: "100%",
+        objectFit: "cover",
+        pointerEvents: "none",
+      });
+      bgEl.appendChild(videoEl);
+      void videoEl.play().catch(() => {});
+    }
+  } else {
+    if (existingVideo) {
+      existingVideo.pause();
+      existingVideo.removeAttribute("src");
+      existingVideo.load();
+      existingVideo.remove();
+    }
+    if (bg.type === "image" && bg.path) {
+      bgEl.style.backgroundColor = "#000";
+      bgEl.style.backgroundImage = `url("${pathToUrlSafe(bg.path)}")`;
+    } else {
+      bgEl.style.backgroundColor = bg.color || currentDeck.theme?.backgroundColor || "#000";
+      bgEl.style.backgroundImage = "";
+    }
   }
 
   const objects = orderedSlideObjects(page);
-  if (!slideObjectById(page, activeSlideTextObjectId)) {
-    activeSlideTextObjectId = objects.find((object) => object?.kind === "text")?.id || objects[0]?.id || null;
+  for (const id of Array.from(selectedSlideObjectIds)) {
+    if (!slideObjectById(page, id)) selectedSlideObjectIds.delete(id);
   }
+  if (!slideObjectById(page, activeSlideTextObjectId)) {
+    activeSlideTextObjectId = Array.from(selectedSlideObjectIds).at(-1) || null;
+  }
+  if (editingSlideTextObjectId && !slideTextObjectById(page, editingSlideTextObjectId)) {
+    editingSlideTextObjectId = null;
+  }
+  const visibleObjects = objects.filter((obj) => obj && obj.hidden !== true);
   const canvasRect = canvas.getBoundingClientRect();
   const scale = canvasRect.width / (currentDeck.canvas?.width || 1920);
+  // A resize can rebuild the canvas while typing. Only restore focus when
+  // the canvas owned it, so inspector controls keep their own selection.
+  const editor = editingSlideTextObjectId && slideTextInputForObject(editingSlideTextObjectId);
+  const restoreFocus = editor && document.activeElement === editor;
+  const cursor = restoreFocus ? saveSongEditorCursorPosition(editor) : null;
   textLayer.innerHTML = "";
-  for (const object of objects) {
+  for (const object of visibleObjects) {
     const objectEl = createSlideObjectElement(object, scale);
     textLayer.appendChild(objectEl);
     if (object?.kind === "text") {
       fitSlideTextEditorElement(objectEl, object, scale);
     }
   }
+  if (restoreFocus) {
+    const replacement = slideTextInputForObject(editingSlideTextObjectId);
+    if (replacement) {
+      replacement.focus({ preventScroll: true });
+      restoreSongEditorCursorPosition(replacement, cursor);
+    }
+  }
+  clearSlideSnapGuides();
+  syncSlideToolbarState();
+  renderSlideLayersList();
+  syncSlideGeometryInputs();
+  updateSlideStatusBar();
   // The audience waits for its requested fonts before final fitting. Mirror
   // that behavior here; otherwise the editor can fit using a fallback font
   // and keep those metrics after the real family finishes loading.
@@ -6757,52 +7267,9 @@ function renderSlideCanvas() {
   }).catch(() => {});
 }
 
-function flushSlideEditorTextToModel(_opts = {}) {
-  if (!currentDeck) return;
-  const page = currentPage();
-  if (!page) return;
-  document.querySelectorAll(".slides-canvas-text-object").forEach((el) => {
-    const obj = slideTextObjectById(page, el.dataset.objectId);
-    if (!obj) return;
-    const editor = el.querySelector(".slides-canvas-text-input");
-    if (editor) {
-      const nextBlocks = slideTextBlocksFromInput(editor, obj.blocks);
-      if (!slideBlocksEqual(nextBlocks, obj.blocks)) {
-        obj.blocks = nextBlocks;
-        setDeckDirty(true);
-      }
-    }
-    const frame = slideTextFrameFromDom(el);
-    if (frame && !slideFramesEqual(obj.frame, frame)) {
-      obj.frame = frame;
-      setDeckDirty(true);
-    }
-  });
-
-  const fontSizeInput = document.getElementById("slidesDeckFontSize");
-  const fontSize = Number(fontSizeInput?.value);
-  if (Number.isFinite(fontSize) && fontSize > 0 && currentDeck.theme?.fontSize !== fontSize) {
-    currentDeck.theme = { ...(currentDeck.theme || {}), fontSize };
-    setDeckDirty(true);
-  }
-
-  const fontFamilyInput = document.getElementById("slidesDeckFontFamily");
-  if (fontFamilyInput?.value && currentDeck.theme?.fontFamily !== fontFamilyInput.value) {
-    currentDeck.theme = { ...(currentDeck.theme || {}), fontFamily: fontFamilyInput.value };
-    setDeckDirty(true);
-  }
-
-  const textColorInput = document.getElementById("slidesDeckTextColor");
-  if (textColorInput?.value && currentDeck.theme?.textColor !== textColorInput.value) {
-    currentDeck.theme = { ...(currentDeck.theme || {}), textColor: textColorInput.value };
-    setDeckDirty(true);
-  }
-}
-
 /* ── Text object styling / context menu ───────────────────── */
 
-function renderSlideTemplatePicker() {
-  const host = document.getElementById("slidesTemplateList");
+function populateTemplateGrid(host, { closePopoverId = "" } = {}) {
   if (!host) return;
   host.innerHTML = "";
   for (const template of SLIDE_LAYOUT_TEMPLATES) {
@@ -6830,9 +7297,20 @@ function renderSlideTemplatePicker() {
     label.className = "slides-template-card__label";
     label.textContent = template.label;
     button.append(preview, label);
-    button.addEventListener("click", () => applySlideTemplate(template.id));
+    button.addEventListener("click", () => {
+      applySlideTemplate(template.id);
+      if (closePopoverId) {
+        const pop = document.getElementById(closePopoverId);
+        try { pop?.hidePopover?.(); } catch {}
+      }
+    });
     host.appendChild(button);
   }
+}
+
+function renderSlideTemplatePicker() {
+  populateTemplateGrid(document.getElementById("slidesTemplateList"));
+  populateTemplateGrid(document.getElementById("slidesQuickLayoutGrid"), { closePopoverId: "slidesLayoutPopover" });
 }
 
 function slideTemplateBlocksForSlot(textObjects, slotIndex, slotCount) {
@@ -6871,12 +7349,12 @@ function applySlideTemplate(templateId) {
   const template = SLIDE_LAYOUT_TEMPLATES.find((candidate) => candidate.id === templateId);
   if (!page || !template) return;
   recordSlideUndoCheckpoint("Apply template");
-  flushSlideEditorTextToModel();
   if (!Array.isArray(page.objects)) page.objects = [];
   const existingObjects = orderedSlideObjects(page);
-  const textObjects = existingObjects.filter((object) => object?.kind === "text");
-  const nonTextObjects = existingObjects.filter((object) => object?.kind !== "text");
-  const baseZIndex = nonTextObjects.reduce(
+  const editableText = (object) => object?.kind === "text" && !object.hidden && !object.locked;
+  const textObjects = existingObjects.filter(editableText);
+  const preservedObjects = existingObjects.filter((object) => !editableText(object));
+  const baseZIndex = preservedObjects.reduce(
     (max, object) => Math.max(max, Number.isFinite(object?.zIndex) ? object.zIndex : 0),
     0,
   );
@@ -6884,8 +7362,8 @@ function applySlideTemplate(templateId) {
   const newTextObjects = textSlots.map((spec, index) =>
     createSlideTemplateTextObject(spec, index, textSlots.length, textObjects, baseZIndex),
   );
-  page.objects = [...nonTextObjects, ...newTextObjects];
-  activeSlideTextObjectId = newTextObjects[0]?.id || nonTextObjects[0]?.id || null;
+  page.objects = [...preservedObjects, ...newTextObjects];
+  activeSlideTextObjectId = newTextObjects[0]?.id || preservedObjects.find((object) => !object.hidden)?.id || null;
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
@@ -6923,38 +7401,86 @@ function nextSlideObjectFrame(page, kind = "shape", { clientX = null, clientY = 
   return slideObjectFrameAtCanvasPoint(frame, { clientX, clientY });
 }
 
-function addSlideTextBox() {
+function addSlideTextBox({ clientX = null, clientY = null } = {}) {
   const page = currentPage();
-  if (!page) return;
+  if (!page) return null;
   recordSlideUndoCheckpoint("Add text box");
-  flushSlideEditorTextToModel();
   if (!Array.isArray(page.objects)) page.objects = [];
+  let clickPoint = null;
+  const canvas = document.getElementById("slidesCanvas");
+  if (canvas && Number.isFinite(clientX) && Number.isFinite(clientY)) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      clickPoint = {
+        x: (clientX - rect.left) / rect.width,
+        y: (clientY - rect.top) / rect.height,
+      };
+    }
+  }
+  const frame = smartNextTextBoxFrame(page.objects, { clickPoint });
   const obj = createTextObject({
     text: "",
-    frame: nextSlideTextObjectFrame(page),
+    frame,
     style: {
       fontFamily: currentDeck?.theme?.fontFamily || DEFAULT_DECK_THEME.fontFamily,
       fontSize: Number(currentDeck?.theme?.fontSize) || DEFAULT_DECK_THEME.fontSize,
       color: currentDeck?.theme?.textColor || DEFAULT_DECK_THEME.textColor,
-      align: "center",
-      verticalAlign: "center",
+      align: currentDeck?.theme?.align || "center",
+      verticalAlign: currentDeck?.theme?.verticalAlign || "center",
     },
     zIndex: maxSlideObjectZIndex(page) + 1,
   });
   page.objects.push(obj);
   activeSlideTextObjectId = obj.id;
+  selectedSlideObjectIds = new Set([obj.id]);
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
-  selectSlideTextObject(obj.id, { focus: true });
+  renderSlideInspector();
+  enterSlideTextEdit(obj.id);
+  announceSlideStatus("Added text box");
+  return obj;
 }
 
-function chooseSlideObjectImage({ targetId = null, clientX = null, clientY = null } = {}) {
-  if (!currentPage()) return;
-  slideObjectImageTargetId = targetId || null;
-  slideObjectImageInsertPoint =
-    Number.isFinite(clientX) && Number.isFinite(clientY) ? { clientX, clientY } : null;
-  document.getElementById("slidesObjectImageInput")?.click();
+function chooseSlideObjectImage({
+  targetId = null, clientX = null, clientY = null, fromLibrary = false, background = false,
+} = {}) {
+  const page = currentPage();
+  if (!page) return;
+  const deck = currentDeck;
+  const target = targetId ? slideObjectById(page, targetId) : null;
+  if (targetId && (!target || target.locked)) return;
+  const request = slideObjectMediaGate.begin(page);
+  const apply = (filePath) => {
+    if (!filePath || currentDeck !== deck || !slideObjectMediaGate.owns(request, currentPage())) return;
+    if (target && (target.locked || slideObjectById(page, targetId) !== target)) return;
+    if (background) {
+      const type = /\.(mp4|webm|mov|m4v)$/i.test(filePath) ? "video" : "image";
+      setSlideTextObjectBackground({ type, path: filePath }, targetId);
+    } else if (target) {
+      replaceSlideImageObject(targetId, filePath);
+    } else {
+      addSlideImageObject(filePath, { clientX, clientY });
+    }
+  };
+  if (fromLibrary) {
+    return openMediaLibraryPicker({ title: target ? "Choose Image" : "Insert Image", kinds: ["image"] })
+      .then((item) => apply(item?.localPath))
+      .catch((err) => showGnomeToast(`Image selection failed: ${err.message || err}`));
+  }
+  const input = document.getElementById(background ? "slidesTextObjectBackgroundInput" : "slidesObjectImageInput");
+  if (!input) return;
+  input.onchange = () => {
+    const file = input.files?.[0];
+    input.value = "";
+    input.onchange = null;
+    if (!file) return;
+    const filePath = typeof getPathForFile === "function" ? getPathForFile(file) : "";
+    if (!filePath) return showGnomeToast("Could not resolve file path");
+    apply(filePath);
+  };
+  input.oncancel = () => { input.onchange = null; };
+  input.click();
 }
 
 function addSlideImageObject(filePath, { clientX = null, clientY = null } = {}) {
@@ -6980,7 +7506,7 @@ function addSlideImageObject(filePath, { clientX = null, clientY = null } = {}) 
 function replaceSlideImageObject(objectId, filePath) {
   const page = currentPage();
   const obj = slideObjectById(page, objectId);
-  if (!obj || obj.kind !== "image" || !filePath) return false;
+  if (!obj || obj.locked || obj.kind !== "image" || !filePath) return false;
   recordSlideUndoCheckpoint("Replace image");
   obj.image = {
     ...(obj.image && typeof obj.image === "object" ? obj.image : {}),
@@ -6997,24 +7523,27 @@ function replaceSlideImageObject(objectId, filePath) {
 function addSlideShapeObject(type = "rect", { clientX = null, clientY = null } = {}) {
   const page = currentPage();
   if (!page) return null;
+  const rounded = type === "rounded-rect";
   const shapeType = type === "ellipse" || type === "line" ? type : "rect";
-  recordSlideUndoCheckpoint(`Add ${shapeType}`);
+  recordSlideUndoCheckpoint(`Add ${rounded ? "rounded rectangle" : shapeType}`);
   if (!Array.isArray(page.objects)) page.objects = [];
   const obj = createShapeObject({
     type: shapeType,
     fill: shapeType === "line" ? currentDeck?.theme?.textColor || "#ffffff" : "#3584e4",
     stroke: shapeType === "line" ? currentDeck?.theme?.textColor || "#ffffff" : null,
     strokeWidth: shapeType === "line" ? 6 : 0,
-    radius: shapeType === "rect" ? 12 : 0,
+    radius: rounded ? 28 : shapeType === "rect" ? 0 : 0,
     frame: nextSlideObjectFrame(page, shapeType, { clientX, clientY }),
     zIndex: maxSlideObjectZIndex(page) + 1,
   });
   page.objects.push(obj);
   activeSlideTextObjectId = obj.id;
+  selectedSlideObjectIds = new Set([obj.id]);
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
   selectSlideObject(obj.id);
+  announceSlideStatus(`Added ${rounded ? "rounded rectangle" : shapeType}`);
   return obj;
 }
 
@@ -7029,7 +7558,6 @@ function insertSlideObjectCopy(sourceObject, { clientX = null, clientY = null } 
   const page = currentPage();
   if (!page || !sourceObject) return null;
   recordSlideUndoCheckpoint("Duplicate object");
-  flushSlideEditorTextToModel();
   if (!Array.isArray(page.objects)) page.objects = [];
   const copy = cloneSlideObject(sourceObject);
   copy.id = newSlideObjectId();
@@ -7038,11 +7566,13 @@ function insertSlideObjectCopy(sourceObject, { clientX = null, clientY = null } 
   copy.opacity = clampSlideOpacity(copy.opacity, 1);
   page.objects.push(copy);
   activeSlideTextObjectId = copy.id;
+  selectedSlideObjectIds = new Set([copy.id]);
+  editingSlideTextObjectId = null;
   slideObjectPasteCount += 1;
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
-  selectSlideObject(copy.id, { focus: copy.kind === "text" });
+  selectSlideObject(copy.id, { focus: false });
   return copy;
 }
 
@@ -7055,15 +7585,44 @@ function deleteSlideObject(objectId = activeSlideTextObjectId, { quiet = false }
   if (!page || !Array.isArray(page.objects)) return false;
   const obj = slideObjectById(page, objectId);
   if (!obj) return false;
+  if (obj.locked === true) {
+    if (!quiet) showGnomeToast("Unlock object before deleting");
+    return false;
+  }
   if (!canRemoveSlideObject(page, obj)) return false;
   const idx = page.objects.findIndex((candidate) => candidate && candidate.id === objectId);
   if (idx < 0) return false;
   recordSlideUndoCheckpoint("Delete object");
+  if (editingSlideTextObjectId === objectId) editingSlideTextObjectId = null;
   page.objects.splice(idx, 1);
-  activeSlideTextObjectId = orderedSlideObjects(page)[Math.min(idx, page.objects.length - 1)]?.id || null;
+  selectedSlideObjectIds.delete(objectId);
+  activeSlideTextObjectId = Array.from(selectedSlideObjectIds).at(-1) || null;
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
+  renderSlideInspector();
+  updateSlideStatusBar();
+  if (!quiet) announceSlideStatus("Deleted object");
+  return true;
+}
+
+function deleteSelectedSlideObjects() {
+  const page = currentPage();
+  if (!page || !Array.isArray(page.objects)) return false;
+  const targets = selectedSlideObjects(page).filter((obj) => obj && obj.locked !== true);
+  if (!targets.length) return false;
+  recordSlideUndoCheckpoint(targets.length > 1 ? "Delete objects" : "Delete object");
+  const ids = new Set(targets.map((obj) => obj.id));
+  if (editingSlideTextObjectId && ids.has(editingSlideTextObjectId)) editingSlideTextObjectId = null;
+  page.objects = page.objects.filter((obj) => obj && !ids.has(obj.id));
+  selectedSlideObjectIds.clear();
+  activeSlideTextObjectId = null;
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderDeckPageStrip();
+  renderSlideInspector();
+  updateSlideStatusBar();
+  announceSlideStatus(targets.length > 1 ? `Deleted ${targets.length} objects` : "Deleted object");
   return true;
 }
 
@@ -7071,7 +7630,6 @@ function copySlideObject(objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideObjectById(page, objectId);
   if (!obj) return false;
-  flushSlideEditorTextToModel();
   slideObjectClipboard = cloneSlideObject(obj);
   slideObjectPasteCount = 0;
   showGnomeToast("Copied slide object");
@@ -7097,12 +7655,17 @@ function pasteSlideObject({ clientX = null, clientY = null } = {}) {
 function setSlideObjectOpacity(opacity, objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideObjectById(page, objectId);
-  if (!obj) return;
+  if (!obj || obj.locked) return;
   recordSlideUndoForMutation("Set object opacity");
   obj.opacity = clampSlideOpacity(opacity, 1);
   setDeckDirty(true);
-  renderSlideCanvas();
-  selectSlideObject(obj.id, { focus: obj.kind === "text" });
+  const el = slideTextObjectElementById(obj.id);
+  if (el) {
+    el.style.setProperty("--slide-object-opacity", String(obj.opacity));
+  } else {
+    renderSlideCanvas();
+  }
+  renderDeckPageStrip();
 }
 
 function setSlideObjectZOrder(action, objectId = activeSlideTextObjectId) {
@@ -7126,9 +7689,11 @@ function setSlideObjectZOrder(action, objectId = activeSlideTextObjectId) {
   });
   page.objects = ordered;
   activeSlideTextObjectId = obj.id;
+  selectedSlideObjectIds = new Set([obj.id]);
   setDeckDirty(true);
   renderSlideCanvas();
-  selectSlideObject(obj.id, { focus: obj.kind === "text" });
+  renderDeckPageStrip();
+  renderSlideInspector();
 }
 
 function deleteSlideTextObject(objectId = activeSlideTextObjectId) {
@@ -7141,20 +7706,20 @@ function deleteSlideTextObject(objectId = activeSlideTextObjectId) {
 function updateSlideTextObjectStyle(style, objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideTextObjectById(page, objectId);
-  if (!obj || !style || typeof style !== "object") return;
+  if (!obj || obj.locked || !style || typeof style !== "object") return;
   recordSlideUndoForMutation("Style text object");
   obj.style = { ...(obj.style || {}), ...style };
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
-  selectSlideTextObject(obj.id, { focus: true });
+  renderSlideInspector();
   void syncActiveDeckPresentation().catch(console.error);
 }
 
 function setSlideTextObjectBackground(background, objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideTextObjectById(page, objectId);
-  if (!obj) return;
+  if (!obj || obj.locked) return;
   recordSlideUndoForMutation("Set text background");
   if (background) {
     obj.background = background;
@@ -7164,14 +7729,14 @@ function setSlideTextObjectBackground(background, objectId = activeSlideTextObje
   setDeckDirty(true);
   renderSlideCanvas();
   renderDeckPageStrip();
-  selectSlideTextObject(obj.id, { focus: true });
+  renderSlideInspector();
   void syncActiveDeckPresentation().catch(console.error);
 }
 
 function setSlideImageObjectFit(fit, objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideObjectById(page, objectId);
-  if (!obj || obj.kind !== "image") return;
+  if (!obj || obj.locked || obj.kind !== "image") return;
   const nextFit = fit === "cover" || fit === "fill" ? fit : "contain";
   if ((obj.image?.fit || "contain") === nextFit) return;
   recordSlideUndoForMutation("Set image fit");
@@ -7188,7 +7753,7 @@ function setSlideImageObjectFit(fit, objectId = activeSlideTextObjectId) {
 function updateSlideShapeObject(shapePatch, objectId = activeSlideTextObjectId) {
   const page = currentPage();
   const obj = slideObjectById(page, objectId);
-  if (!obj || obj.kind !== "shape" || !shapePatch || typeof shapePatch !== "object") return;
+  if (!obj || obj.locked || obj.kind !== "shape" || !shapePatch || typeof shapePatch !== "object") return;
   recordSlideUndoForMutation("Style shape");
   const currentShape = obj.shape && typeof obj.shape === "object" ? obj.shape : {};
   const nextShape = { ...currentShape, ...shapePatch };
@@ -7226,32 +7791,17 @@ function getOrCreateCallbackColorInput(id, onColor) {
 }
 
 function hideSlidesEditorContextMenu() {
-  const menu = document.getElementById("slidesEditorContextMenu");
-  if (!menu) return;
-  menu.style.display = "none";
-  menu.style.visibility = "";
-}
-
-function positionSlidesEditorContextMenu(menu, x, y) {
-  menu.classList.add("slides-editor-context-menu");
-  menu.style.left = `${x}px`;
-  menu.style.top = `${y}px`;
-  menu.style.visibility = "hidden";
-  menu.style.display = "block";
-  const rect = menu.getBoundingClientRect();
-  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
-  menu.style.visibility = "";
+  ensureSlideContextMenu().close();
 }
 
 function showCallbackColorPicker(event, inputId, color, onColor) {
-  event.preventDefault();
-  event.stopPropagation();
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
   beginSlideUndoTransaction("Pick color");
   const input = getOrCreateCallbackColorInput(inputId, onColor);
   input.value = color || "#ffffff";
-  input.style.left = `${event.clientX}px`;
-  input.style.top = `${event.clientY}px`;
+  input.style.left = `${event?.clientX || 40}px`;
+  input.style.top = `${event?.clientY || 40}px`;
   hideSlidesEditorContextMenu();
   input.focus({ preventScroll: true });
   try {
@@ -7263,442 +7813,664 @@ function showCallbackColorPicker(event, inputId, color, onColor) {
   input.click();
 }
 
-function appendSlidesMenuItem(menu, label, onClick, { active = false, icon = "" } = {}) {
-  const item = document.createElement("div");
-  item.className = "song-editor-context-menu__item";
-  if (active) item.classList.add("song-editor-context-menu__item--active");
-  item.innerHTML = icon ? `<span class="icon">${icon}</span> ${label}` : label;
-  item.addEventListener("click", onClick);
-  menu.appendChild(item);
-  return item;
+/* ── Formatting, Alignment, Distribution & Layers ─────────── */
+
+function slideRangeStyleValues(obj, range) {
+  const blocks = Array.isArray(obj?.blocks) ? obj.blocks : [];
+  if (!range || range.start === range.end) return null;
+  let offset = 0;
+  let bold = true;
+  let italic = true;
+  let underline = true;
+  let sawText = false;
+  for (let bi = 0; bi < blocks.length; bi += 1) {
+    const block = blocks[bi];
+    const text = songBlockText(block);
+    const blockStart = offset;
+    const blockEnd = blockStart + text.length;
+    offset = blockEnd + (bi < blocks.length - 1 ? 1 : 0);
+    if (range.end <= blockStart || range.start >= blockEnd) continue;
+    let segOffset = blockStart;
+    for (const seg of block?.primary?.segments || []) {
+      const st = typeof seg?.text === "string" ? seg.text : "";
+      const sStart = segOffset;
+      const sEnd = sStart + st.length;
+      segOffset = sEnd;
+      if (!st || range.end <= sStart || range.start >= sEnd) continue;
+      sawText = true;
+      const fw = String(seg.style?.fontWeight || obj.style?.fontWeight || currentDeck?.theme?.fontWeight || "700");
+      const fs = seg.style?.fontStyle || obj.style?.fontStyle || currentDeck?.theme?.fontStyle || "normal";
+      const td = String(seg.style?.textDecoration || obj.style?.textDecoration || "");
+      if (!(fw === "700" || fw === "800" || fw === "bold")) bold = false;
+      if (fs !== "italic") italic = false;
+      if (!td.includes("underline")) underline = false;
+    }
+  }
+  return sawText ? { bold, italic, underline } : null;
 }
 
-function appendSlidesMenuHeader(menu, label) {
-  const header = document.createElement("div");
-  header.className = "song-editor-context-menu__header";
-  header.textContent = label;
-  menu.appendChild(header);
+function activeTextFormattingState(obj) {
+  if (!obj || obj.kind !== "text") return { bold: false, italic: false, underline: false };
+  const range = editingSlideTextObjectId === obj.id ? selectedSlideTextRange(obj.id) : null;
+  const ranged = slideRangeStyleValues(obj, range);
+  if (ranged) return ranged;
+  const style = obj.style || {};
+  const fw = String(style.fontWeight || currentDeck?.theme?.fontWeight || "700");
+  const fs = style.fontStyle || currentDeck?.theme?.fontStyle || "normal";
+  const td = String(style.textDecoration || "");
+  return {
+    bold: fw === "700" || fw === "800" || fw === "bold",
+    italic: fs === "italic",
+    underline: td.includes("underline"),
+  };
 }
 
-function appendSlidesMenuSeparator(menu) {
-  menu.appendChild(document.createElement("div")).className = "song-editor-context-menu__separator";
+function toggleSlideTextFormatting(prop, objectId = activeSlideTextObjectId) {
+  const page = currentPage();
+  const obj = slideTextObjectById(page, objectId);
+  if (!obj || obj.locked === true) return;
+  const current = activeTextFormattingState(obj);
+  let patch = null;
+  if (prop === "bold") patch = { fontWeight: current.bold ? "400" : "700" };
+  else if (prop === "italic") patch = { fontStyle: current.italic ? "normal" : "italic" };
+  else if (prop === "underline") patch = { textDecoration: current.underline ? "none" : "underline" };
+  if (!patch) return;
+  const isEditing = editingSlideTextObjectId === obj.id;
+  const range = isEditing ? selectedSlideTextRange(obj.id) : null;
+  if (isEditing && range && range.start !== range.end) {
+    applySlideTextObjectFormatting(patch, obj.id);
+  } else {
+    updateSlideTextObjectStyle(patch, obj.id);
+  }
+  syncSlideToolbarState();
+  renderSlideInspector();
+  announceSlideStatus(`${prop[0].toUpperCase() + prop.slice(1)} ${current[prop] ? "off" : "on"}`);
 }
 
-function appendSlidesMenuButtonRow(menu, buttons, { columns = 3 } = {}) {
-  const row = document.createElement("div");
-  row.className = "slides-editor-context-menu__button-row";
-  row.style.gridTemplateColumns = `repeat(${Math.max(1, columns)}, minmax(0, 1fr))`;
-  for (const buttonDef of buttons) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "slides-editor-context-menu__button";
-    if (buttonDef.active) button.classList.add("is-active");
-    if (buttonDef.disabled) button.disabled = true;
-    button.textContent = buttonDef.label;
-    if (buttonDef.title) button.title = buttonDef.title;
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      buttonDef.onClick?.(event);
+function setSlideTextAlign(align, objectId = activeSlideTextObjectId) {
+  if (!["left", "center", "right", "justify"].includes(align)) return;
+  const page = currentPage();
+  const targets = selectedSlideObjects(page).filter((obj) => obj && obj.kind === "text" && obj.locked !== true);
+  if (!targets.length && objectId) {
+    const single = slideTextObjectById(page, objectId);
+    if (single && single.locked !== true) targets.push(single);
+  }
+  if (!targets.length) return;
+  recordSlideUndoCheckpoint("Align text");
+  for (const obj of targets) {
+    obj.style = { ...(obj.style || {}), align };
+    for (const block of obj.blocks || []) {
+      if (block && typeof block === "object") delete block.align;
+    }
+  }
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderDeckPageStrip();
+  syncSlideToolbarState();
+  renderSlideInspector();
+  announceSlideStatus(`Text aligned ${align}`);
+  void syncActiveDeckPresentation().catch(console.error);
+}
+
+function setSlideTextVerticalAlign(verticalAlign, objectId = activeSlideTextObjectId) {
+  if (!["top", "center", "bottom"].includes(verticalAlign)) return;
+  const page = currentPage();
+  const targets = selectedSlideObjects(page).filter((obj) => obj && obj.kind === "text" && obj.locked !== true);
+  if (!targets.length && objectId) {
+    const single = slideTextObjectById(page, objectId);
+    if (single && single.locked !== true) targets.push(single);
+  }
+  if (!targets.length) return;
+  recordSlideUndoCheckpoint("Align text vertically");
+  for (const obj of targets) {
+    obj.style = { ...(obj.style || {}), verticalAlign };
+  }
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderDeckPageStrip();
+  syncSlideToolbarState();
+  renderSlideInspector();
+  announceSlideStatus(`Text aligned ${verticalAlign === "center" ? "middle" : verticalAlign}`);
+  void syncActiveDeckPresentation().catch(console.error);
+}
+
+function alignSelectedSlideObjects(alignment) {
+  const page = currentPage();
+  const targets = selectedSlideObjects(page).filter((obj) => obj && obj.locked !== true);
+  if (!targets.length) return;
+  recordSlideUndoCheckpoint("Align objects");
+  const nextFrames = alignObjectFrames(
+    targets.map((obj) => normalizeSlideTextObjectFrame(obj.frame)),
+    alignment,
+  );
+  targets.forEach((obj, i) => {
+    obj.frame = nextFrames[i];
+  });
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderDeckPageStrip();
+  syncSlideGeometryInputs();
+  updateSlideStatusBar();
+  const names = {
+    left: "left",
+    "center-h": "center horizontally",
+    right: "right",
+    top: "top",
+    "center-v": "middle vertically",
+    bottom: "bottom",
+    "center-both": "center on slide",
+  };
+  announceSlideStatus(`Aligned ${names[alignment] || alignment}`);
+  void syncActiveDeckPresentation().catch(console.error);
+}
+
+function distributeSelectedSlideObjects(axis = "x") {
+  const page = currentPage();
+  const targets = selectedSlideObjects(page).filter((obj) => obj && obj.locked !== true);
+  if (targets.length < 3) {
+    showGnomeToast("Select at least 3 unlocked objects to distribute");
+    return;
+  }
+  recordSlideUndoCheckpoint(`Distribute ${axis === "y" ? "vertically" : "horizontally"}`);
+  const nextFrames = distributeObjectFrames(
+    targets.map((obj) => normalizeSlideTextObjectFrame(obj.frame)),
+    axis,
+  );
+  targets.forEach((obj, i) => {
+    obj.frame = nextFrames[i];
+  });
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderDeckPageStrip();
+  syncSlideGeometryInputs();
+  announceSlideStatus(`Distributed ${axis === "y" ? "vertically" : "horizontally"}`);
+  void syncActiveDeckPresentation().catch(console.error);
+}
+
+function toggleSlideObjectLocked(objectId = activeSlideTextObjectId) {
+  const page = currentPage();
+  const obj = slideObjectById(page, objectId);
+  if (!obj) return;
+  recordSlideUndoCheckpoint(obj.locked ? "Unlock object" : "Lock object");
+  if (obj.locked) delete obj.locked;
+  else {
+    obj.locked = true;
+    if (editingSlideTextObjectId === obj.id) exitSlideTextEdit();
+  }
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderSlideInspector();
+  announceSlideStatus(obj.locked ? "Object locked" : "Object unlocked");
+}
+
+function toggleSlideObjectHidden(objectId = activeSlideTextObjectId) {
+  const page = currentPage();
+  const obj = slideObjectById(page, objectId);
+  if (!obj) return;
+  recordSlideUndoCheckpoint(obj.hidden ? "Show object" : "Hide object");
+  if (obj.hidden) delete obj.hidden;
+  else {
+    obj.hidden = true;
+    if (editingSlideTextObjectId === obj.id) exitSlideTextEdit();
+  }
+  setDeckDirty(true);
+  renderSlideCanvas();
+  renderDeckPageStrip();
+  renderSlideInspector();
+  announceSlideStatus(obj.hidden ? "Layer hidden" : "Layer shown");
+  void syncActiveDeckPresentation().catch(console.error);
+}
+
+function slideObjectDisplayName(obj, index = 0) {
+  if (obj?.name && obj.name.trim()) return obj.name.trim();
+  if (obj?.kind === "image") {
+    const file = obj.image?.path ? obj.image.path.split(/[\\/]/).pop() : "";
+    return file || `Image ${index + 1}`;
+  }
+  if (obj?.kind === "shape") {
+    const t = obj.shape?.type || "rect";
+    return t === "ellipse" ? "Ellipse" : t === "line" ? "Line" : "Rectangle";
+  }
+  const text = slideTextObjectText(obj).replace(/\s+/g, " ").trim();
+  return text ? (text.length > 22 ? `${text.slice(0, 21)}…` : text) : `Text Box ${index + 1}`;
+}
+
+function setSlideInspectorTab(tab, { manual = true } = {}) {
+  const next = tab === "slide" || tab === "deck" ? tab : "object";
+  slideInspectorTab = next;
+  if (manual) slideInspectorTabManual = true;
+  document.querySelectorAll(".slides-inspector-tab").forEach((btn) => {
+    const active = btn.dataset.inspectorTab === next;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  document.querySelectorAll(".slides-inspector-panel").forEach((panel) => {
+    panel.hidden = panel.dataset.inspectorPanel !== next;
+  });
+}
+
+function renderSlideLayersList() {
+  const host = document.getElementById("slidesLayersList");
+  if (!host) return;
+  host.innerHTML = "";
+  const page = currentPage();
+  const objects = orderedSlideObjects(page);
+  if (!objects.length) {
+    const empty = document.createElement("div");
+    empty.className = "slides-layers-empty";
+    empty.textContent = "No objects on this slide";
+    host.appendChild(empty);
+    return;
+  }
+  const topDown = [...objects].reverse();
+  topDown.forEach((obj, revIdx) => {
+    const row = document.createElement("div");
+    row.className = "slides-layer-row";
+    row.setAttribute("role", "option");
+    const isSelected = selectedSlideObjectIds.has(obj.id) || obj.id === activeSlideTextObjectId;
+    row.setAttribute("aria-selected", isSelected ? "true" : "false");
+    if (isSelected) row.classList.add("is-selected");
+    if (obj.hidden) row.classList.add("is-hidden");
+
+    const label = document.createElement("span");
+    label.className = "slides-layer-row__label";
+    label.textContent = slideObjectDisplayName(obj, objects.length - 1 - revIdx);
+    row.appendChild(label);
+
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "slides-layer-row__btn";
+    upBtn.title = "Bring forward";
+    upBtn.setAttribute("aria-label", "Bring layer forward");
+    upBtn.textContent = "↑";
+    upBtn.disabled = revIdx === 0;
+    upBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setSlideObjectZOrder("forward", obj.id);
     });
-    row.appendChild(button);
+
+    const lockBtn = document.createElement("button");
+    lockBtn.type = "button";
+    lockBtn.className = "slides-layer-row__btn";
+    lockBtn.title = obj.locked ? "Unlock layer" : "Lock layer";
+    lockBtn.setAttribute("aria-label", obj.locked ? "Unlock layer" : "Lock layer");
+    lockBtn.setAttribute("aria-pressed", obj.locked ? "true" : "false");
+    lockBtn.textContent = obj.locked ? "🔒" : "○";
+    lockBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleSlideObjectLocked(obj.id);
+    });
+
+    const eyeBtn = document.createElement("button");
+    eyeBtn.type = "button";
+    eyeBtn.className = "slides-layer-row__btn";
+    eyeBtn.title = obj.hidden ? "Show layer" : "Hide layer";
+    eyeBtn.setAttribute("aria-label", obj.hidden ? "Show layer" : "Hide layer");
+    eyeBtn.setAttribute("aria-pressed", obj.hidden ? "true" : "false");
+    eyeBtn.textContent = obj.hidden ? "✕" : "●";
+    eyeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      toggleSlideObjectHidden(obj.id);
+    });
+
+    row.append(upBtn, lockBtn, eyeBtn);
+    row.addEventListener("click", (e) => {
+      selectSlideObject(obj.id, { additive: e.shiftKey });
+    });
+    host.appendChild(row);
+  });
+}
+
+function syncSlideGeometryInputs() {
+  const page = currentPage();
+  const obj = slideObjectById(page, activeSlideTextObjectId);
+  if (!obj) return;
+  const f = normalizeSlideTextObjectFrame(obj.frame);
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = String(v);
+  };
+  setVal("slidesInspFrameX", Math.round(f.x * 1000) / 10);
+  setVal("slidesInspFrameY", Math.round(f.y * 1000) / 10);
+  setVal("slidesInspFrameW", Math.round(f.width * 1000) / 10);
+  setVal("slidesInspFrameH", Math.round(f.height * 1000) / 10);
+  setVal("slidesInspRotation", Number.isFinite(Number(obj.rotation)) ? Math.round(Number(obj.rotation)) : 0);
+  const opacityPct = Math.round(clampSlideOpacity(obj.opacity, 1) * 100);
+  setVal("slidesInspOpacity", opacityPct);
+  const opLabel = document.getElementById("slidesInspOpacityLabel");
+  if (opLabel) opLabel.textContent = `${opacityPct}%`;
+  const lockBtn = document.getElementById("slidesInspLockBtn");
+  if (lockBtn) {
+    lockBtn.setAttribute("aria-pressed", obj.locked ? "true" : "false");
+    lockBtn.textContent = obj.locked ? "Unlock" : "Lock";
   }
-  menu.appendChild(row);
-  return row;
 }
 
-function appendSlidesMenuSelect(menu, value, options, onChange) {
-  const row = document.createElement("div");
-  row.className = "slides-editor-context-menu__select-row";
-  const select = document.createElement("select");
-  select.className = "slides-editor-context-menu__select";
-  for (const option of options) {
-    const optionEl = document.createElement("option");
-    optionEl.value = option.value;
-    optionEl.textContent = option.label;
-    select.appendChild(optionEl);
+function syncSlideToolbarState() {
+  const page = currentPage();
+  const obj = slideObjectById(page, activeSlideTextObjectId);
+  const selected = selectedSlideObjects(page);
+  const hasDeck = Boolean(currentDeck);
+  const hasObj = Boolean(obj);
+  const isText = obj?.kind === "text";
+  const textEditable = isText && obj.locked !== true;
+  const theme = currentDeck?.theme || DEFAULT_DECK_THEME;
+  const style = isText ? (obj.style || {}) : {};
+  const fmt = activeTextFormattingState(obj);
+
+  const setDisabled = (id, disabled) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = Boolean(disabled);
+  };
+  const setPressed = (id, pressed) => {
+    const el = document.getElementById(id);
+    if (el) el.setAttribute("aria-pressed", pressed ? "true" : "false");
+  };
+
+  setDisabled("slidesObjFontFamily", !textEditable);
+  setDisabled("slidesObjFontSize", !textEditable);
+  setDisabled("slidesObjFontSizeDec", !textEditable);
+  setDisabled("slidesObjFontSizeInc", !textEditable);
+  setDisabled("slidesObjBoldBtn", !textEditable);
+  setDisabled("slidesObjItalicBtn", !textEditable);
+  setDisabled("slidesObjUnderlineBtn", !textEditable);
+  setDisabled("slidesObjTextColor", !textEditable);
+  setDisabled("slidesObjAlignLeftBtn", !textEditable);
+  setDisabled("slidesObjAlignCenterBtn", !textEditable);
+  setDisabled("slidesObjAlignRightBtn", !textEditable);
+  setDisabled("slidesObjVAlignTopBtn", !textEditable);
+  setDisabled("slidesObjVAlignMiddleBtn", !textEditable);
+  setDisabled("slidesObjVAlignBottomBtn", !textEditable);
+  setDisabled("slidesAlignCenterHBtn", !hasObj || !selected.some((o) => !o.locked));
+  setDisabled("slidesAlignCenterVBtn", !hasObj || !selected.some((o) => !o.locked));
+  setDisabled("slidesAlignCenterBothBtn", !hasObj || !selected.some((o) => !o.locked));
+  setDisabled("slidesArrangeMenuBtn", !hasDeck || !hasObj);
+
+  const fontSel = document.getElementById("slidesObjFontFamily");
+  if (fontSel && isText) fontSel.value = style.fontFamily || theme.fontFamily || DEFAULT_DECK_THEME.fontFamily;
+  const sizeInput = document.getElementById("slidesObjFontSize");
+  if (sizeInput && isText && document.activeElement !== sizeInput) {
+    sizeInput.value = String(Number(style.fontSize) || Number(theme.fontSize) || DEFAULT_DECK_THEME.fontSize);
   }
-  select.value = value;
-  select.addEventListener("change", () => onChange?.(select.value));
-  row.appendChild(select);
-  menu.appendChild(row);
-  return select;
+  const colorInput = document.getElementById("slidesObjTextColor");
+  if (colorInput && isText) {
+    colorInput.value = style.color || theme.textColor || DEFAULT_DECK_THEME.textColor;
+  }
+
+  setPressed("slidesObjBoldBtn", fmt.bold);
+  setPressed("slidesObjItalicBtn", fmt.italic);
+  setPressed("slidesObjUnderlineBtn", fmt.underline);
+
+  const align = isText ? (style.align || "center") : "";
+  setPressed("slidesObjAlignLeftBtn", isText && align === "left");
+  setPressed("slidesObjAlignCenterBtn", isText && align === "center");
+  setPressed("slidesObjAlignRightBtn", isText && align === "right");
+  const valign = isText ? (style.verticalAlign || "center") : "";
+  setPressed("slidesObjVAlignTopBtn", isText && valign === "top");
+  setPressed("slidesObjVAlignMiddleBtn", isText && valign === "center");
+  setPressed("slidesObjVAlignBottomBtn", isText && valign === "bottom");
 }
 
-function appendSlideObjectMenuItems(menu, object, event) {
-  const opacity = clampSlideOpacity(object?.opacity, 1);
+function renderSlideInspector() {
+  renderSlideLayersList();
+  syncSlideToolbarState();
+  const page = currentPage();
+  const obj = slideObjectById(page, activeSlideTextObjectId);
+  const empty = document.getElementById("slidesInspectorEmptyObject");
+  const textGroup = document.getElementById("slidesInspectorTextGroup");
+  const imageGroup = document.getElementById("slidesInspectorImageGroup");
+  const shapeGroup = document.getElementById("slidesInspectorShapeGroup");
+  const transformGroup = document.getElementById("slidesInspectorTransformGroup");
 
-  appendSlidesMenuHeader(menu, "Object");
-  appendSlidesMenuButtonRow(menu, [
-    {
-      label: "Copy",
-      onClick: () => {
-        copySlideObject(object.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Cut",
-      onClick: () => {
-        cutSlideObject(object.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Paste",
-      active: Boolean(slideObjectClipboard),
-      onClick: () => {
-        pasteSlideObject({ clientX: event?.clientX, clientY: event?.clientY });
-        hideSlidesEditorContextMenu();
-      },
-    },
-  ]);
+  if (empty) empty.hidden = Boolean(obj);
+  if (textGroup) textGroup.hidden = obj?.kind !== "text";
+  if (imageGroup) imageGroup.hidden = obj?.kind !== "image";
+  if (shapeGroup) shapeGroup.hidden = obj?.kind !== "shape";
+  if (transformGroup) transformGroup.hidden = !obj;
 
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuHeader(menu, "Arrange");
-  appendSlidesMenuButtonRow(menu, [
-    {
-      label: "Forward",
-      onClick: () => {
-        setSlideObjectZOrder("forward", object.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Backward",
-      onClick: () => {
-        setSlideObjectZOrder("backward", object.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Front",
-      onClick: () => {
-        setSlideObjectZOrder("front", object.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Back",
-      onClick: () => {
-        setSlideObjectZOrder("back", object.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-  ], { columns: 2 });
+  if (!obj) {
+    if (!slideInspectorTabManual && currentDeck) setSlideInspectorTab("slide", { manual: false });
+    return;
+  }
+  if (!slideInspectorTabManual) setSlideInspectorTab("object", { manual: false });
+  for (const group of [textGroup, imageGroup, shapeGroup, transformGroup]) {
+    if (!group || group.hidden) continue;
+    for (const control of group.querySelectorAll("input, select, button")) {
+      if (control.id === "slidesInspLockBtn" || control.id === "slidesInspDuplicateObjBtn") continue;
+      control.disabled = obj.locked === true;
+    }
+  }
+  syncSlideGeometryInputs();
 
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuHeader(menu, "Opacity");
-  appendSlidesMenuButtonRow(menu, [
-    { label: "100%", value: 1 },
-    { label: "75%", value: 0.75 },
-    { label: "50%", value: 0.5 },
-    { label: "25%", value: 0.25 },
-    { label: "0%", value: 0 },
-  ].map((option) => ({
-    label: option.label,
-    active: Math.abs(opacity - option.value) < 0.01,
-    onClick: () => {
-      setSlideObjectOpacity(option.value, object.id);
-      hideSlidesEditorContextMenu();
-    },
-  })), { columns: 5 });
+  const theme = currentDeck?.theme || DEFAULT_DECK_THEME;
+  const setVal = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = String(val);
+  };
+
+  if (obj.kind === "text") {
+    const s = obj.style || {};
+    const align = s.align || "center";
+    const valign = s.verticalAlign || "center";
+    document.querySelectorAll("[data-insp-text-align]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", btn.dataset.inspTextAlign === align ? "true" : "false");
+    });
+    document.querySelectorAll("[data-insp-valign]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", btn.dataset.inspValign === valign ? "true" : "false");
+    });
+    setVal("slidesInspFontFamily", s.fontFamily || theme.fontFamily || DEFAULT_DECK_THEME.fontFamily);
+    setVal("slidesInspFontSize", Number(s.fontSize) || Number(theme.fontSize) || DEFAULT_DECK_THEME.fontSize);
+    setVal("slidesInspMinFontSize", Number(s.minFontSize) || Number(theme.minFontSize) || DEFAULT_DECK_THEME.minFontSize);
+    setVal("slidesInspAutofit", obj.autofit || theme.autosizeMode || "fit");
+    setVal("slidesInspFontWeight", String(s.fontWeight || theme.fontWeight || "700"));
+    setVal("slidesInspLineHeight", Number.isFinite(Number(s.lineHeight)) ? s.lineHeight : (theme.lineHeight || 1.18));
+    setVal("slidesInspLetterSpacing", Number.isFinite(Number(s.letterSpacing)) ? s.letterSpacing : 0);
+    setVal("slidesInspTextTransform", s.textTransform || "none");
+    setVal("slidesInspTextColor", s.color || theme.textColor || "#ffffff");
+    const shadow = document.getElementById("slidesInspTextShadow");
+    if (shadow) shadow.checked = s.textShadow !== false;
+    setVal("slidesInspBoxBgColor", obj.background?.type === "color" ? (obj.background.color || "#000000") : "#000000");
+    setVal("slidesInspPadding", Number.isFinite(Number(s.padding)) ? s.padding : 0);
+    setVal("slidesInspBorderRadius", Number.isFinite(Number(s.borderRadius)) ? s.borderRadius : 0);
+    setVal("slidesInspBorderWidth", Number.isFinite(Number(s.borderWidth)) ? s.borderWidth : 0);
+    setVal("slidesInspBorderColor", s.borderColor || "#ffffff");
+  } else if (obj.kind === "image") {
+    const img = obj.image || {};
+    setVal("slidesInspImageFit", img.fit || "contain");
+    setVal("slidesInspImageRadius", Number.isFinite(Number(img.radius)) ? img.radius : 0);
+  } else if (obj.kind === "shape") {
+    const sh = obj.shape || {};
+    setVal("slidesInspShapeType", sh.type || "rect");
+    setVal("slidesInspShapeFill", sh.fill || "#3584e4");
+    setVal("slidesInspShapeStrokeWidth", Number.isFinite(Number(sh.strokeWidth)) ? sh.strokeWidth : 0);
+    setVal("slidesInspShapeStrokeColor", sh.stroke || "#ffffff");
+    setVal("slidesInspShapeRadius", Number.isFinite(Number(sh.radius)) ? sh.radius : 0);
+  }
 }
+
+function updateSlideStatusBar() {
+  const pageEl = document.getElementById("slidesStatusPage");
+  const selEl = document.getElementById("slidesStatusSelection");
+  if (pageEl) {
+    if (!currentDeck) pageEl.textContent = "No deck open";
+    else {
+      const ordered = orderedDeckPages(currentDeck);
+      const idx = ordered.findIndex((p) => p.id === currentDeckPageId);
+      pageEl.textContent = `Slide ${idx >= 0 ? idx + 1 : 0} of ${ordered.length}`;
+    }
+  }
+  if (selEl) {
+    const page = currentPage();
+    const sel = selectedSlideObjects(page);
+    if (!sel.length) selEl.textContent = "";
+    else if (sel.length > 1) selEl.textContent = `${sel.length} objects selected`;
+    else {
+      const o = sel[0];
+      const f = normalizeSlideTextObjectFrame(o.frame);
+      const kind = o.kind === "image" ? "Image" : o.kind === "shape" ? "Shape" : "Text Box";
+      selEl.textContent = `${kind} · ${Math.round(f.width * 100)}% × ${Math.round(f.height * 100)}%${editingSlideTextObjectId === o.id ? " · Editing" : ""}${o.locked ? " · Locked" : ""}`;
+    }
+  }
+}
+
+/* ── GNOME HIG Native Popover Context Menus ───────────────── */
 
 function showSlideObjectContextMenu(event, objectId) {
   event.preventDefault();
   event.stopPropagation();
   const page = currentPage();
   const obj = slideObjectById(page, objectId);
-  const menu = document.getElementById("slidesEditorContextMenu");
-  if (!obj || !menu) return;
-  if (obj.kind === "text") {
-    showSlideTextObjectContextMenu(event, objectId);
-    return;
+  if (!obj) return;
+  if (!selectedSlideObjectIds.has(obj.id)) {
+    selectSlideObject(obj.id);
   }
-  selectSlideObject(obj.id);
-  menu.innerHTML = "";
-  appendSlideObjectMenuItems(menu, obj, event);
+  const menu = ensureSlideContextMenu();
+  const selCount = selectedSlideObjects(page).length;
+  const items = [];
 
-  if (obj.kind === "image") {
-    const image = obj.image && typeof obj.image === "object" ? obj.image : {};
-    const fit = image.fit === "cover" || image.fit === "fill" ? image.fit : "contain";
-    appendSlidesMenuSeparator(menu);
-    appendSlidesMenuHeader(menu, "Image");
-    appendSlidesMenuButtonRow(menu, [
-      {
-        label: "Replace",
-        onClick: () => {
-          chooseSlideObjectImage({ targetId: obj.id });
-          hideSlidesEditorContextMenu();
-        },
-      },
-      ...["cover", "contain", "fill"].map((value) => ({
+  if (!obj.locked && obj.kind === "text") {
+    const fmt = activeTextFormattingState(obj);
+    const align = obj.style?.align || "center";
+    const valign = obj.style?.verticalAlign || "center";
+    if (editingSlideTextObjectId !== obj.id) {
+      items.push({ label: "Edit Text", shortcut: "Enter", onSelect: () => enterSlideTextEdit(obj.id) });
+      items.push({ type: "separator" });
+    }
+    items.push({
+      type: "strip",
+      label: "Text style",
+      buttons: [
+        { label: "B", ariaLabel: "Bold", active: fmt.bold, keepOpen: true, onSelect: () => toggleSlideTextFormatting("bold", obj.id) },
+        { label: "I", ariaLabel: "Italic", active: fmt.italic, keepOpen: true, onSelect: () => toggleSlideTextFormatting("italic", obj.id) },
+        { label: "U", ariaLabel: "Underline", active: fmt.underline, keepOpen: true, onSelect: () => toggleSlideTextFormatting("underline", obj.id) },
+        { label: "A", ariaLabel: "Text color", onSelect: (evt) => showCallbackColorPicker(evt, "slidesObjectTextColorInput", obj.style?.color || currentDeck?.theme?.textColor || "#ffffff", (color) => applySlideTextObjectFormatting({ color }, obj.id)) },
+      ],
+    });
+    items.push({
+      type: "strip",
+      label: "Text alignment",
+      buttons: [
+        { label: "L", ariaLabel: "Align text left", active: align === "left", keepOpen: true, onSelect: () => setSlideTextAlign("left", obj.id) },
+        { label: "C", ariaLabel: "Center text", active: align === "center", keepOpen: true, onSelect: () => setSlideTextAlign("center", obj.id) },
+        { label: "R", ariaLabel: "Align text right", active: align === "right", keepOpen: true, onSelect: () => setSlideTextAlign("right", obj.id) },
+        { label: "Top", ariaLabel: "Align text top", active: valign === "top", keepOpen: true, onSelect: () => setSlideTextVerticalAlign("top", obj.id) },
+        { label: "Mid", ariaLabel: "Center text vertically", active: valign === "center", keepOpen: true, onSelect: () => setSlideTextVerticalAlign("center", obj.id) },
+        { label: "Bot", ariaLabel: "Align text bottom", active: valign === "bottom", keepOpen: true, onSelect: () => setSlideTextVerticalAlign("bottom", obj.id) },
+      ],
+    });
+    items.push({ type: "separator" });
+    items.push({
+      label: "Box Background Color…",
+      onSelect: (evt) => showCallbackColorPicker(evt, "slidesObjectBackgroundColorInput", obj.background?.color || "#000000", (color) => setSlideTextObjectBackground({ type: "color", color }, obj.id)),
+    });
+    items.push({
+      label: "Box Background Media…",
+      onSelect: () => chooseSlideObjectImage({ targetId: obj.id, background: true }),
+    });
+    if (obj.background) {
+      items.push({ label: "Clear Box Background", onSelect: () => setSlideTextObjectBackground(null, obj.id) });
+    }
+    items.push({ type: "separator" });
+  } else if (!obj.locked && obj.kind === "image") {
+    const fit = obj.image?.fit || "contain";
+    items.push({ label: "Replace Image from File…", onSelect: () => chooseSlideObjectImage({ targetId: obj.id }) });
+    items.push({
+      label: "Replace Image from Media…",
+      onSelect: () => chooseSlideObjectImage({ targetId: obj.id, fromLibrary: true }),
+    });
+    items.push({
+      type: "strip",
+      label: "Image fit",
+      buttons: ["contain", "cover", "fill"].map((value) => ({
         label: value[0].toUpperCase() + value.slice(1),
         active: fit === value,
-        onClick: () => {
-          setSlideImageObjectFit(value, obj.id);
-          hideSlidesEditorContextMenu();
-        },
+        onSelect: () => setSlideImageObjectFit(value, obj.id),
       })),
-    ], { columns: 2 });
-  } else if (obj.kind === "shape") {
-    const shape = obj.shape && typeof obj.shape === "object" ? obj.shape : {};
-    const shapeType = shape.type === "ellipse" || shape.type === "line" ? shape.type : "rect";
-    appendSlidesMenuSeparator(menu);
-    appendSlidesMenuHeader(menu, "Shape");
-    appendSlidesMenuButtonRow(menu, [
-      {
-        label: "Fill",
-        onClick: (evt) => {
-          showCallbackColorPicker(
-            evt,
-            "slidesShapeFillInput",
-            shape.fill || "#3584e4",
-            (color) => updateSlideShapeObject({ fill: color }, obj.id),
-          );
-        },
-      },
-      {
-        label: "Stroke",
-        onClick: (evt) => {
-          showCallbackColorPicker(
-            evt,
-            "slidesShapeStrokeInput",
-            shape.stroke || shape.fill || "#ffffff",
-            (color) => updateSlideShapeObject({
-              stroke: color,
-              strokeWidth: Number.isFinite(shape.strokeWidth) && shape.strokeWidth > 0 ? shape.strokeWidth : 4,
-            }, obj.id),
-          );
-        },
-      },
-    ], { columns: 2 });
-    appendSlidesMenuButtonRow(menu, [
-      { label: "Rect", value: "rect" },
-      { label: "Ellipse", value: "ellipse" },
-      { label: "Line", value: "line" },
-    ].map((option) => ({
-      label: option.label,
-      active: shapeType === option.value,
-      onClick: () => {
-        updateSlideShapeObject({
-          type: option.value,
-          ...(option.value === "line" && !(Number.isFinite(shape.strokeWidth) && shape.strokeWidth > 0)
-            ? { strokeWidth: 6, stroke: shape.stroke || shape.fill || "#ffffff" }
-            : {}),
-        }, obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    })), { columns: 3 });
+    });
+    items.push({ type: "separator" });
+  } else if (!obj.locked && obj.kind === "shape") {
+    const shape = obj.shape || {};
+    items.push({
+      label: "Fill Color…",
+      onSelect: (evt) => showCallbackColorPicker(evt, "slidesShapeFillInput", shape.fill || "#3584e4", (color) => updateSlideShapeObject({ fill: color }, obj.id)),
+    });
+    items.push({
+      label: "Stroke Color…",
+      onSelect: (evt) => showCallbackColorPicker(evt, "slidesShapeStrokeInput", shape.stroke || "#ffffff", (color) => updateSlideShapeObject({ stroke: color, strokeWidth: shape.strokeWidth > 0 ? shape.strokeWidth : 4 }, obj.id)),
+    });
+    items.push({ type: "separator" });
   }
 
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuButtonRow(menu, [
-    {
-      label: "Duplicate",
-      onClick: () => {
-        insertSlideObjectCopy(obj);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Delete",
-      onClick: () => {
-        deleteSlideObject(obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-  ], { columns: 2 });
-  positionSlidesEditorContextMenu(menu, event.clientX, event.clientY);
+  items.push(
+    { label: "Center on Slide", disabled: obj.locked === true, onSelect: () => alignSelectedSlideObjects("center-both") },
+    { label: "Center Horizontally", disabled: obj.locked === true, onSelect: () => alignSelectedSlideObjects("center-h") },
+    { label: "Center Vertically", disabled: obj.locked === true, onSelect: () => alignSelectedSlideObjects("center-v") },
+  );
+  if (selCount >= 3) {
+    items.push(
+      { label: "Distribute Horizontally", onSelect: () => distributeSelectedSlideObjects("x") },
+      { label: "Distribute Vertically", onSelect: () => distributeSelectedSlideObjects("y") },
+    );
+  }
+  items.push(
+    { type: "separator" },
+    { label: "Bring to Front", onSelect: () => setSlideObjectZOrder("front", obj.id) },
+    { label: "Send to Back", onSelect: () => setSlideObjectZOrder("back", obj.id) },
+    { label: obj.locked ? "Unlock" : "Lock", checked: obj.locked === true, onSelect: () => toggleSlideObjectLocked(obj.id) },
+    { type: "separator" },
+    { label: "Cut", shortcut: "Ctrl+X", disabled: obj.locked === true, onSelect: () => cutSlideObject(obj.id) },
+    { label: "Copy", shortcut: "Ctrl+C", onSelect: () => copySlideObject(obj.id) },
+    { label: "Duplicate", shortcut: "Ctrl+D", onSelect: () => insertSlideObjectCopy(obj) },
+    { label: "Paste", shortcut: "Ctrl+V", disabled: !slideObjectClipboard, onSelect: () => pasteSlideObject({ clientX: event.clientX, clientY: event.clientY }) },
+    { type: "separator" },
+    { label: "Delete", shortcut: "Del", destructive: true, disabled: obj.locked === true, onSelect: () => deleteSlideObject(obj.id) },
+  );
+  menu.open(event.clientX, event.clientY, items, { ariaLabel: `${obj.kind} object menu` });
 }
 
 function showSlideTextObjectContextMenu(event, objectId) {
-  event.preventDefault();
-  event.stopPropagation();
-  const page = currentPage();
-  const obj = slideTextObjectById(page, objectId);
-  const menu = document.getElementById("slidesEditorContextMenu");
-  if (!obj || !menu) return;
-  selectSlideTextObject(obj.id);
-  captureSlideTextSelection(obj.id);
-  const style = obj.style || {};
-  const background = obj.background || null;
-  menu.innerHTML = "";
-
-  appendSlideObjectMenuItems(menu, obj, event);
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuHeader(menu, "Text Format");
-  appendSlidesMenuButtonRow(menu, [{
-    label: "Text Color",
-    onClick: (evt) => {
-      showCallbackColorPicker(
-        evt,
-        "slidesObjectTextColorInput",
-        style.color || currentDeck?.theme?.textColor || DEFAULT_DECK_THEME.textColor,
-        (color) => applySlideTextObjectFormatting({ color }, obj.id),
-      );
-    },
-  }], { columns: 1 });
-  appendSlidesMenuButtonRow(menu, [
-    {
-      label: "Bold",
-      active: String(style.fontWeight || "") === "700" || style.fontWeight === "bold",
-      onClick: () => {
-        applySlideTextObjectFormatting({ fontWeight: "700" }, obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Italic",
-      active: style.fontStyle === "italic",
-      onClick: () => {
-        applySlideTextObjectFormatting({ fontStyle: "italic" }, obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Underline",
-      active: String(style.textDecoration || "").includes("underline"),
-      onClick: () => {
-        applySlideTextObjectFormatting({ textDecoration: "underline" }, obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-  ], { columns: 3 });
-
-  const fontInput = document.getElementById("slidesDeckFontFamily");
-  const fonts = fontInput
-    ? Array.from(fontInput.options).map((option) => ({
-        label: option.textContent || option.value,
-        value: option.value,
-      }))
-    : [
-        { label: "Adwaita Sans", value: "Adwaita Sans" },
-        { label: "CMG Sans", value: "CMG Sans" },
-        { label: "Arial", value: "Arial" },
-        { label: "Georgia", value: "Georgia" },
-      ];
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuHeader(menu, "Font Family");
-  const activeFont = style.fontFamily || currentDeck?.theme?.fontFamily || DEFAULT_DECK_THEME.fontFamily;
-  appendSlidesMenuSelect(menu, activeFont, fonts, (fontFamily) => {
-    applySlideTextObjectFormatting({ fontFamily }, obj.id);
-    hideSlidesEditorContextMenu();
-  });
-
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuHeader(menu, "Text Box Background");
-  appendSlidesMenuButtonRow(menu, [
-    {
-      label: "Color",
-      onClick: (evt) => {
-        showCallbackColorPicker(
-          evt,
-          "slidesObjectBackgroundColorInput",
-          background?.color || "#000000",
-          (color) => setSlideTextObjectBackground({ type: "color", color }, obj.id),
-        );
-      },
-    },
-    {
-      label: "Media",
-      onClick: (evt) => {
-        evt.preventDefault();
-        evt.stopPropagation();
-        slideTextObjectBackgroundTargetId = obj.id;
-        hideSlidesEditorContextMenu();
-        document.getElementById("slidesTextObjectBackgroundInput")?.click();
-      },
-    },
-    ...(background
-      ? [{
-          label: "Clear",
-          onClick: (evt) => {
-            evt.preventDefault();
-            evt.stopPropagation();
-            setSlideTextObjectBackground(null, obj.id);
-            hideSlidesEditorContextMenu();
-          },
-        }]
-      : []),
-  ], { columns: background ? 3 : 2 });
-
-  appendSlidesMenuSeparator(menu);
-  appendSlidesMenuButtonRow(menu, [
-    {
-      label: "Duplicate",
-      onClick: () => {
-        duplicateSlideTextObject(obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Delete",
-      onClick: () => {
-        deleteSlideTextObject(obj.id);
-        hideSlidesEditorContextMenu();
-      },
-    },
-  ], { columns: 2 });
-
-  positionSlidesEditorContextMenu(menu, event.clientX, event.clientY);
+  showSlideObjectContextMenu(event, objectId);
 }
 
 function showSlideCanvasContextMenu(event) {
-  if (event.target.closest?.(".slides-canvas-text-object")) return;
   event.preventDefault();
   event.stopPropagation();
-  const menu = document.getElementById("slidesEditorContextMenu");
-  if (!menu) return;
-  menu.innerHTML = "";
-  appendSlidesMenuHeader(menu, "Canvas");
-  appendSlidesMenuButtonRow(menu, [
+  const objEl = event.target.closest?.(".slides-canvas-text-object");
+  if (objEl?.dataset?.objectId) {
+    if (editingSlideTextObjectId === objEl.dataset.objectId) {
+      captureSlideTextSelection(objEl.dataset.objectId);
+    }
+    showSlideObjectContextMenu(event, objEl.dataset.objectId);
+    return;
+  }
+  exitSlideTextEdit();
+  const menu = ensureSlideContextMenu();
+  menu.open(event.clientX, event.clientY, [
+    { type: "heading", label: "Insert" },
+    { label: "Add Text Box", onSelect: () => addSlideTextBox({ clientX: event.clientX, clientY: event.clientY }) },
+    { label: "Add Image from File…", onSelect: () => chooseSlideObjectImage({ clientX: event.clientX, clientY: event.clientY }) },
     {
-      label: "Text Box",
-      onClick: () => {
-        addSlideTextBox();
-        hideSlidesEditorContextMenu();
-      },
+      label: "Add Image from Media…",
+      onSelect: () => chooseSlideObjectImage({ fromLibrary: true, clientX: event.clientX, clientY: event.clientY }),
     },
-    {
-      label: "Image",
-      onClick: () => {
-        chooseSlideObjectImage({ clientX: event.clientX, clientY: event.clientY });
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Rect",
-      onClick: () => {
-        addSlideShapeObject("rect", { clientX: event.clientX, clientY: event.clientY });
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Ellipse",
-      onClick: () => {
-        addSlideShapeObject("ellipse", { clientX: event.clientX, clientY: event.clientY });
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Line",
-      onClick: () => {
-        addSlideShapeObject("line", { clientX: event.clientX, clientY: event.clientY });
-        hideSlidesEditorContextMenu();
-      },
-    },
-    {
-      label: "Paste",
-      active: Boolean(slideObjectClipboard),
-      onClick: () => {
-        pasteSlideObject({ clientX: event.clientX, clientY: event.clientY });
-        hideSlidesEditorContextMenu();
-      },
-    },
-  ], { columns: 3 });
-  positionSlidesEditorContextMenu(menu, event.clientX, event.clientY);
+    { label: "Add Rectangle", onSelect: () => addSlideShapeObject("rect", { clientX: event.clientX, clientY: event.clientY }) },
+    { label: "Add Ellipse", onSelect: () => addSlideShapeObject("ellipse", { clientX: event.clientX, clientY: event.clientY }) },
+    { label: "Add Line", onSelect: () => addSlideShapeObject("line", { clientX: event.clientX, clientY: event.clientY }) },
+    { type: "separator" },
+    { label: "Paste Object", shortcut: "Ctrl+V", disabled: !slideObjectClipboard, onSelect: () => pasteSlideObject({ clientX: event.clientX, clientY: event.clientY }) },
+    { type: "separator" },
+    { label: "Change Background Color…", onSelect: (evt) => showCallbackColorPicker(evt, "slidesPageBgCtxInput", currentPage()?.background?.color || currentDeck?.theme?.backgroundColor || "#000000", (color) => {
+      const page = currentPage();
+      if (!page) return;
+      page.backgroundOverride = true;
+      page.background = { type: "color", color };
+      setDeckDirty(true);
+      renderSlideCanvas();
+      renderDeckPageStrip();
+    }) },
+    { label: "New Slide After", onSelect: () => addDeckPage() },
+    { label: "Duplicate Slide", onSelect: () => duplicateDeckPage() },
+  ], { ariaLabel: "Slide canvas menu" });
 }
 
 function slideEditorShortcutEditableTarget(event) {
@@ -7759,10 +8531,129 @@ function handleSlideEditorDeleteShortcut(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return false;
   if (event.key !== "Delete" && event.key !== "Backspace") return false;
   if (slideEditorShortcutEditableTarget(event)) return false;
-  if (!activeSlideTextObjectId) return false;
+  if (!selectedSlideObjectIds.size && !activeSlideTextObjectId) return false;
   event.preventDefault();
   event.stopPropagation();
-  return deleteSlideObject(activeSlideTextObjectId);
+  return deleteSelectedSlideObjects();
+}
+
+function handleSlideEditorPowerPointShortcut(event) {
+  if (!isSlidesWorkspaceVisible() || !currentDeck) return false;
+  const editable = slideEditorShortcutEditableTarget(event);
+  const inSlideTextBox = Boolean(editable?.closest?.(".slides-canvas-text-object"));
+  const mod = event.ctrlKey || event.metaKey;
+  const key = String(event.key || "").toLowerCase();
+
+  if (event.key === "Escape") {
+    if (editable && !inSlideTextBox) return false;
+    if (editingSlideTextObjectId) {
+      exitSlideTextEdit();
+      return true;
+    }
+    if (selectedSlideObjectIds.size || activeSlideTextObjectId) {
+      clearSlideObjectSelection();
+      return true;
+    }
+    return false;
+  }
+
+  if (mod && !event.altKey) {
+    if (key === "b" && (!editable || inSlideTextBox) && activeSlideTextObjectId) {
+      event.preventDefault();
+      toggleSlideTextFormatting("bold");
+      return true;
+    }
+    if (key === "i" && (!editable || inSlideTextBox) && activeSlideTextObjectId) {
+      event.preventDefault();
+      toggleSlideTextFormatting("italic");
+      return true;
+    }
+    if (key === "u" && (!editable || inSlideTextBox) && activeSlideTextObjectId) {
+      event.preventDefault();
+      toggleSlideTextFormatting("underline");
+      return true;
+    }
+    if (key === "e" && (!editable || inSlideTextBox) && activeSlideTextObjectId) {
+      event.preventDefault();
+      setSlideTextAlign("center");
+      return true;
+    }
+    if (key === "l" && (!editable || inSlideTextBox) && activeSlideTextObjectId) {
+      event.preventDefault();
+      setSlideTextAlign("left");
+      return true;
+    }
+    if (key === "r" && (!editable || inSlideTextBox) && activeSlideTextObjectId) {
+      event.preventDefault();
+      setSlideTextAlign("right");
+      return true;
+    }
+    if (key === "d" && !editable && activeSlideTextObjectId) {
+      const obj = slideObjectById(currentPage(), activeSlideTextObjectId);
+      if (obj) {
+        event.preventDefault();
+        insertSlideObjectCopy(obj);
+        return true;
+      }
+    }
+    if (key === "a" && !editable) {
+      const objects = orderedSlideObjects(currentPage()).filter((o) => o && !o.hidden);
+      if (objects.length) {
+        event.preventDefault();
+        selectedSlideObjectIds = new Set(objects.map((o) => o.id));
+        activeSlideTextObjectId = objects.at(-1)?.id || null;
+        syncSlideObjectDomClasses();
+        renderSlideInspector();
+        updateSlideStatusBar();
+        return true;
+      }
+    }
+  }
+
+  if (editable) return false;
+
+  if ((event.key === "Enter" || event.key === "F2") && activeSlideTextObjectId) {
+    // Enter on a locked or non-text object must not fall through to Go Live.
+    enterSlideTextEdit(activeSlideTextObjectId);
+    return true;
+  }
+
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+    const targets = selectedSlideObjects(currentPage()).filter((o) => o && !o.locked);
+    if (!targets.length) return false;
+    event.preventDefault();
+    const canvas = document.getElementById("slidesCanvas");
+    const rect = canvas?.getBoundingClientRect();
+    const stepPx = event.shiftKey ? 10 : 1;
+    const dx = (event.key === "ArrowRight" ? stepPx : event.key === "ArrowLeft" ? -stepPx : 0) / Math.max(1, rect?.width || 1280);
+    const dy = (event.key === "ArrowDown" ? stepPx : event.key === "ArrowUp" ? -stepPx : 0) / Math.max(1, rect?.height || 720);
+    recordSlideUndoForMutation("Nudge object");
+    for (const obj of targets) {
+      obj.frame = nudgeFrame(normalizeSlideTextObjectFrame(obj.frame), dx, dy);
+      const el = slideTextObjectElementById(obj.id);
+      if (el) {
+        el.style.left = `${obj.frame.x * 100}%`;
+        el.style.top = `${obj.frame.y * 100}%`;
+      }
+    }
+    setDeckDirty(true);
+    syncSlideGeometryInputs();
+    return true;
+  }
+
+  if (event.key === "Tab") {
+    const objects = orderedSlideObjects(currentPage()).filter((o) => o && !o.hidden);
+    if (!objects.length) return false;
+    const idx = objects.findIndex((o) => o.id === activeSlideTextObjectId);
+    const nextIdx = event.shiftKey
+      ? (idx <= 0 ? objects.length - 1 : idx - 1)
+      : (idx + 1) % objects.length;
+    event.preventDefault();
+    selectSlideObject(objects[nextIdx].id);
+    return true;
+  }
+
+  return false;
 }
 
 function bindSlideUndoControlTransactions() {
@@ -7798,60 +8689,336 @@ function bindSlideUndoControlTransactions() {
   }
 }
 
+function bindSlideEditorToolbarAndInspector() {
+  const workspace = document.getElementById("slidesWorkspace");
+  if (!workspace || workspace.dataset.slideUiBound === "1") return;
+  workspace.dataset.slideUiBound = "1";
+
+  // Keep contenteditable focus/selection when clicking toolbar formatting buttons.
+  workspace.querySelectorAll(".slides-fmt-keep-focus").forEach((btn) => {
+    btn.addEventListener("pointerdown", (event) => event.preventDefault());
+  });
+
+  // Library sidebar toggle
+  const libToggle = document.getElementById("slidesToggleLibraryBtn");
+  libToggle?.addEventListener("click", () => {
+    const collapsed = workspace.classList.toggle("is-library-collapsed");
+    libToggle.setAttribute("aria-pressed", collapsed ? "false" : "true");
+    if (isSlidesWorkspaceVisible()) renderSlideCanvas();
+  });
+
+  // Inspector segmented tabs
+  document.querySelectorAll(".slides-inspector-tab").forEach((btn) => {
+    btn.addEventListener("click", () => setSlideInspectorTab(btn.dataset.inspectorTab, { manual: true }));
+  });
+
+  // Toolbar font controls
+  document.getElementById("slidesObjFontFamily")?.addEventListener("change", (e) => {
+    if (activeSlideTextObjectId) updateSlideTextObjectStyle({ fontFamily: e.target.value }, activeSlideTextObjectId);
+  });
+  const bumpFontSize = (delta) => {
+    const obj = slideTextObjectById(currentPage(), activeSlideTextObjectId);
+    if (!obj || obj.locked) return;
+    const base = Number(obj.style?.fontSize) || Number(currentDeck?.theme?.fontSize) || DEFAULT_DECK_THEME.fontSize;
+    const next = Math.max(8, Math.min(400, Math.round(base + delta)));
+    updateSlideTextObjectStyle({ fontSize: next }, obj.id);
+    syncSlideToolbarState();
+    renderSlideInspector();
+  };
+  document.getElementById("slidesObjFontSizeDec")?.addEventListener("click", () => bumpFontSize(-4));
+  document.getElementById("slidesObjFontSizeInc")?.addEventListener("click", () => bumpFontSize(4));
+  document.getElementById("slidesObjFontSize")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 8 && activeSlideTextObjectId) {
+      updateSlideTextObjectStyle({ fontSize: n }, activeSlideTextObjectId);
+    }
+  });
+  document.getElementById("slidesObjTextColor")?.addEventListener("input", (e) => {
+    if (!activeSlideTextObjectId) return;
+    const obj = slideTextObjectById(currentPage(), activeSlideTextObjectId);
+    if (!obj || obj.locked) return;
+    if (editingSlideTextObjectId === obj.id && selectedSlideTextRange(obj.id)) {
+      applySlideTextObjectFormatting({ color: e.target.value }, obj.id);
+    } else {
+      updateSlideTextObjectStyle({ color: e.target.value }, obj.id);
+    }
+  });
+  document.getElementById("slidesObjBoldBtn")?.addEventListener("click", () => toggleSlideTextFormatting("bold"));
+  document.getElementById("slidesObjItalicBtn")?.addEventListener("click", () => toggleSlideTextFormatting("italic"));
+  document.getElementById("slidesObjUnderlineBtn")?.addEventListener("click", () => toggleSlideTextFormatting("underline"));
+  document.getElementById("slidesObjAlignLeftBtn")?.addEventListener("click", () => setSlideTextAlign("left"));
+  document.getElementById("slidesObjAlignCenterBtn")?.addEventListener("click", () => setSlideTextAlign("center"));
+  document.getElementById("slidesObjAlignRightBtn")?.addEventListener("click", () => setSlideTextAlign("right"));
+  document.getElementById("slidesObjVAlignTopBtn")?.addEventListener("click", () => setSlideTextVerticalAlign("top"));
+  document.getElementById("slidesObjVAlignMiddleBtn")?.addEventListener("click", () => setSlideTextVerticalAlign("center"));
+  document.getElementById("slidesObjVAlignBottomBtn")?.addEventListener("click", () => setSlideTextVerticalAlign("bottom"));
+
+  // Center & arrange toolbar + popover buttons
+  document.getElementById("slidesAlignCenterHBtn")?.addEventListener("click", () => alignSelectedSlideObjects("center-h"));
+  document.getElementById("slidesAlignCenterVBtn")?.addEventListener("click", () => alignSelectedSlideObjects("center-v"));
+  document.getElementById("slidesAlignCenterBothBtn")?.addEventListener("click", () => alignSelectedSlideObjects("center-both"));
+  document.getElementById("slidesInspCenterBothBtn")?.addEventListener("click", () => alignSelectedSlideObjects("center-both"));
+  workspace.querySelectorAll("[data-slide-arrange]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setSlideObjectZOrder(btn.dataset.slideArrange);
+      try { btn.closest("[popover]")?.hidePopover?.(); } catch {}
+    });
+  });
+  workspace.querySelectorAll("[data-slide-align]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      alignSelectedSlideObjects(btn.dataset.slideAlign);
+      try { btn.closest("[popover]")?.hidePopover?.(); } catch {}
+    });
+  });
+  workspace.querySelectorAll("[data-slide-distribute]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      distributeSelectedSlideObjects(btn.dataset.slideDistribute);
+      try { btn.closest("[popover]")?.hidePopover?.(); } catch {}
+    });
+  });
+
+  // Close shape popover when inserting a shape
+  ["slidesAddRectBtn", "slidesAddRoundedRectBtn", "slidesAddEllipseBtn", "slidesAddLineBtn"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => {
+      try { document.getElementById("slidesShapePopover")?.hidePopover?.(); } catch {}
+    });
+  });
+
+  // Sync aria-expanded for toolbar popover triggers
+  for (const [btnId, popId] of [
+    ["slidesShapeMenuBtn", "slidesShapePopover"],
+    ["slidesLayoutMenuBtn", "slidesLayoutPopover"],
+    ["slidesArrangeMenuBtn", "slidesArrangePopover"],
+  ]) {
+    const btn = document.getElementById(btnId);
+    const pop = document.getElementById(popId);
+    pop?.addEventListener("toggle", (e) => {
+      btn?.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
+    });
+  }
+
+  // Empty state quick insert
+  document.getElementById("slidesInspectorAddTextBtn")?.addEventListener("click", () => addSlideTextBox());
+  document.getElementById("slidesInspectorAddImageBtn")?.addEventListener("click", () => chooseSlideObjectImage());
+
+  // Object Inspector text properties
+  workspace.querySelectorAll("[data-insp-text-align]").forEach((btn) => {
+    btn.addEventListener("click", () => setSlideTextAlign(btn.dataset.inspTextAlign));
+  });
+  workspace.querySelectorAll("[data-insp-valign]").forEach((btn) => {
+    btn.addEventListener("click", () => setSlideTextVerticalAlign(btn.dataset.inspValign));
+  });
+  document.getElementById("slidesInspFontFamily")?.addEventListener("change", (e) => updateSlideTextObjectStyle({ fontFamily: e.target.value }));
+  document.getElementById("slidesInspFontSize")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 8) updateSlideTextObjectStyle({ fontSize: n });
+  });
+  document.getElementById("slidesInspMinFontSize")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 8) updateSlideTextObjectStyle({ minFontSize: n });
+  });
+  document.getElementById("slidesInspAutofit")?.addEventListener("change", (e) => {
+    const obj = slideTextObjectById(currentPage(), activeSlideTextObjectId);
+    if (!obj || obj.locked) return;
+    recordSlideUndoForMutation("Change text fitting");
+    obj.autofit = e.target.value;
+    setDeckDirty(true);
+    renderSlideCanvas();
+  });
+  document.getElementById("slidesInspFontWeight")?.addEventListener("change", (e) => updateSlideTextObjectStyle({ fontWeight: e.target.value }));
+  document.getElementById("slidesInspLineHeight")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 0.5) updateSlideTextObjectStyle({ lineHeight: n });
+  });
+  document.getElementById("slidesInspLetterSpacing")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n)) updateSlideTextObjectStyle({ letterSpacing: n });
+  });
+  document.getElementById("slidesInspTextTransform")?.addEventListener("change", (e) => updateSlideTextObjectStyle({ textTransform: e.target.value }));
+  document.getElementById("slidesInspTextColor")?.addEventListener("input", (e) => updateSlideTextObjectStyle({ color: e.target.value }));
+  document.getElementById("slidesInspTextShadow")?.addEventListener("change", (e) => updateSlideTextObjectStyle({ textShadow: e.target.checked }));
+  document.getElementById("slidesInspBoxBgColor")?.addEventListener("input", (e) => setSlideTextObjectBackground({ type: "color", color: e.target.value }));
+  document.getElementById("slidesInspBoxBgMediaBtn")?.addEventListener("click", () => {
+    if (!activeSlideTextObjectId) return;
+    chooseSlideObjectImage({ targetId: activeSlideTextObjectId, background: true });
+  });
+  document.getElementById("slidesInspBoxBgClearBtn")?.addEventListener("click", () => setSlideTextObjectBackground(null));
+  document.getElementById("slidesInspPadding")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 0) updateSlideTextObjectStyle({ padding: n });
+  });
+  document.getElementById("slidesInspBorderRadius")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 0) updateSlideTextObjectStyle({ borderRadius: n });
+  });
+  document.getElementById("slidesInspBorderWidth")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    const color = document.getElementById("slidesInspBorderColor")?.value || "#ffffff";
+    if (Number.isFinite(n) && n >= 0) updateSlideTextObjectStyle({ borderWidth: n, borderColor: color });
+  });
+  document.getElementById("slidesInspBorderColor")?.addEventListener("input", (e) => {
+    updateSlideTextObjectStyle({ borderColor: e.target.value });
+  });
+
+  // Object Inspector image properties
+  document.getElementById("slidesInspImageReplaceFileBtn")?.addEventListener("click", () => {
+    if (activeSlideTextObjectId) chooseSlideObjectImage({ targetId: activeSlideTextObjectId });
+  });
+  document.getElementById("slidesInspImageReplaceMediaBtn")?.addEventListener("click", () => {
+    if (activeSlideTextObjectId) chooseSlideObjectImage({ targetId: activeSlideTextObjectId, fromLibrary: true });
+  });
+  document.getElementById("slidesInspImageFit")?.addEventListener("change", (e) => setSlideImageObjectFit(e.target.value));
+  document.getElementById("slidesInspImageRadius")?.addEventListener("input", (e) => {
+    const obj = slideObjectById(currentPage(), activeSlideTextObjectId);
+    const n = Number(e.target.value);
+    if (!obj || obj.locked || obj.kind !== "image" || !Number.isFinite(n) || n < 0) return;
+    recordSlideUndoForMutation("Set image corner radius");
+    obj.image = { ...(obj.image || {}), radius: n };
+    setDeckDirty(true);
+    renderSlideCanvas();
+    renderDeckPageStrip();
+  });
+
+  // Object Inspector shape properties
+  document.getElementById("slidesInspShapeType")?.addEventListener("change", (e) => updateSlideShapeObject({ type: e.target.value }));
+  document.getElementById("slidesInspShapeFill")?.addEventListener("input", (e) => updateSlideShapeObject({ fill: e.target.value }));
+  document.getElementById("slidesInspShapeStrokeWidth")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 0) updateSlideShapeObject({ strokeWidth: n });
+  });
+  document.getElementById("slidesInspShapeStrokeColor")?.addEventListener("input", (e) => updateSlideShapeObject({ stroke: e.target.value }));
+  document.getElementById("slidesInspShapeRadius")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (Number.isFinite(n) && n >= 0) updateSlideShapeObject({ radius: n });
+  });
+
+  // Geometry inputs
+  const updateGeom = (key, value) => {
+    const obj = slideObjectById(currentPage(), activeSlideTextObjectId);
+    const n = Number(value);
+    if (!obj || obj.locked || !Number.isFinite(n)) return;
+    recordSlideUndoForMutation("Edit object frame");
+    if (key === "rotation") {
+      if (n === 0) delete obj.rotation;
+      else obj.rotation = n;
+    } else {
+      const f = normalizeSlideTextObjectFrame(obj.frame);
+      f[key] = n / 100;
+      obj.frame = clampFrame(f, 0.01);
+    }
+    setDeckDirty(true);
+    renderSlideCanvas();
+    renderDeckPageStrip();
+  };
+  document.getElementById("slidesInspFrameX")?.addEventListener("input", (e) => updateGeom("x", e.target.value));
+  document.getElementById("slidesInspFrameY")?.addEventListener("input", (e) => updateGeom("y", e.target.value));
+  document.getElementById("slidesInspFrameW")?.addEventListener("input", (e) => updateGeom("width", e.target.value));
+  document.getElementById("slidesInspFrameH")?.addEventListener("input", (e) => updateGeom("height", e.target.value));
+  document.getElementById("slidesInspRotation")?.addEventListener("input", (e) => updateGeom("rotation", e.target.value));
+  document.getElementById("slidesInspOpacity")?.addEventListener("input", (e) => {
+    const n = Number(e.target.value);
+    if (!Number.isFinite(n)) return;
+    const label = document.getElementById("slidesInspOpacityLabel");
+    if (label) label.textContent = `${Math.round(n)}%`;
+    setSlideObjectOpacity(n / 100);
+  });
+  document.getElementById("slidesInspLockBtn")?.addEventListener("click", () => toggleSlideObjectLocked());
+  document.getElementById("slidesInspDuplicateObjBtn")?.addEventListener("click", () => {
+    const obj = slideObjectById(currentPage(), activeSlideTextObjectId);
+    if (obj) insertSlideObjectCopy(obj);
+  });
+  document.getElementById("slidesInspDeleteObjBtn")?.addEventListener("click", () => deleteSelectedSlideObjects());
+}
+
 function attachSlideCanvasInteractions() {
   const canvas = document.getElementById("slidesCanvas");
   if (!canvas || canvas.dataset.slideInteractionsInstalled === "1") return;
   canvas.dataset.slideInteractionsInstalled = "1";
+
+  // Single delegated right-click handler on the canvas (never double-fires).
   canvas.addEventListener("contextmenu", showSlideCanvasContextMenu);
-  document.addEventListener("pointerdown", (event) => {
-    const menu = document.getElementById("slidesEditorContextMenu");
-    if (!menu || menu.style.display === "none") return;
-    if (menu.contains(event.target)) return;
-    hideSlidesEditorContextMenu();
-  }, true);
+
+  // Empty-canvas click clears selection; drag starts marquee multi-selection.
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    if (event.target.closest?.(".slides-canvas-text-object")) return;
+    if (editingSlideTextObjectId) exitSlideTextEdit();
+    const marquee = document.getElementById("slidesCanvasMarquee");
+    const rect = canvas.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    const move = (e) => {
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!active && Math.hypot(dx, dy) < 6) return;
+      active = true;
+      if (marquee) {
+        const left = Math.max(0, Math.min(startX, e.clientX) - rect.left);
+        const top = Math.max(0, Math.min(startY, e.clientY) - rect.top);
+        const width = Math.min(rect.width - left, Math.abs(dx));
+        const height = Math.min(rect.height - top, Math.abs(dy));
+        marquee.hidden = false;
+        marquee.style.left = `${left}px`;
+        marquee.style.top = `${top}px`;
+        marquee.style.width = `${width}px`;
+        marquee.style.height = `${height}px`;
+      }
+    };
+    const up = (e) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (marquee) marquee.hidden = true;
+      if (!active) {
+        clearSlideObjectSelection();
+        return;
+      }
+      const x1 = Math.min(startX, e.clientX) - rect.left;
+      const y1 = Math.min(startY, e.clientY) - rect.top;
+      const x2 = Math.max(startX, e.clientX) - rect.left;
+      const y2 = Math.max(startY, e.clientY) - rect.top;
+      const page = currentPage();
+      const hits = orderedSlideObjects(page).filter((obj) => {
+        if (!obj || obj.hidden) return false;
+        const f = normalizeSlideTextObjectFrame(obj.frame);
+        const ox1 = f.x * rect.width;
+        const oy1 = f.y * rect.height;
+        const ox2 = (f.x + f.width) * rect.width;
+        const oy2 = (f.y + f.height) * rect.height;
+        return ox1 < x2 && ox2 > x1 && oy1 < y2 && oy2 > y1;
+      });
+      selectedSlideObjectIds = new Set(hits.map((obj) => obj.id));
+      activeSlideTextObjectId = hits.at(-1)?.id || null;
+      syncSlideObjectDomClasses();
+      renderSlideInspector();
+      updateSlideStatusBar();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  });
+
+  // Claim editor commands before the operator's document-level live shortcuts.
+  // The canvas can leave focus on body when selection changes or editing ends.
   document.addEventListener("keydown", (event) => {
-    if (handleSlideEditorUndoRedoShortcut(event)) return;
-    if (handleSlideEditorClipboardShortcut(event)) return;
-    if (handleSlideEditorDeleteShortcut(event)) return;
-    if (event.key === "Escape") hideSlidesEditorContextMenu();
-  });
+    if (event.defaultPrevented || event.isComposing || !isSlidesWorkspaceVisible()) return;
+    if (slideContextMenu?.isOpen()) return;
+    const target = event.target;
+    if (target !== document.body && !target.closest?.("#slidesWorkspace")) return;
+    if (target.closest?.("button, [popover], [role='menu']")) return;
+    if (
+      handleSlideEditorUndoRedoShortcut(event) ||
+      handleSlideEditorClipboardShortcut(event) ||
+      handleSlideEditorDeleteShortcut(event) ||
+      handleSlideEditorPowerPointShortcut(event)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
 
-  const mediaInput = document.getElementById("slidesTextObjectBackgroundInput");
-  mediaInput?.addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    const targetId = slideTextObjectBackgroundTargetId || activeSlideTextObjectId;
-    slideTextObjectBackgroundTargetId = null;
-    if (!file || !targetId) return;
-    const filePath = typeof getPathForFile === "function" ? getPathForFile(file) : "";
-    if (!filePath) {
-      showGnomeToast("Could not resolve file path");
-      return;
-    }
-    const type = /\.(mp4|webm|mov|m4v)$/i.test(filePath) ? "video" : "image";
-    setSlideTextObjectBackground({ type, path: filePath }, targetId);
-    event.target.value = "";
-  });
-
-  const imageInput = document.getElementById("slidesObjectImageInput");
-  imageInput?.addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    const targetId = slideObjectImageTargetId;
-    const insertPoint = slideObjectImageInsertPoint;
-    slideObjectImageTargetId = null;
-    slideObjectImageInsertPoint = null;
-    if (!file) return;
-    const filePath = typeof getPathForFile === "function" ? getPathForFile(file) : "";
-    if (!filePath) {
-      showGnomeToast("Could not resolve file path");
-      return;
-    }
-    if (targetId) {
-      replaceSlideImageObject(targetId, filePath);
-    } else {
-      addSlideImageObject(filePath, insertPoint || {});
-    }
-    event.target.value = "";
-  });
+  bindSlideEditorToolbarAndInspector();
 }
 
 function updateCurrentSlideTransitionFromControls() {
@@ -7926,7 +9093,6 @@ function buildDeckQueueEntryFromDeck(
 
 function buildDeckQueueEntry({ pageId = null } = {}) {
   if (!currentDeck) return null;
-  flushSlideEditorTextToModel();
   return buildDeckQueueEntryFromDeck(currentDeck, {
     pageId: pageId || currentDeckPageId,
     documentType: currentDeckDocumentType,
@@ -7957,6 +9123,8 @@ function syncCurrentDeckQueueItemSnapshot() {
   currentWorkspaceSong = existingItem.songSnapshot || deckToTransientSong(currentWorkspaceSongDeck);
   currentSongRenderState = mergeSongRenderState(DEFAULT_SONG_RENDER, existingItem.render || {});
   currentSongSectionId = currentDeckPageId;
+  currentSongSequenceEntryId = updated.currentSequenceEntryId || updated.sequence?.currentSequenceEntryId || null;
+  currentSongSlideId = updated.currentSlideId || updated.render?.currentSlideId || null;
   return existingItem;
 }
 
@@ -9554,7 +10722,6 @@ import {
   escapeHtml,
   findPage,
   getElementContentSize,
-  getPagePrimaryText,
   getPathForFile,
   hasAudienceOutputSelected,
   hasLiveAudienceTextPresentation,
@@ -9594,6 +10761,8 @@ import {
   normalizeSlideDeck,
   normalizeToSongAST,
   normalizedCueMatchText,
+  openMediaLibraryPicker,
+  orderedDeckPages,
   pageRenderOverrides,
   parseDeckQueuePath,
   parseSongQueuePath,
@@ -9613,6 +10782,7 @@ import {
   renderLowerThirdPreview,
   renderOperatorPreviewState,
   renderQueue,
+  reorderDeckPage,
   resolvedPreviewMessagesMatch,
   resolveThemeForTarget,
   resolvedSongPresentation,

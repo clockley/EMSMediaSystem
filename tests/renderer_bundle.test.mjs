@@ -422,6 +422,14 @@ test("native decks keep the PowerPoint-like slides workspace", async () => {
   assert.match(openSlidesWorkspace, /currentDeckDocumentType = "deck"/);
   assert.match(openSlidesWorkspace, /showSlidesWorkspace\(\)/);
   assert.match(openSlidesWorkspace, /renderSlideEditorState\(\)/);
+  assert.match(
+    openSlidesWorkspace,
+    /const draftDeck = createStarterDeck\(/,
+    "opening the Slides editor should initialize an editable starter deck",
+  );
+  assert.match(openSlidesWorkspace, /setDeckDirty\(false\)/);
+  assert.match(openSlidesWorkspace, /enterSlideTextEdit\(firstTextId\)/);
+  assert.doesNotMatch(openSlidesWorkspace, /currentDeck = null/);
 
   for (const editorControl of [
     'id="slidesWorkspace"',

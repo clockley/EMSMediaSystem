@@ -635,7 +635,7 @@ export function generateMediaFormHTML() {
               <span class="slides-workspace__heading">Slides</span>
               <div class="slides-workspace__nav-actions">
                 <button type="button" id="newDeckBtn" class="songs-icon-btn songs-icon-btn--suggested" title="New slide deck" aria-label="New slide deck">
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
                 </button>
               </div>
             </div>
@@ -643,198 +643,92 @@ export function generateMediaFormHTML() {
               <svg class="songs-search-field__icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
               <input type="text" id="slidesSearchInput" placeholder="Search decks…" aria-label="Search slide decks">
               <button type="button" id="slidesSearchClearBtn" class="songs-search-field__clear" aria-label="Clear search" hidden>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 4l6 6M10 4l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M4 4l6 6M10 4l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
               </button>
             </div>
             <div class="songs-folder-panel" aria-label="Deck folders">
               <div class="songs-folder-panel__header">
                 <span class="songs-folder-panel__title">Folders</span>
                 <button type="button" id="newDeckFolderBtn" class="songs-icon-btn songs-icon-btn--small" title="New folder" aria-label="New folder">
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                 </button>
               </div>
               <div id="slidesFolderList" class="songs-folder-list" role="listbox" aria-label="Deck folders"></div>
             </div>
-            <div id="slidesList" class="songs-list" role="listbox">
+            <div id="slidesList" class="songs-list" role="listbox" aria-label="Slide decks">
               <span class="list-placeholder-title">No decks yet</span>
             </div>
           </aside>
           <section class="slides-workspace__main" aria-label="Deck editor">
-            <div class="songs-workspace__toolbar">
-              <button type="button" id="slidesWorkspaceTitleButton" class="songs-workspace__title slides-workspace__title-button" disabled title="Rename deck">
-                <span id="slidesWorkspaceTitle">Select or Create a Deck</span>
-              </button>
+            <div class="songs-workspace__toolbar slides-editor-headerbar">
+              <div class="slides-editor-headerbar__start">
+                <button type="button" id="slidesToggleLibraryBtn" class="songs-icon-btn slides-sidebar-toggle" aria-pressed="true" title="Toggle deck library" aria-label="Toggle deck library">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
+                </button>
+                <button type="button" id="slidesWorkspaceTitleButton" class="songs-workspace__title slides-workspace__title-button" disabled title="Rename deck">
+                  <span id="slidesWorkspaceTitle">Select or Create a Deck</span>
+                </button>
+              </div>
               <div class="songs-workspace__actions-end">
+                <div class="songs-workspace__btn-group songs-workspace__btn-group--secondary slides-linked-group">
+                  <button type="button" id="slidesUndoBtn" class="songs-icon-btn" disabled title="Undo slide edit (Ctrl+Z)" aria-label="Undo slide edit">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M6 4L3 7l3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 7H10a3 3 0 1 1 0 6H8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" id="slidesRedoBtn" class="songs-icon-btn" disabled title="Redo slide edit (Ctrl+Y)" aria-label="Redo slide edit">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M10 4l3 3-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 7H6a3 3 0 1 0 0 6h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
                 <div class="songs-workspace__btn-group">
-                  <button type="button" id="slidesShowNowBtn" class="songs-action-btn songs-action-btn--suggested" disabled title="Present current page on audience display">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1 3h14v9H1z" stroke="currentColor" stroke-width="1.4"/><path d="M5 14h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M6.5 6l4 2.5-4 2.5z" fill="currentColor"/></svg>
-                    <span>Show Now</span>
+                  <button type="button" id="slidesSaveDeckBtn" class="songs-action-btn" disabled title="Save deck to library">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8l3.5 3.5L13 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    <span>Save</span>
                   </button>
                   <button type="button" id="slidesAddScheduleBtn" class="songs-action-btn" disabled title="Add deck to schedule">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-                    <span>Add to Schedule</span>
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                    <span>Schedule</span>
                   </button>
-                  <button type="button" id="slidesSaveDeckBtn" class="songs-action-btn" disabled title="Save deck to library">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3 8l3.5 3.5L13 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    <span>Save</span>
+                  <button type="button" id="slidesShowNowBtn" class="songs-action-btn songs-action-btn--suggested" disabled title="Present current page on audience display">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M1 3h14v9H1z" stroke="currentColor" stroke-width="1.4"/><path d="M5 14h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M6.5 6l4 2.5-4 2.5z" fill="currentColor"/></svg>
+                    <span>Show Now</span>
                   </button>
                 </div>
                 <div class="songs-workspace__btn-group songs-workspace__btn-group--secondary">
-                  <button type="button" id="slidesUndoBtn" class="songs-icon-btn" disabled title="Undo slide edit" aria-label="Undo slide edit">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 4L3 7l3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 7H10a3 3 0 1 1 0 6H8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  <button type="button" id="slidesDuplicateDeckBtn" class="songs-icon-btn" disabled title="Duplicate deck" aria-label="Duplicate deck">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="3" y="3" width="9" height="9" rx="1" stroke="currentColor" stroke-width="1.4"/><rect x="5.5" y="5.5" width="9" height="9" rx="1" stroke="currentColor" stroke-width="1.4" fill="var(--card-bg-color)"/></svg>
                   </button>
-                  <button type="button" id="slidesRedoBtn" class="songs-icon-btn" disabled title="Redo slide edit" aria-label="Redo slide edit">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 4l3 3-3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.5 7H6a3 3 0 1 0 0 6h2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                  </button>
-                  <button type="button" id="slidesDuplicateDeckBtn" class="songs-icon-btn" disabled title="Duplicate deck">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="9" height="9" rx="1" stroke="currentColor" stroke-width="1.4"/><rect x="5.5" y="5.5" width="9" height="9" rx="1" stroke="currentColor" stroke-width="1.4" fill="var(--card-bg-color)"/></svg>
-                  </button>
-                  <button type="button" id="slidesDeleteDeckBtn" class="songs-icon-btn songs-icon-btn--destructive" disabled title="Delete deck">
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M3 4h10l-1 10H4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 4h12M6 2h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <button type="button" id="slidesDeleteDeckBtn" class="songs-icon-btn songs-icon-btn--destructive" disabled title="Delete deck" aria-label="Delete deck">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 4h10l-1 10H4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 4h12M6 2h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
                   </button>
                 </div>
               </div>
             </div>
-            <div class="slides-workspace__editor">
-              <aside class="slides-workspace__pages" aria-label="Pages">
-                <div class="slides-workspace__pages-header">
-                  <span>Pages</span>
-                  <div class="slides-workspace__pages-actions">
-                    <button type="button" id="slidesAddPageBtn" class="songs-icon-btn songs-icon-btn--small" title="Add page" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                    </button>
-                    <button type="button" id="slidesDuplicatePageBtn" class="songs-icon-btn songs-icon-btn--small" title="Duplicate page" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2" y="2" width="6" height="6" stroke="currentColor" stroke-width="1.2"/><rect x="4" y="4" width="6" height="6" stroke="currentColor" stroke-width="1.2" fill="var(--card-bg-color)"/></svg>
-                    </button>
-                    <button type="button" id="slidesDeletePageBtn" class="songs-icon-btn songs-icon-btn--small songs-icon-btn--destructive" title="Delete page" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                    </button>
-                    <button type="button" id="slidesAddTextBoxBtn" class="songs-icon-btn songs-icon-btn--small" title="Add text box" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 3h8M6 3v6M4 9h4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                    </button>
-                    <button type="button" id="slidesAddImageBtn" class="songs-icon-btn songs-icon-btn--small" title="Add image" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="1.5" y="2" width="9" height="8" rx="1" stroke="currentColor" stroke-width="1.2"/><circle cx="4" cy="4.5" r="1" fill="currentColor"/><path d="M2 8l2.5-2 2 1.8L8 6.5 10 8.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </button>
-                    <button type="button" id="slidesAddRectBtn" class="songs-icon-btn songs-icon-btn--small" title="Add rectangle" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><rect x="2" y="3" width="8" height="6" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
-                    </button>
-                    <button type="button" id="slidesAddEllipseBtn" class="songs-icon-btn songs-icon-btn--small" title="Add ellipse" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><ellipse cx="6" cy="6" rx="4" ry="3" stroke="currentColor" stroke-width="1.3"/></svg>
-                    </button>
-                    <button type="button" id="slidesAddLineBtn" class="songs-icon-btn songs-icon-btn--small" title="Add line" disabled>
-                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 8l8-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                    </button>
-                  </div>
-                </div>
-                <div id="slidesPageList" class="slides-page-list" role="listbox" aria-label="Deck pages"></div>
-              </aside>
-              <div id="slidesPagesResizeHandle" class="deck-pages-resize-handle" role="separator" aria-label="Resize deck pages pane" aria-orientation="vertical" tabindex="0"></div>
-              <div class="slides-workspace__canvas-wrap">
-                <div id="slidesCanvasFrame" class="slides-canvas-frame">
-                  <div id="slidesCanvas" class="slides-canvas" aria-label="Slide canvas">
-                    <div id="slidesCanvasBackground" class="slides-canvas-background"></div>
-                    <div id="slidesTextLayer" class="slides-canvas-text-layer" aria-label="Slide text objects"></div>
-                  </div>
-                </div>
+
+            <div class="slides-editor-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Slide editing tools" aria-controls="slidesCanvas">
+              <div class="slides-toolbar-group" role="group" aria-label="Insert objects">
+                <button type="button" id="slidesAddTextBoxBtn" class="slides-toolbar-btn" disabled title="Insert text box">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2.5 2"/><path d="M5.2 5.8h5.6M8 5.8v4.8M6.5 10.6h3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <span>Text Box</span>
+                </button>
+                <button type="button" id="slidesAddImageBtn" class="slides-toolbar-btn" disabled title="Insert image">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5" stroke="currentColor" stroke-width="1.3"/><circle cx="5.4" cy="6.1" r="1.2" fill="currentColor"/><path d="M2.5 11.2l3.2-3 2.5 2.4 2.3-2.2 3 2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>Image</span>
+                </button>
+                <button type="button" id="slidesShapeMenuBtn" class="slides-toolbar-btn" disabled popovertarget="slidesShapePopover" aria-haspopup="menu" aria-expanded="false" title="Insert shape">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="2.8" width="7.2" height="6.2" rx="1" stroke="currentColor" stroke-width="1.3"/><circle cx="10.8" cy="10.2" r="3.4" stroke="currentColor" stroke-width="1.3" fill="var(--headerbar-bg-color)"/></svg>
+                  <span>Shape</span>
+                  <svg class="slides-toolbar-btn__caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25l2.5-2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+                <button type="button" id="slidesLayoutMenuBtn" class="slides-toolbar-btn" disabled popovertarget="slidesLayoutPopover" aria-haspopup="menu" aria-expanded="false" title="Slide layout">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="1.8" y="2.5" width="12.4" height="11" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M1.8 6.5h12.4M7.5 6.5v7" stroke="currentColor" stroke-width="1.3"/></svg>
+                  <span>Layout</span>
+                  <svg class="slides-toolbar-btn__caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25l2.5-2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
               </div>
-              <aside class="slides-workspace__properties" aria-label="Slide templates and page properties">
-                <div id="slidesSongMetadataGroup" class="boxed-list-group" hidden>
-                  <div class="boxed-list-title">Song Info</div>
-                  <div class="boxed-list">
-                    <div class="boxed-list-row">
-                      <label for="slidesSongNumber">Number</label>
-                      <input type="number" id="slidesSongNumber" min="1" placeholder="#" aria-label="Song number">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongAuthors">Authors</label>
-                      <input type="text" id="slidesSongAuthors" placeholder="Comma-separated names" aria-label="Song authors">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongCopyright">Copyright</label>
-                      <input type="text" id="slidesSongCopyright" placeholder="Copyright or Public Domain">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongCcli">CCLI</label>
-                      <input type="text" id="slidesSongCcli" placeholder="CCLI number">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongLicense">License</label>
-                      <input type="text" id="slidesSongLicense" placeholder="OneLicense number">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongHymnalName">Hymnal</label>
-                      <input type="text" id="slidesSongHymnalName" placeholder="Hymnal name">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongHymnalNumber">Hymnal #</label>
-                      <input type="text" id="slidesSongHymnalNumber" placeholder="Hymnal number">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesSongMeter">Meter</label>
-                      <input type="text" id="slidesSongMeter" placeholder="e.g. 8.6.8.6">
-                    </div>
-                  </div>
-                </div>
-                <div class="boxed-list-group">
-                  <div class="boxed-list-title">Templates</div>
-                  <div id="slidesTemplateList" class="slides-template-grid" role="listbox" aria-label="Slide templates"></div>
-                </div>
-                <div class="boxed-list-group">
-                  <div class="boxed-list-title">Page</div>
-                  <div class="boxed-list">
-                    <div class="boxed-list-row">
-                      <label for="slidesPageLabelInput">Label</label>
-                      <input type="text" id="slidesPageLabelInput" placeholder="Page 1" aria-label="Page label">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesPageBackgroundColor">This page background</label>
-                      <input type="color" id="slidesPageBackgroundColor" value="#000000">
-                    </div>
-                    <div class="boxed-list-row">
-                      <label>Image / Video</label>
-                      <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
-                        <button type="button" class="songs-icon-btn" title="Choose background" style="position: relative; overflow: hidden; width: 32px; height: 32px; flex-shrink: 0;">
-                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="2" y="3" width="12" height="10" rx="1.5" stroke-width="1.5"/><circle cx="5.5" cy="6.5" r="1.5" fill="currentColor" stroke="none"/><path d="M2 10l3-3 4 4 2-2 3 3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                          <input type="file" id="slidesPageBackgroundInput" accept="image/*,video/mp4,video/webm" aria-label="Page background image or video" style="opacity:0;position:absolute;inset:0;cursor:pointer;width:100%;height:100%;">
-                        </button>
-                        <button type="button" id="slidesPageMediaPickerBtn" class="pill-button secondary" title="Choose an indexed image or video from Media">Media…</button>
-                        <span id="slidesPageBackgroundLabel" style="font-size:12px;color:var(--text-color-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;">None</span>
-                        <button type="button" id="slidesPageBackgroundClearBtn" class="songs-icon-btn songs-icon-btn--small" title="Clear background">
-                          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                        </button>
-                      </div>
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesPageNotes">Notes</label>
-                      <textarea id="slidesPageNotes" rows="3" placeholder="Speaker notes (not shown to audience)" style="width:100%;resize:vertical;"></textarea>
-                    </div>
-                  </div>
-                </div>
-                <div class="boxed-list-group">
-                  <div class="boxed-list-title">Transition</div>
-                  <div class="boxed-list">
-                    <div class="boxed-list-row">
-                      <label for="slidesPageTransitionEffect">Effect</label>
-                      <select id="slidesPageTransitionEffect" class="display-select" aria-label="Slide transition effect"></select>
-                    </div>
-                    <div class="boxed-list-row">
-                      <label for="slidesPageTransitionDuration">Duration</label>
-                      <input id="slidesPageTransitionDuration" class="url-input transition-duration-input" type="number" min="0" max="3000" step="50" value="350" aria-label="Slide transition duration in milliseconds">
-                    </div>
-                  </div>
-                </div>
-              <div class="boxed-list-group" id="slidesThemeEditorGroup">
-                <div class="boxed-list-title">Theme Style</div>
-                <div class="boxed-list">
-                <div class="boxed-list-row" id="slidesResetSongThemeRow" hidden>
-                  <label>Song overrides</label>
-                  <button type="button" id="slidesResetSongThemeBtn" class="songs-action-btn" title="Reset every song slide to the current theme defaults">Reset to Theme</button>
-                </div>
-                <div class="boxed-list-row"><label for="slidesDeckTitleInput">Title</label><input type="text" id="slidesDeckTitleInput" placeholder="Untitled Deck" aria-label="Deck title"></div>
-                <div class="boxed-list-row"><label for="slidesDeckFolderSelect">Folder</label><select id="slidesDeckFolderSelect" aria-label="Deck folder">
-                  <option value="">Default</option>
-                </select></div>
-                <div class="boxed-list-row"><label for="slidesDeckFontFamily">Font</label><select id="slidesDeckFontFamily" class="display-select">
+
+              <span class="slides-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+
+              <div class="slides-toolbar-group" role="group" aria-label="Text formatting">
+                <select id="slidesObjFontFamily" class="slides-toolbar-select" aria-label="Font family" title="Font family" disabled>
                   <option value="Adwaita Sans">Adwaita Sans</option>
                   <option value="CMG Sans">CMG Sans</option>
                   <option value="Arial">Arial</option>
@@ -845,24 +739,454 @@ export function generateMediaFormHTML() {
                   <option value="Tahoma">Tahoma</option>
                   <option value="Times New Roman">Times New Roman</option>
                   <option value="Verdana">Verdana</option>
-                </select></div>
-                <div class="boxed-list-row"><label for="slidesDeckFontSize">Font size</label><input type="number" id="slidesDeckFontSize" min="8" max="400" value="96"></div>
-                <div class="boxed-list-row"><label for="slidesDeckMinFontSize">Minimum</label><input type="number" id="slidesDeckMinFontSize" min="8" max="200" value="38"></div>
-                <div class="boxed-list-row"><label for="slidesDeckAutosizeMode">Fitting</label><select id="slidesDeckAutosizeMode" class="display-select"><option value="fit">Fit</option><option value="normalize">Normalize</option><option value="none">Fixed</option></select></div>
-                <div class="boxed-list-row"><label for="slidesDeckTextColor">Text</label><input type="color" id="slidesDeckTextColor" value="#ffffff"></div>
-                <div class="boxed-list-row"><label for="slidesDeckAlign">Horizontal</label><select id="slidesDeckAlign" class="display-select"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option></select></div>
-                <div class="boxed-list-row"><label for="slidesDeckVerticalAlign">Vertical</label><select id="slidesDeckVerticalAlign" class="display-select"><option value="top">Top</option><option value="center">Center</option><option value="bottom">Bottom</option></select></div>
-                <div class="boxed-list-row"><label for="slidesDeckFontWeight">Weight</label><select id="slidesDeckFontWeight" class="display-select"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra Bold</option></select></div>
-                <div class="boxed-list-row"><label for="slidesDeckFontStyle">Style</label><select id="slidesDeckFontStyle" class="display-select"><option value="normal">Normal</option><option value="italic">Italic</option></select></div>
-                <div class="boxed-list-row"><label for="slidesDeckLineHeight">Line height</label><input type="number" id="slidesDeckLineHeight" min="0.8" max="2" step="0.05" value="1.18"></div>
-                <div class="boxed-list-row"><label for="slidesDeckBackdropEnabled">Backing plate</label><input type="checkbox" id="slidesDeckBackdropEnabled"></div>
-                <div class="boxed-list-row"><label for="slidesDeckBackdropColor">Plate color</label><input type="color" id="slidesDeckBackdropColor" value="#101010"></div>
+                </select>
+                <div class="slides-linked-group slides-font-size-stepper" role="group" aria-label="Font size">
+                  <button type="button" id="slidesObjFontSizeDec" class="slides-toolbar-btn slides-toolbar-btn--icon" disabled title="Decrease font size" aria-label="Decrease font size">−</button>
+                  <input type="number" id="slidesObjFontSize" class="slides-toolbar-num" min="8" max="400" value="96" aria-label="Font size" title="Font size" disabled>
+                  <button type="button" id="slidesObjFontSizeInc" class="slides-toolbar-btn slides-toolbar-btn--icon" disabled title="Increase font size" aria-label="Increase font size">+</button>
+                </div>
+                <div class="slides-linked-group" role="group" aria-label="Text style">
+                  <button type="button" id="slidesObjBoldBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Bold (Ctrl+B)" aria-label="Bold"><strong>B</strong></button>
+                  <button type="button" id="slidesObjItalicBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Italic (Ctrl+I)" aria-label="Italic"><em>I</em></button>
+                  <button type="button" id="slidesObjUnderlineBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Underline (Ctrl+U)" aria-label="Underline"><u>U</u></button>
+                </div>
+                <label class="slides-toolbar-color" title="Text color">
+                  <span class="slides-toolbar-color__glyph" aria-hidden="true">A</span>
+                  <input type="color" id="slidesObjTextColor" value="#ffffff" aria-label="Text color" disabled>
+                </label>
+              </div>
+
+              <span class="slides-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+
+              <div class="slides-toolbar-group" role="group" aria-label="Text alignment">
+                <div class="slides-linked-group" role="group" aria-label="Horizontal text alignment">
+                  <button type="button" id="slidesObjAlignLeftBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Align text left (Ctrl+L)" aria-label="Align text left">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 3h10M2 6h6.5M2 9h10M2 12h6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" id="slidesObjAlignCenterBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Center text (Ctrl+E)" aria-label="Center text">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 3h10M3.75 6h6.5M2 9h10M3.75 12h6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" id="slidesObjAlignRightBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Align text right (Ctrl+R)" aria-label="Align text right">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 3h10M5.5 6H12M2 9h10M5.5 12H12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+                <div class="slides-linked-group" role="group" aria-label="Vertical text alignment">
+                  <button type="button" id="slidesObjVAlignTopBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Align text to top" aria-label="Align text to top">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 2.25h10M7 4.75v7M4.5 7.25L7 4.75l2.5 2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" id="slidesObjVAlignMiddleBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Center text vertically" aria-label="Center text vertically">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 7h10M4.5 3.5h5M4.5 10.5h5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                  </button>
+                  <button type="button" id="slidesObjVAlignBottomBtn" class="slides-toolbar-btn slides-toolbar-btn--icon slides-fmt-keep-focus" disabled aria-pressed="false" title="Align text to bottom" aria-label="Align text to bottom">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2 11.75h10M7 9.25v-7M4.5 6.75L7 9.25l2.5-2.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
                 </div>
               </div>
+
+              <span class="slides-toolbar-sep" role="separator" aria-orientation="vertical"></span>
+
+              <div class="slides-toolbar-group" role="group" aria-label="Position and arrange">
+                <div class="slides-linked-group" role="group" aria-label="Center on slide">
+                  <button type="button" id="slidesAlignCenterHBtn" class="slides-toolbar-btn slides-toolbar-btn--icon" disabled title="Center horizontally on slide" aria-label="Center horizontally on slide">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 1.5v11" stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.6 1.6"/><rect x="3.2" y="4" width="7.6" height="6" rx="1" fill="currentColor" opacity="0.25" stroke="currentColor" stroke-width="1.2"/></svg>
+                  </button>
+                  <button type="button" id="slidesAlignCenterVBtn" class="slides-toolbar-btn slides-toolbar-btn--icon" disabled title="Center vertically on slide" aria-label="Center vertically on slide">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M1.5 7h11" stroke="currentColor" stroke-width="1.2" stroke-dasharray="1.6 1.6"/><rect x="4" y="3.2" width="6" height="7.6" rx="1" fill="currentColor" opacity="0.25" stroke="currentColor" stroke-width="1.2"/></svg>
+                  </button>
+                  <button type="button" id="slidesAlignCenterBothBtn" class="slides-toolbar-btn" disabled title="Center object on slide" aria-label="Center object on slide">
+                    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 1.5v11M1.5 7h11" stroke="currentColor" stroke-width="1.2" opacity="0.55"/><rect x="4" y="4" width="6" height="6" rx="1" stroke="currentColor" stroke-width="1.3"/></svg>
+                    <span>Center</span>
+                  </button>
+                </div>
+                <button type="button" id="slidesArrangeMenuBtn" class="slides-toolbar-btn" disabled popovertarget="slidesArrangePopover" aria-haspopup="menu" aria-expanded="false" title="Arrange and align objects">
+                  <span>Arrange</span>
+                  <svg class="slides-toolbar-btn__caret" width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M2.5 3.75L5 6.25l2.5-2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div id="slidesShapePopover" class="slides-popover-menu slides-toolbar-popover" popover="auto" role="menu" aria-label="Insert shape">
+              <button type="button" id="slidesAddRectBtn" class="slides-popover-menu__item" role="menuitem" disabled>
+                <span class="slides-popover-menu__icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none"><rect x="2" y="3" width="10" height="8" stroke="currentColor" stroke-width="1.3"/></svg></span>
+                <span class="slides-popover-menu__label">Rectangle</span>
+              </button>
+              <button type="button" id="slidesAddRoundedRectBtn" class="slides-popover-menu__item" role="menuitem" disabled>
+                <span class="slides-popover-menu__icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none"><rect x="2" y="3" width="10" height="8" rx="2.5" stroke="currentColor" stroke-width="1.3"/></svg></span>
+                <span class="slides-popover-menu__label">Rounded Rectangle</span>
+              </button>
+              <button type="button" id="slidesAddEllipseBtn" class="slides-popover-menu__item" role="menuitem" disabled>
+                <span class="slides-popover-menu__icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none"><ellipse cx="7" cy="7" rx="5" ry="3.8" stroke="currentColor" stroke-width="1.3"/></svg></span>
+                <span class="slides-popover-menu__label">Ellipse</span>
+              </button>
+              <button type="button" id="slidesAddLineBtn" class="slides-popover-menu__item" role="menuitem" disabled>
+                <span class="slides-popover-menu__icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M2 10L12 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+                <span class="slides-popover-menu__label">Line</span>
+              </button>
+            </div>
+
+            <div id="slidesLayoutPopover" class="slides-popover-menu slides-layout-popover" popover="auto" role="dialog" aria-label="Choose slide layout">
+              <div class="slides-popover-menu__heading">Slide Layouts</div>
+              <div id="slidesQuickLayoutGrid" class="slides-template-grid slides-template-grid--popover" role="listbox" aria-label="Quick slide layouts"></div>
+            </div>
+
+            <div id="slidesArrangePopover" class="slides-popover-menu slides-toolbar-popover" popover="auto" role="menu" aria-label="Arrange objects">
+              <div class="slides-popover-menu__heading">Order</div>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-arrange="front"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Bring to Front</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-arrange="forward"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Bring Forward</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-arrange="backward"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Send Backward</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-arrange="back"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Send to Back</span></button>
+              <div class="slides-popover-menu__separator" role="separator"></div>
+              <div class="slides-popover-menu__heading">Align</div>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-align="left"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Align Left</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-align="center-h"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Align Center Horizontally</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-align="right"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Align Right</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-align="top"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Align Top</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-align="center-v"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Align Middle Vertically</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-align="bottom"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Align Bottom</span></button>
+              <div class="slides-popover-menu__separator" role="separator"></div>
+              <div class="slides-popover-menu__heading">Distribute</div>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-distribute="x"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Distribute Horizontally</span></button>
+              <button type="button" class="slides-popover-menu__item" role="menuitem" data-slide-distribute="y"><span class="slides-popover-menu__icon" aria-hidden="true"></span><span class="slides-popover-menu__label">Distribute Vertically</span></button>
+            </div>
+
+            <div class="slides-workspace__editor">
+              <aside class="slides-workspace__pages" aria-label="Slides filmstrip">
+                <div class="slides-workspace__pages-header">
+                  <span>Slides</span>
+                  <div class="slides-workspace__pages-actions">
+                    <button type="button" id="slidesAddPageBtn" class="songs-icon-btn songs-icon-btn--small" title="Add slide" aria-label="Add slide" disabled>
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    </button>
+                    <button type="button" id="slidesDuplicatePageBtn" class="songs-icon-btn songs-icon-btn--small" title="Duplicate slide" aria-label="Duplicate slide" disabled>
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="2" y="2" width="6" height="6" stroke="currentColor" stroke-width="1.2"/><rect x="4" y="4" width="6" height="6" stroke="currentColor" stroke-width="1.2" fill="var(--card-bg-color)"/></svg>
+                    </button>
+                    <button type="button" id="slidesDeletePageBtn" class="songs-icon-btn songs-icon-btn--small songs-icon-btn--destructive" title="Delete slide" aria-label="Delete slide" disabled>
+                      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="slidesPageList" class="slides-page-list" role="listbox" aria-label="Deck pages"></div>
+              </aside>
+              <div id="slidesPagesResizeHandle" class="deck-pages-resize-handle" role="separator" aria-label="Resize deck pages pane" aria-orientation="vertical" tabindex="0"></div>
+              <div class="slides-workspace__stage">
+                <div class="slides-workspace__canvas-wrap">
+                  <div id="slidesCanvasFrame" class="slides-canvas-frame">
+                    <div id="slidesCanvas" class="slides-canvas" aria-label="Slide canvas">
+                      <div id="slidesCanvasBackground" class="slides-canvas-background"></div>
+                      <div id="slidesTextLayer" class="slides-canvas-text-layer" aria-label="Slide objects"></div>
+                      <div id="slidesCanvasGuides" class="slides-canvas-guides" aria-hidden="true"></div>
+                      <div id="slidesCanvasMarquee" class="slides-canvas-marquee" hidden aria-hidden="true"></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="slides-canvas-statusbar" aria-label="Canvas status">
+                  <span id="slidesStatusPage">No slide</span>
+                  <span id="slidesStatusSelection"></span>
+                  <span class="slides-canvas-statusbar__hint">Double-click text to edit · Right-click for menu</span>
+                </div>
+              </div>
+              <aside class="slides-workspace__properties" aria-label="Slide inspector">
+                <div class="slides-inspector-tabs" role="tablist" aria-label="Inspector sections">
+                  <button type="button" role="tab" id="slidesTabObject" class="slides-inspector-tab is-active" data-inspector-tab="object" aria-selected="true" aria-controls="slidesPanelObject">Object</button>
+                  <button type="button" role="tab" id="slidesTabSlide" class="slides-inspector-tab" data-inspector-tab="slide" aria-selected="false" aria-controls="slidesPanelSlide">Slide</button>
+                  <button type="button" role="tab" id="slidesTabDeck" class="slides-inspector-tab" data-inspector-tab="deck" aria-selected="false" aria-controls="slidesPanelDeck">Deck</button>
+                </div>
+
+                <div id="slidesPanelObject" class="slides-inspector-panel" data-inspector-panel="object" role="tabpanel" aria-labelledby="slidesTabObject">
+                  <div class="boxed-list-group">
+                    <div class="boxed-list-title">Layers</div>
+                    <div id="slidesLayersList" class="slides-layers-list" role="listbox" aria-label="Slide layers"></div>
+                  </div>
+
+                  <div id="slidesInspectorEmptyObject" class="slides-inspector-empty">
+                    <p>Select an object on the slide or insert a new one.</p>
+                    <div class="slides-inspector-empty__actions">
+                      <button type="button" id="slidesInspectorAddTextBtn" class="pill-button secondary">Add Text Box</button>
+                      <button type="button" id="slidesInspectorAddImageBtn" class="pill-button secondary">Add Image</button>
+                    </div>
+                  </div>
+
+                  <div id="slidesInspectorTextGroup" class="boxed-list-group" hidden>
+                    <div class="boxed-list-title">Text Box</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row">
+                        <label for="slidesInspTextAlign">Align</label>
+                        <div class="slides-linked-group slides-insp-segmented">
+                          <button type="button" data-insp-text-align="left" class="slides-insp-seg-btn" title="Left" aria-label="Align text left">L</button>
+                          <button type="button" data-insp-text-align="center" class="slides-insp-seg-btn" title="Center" aria-label="Center text">C</button>
+                          <button type="button" data-insp-text-align="right" class="slides-insp-seg-btn" title="Right" aria-label="Align text right">R</button>
+                          <button type="button" data-insp-text-align="justify" class="slides-insp-seg-btn" title="Justify" aria-label="Justify text">J</button>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row">
+                        <label>Vertical</label>
+                        <div class="slides-linked-group slides-insp-segmented">
+                          <button type="button" data-insp-valign="top" class="slides-insp-seg-btn" title="Top">Top</button>
+                          <button type="button" data-insp-valign="center" class="slides-insp-seg-btn" title="Middle">Mid</button>
+                          <button type="button" data-insp-valign="bottom" class="slides-insp-seg-btn" title="Bottom">Bot</button>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row"><label for="slidesInspFontFamily">Font</label><select id="slidesInspFontFamily">
+                        <option value="Adwaita Sans">Adwaita Sans</option>
+                        <option value="CMG Sans">CMG Sans</option>
+                        <option value="Arial">Arial</option>
+                        <option value="Calibri">Calibri</option>
+                        <option value="Cambria">Cambria</option>
+                        <option value="Georgia">Georgia</option>
+                        <option value="Segoe UI">Segoe UI</option>
+                        <option value="Tahoma">Tahoma</option>
+                        <option value="Times New Roman">Times New Roman</option>
+                        <option value="Verdana">Verdana</option>
+                      </select></div>
+                      <div class="boxed-list-row"><label for="slidesInspFontSize">Size</label><input type="number" id="slidesInspFontSize" min="8" max="400" value="96"></div>
+                      <div class="boxed-list-row"><label for="slidesInspMinFontSize">Min size</label><input type="number" id="slidesInspMinFontSize" min="8" max="200" value="38"></div>
+                      <div class="boxed-list-row"><label for="slidesInspAutofit">Fitting</label><select id="slidesInspAutofit"><option value="fit">Fit</option><option value="normalize">Normalize</option><option value="none">Fixed</option></select></div>
+                      <div class="boxed-list-row"><label for="slidesInspFontWeight">Weight</label><select id="slidesInspFontWeight"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra Bold</option></select></div>
+                      <div class="boxed-list-row"><label for="slidesInspLineHeight">Line height</label><input type="number" id="slidesInspLineHeight" min="0.8" max="2.5" step="0.05" value="1.18"></div>
+                      <div class="boxed-list-row"><label for="slidesInspLetterSpacing">Spacing</label><input type="number" id="slidesInspLetterSpacing" min="-0.2" max="0.8" step="0.02" value="0"></div>
+                      <div class="boxed-list-row"><label for="slidesInspTextTransform">Case</label><select id="slidesInspTextTransform"><option value="none">Normal</option><option value="uppercase">UPPERCASE</option><option value="lowercase">lowercase</option><option value="capitalize">Title Case</option></select></div>
+                      <div class="boxed-list-row"><label for="slidesInspTextColor">Text color</label><input type="color" id="slidesInspTextColor" value="#ffffff"></div>
+                      <div class="boxed-list-row"><label for="slidesInspTextShadow">Shadow</label><input type="checkbox" id="slidesInspTextShadow" checked></div>
+                      <div class="boxed-list-row">
+                        <label for="slidesInspBoxBgColor">Box fill</label>
+                        <div class="slides-insp-inline">
+                          <input type="color" id="slidesInspBoxBgColor" value="#000000">
+                          <button type="button" id="slidesInspBoxBgMediaBtn" class="pill-button secondary" title="Set box media background">Media</button>
+                          <button type="button" id="slidesInspBoxBgClearBtn" class="songs-icon-btn songs-icon-btn--small" title="Clear box background" aria-label="Clear box background">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row"><label for="slidesInspPadding">Padding</label><input type="number" id="slidesInspPadding" min="0" max="200" step="2" value="0"></div>
+                      <div class="boxed-list-row"><label for="slidesInspBorderRadius">Corners</label><input type="number" id="slidesInspBorderRadius" min="0" max="200" step="2" value="0"></div>
+                      <div class="boxed-list-row">
+                        <label for="slidesInspBorderWidth">Border</label>
+                        <div class="slides-insp-inline">
+                          <input type="number" id="slidesInspBorderWidth" min="0" max="40" step="1" value="0" aria-label="Border width">
+                          <input type="color" id="slidesInspBorderColor" value="#ffffff" aria-label="Border color">
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="slidesInspectorImageGroup" class="boxed-list-group" hidden>
+                    <div class="boxed-list-title">Image</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row">
+                        <label>Source</label>
+                        <div class="slides-insp-inline">
+                          <button type="button" id="slidesInspImageReplaceFileBtn" class="pill-button secondary">File…</button>
+                          <button type="button" id="slidesInspImageReplaceMediaBtn" class="pill-button secondary">Media…</button>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesInspImageFit">Fit</label>
+                        <select id="slidesInspImageFit"><option value="contain">Contain</option><option value="cover">Cover</option><option value="fill">Fill</option></select>
+                      </div>
+                      <div class="boxed-list-row"><label for="slidesInspImageRadius">Corners</label><input type="number" id="slidesInspImageRadius" min="0" max="400" step="4" value="0"></div>
+                    </div>
+                  </div>
+
+                  <div id="slidesInspectorShapeGroup" class="boxed-list-group" hidden>
+                    <div class="boxed-list-title">Shape</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row">
+                        <label for="slidesInspShapeType">Type</label>
+                        <select id="slidesInspShapeType"><option value="rect">Rectangle</option><option value="ellipse">Ellipse</option><option value="line">Line</option></select>
+                      </div>
+                      <div class="boxed-list-row"><label for="slidesInspShapeFill">Fill</label><input type="color" id="slidesInspShapeFill" value="#3584e4"></div>
+                      <div class="boxed-list-row">
+                        <label for="slidesInspShapeStrokeWidth">Stroke</label>
+                        <div class="slides-insp-inline">
+                          <input type="number" id="slidesInspShapeStrokeWidth" min="0" max="60" step="1" value="0" aria-label="Stroke width">
+                          <input type="color" id="slidesInspShapeStrokeColor" value="#ffffff" aria-label="Stroke color">
+                        </div>
+                      </div>
+                      <div class="boxed-list-row"><label for="slidesInspShapeRadius">Corners</label><input type="number" id="slidesInspShapeRadius" min="0" max="300" step="2" value="12"></div>
+                    </div>
+                  </div>
+
+                  <div id="slidesInspectorTransformGroup" class="boxed-list-group" hidden>
+                    <div class="boxed-list-title">Position &amp; Arrange</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row slides-insp-align-row">
+                        <div class="slides-linked-group slides-insp-segmented">
+                          <button type="button" data-slide-align="left" class="slides-insp-seg-btn" title="Align left">Left</button>
+                          <button type="button" data-slide-align="center-h" class="slides-insp-seg-btn" title="Center horizontally">H-Ctr</button>
+                          <button type="button" data-slide-align="right" class="slides-insp-seg-btn" title="Align right">Right</button>
+                        </div>
+                        <div class="slides-linked-group slides-insp-segmented">
+                          <button type="button" data-slide-align="top" class="slides-insp-seg-btn" title="Align top">Top</button>
+                          <button type="button" data-slide-align="center-v" class="slides-insp-seg-btn" title="Center vertically">V-Ctr</button>
+                          <button type="button" data-slide-align="bottom" class="slides-insp-seg-btn" title="Align bottom">Bot</button>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row">
+                        <label>Quick</label>
+                        <button type="button" id="slidesInspCenterBothBtn" class="pill-button secondary">Center on Slide</button>
+                      </div>
+                      <div class="boxed-list-row slides-insp-xywh">
+                        <label>Frame %</label>
+                        <div class="slides-xywh-grid">
+                          <label class="slides-xywh-field"><span>X</span><input type="number" id="slidesInspFrameX" min="0" max="100" step="0.5"></label>
+                          <label class="slides-xywh-field"><span>Y</span><input type="number" id="slidesInspFrameY" min="0" max="100" step="0.5"></label>
+                          <label class="slides-xywh-field"><span>W</span><input type="number" id="slidesInspFrameW" min="1" max="100" step="0.5"></label>
+                          <label class="slides-xywh-field"><span>H</span><input type="number" id="slidesInspFrameH" min="1" max="100" step="0.5"></label>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row"><label for="slidesInspRotation">Rotate °</label><input type="number" id="slidesInspRotation" min="-360" max="360" step="1" value="0"></div>
+                      <div class="boxed-list-row">
+                        <label for="slidesInspOpacity">Opacity</label>
+                        <div class="slides-insp-inline">
+                          <input type="range" id="slidesInspOpacity" min="0" max="100" step="1" value="100">
+                          <span id="slidesInspOpacityLabel" class="slides-insp-value">100%</span>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row">
+                        <label>Actions</label>
+                        <div class="slides-insp-inline">
+                          <button type="button" id="slidesInspLockBtn" class="pill-button secondary" aria-pressed="false">Lock</button>
+                          <button type="button" id="slidesInspDuplicateObjBtn" class="pill-button secondary">Duplicate</button>
+                          <button type="button" id="slidesInspDeleteObjBtn" class="songs-icon-btn songs-icon-btn--small songs-icon-btn--destructive" title="Delete object" aria-label="Delete object">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 3h7l-.7 7.5H3.2zM1.5 3h9M4.5 1.5h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="slidesPanelSlide" class="slides-inspector-panel" data-inspector-panel="slide" role="tabpanel" aria-labelledby="slidesTabSlide" hidden>
+                  <div class="boxed-list-group">
+                    <div class="boxed-list-title">Templates</div>
+                    <div id="slidesTemplateList" class="slides-template-grid" role="listbox" aria-label="Slide templates"></div>
+                  </div>
+                  <div class="boxed-list-group">
+                    <div class="boxed-list-title">Page</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row">
+                        <label for="slidesPageLabelInput">Label</label>
+                        <input type="text" id="slidesPageLabelInput" placeholder="Page 1" aria-label="Page label">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesPageBackgroundColor">Background</label>
+                        <input type="color" id="slidesPageBackgroundColor" value="#000000">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label>Image / Video</label>
+                        <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
+                          <button type="button" class="songs-icon-btn" title="Choose background" style="position: relative; overflow: hidden; width: 32px; height: 32px; flex-shrink: 0;">
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1.5" stroke-width="1.5"/><circle cx="5.5" cy="6.5" r="1.5" fill="currentColor" stroke="none"/><path d="M2 10l3-3 4 4 2-2 3 3" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            <input type="file" id="slidesPageBackgroundInput" accept="image/*,video/mp4,video/webm" aria-label="Page background image or video" style="opacity:0;position:absolute;inset:0;cursor:pointer;width:100%;height:100%;">
+                          </button>
+                          <button type="button" id="slidesPageMediaPickerBtn" class="pill-button secondary" title="Choose an indexed image or video from Media">Media…</button>
+                          <span id="slidesPageBackgroundLabel" style="font-size:12px;color:var(--text-color-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;">None</span>
+                          <button type="button" id="slidesPageBackgroundClearBtn" class="songs-icon-btn songs-icon-btn--small" title="Clear background" aria-label="Clear background">
+                            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesPageNotes">Notes</label>
+                        <textarea id="slidesPageNotes" rows="3" placeholder="Speaker notes (not shown to audience)" style="width:100%;resize:vertical;"></textarea>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="boxed-list-group">
+                    <div class="boxed-list-title">Transition</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row">
+                        <label for="slidesPageTransitionEffect">Effect</label>
+                        <select id="slidesPageTransitionEffect" class="display-select" aria-label="Slide transition effect"></select>
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesPageTransitionDuration">Duration</label>
+                        <input id="slidesPageTransitionDuration" class="url-input transition-duration-input" type="number" min="0" max="3000" step="50" value="350" aria-label="Slide transition duration in milliseconds">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="slidesPanelDeck" class="slides-inspector-panel" data-inspector-panel="deck" role="tabpanel" aria-labelledby="slidesTabDeck" hidden>
+                  <div id="slidesSongMetadataGroup" class="boxed-list-group" hidden>
+                    <div class="boxed-list-title">Song Info</div>
+                    <div class="boxed-list">
+                      <div class="boxed-list-row">
+                        <label for="slidesSongNumber">Number</label>
+                        <input type="number" id="slidesSongNumber" min="1" placeholder="#" aria-label="Song number">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongAuthors">Authors</label>
+                        <input type="text" id="slidesSongAuthors" placeholder="Comma-separated names" aria-label="Song authors">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongCopyright">Copyright</label>
+                        <input type="text" id="slidesSongCopyright" placeholder="Copyright or Public Domain">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongCcli">CCLI</label>
+                        <input type="text" id="slidesSongCcli" placeholder="CCLI number">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongLicense">License</label>
+                        <input type="text" id="slidesSongLicense" placeholder="OneLicense number">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongHymnalName">Hymnal</label>
+                        <input type="text" id="slidesSongHymnalName" placeholder="Hymnal name">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongHymnalNumber">Hymnal #</label>
+                        <input type="text" id="slidesSongHymnalNumber" placeholder="Hymnal number">
+                      </div>
+                      <div class="boxed-list-row">
+                        <label for="slidesSongMeter">Meter</label>
+                        <input type="text" id="slidesSongMeter" placeholder="e.g. 8.6.8.6">
+                      </div>
+                    </div>
+                  </div>
+                  <div class="boxed-list-group" id="slidesThemeEditorGroup">
+                    <div class="boxed-list-title">Theme Style</div>
+                    <div class="boxed-list">
+                    <div class="boxed-list-row" id="slidesResetSongThemeRow" hidden>
+                      <label>Song overrides</label>
+                      <button type="button" id="slidesResetSongThemeBtn" class="songs-action-btn" title="Reset every song slide to the current theme defaults">Reset to Theme</button>
+                    </div>
+                    <div class="boxed-list-row"><label for="slidesDeckTitleInput">Title</label><input type="text" id="slidesDeckTitleInput" placeholder="Untitled Deck" aria-label="Deck title"></div>
+                    <div class="boxed-list-row"><label for="slidesDeckFolderSelect">Folder</label><select id="slidesDeckFolderSelect" aria-label="Deck folder">
+                      <option value="">Default</option>
+                    </select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckFontFamily">Font</label><select id="slidesDeckFontFamily" class="display-select">
+                      <option value="Adwaita Sans">Adwaita Sans</option>
+                      <option value="CMG Sans">CMG Sans</option>
+                      <option value="Arial">Arial</option>
+                      <option value="Calibri">Calibri</option>
+                      <option value="Cambria">Cambria</option>
+                      <option value="Georgia">Georgia</option>
+                      <option value="Segoe UI">Segoe UI</option>
+                      <option value="Tahoma">Tahoma</option>
+                      <option value="Times New Roman">Times New Roman</option>
+                      <option value="Verdana">Verdana</option>
+                    </select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckFontSize">Font size</label><input type="number" id="slidesDeckFontSize" min="8" max="400" value="96"></div>
+                    <div class="boxed-list-row"><label for="slidesDeckMinFontSize">Minimum</label><input type="number" id="slidesDeckMinFontSize" min="8" max="200" value="38"></div>
+                    <div class="boxed-list-row"><label for="slidesDeckAutosizeMode">Fitting</label><select id="slidesDeckAutosizeMode" class="display-select"><option value="fit">Fit</option><option value="normalize">Normalize</option><option value="none">Fixed</option></select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckTextColor">Text</label><input type="color" id="slidesDeckTextColor" value="#ffffff"></div>
+                    <div class="boxed-list-row"><label for="slidesDeckAlign">Horizontal</label><select id="slidesDeckAlign" class="display-select"><option value="left">Left</option><option value="center">Center</option><option value="right">Right</option><option value="justify">Justify</option></select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckVerticalAlign">Vertical</label><select id="slidesDeckVerticalAlign" class="display-select"><option value="top">Top</option><option value="center">Center</option><option value="bottom">Bottom</option></select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckFontWeight">Weight</label><select id="slidesDeckFontWeight" class="display-select"><option value="400">Regular</option><option value="600">Semibold</option><option value="700">Bold</option><option value="800">Extra Bold</option></select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckFontStyle">Style</label><select id="slidesDeckFontStyle" class="display-select"><option value="normal">Normal</option><option value="italic">Italic</option></select></div>
+                    <div class="boxed-list-row"><label for="slidesDeckLineHeight">Line height</label><input type="number" id="slidesDeckLineHeight" min="0.8" max="2" step="0.05" value="1.18"></div>
+                    <div class="boxed-list-row"><label for="slidesDeckBackdropEnabled">Backing plate</label><input type="checkbox" id="slidesDeckBackdropEnabled"></div>
+                    <div class="boxed-list-row"><label for="slidesDeckBackdropColor">Plate color</label><input type="color" id="slidesDeckBackdropColor" value="#101010"></div>
+                    </div>
+                  </div>
+                </div>
               </aside>
               <input type="file" id="slidesTextObjectBackgroundInput" accept="image/*,video/mp4,video/webm" hidden>
               <input type="file" id="slidesObjectImageInput" accept="image/*" hidden>
-              <div id="slidesEditorContextMenu" class="song-editor-context-menu" style="display: none; position: fixed; z-index: 10000;"></div>
+              <div id="slidesEditorContextMenu" class="slides-popover-menu" popover="auto" role="menu" aria-label="Slide context menu"></div>
+              <p id="slidesEditorLiveStatus" class="visually-hidden" role="status" aria-live="polite"></p>
             </div>
           </section>
         </div>

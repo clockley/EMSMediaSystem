@@ -926,6 +926,7 @@ function installBibleMediaControls() {
   document.getElementById("slidesAddTextBoxBtn")?.addEventListener("click", () => addSlideTextBox());
   document.getElementById("slidesAddImageBtn")?.addEventListener("click", () => chooseSlideObjectImage());
   document.getElementById("slidesAddRectBtn")?.addEventListener("click", () => addSlideShapeObject("rect"));
+  document.getElementById("slidesAddRoundedRectBtn")?.addEventListener("click", () => addSlideShapeObject("rounded-rect"));
   document.getElementById("slidesAddEllipseBtn")?.addEventListener("click", () => addSlideShapeObject("ellipse"));
   document.getElementById("slidesAddLineBtn")?.addEventListener("click", () => addSlideShapeObject("line"));
   document.getElementById("slidesUndoBtn")?.addEventListener("click", () => undoSlideEdit());

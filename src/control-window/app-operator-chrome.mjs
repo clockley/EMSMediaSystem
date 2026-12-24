@@ -2154,7 +2154,9 @@ function setSBFormMediaPlayer() {
 }
 
 function shortcutHandler(event) {
+  if (event.defaultPrevented || event.isComposing) return;
   const target = event.target;
+  if (["Enter", "Escape"].includes(event.key) && target?.closest?.("#slidesWorkspace")) return;
   const editing = target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
   const liveCommand = editing || event.key === "F8" ? null : commandForShortcut(event);
   if (liveCommand) {

@@ -18,7 +18,7 @@ Text objects reuse the EMS song block/segment grammar from ems-song.types.mjs.
  * @property {string} [fontFamily]
  * @property {number} [fontSize]
  * @property {string} [color]
- * @property {"left"|"center"|"right"} [align]
+ * @property {"left"|"center"|"right"|"justify"} [align]
  * @property {"top"|"center"|"bottom"} [verticalAlign]
  * @property {string} [fontWeight]
  * @property {string} [fontStyle]
@@ -26,6 +26,13 @@ Text objects reuse the EMS song block/segment grammar from ems-song.types.mjs.
  * @property {string} [backgroundColor]
  * @property {number} [minFontSize]
  * @property {number} [lineHeight]
+ * @property {number} [padding]
+ * @property {number} [borderRadius]
+ * @property {string} [borderColor]
+ * @property {number} [borderWidth]
+ * @property {boolean} [textShadow]
+ * @property {number} [letterSpacing]
+ * @property {"none"|"uppercase"|"lowercase"|"capitalize"} [textTransform]
  */
 
 /**
@@ -35,6 +42,10 @@ Text objects reuse the EMS song block/segment grammar from ems-song.types.mjs.
  * @property {EmsSlideFrame} frame
  * @property {number} [zIndex]
  * @property {number} [opacity]
+ * @property {string} [name]
+ * @property {number} [rotation]
+ * @property {boolean} [locked]
+ * @property {boolean} [hidden]
  * @property {"fit"|"normalize"|"none"} [autofit]
  * @property {string} [role]   e.g. "title" | "body" | "footer" | "attribution"
  * @property {EmsSlideObjectStyle} [style]
@@ -49,7 +60,11 @@ Text objects reuse the EMS song block/segment grammar from ems-song.types.mjs.
  * @property {EmsSlideFrame} frame
  * @property {number} [zIndex]
  * @property {number} [opacity]
- * @property {{path?:string, assetId?:string, fit?:"cover"|"contain"|"fill"}} image
+ * @property {string} [name]
+ * @property {number} [rotation]
+ * @property {boolean} [locked]
+ * @property {boolean} [hidden]
+ * @property {{path?:string, assetId?:string, fit?:"cover"|"contain"|"fill", radius?:number}} image
  */
 
 /**
@@ -59,6 +74,10 @@ Text objects reuse the EMS song block/segment grammar from ems-song.types.mjs.
  * @property {EmsSlideFrame} frame
  * @property {number} [zIndex]
  * @property {number} [opacity]
+ * @property {string} [name]
+ * @property {number} [rotation]
+ * @property {boolean} [locked]
+ * @property {boolean} [hidden]
  * @property {{type:"rect"|"ellipse"|"line", fill?:string, stroke?:string, strokeWidth?:number, radius?:number}} shape
  */
 

@@ -244,10 +244,21 @@ function fitTextAtSizes(base, preferredMinimum, apply, overflows) {
   apply(sizes[high]);
 }
 
+const px = (value) => Number.parseFloat(value) || 0;
+
+function textBoxContentSize(box, computed) {
+  const width = box.clientWidth || box.getBoundingClientRect().width || 0;
+  const height = box.clientHeight || box.getBoundingClientRect().height || 0;
+  return {
+    width: Math.max(1, width - px(computed?.paddingLeft) - px(computed?.paddingRight)),
+    height: Math.max(1, height - px(computed?.paddingTop) - px(computed?.paddingBottom)),
+  };
+}
+
 export function fitTextElementToBox(box, textEl, { baseSize, minSize, mode = "fit" } = {}) {
   if (!box || !textEl) return;
-  const width = Math.ceil(Math.max(1, box.clientWidth || box.getBoundingClientRect().width || 0));
-  const height = Math.ceil(Math.max(1, box.clientHeight || box.getBoundingClientRect().height || 0));
+  const computed = box.ownerDocument?.defaultView?.getComputedStyle?.(box);
+  const { width, height } = textBoxContentSize(box, computed);
   const base = Number.isFinite(Number(baseSize)) ? Math.max(1, Number(baseSize)) : 1;
   const min = mode === "none" ? base : Math.max(1, Math.min(base, Number(minSize) || base));
   fitTextAtSizes(base, min, size => { textEl.style.fontSize = `${size}px`; },
@@ -268,7 +279,7 @@ export function renderSlideObjects(textContent, objects, message = {}) {
     })
     .map(({ object }) => object);
   for (const object of safeObjects) {
-    if (!object) continue;
+    if (!object || object.hidden === true) continue;
     const kind = object.kind === "image" || object.kind === "shape" ? object.kind : "text";
     const position = object?.textBoxPosition || {};
     const box = document.createElement("div");
@@ -279,9 +290,17 @@ export function renderSlideObjects(textContent, objects, message = {}) {
     box.style.height = position.height || "80%";
     box.style.zIndex = String(Number.isFinite(object.zIndex) ? object.zIndex : 0);
     box.style.opacity = String(Math.max(0, Math.min(1, Number.isFinite(Number(object.opacity)) ? Number(object.opacity) : 1)));
+    const rotation = Number(object.rotation);
+    if (Number.isFinite(rotation) && rotation !== 0) {
+      box.style.transform = `rotate(${rotation}deg)`;
+    }
 
     if (kind === "image") {
       const image = object.image && typeof object.image === "object" ? object.image : {};
+      const imageRadius = Number(image.radius);
+      if (Number.isFinite(imageRadius) && imageRadius > 0) {
+        box.style.borderRadius = `${imageRadius}px`;
+      }
       const src = image.imageUrl || image.url || image.src || "";
       if (src) {
         const img = document.createElement("img");
@@ -290,6 +309,9 @@ export function renderSlideObjects(textContent, objects, message = {}) {
         img.alt = "";
         img.draggable = false;
         img.style.objectFit = image.fit === "cover" || image.fit === "fill" ? image.fit : "contain";
+        if (Number.isFinite(imageRadius) && imageRadius > 0) {
+          img.style.borderRadius = `${imageRadius}px`;
+        }
         box.appendChild(img);
       }
       textContent.appendChild(box);
@@ -321,11 +343,24 @@ export function renderSlideObjects(textContent, objects, message = {}) {
       continue;
     }
 
-    box.style.textAlign = object.align || "center";
+    const alignValue = ["left", "center", "right", "justify"].includes(object.align) ? object.align : "center";
+    box.style.textAlign = alignValue;
     box.style.alignItems =
-      object.align === "left" ? "flex-start" : object.align === "right" ? "flex-end" : "center";
+      alignValue === "left" ? "flex-start" : alignValue === "right" ? "flex-end" : alignValue === "justify" ? "stretch" : "center";
     box.style.justifyContent =
       object.verticalAlign === "top" ? "flex-start" : object.verticalAlign === "bottom" ? "flex-end" : "center";
+    const padding = Number(object.padding);
+    if (Number.isFinite(padding) && padding > 0) {
+      box.style.padding = `${padding}px`;
+    }
+    const borderRadius = Number(object.borderRadius);
+    if (Number.isFinite(borderRadius) && borderRadius > 0) {
+      box.style.borderRadius = `${borderRadius}px`;
+    }
+    const borderWidth = Number(object.borderWidth);
+    if (Number.isFinite(borderWidth) && borderWidth > 0 && object.borderColor) {
+      box.style.border = `${borderWidth}px solid ${object.borderColor}`;
+    }
     renderSlideTextObjectBackground(box, object);
     const body = document.createElement("div");
     body.className = "slide-text-output-object__body";
@@ -337,6 +372,16 @@ export function renderSlideObjects(textContent, objects, message = {}) {
     body.style.fontStyle = object.fontStyle || "";
     body.style.textDecoration = object.textDecoration || "";
     body.style.lineHeight = String(object.lineHeight || message.lineHeight || SCRIPTURE_LINE_HEIGHT);
+    const letterSpacing = Number(object.letterSpacing);
+    if (Number.isFinite(letterSpacing) && letterSpacing !== 0) {
+      body.style.letterSpacing = `${letterSpacing}em`;
+    }
+    if (["uppercase", "lowercase", "capitalize", "none"].includes(object.textTransform) && object.textTransform !== "none") {
+      body.style.textTransform = object.textTransform;
+    }
+    if (object.textShadow === false) {
+      body.style.textShadow = "none";
+    }
     body.innerHTML = renderSongSectionHTML(object.blocks);
     const fitMinSize = normalizeScriptureFontSize(object.minFontSize, message.minFontSize || SCRIPTURE_MIN_BODY_FONT_SIZE);
     const fitMode = object.autofit || message.autosizeMode || "fit";
@@ -362,9 +407,7 @@ export function fitFullscreenScriptureRender(content, message = {}) {
     ? Math.min(base, Math.max(message.minFontSize || 38, message.autosizeGroupFontSize)) : base;
   const referenceBase = Math.max(14, Math.round(message.referenceFontSize || 38));
   const computed = content.ownerDocument.defaultView?.getComputedStyle?.(box);
-  const px = (value) => Number.parseFloat(value) || 0;
-  const width = Math.max(1, box.clientWidth - px(computed?.paddingLeft) - px(computed?.paddingRight));
-  const height = Math.max(1, box.clientHeight - px(computed?.paddingTop) - px(computed?.paddingBottom));
+  const { width, height } = textBoxContentSize(box, computed);
   const visible = [body, reference, attribution].filter((el) => el && !el.hidden);
   const gap = px(computed?.rowGap ?? computed?.gap ?? "22");
   const apply = size => {
