@@ -195,7 +195,7 @@ async function commitAutosave({ token, filePath, stagingDir, appInfo }) {
     if (item.type !== "section") item.itemTheme = normalizeItemTheme(item.itemTheme);
   }
   const result = await saveEmprojSnapshot(filePath, state, appInfo, {
-    packMedia: state.projectStorageMode === "packed", stagingDir,
+    autosave: true, packMedia: state.projectStorageMode === "packed", stagingDir,
   });
   const projectGuid = normalizeProjectGuid(result.projectGuid) || projectGuidFromSnapshot(state);
   await enqueueStagingMutation(() => reconcileStagingForProject({

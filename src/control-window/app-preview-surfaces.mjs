@@ -81,7 +81,6 @@ import {
   queueItemMediaCacheBust,
   refreshLiveAudioControls,
   refreshPreviewControlsForCurrentMedia,
-  removeFilenameFromTitlebar,
   renderQueue,
   resetNetworkPreviewStatus,
   resetPreviewWarningState,
@@ -203,7 +202,6 @@ function resetPreviewSurfaceToEmptyState() {
   document
     .getElementById("customControls")
     ?.style.setProperty("visibility", "hidden");
-  removeFilenameFromTitlebar();
   syncGtkSliderToCueState();
   updatePreviewCueUI();
   updatePreviewEmptyState();
@@ -489,7 +487,7 @@ async function restorePreviewToLiveOutput(index) {
     clearVideoPreviewCueOverlay();
     setMediaCountdownOverlayVisible(false);
     setMediaCountdownText("");
-    await loadPptxPreview(item.path, { startSlide, resolvedPath });
+    await loadPptxPreview(item.path, { startSlide, resolvedPath, queueItem: item });
     if (!isCurrentPreviewLoad(token)) return;
     syncMediaLoopState({ notify: false });
     updatePreviewCueUI();

@@ -99,6 +99,8 @@ let pptxSlideCount = 0;
 let pptxCurrentSlide = 0;
 
 let pptxFilePath = null;
+// The viewer can be reused for multiple cues, each with its own slide and builds.
+let pptxPreviewItem = null;
 
 let pptxLayoutRefreshRaf = 0;
 
@@ -324,6 +326,7 @@ function resolvePptxPreviewStartSlide(filePath, opts) {
   if (Number.isFinite(opts?.startSlide)) {
     return Math.max(0, Math.floor(opts.startSlide));
   }
+  if (opts?.queueItem) return pptxStartSlideForItem(opts.queueItem);
   const sameDeck =
     pptxFilePath &&
     normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(filePath);
@@ -333,20 +336,15 @@ function resolvePptxPreviewStartSlide(filePath, opts) {
   return isSavedPptxSlideIndex(savedSlide) ? Math.max(0, Math.floor(savedSlide)) : 0;
 }
 
-function rememberPptxSlide(filePath, slideIndex) {
-  if (!filePath || !Number.isFinite(slideIndex)) return false;
+function rememberPptxSlide(filePath, slideIndex, item = pptxPreviewItem) {
+  if (!filePath || !Number.isFinite(slideIndex) || !item || !mediaQueue.includes(item) ||
+      !isQueueItemPptx(item) || normalizeMediaPathForCompare(item.path) !== normalizeMediaPathForCompare(filePath)) {
+    return false;
+  }
   const safeSlide = Math.max(0, Math.floor(slideIndex));
-  const normalized = normalizeMediaPathForCompare(filePath);
-  let changed = false;
-  mediaQueue.forEach((item) => {
-    if (isQueueItemPptx(item) && normalizeMediaPathForCompare(item.path) === normalized) {
-      if (item.pptxSlideIndex !== safeSlide) {
-        item.pptxSlideIndex = safeSlide;
-        changed = true;
-      }
-    }
-  });
-  return changed;
+  if (item.pptxSlideIndex === safeSlide) return false;
+  item.pptxSlideIndex = safeSlide;
+  return true;
 }
 
 function hasLoadedPptxPreview(filePath) {
@@ -409,10 +407,12 @@ async function loadPptxPreview(filePath, opts = {}) {
       pptxThumbnailMediaUrl = checkedMediaUrl;
       container.style.display = "flex";
       setPreviewStackSurface(PREVIEW_SURFACE_PPTX);
-      const slide = clampPptxSlideIndex(position?.slideIndex ?? opts.startSlide ?? pptxCurrentSlide);
-      if (position || slide !== pptxCurrentSlide) {
-        await showPptxSlide(slide, position?.clickCount, position?.triggers);
-        if (!isCurrentPptxPreviewRequest(requestToken)) return;
+      const slide = clampPptxSlideIndex(startSlide);
+      const queueItem = opts.queueItem ?? null;
+      if (position || slide !== pptxCurrentSlide || queueItem !== pptxPreviewItem) {
+        const rendered = await showPptxSlide(slide, position?.clickCount, position?.triggers);
+        if (!rendered || !isCurrentPptxPreviewRequest(requestToken)) return;
+        pptxPreviewItem = queueItem;
         if (rememberPptxSlide(filePath, slide)) scheduleAutosaveProjectState();
       }
       if (preserveLiveMedia) syncPreviewAudioTrackState();
@@ -470,6 +470,7 @@ async function loadPptxPreview(filePath, opts = {}) {
   pptxPlayback = playback;
   playback.enablePreviewClicks((shapeId, slide, mediaAction) => stepPptxPreview(true, shapeId, slide, mediaAction));
   pptxFilePath = filePath;
+  pptxPreviewItem = opts.queueItem ?? null;
   pptxSlideCount = playback.slideCount;
   buildPptxNavigator();
   window.addEventListener("resize", schedulePptxLayoutRefresh, { signal: openAbortController.signal });
@@ -551,6 +552,7 @@ function disposePptxRenderResources() {
   container?.replaceChildren();
   document.body.classList.remove("is-pptx-sidebar-resizing");
   pptxPreviewSource = null;
+  pptxPreviewItem = null;
 }
 
 function ensurePptxPreviewShell(container) {
@@ -607,7 +609,7 @@ function ensurePptxPreviewShell(container) {
 
   const resizeHandle = document.createElement("div");
   resizeHandle.id = "pptxSidebarResizeHandle";
-  resizeHandle.className = "pptx-sidebar-resize-handle song-sidebar-resize-handle";
+  resizeHandle.className = "pptx-sidebar-resize-handle";
   resizeHandle.setAttribute("role", "separator");
   resizeHandle.setAttribute("aria-label", "Resize slides pane");
   resizeHandle.setAttribute("aria-orientation", "vertical");
@@ -1008,6 +1010,7 @@ function sendPptxSlideToMediaWindow(
   if (
     !pptxFilePath ||
     !livePptxPath ||
+    (livePptxItem && pptxPreviewItem && livePptxItem !== pptxPreviewItem) ||
     normalizeMediaPathForCompare(pptxFilePath) !==
       normalizeMediaPathForCompare(livePptxPath)
   ) {
@@ -1059,6 +1062,7 @@ function sendPptxSlideToMediaWindow(
 function pptxStartSlideForItem(item) {
   if (!isQueueItemPptx(item)) return 0;
   const sameDeck =
+    pptxPreviewItem === item &&
     pptxFilePath &&
     item?.path &&
     normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(item.path);
@@ -1089,7 +1093,7 @@ function publishPptxPosition(syncLive = true) {
 
 async function pptxPositionForItem(item) {
   const playback = pptxPlayback;
-  const sameDeck = pptxFilePath && item?.path &&
+  const sameDeck = pptxPreviewItem === item && pptxFilePath && item?.path &&
     normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(item.path);
   if (sameDeck && playback) {
     return queuePptxPreviewAction(null, async (player, isCurrent) => {
@@ -1201,12 +1205,6 @@ function currentPptxPreviewFilePath() {
   return null;
 }
 
-function savedPptxSlideForPath(filePath) {
-  const queueIndex = findQueueIndexByPath(filePath);
-  const savedSlide = queueIndex >= 0 ? mediaQueue[queueIndex]?.pptxSlideIndex : null;
-  return isSavedPptxSlideIndex(savedSlide) ? savedSlide : undefined;
-}
-
 async function getLivePptxSlideFromMediaWindow(filePath) {
   if (!isActiveMediaWindow()) return undefined;
   try {
@@ -1223,7 +1221,7 @@ async function getLivePptxSlideFromMediaWindow(filePath) {
         normalizeMediaPathForCompare(position.filePath) !== normalizeMediaPathForCompare(expectedPath) ||
         !isSavedPptxSlideIndex(position.slideIndex)) return undefined;
     const slide = position.slideIndex;
-    rememberPptxSlide(filePath, slide);
+    rememberPptxSlide(filePath, slide, liveItem);
     return slide;
   } catch (err) {
     console.error("Failed to get current PPTX slide from media window:", err);
@@ -1253,19 +1251,23 @@ async function restorePptxPreviewForMediaTab() {
 
   setSharedRendererState({ mediaFile: pptxPath });
   mediaPlayerInputState.filePaths = [pptxPath];
-  const queueIndex = findQueueIndexByPath(pptxPath);
-  if (queueIndex >= 0) updateQueueFileLabel(mediaQueue[queueIndex].name);
+  const liveItem = currentLiveQueueItem();
+  const queueItem = [currentPreviewCue()?.item, liveItem, pptxPreviewItem].find(item =>
+    item && mediaQueue.includes(item) && normalizeMediaPathForCompare(item.path) === normalizeMediaPathForCompare(pptxPath),
+  ) ?? mediaQueue[findQueueIndexByPath(pptxPath)];
+  if (queueItem) updateQueueFileLabel(queueItem.name);
 
   const container = document.getElementById("pptxPreviewContainer");
   const requestToken = pptxPreviewRequestToken;
   const selection = previewLoadToken;
-  const liveSlide = await getLivePptxSlideFromMediaWindow(pptxPath);
+  const liveSlide = queueItem === liveItem ? await getLivePptxSlideFromMediaWindow(pptxPath) : undefined;
   if (!isCurrentPptxPreviewRequest(requestToken) || selection !== previewLoadToken ||
       currentPptxPreviewFilePath() !== pptxPath || isNonPptxPreviewCueActive()) return;
   const savedSlide = isSavedPptxSlideIndex(liveSlide)
     ? liveSlide
-    : savedPptxSlideForPath(pptxPath);
+    : queueItem?.pptxSlideIndex;
   const sameDeck =
+    pptxPreviewItem === queueItem &&
     pptxPlayback &&
     pptxFilePath &&
     normalizeMediaPathForCompare(pptxFilePath) === normalizeMediaPathForCompare(pptxPath);
@@ -1283,8 +1285,6 @@ async function restorePptxPreviewForMediaTab() {
       updatePptxNavigatorSelection();
     }
   } else {
-    const resolvedQueueIndex = findQueueIndexByPath(pptxPath);
-    const queueItem = resolvedQueueIndex >= 0 ? mediaQueue[resolvedQueueIndex] : null;
     const resolvedPath =
       queueItem && typeof resolveQueueItemMediaPath === "function"
         ? await resolveQueueItemMediaPath(queueItem)
@@ -1292,7 +1292,7 @@ async function restorePptxPreviewForMediaTab() {
     if (!isCurrentPptxPreviewRequest(requestToken) || selection !== previewLoadToken ||
         currentPptxPreviewFilePath() !== pptxPath || isNonPptxPreviewCueActive()) return;
     await loadPptxPreview(pptxPath, {
-      resolvedPath,
+      queueItem, resolvedPath,
       startSlide: savedSlide,
       preserveLiveAudio: isLocalAppWindowPresentationActive(),
     });
@@ -1311,6 +1311,7 @@ function isNonPptxPreviewCueActive() {
 function isLivePptxPreviewLoaded(item) {
   return Boolean(
     pptxPlayback?.viewer &&
+      pptxPreviewItem === item &&
       pptxSlideCount > 0 &&
       pptxFilePath &&
       item?.path &&
@@ -1346,12 +1347,7 @@ function remoteCurrentLivePptxSlides(item, itemId) {
       canNext: pptxCanStep(1),
     };
   }
-  const saved = savedPptxSlideForPath(item.path);
-  const index = isSavedPptxSlideIndex(saved)
-    ? saved
-    : isSavedPptxSlideIndex(item.pptxSlideIndex)
-      ? item.pptxSlideIndex
-      : 0;
+  const index = isSavedPptxSlideIndex(item.pptxSlideIndex) ? item.pptxSlideIndex : 0;
   return {
     source: "schedule",
     itemId,
@@ -1384,12 +1380,7 @@ function remotePptxListSlides(item) {
       })),
     };
   }
-  const saved = savedPptxSlideForPath(item.path);
-  const activeIndex = isSavedPptxSlideIndex(saved)
-    ? saved
-    : isSavedPptxSlideIndex(item.pptxSlideIndex)
-      ? item.pptxSlideIndex
-      : 0;
+  const activeIndex = isSavedPptxSlideIndex(item.pptxSlideIndex) ? item.pptxSlideIndex : 0;
   return {
     kind: "slides",
     title,
@@ -1421,8 +1412,13 @@ async function remotePptxSelectSlide(item, queueIndex, targetIndex, { isLive = f
     return { ok: false, code: "no_more" };
   }
   if (!isLive) {
-    item.pptxSlideIndex = targetIndex;
-    if (item.path) rememberPptxSlide(item.path, targetIndex);
+    if (mediaQueue[queueIndex] !== item) return { ok: false, code: "not_found" };
+    if (isLivePptxPreviewLoaded(item)) {
+      if (targetIndex >= pptxSlideCount) return { ok: false, code: "no_more" };
+      await jumpToPptxSlide(targetIndex, { syncLive: false });
+    } else if (rememberPptxSlide(item.path, targetIndex, item)) {
+      scheduleAutosaveProjectState();
+    }
     return { ok: true };
   }
   if (!isLivePptxPreviewLoaded(item)) {
@@ -1483,7 +1479,6 @@ export {
   restoreNonPptxPreviewSurface,
   restorePptxPreviewForMediaTab,
   restorePptxSidebarWidth,
-  savedPptxSlideForPath,
   schedulePptxLayoutRefresh,
   schedulePptxLiveRelayout,
   schedulePptxThumbnailRefresh,

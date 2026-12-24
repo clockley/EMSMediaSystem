@@ -425,3 +425,30 @@ test("permanent worker shutdown blocks late calls even after the worker exits", 
   await assert.rejects(client.call("late"), /shutting down/);
   assert.equal(starts, 1);
 });
+
+test("the autosave worker retains selection across omitted cues", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-navigation-test-"));
+  const client = createThreadBackedMainWorkerClient();
+  t.after(async () => {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const token = "navigation";
+  const filePath = path.join(root, "autosave.emproj");
+  const state = {
+    projectGuid: PROJECT_GUID, currentMode: 1, currentQueueIndex: 1, previewCueIndex: 2,
+    mediaQueue: [
+      { id: "empty", path: "" },
+      { id: "current", path: "https://example.test/current.mp4" },
+      { id: "next", path: "https://example.test/next.mp4" },
+    ],
+  };
+  await client.call("beginAutosave", { token });
+  await client.call("appendAutosave", { token, chunk: JSON.stringify(state) });
+  await client.call("commitAutosave", { token, filePath, stagingDir: path.join(root, "staging") });
+  const { snapshot, snapshotSessionId } = await client.call("loadEmprojSnapshot", { projectPath: filePath });
+  await client.call("cleanupExtractedProjectMedia", { snapshotSessionId });
+  assert.equal(snapshot.currentMode, 1);
+  assert.equal(snapshot.mediaQueue[snapshot.currentQueueIndex].id, "current");
+  assert.equal(snapshot.mediaQueue[snapshot.previewCueIndex].id, "next");
+});

@@ -250,6 +250,7 @@ if (process.type === "renderer") {
 
     if (program) {
       goto(1, "pptx-smoke-boot", deckA);
+      await until(() => latest(1, "pptx-smoke-boot"), "outgoing slide 2 published");
       await expectCenterPixel([32, 88, 144], "Outgoing slide 2");
     }
     await window.emsApplySlipstream({transition:{effect:"wipe-right", durationMs:3000}, isText:true, mediaFile:"", playbackId:"pptx-smoke-text", textPayload:{backgroundColor:"#123456", copyrightText:"Copyright", slideObjects:[{kind:"text", text:"Text replaces PPTX"}, {kind:"image"}]}});
@@ -464,8 +465,10 @@ if (process.type === "renderer") {
     });
     for (const channel of ["audience-output-failed", "media-window-error"]) ipcMain.on(channel, (_event, payload) => outputFailures.push({ channel, payload }));
     win = new BrowserWindow({
-      // Pixel checks need an actively presented surface after capturePage.
-      show: process.argv.includes("--pptx-test-compositor"), width: 1100, height: 800, useContentSize: true,
+      // Present frames in headless runs so Blink can finish pending paints
+      // and release detached slides before the viewer lifetime check.
+      show: app.commandLine.hasSwitch("headless") || process.argv.includes("--pptx-test-compositor"),
+      width: 1100, height: 800, useContentSize: true,
       webPreferences: {
         preload: __filename, contextIsolation: true, sandbox: false,
         nodeIntegration: false, backgroundThrottling: false,

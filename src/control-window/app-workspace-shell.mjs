@@ -221,19 +221,19 @@ import {
 
 import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
 
-const SONG_SIDEBAR_STORAGE_KEY = "ems.songSidebarWidth";
+const SONG_SIDEBAR_STORAGE_KEY = "ems.songBrowserHeight";
 
 const DECK_PAGES_WIDTH_STORAGE_KEY = "ems.deckPagesWidth";
 
-const SONG_SIDEBAR_DEFAULT_WIDTH = 320;
+const SONG_SIDEBAR_DEFAULT_WIDTH = 290;
 const songWorkspaceSaveGate = createLatestRequestGate();
 const songEditorParseGate = createLatestRequestGate();
 const slideBackgroundPickerGate = createLatestRequestGate();
 const songBackgroundPickerGate = createLatestRequestGate();
 
-const SONG_SIDEBAR_MIN_WIDTH = 220;
+const SONG_SIDEBAR_MIN_WIDTH = 170;
 
-const SONG_SIDEBAR_MAX_WIDTH = 560;
+const SONG_SIDEBAR_MAX_WIDTH = 520;
 
 // Keep these values local to the workspace module. Importing the equivalent
 // PPTX constants from app-renderer creates a circular initialization edge:
@@ -247,45 +247,50 @@ const DECK_PAGES_MIN_WIDTH = 128;
 
 const DECK_PAGES_MAX_WIDTH = 360;
 
-function clampSongSidebarWidth(width) {
-  if (!Number.isFinite(width)) return SONG_SIDEBAR_DEFAULT_WIDTH;
-  return Math.min(SONG_SIDEBAR_MAX_WIDTH, Math.max(SONG_SIDEBAR_MIN_WIDTH, Math.round(width)));
+function clampSongSidebarWidth(height) {
+  if (!Number.isFinite(height)) return SONG_SIDEBAR_DEFAULT_WIDTH;
+  const workspace = document.getElementById("songsWorkspace");
+  const wsHeight = workspace?.getBoundingClientRect?.().height || 0;
+  const dynamicMax = wsHeight > 0
+    ? Math.max(SONG_SIDEBAR_MIN_WIDTH, Math.min(SONG_SIDEBAR_MAX_WIDTH, Math.round(wsHeight - 240)))
+    : SONG_SIDEBAR_MAX_WIDTH;
+  return Math.min(dynamicMax, Math.max(SONG_SIDEBAR_MIN_WIDTH, Math.round(height)));
 }
 
 function currentSongSidebarWidth() {
   const workspace = document.getElementById("songsWorkspace");
-  const raw = workspace?.style?.getPropertyValue("--song-sidebar-width") || "";
+  const raw = workspace?.style?.getPropertyValue("--song-browser-height") || "";
   const parsed = Number.parseFloat(raw);
   return clampSongSidebarWidth(parsed || SONG_SIDEBAR_DEFAULT_WIDTH);
 }
 
-function applySongSidebarWidth(width, opts = {}) {
+function applySongSidebarWidth(height, opts = {}) {
   const workspace = document.getElementById("songsWorkspace");
   if (!workspace) return;
-  const safeWidth = clampSongSidebarWidth(width);
-  workspace.style.setProperty("--song-sidebar-width", `${safeWidth}px`);
-  syncSongResizeHandleAria(safeWidth);
+  const safeHeight = clampSongSidebarWidth(height);
+  workspace.style.setProperty("--song-browser-height", `${safeHeight}px`);
+  syncSongResizeHandleAria(safeHeight);
   scheduleSongPreviewRerender();
   if (opts.persist !== false) {
     try {
-      window.localStorage.setItem(SONG_SIDEBAR_STORAGE_KEY, String(safeWidth));
+      window.localStorage.setItem(SONG_SIDEBAR_STORAGE_KEY, String(safeHeight));
     } catch {}
   }
 }
 
 function restoreSongSidebarWidth(workspace = document.getElementById("songsWorkspace")) {
   if (!workspace) return;
-  let savedWidth = SONG_SIDEBAR_DEFAULT_WIDTH;
+  let savedHeight = SONG_SIDEBAR_DEFAULT_WIDTH;
   try {
     const raw = window.localStorage.getItem(SONG_SIDEBAR_STORAGE_KEY);
     const parsed = Number.parseFloat(raw || "");
-    if (Number.isFinite(parsed)) savedWidth = parsed;
+    if (Number.isFinite(parsed)) savedHeight = parsed;
   } catch {}
   workspace.style.setProperty(
-    "--song-sidebar-width",
-    `${clampSongSidebarWidth(savedWidth)}px`,
+    "--song-browser-height",
+    `${clampSongSidebarWidth(savedHeight)}px`,
   );
-  syncSongResizeHandleAria(savedWidth);
+  syncSongResizeHandleAria(savedHeight);
 }
 
 function bindSongSidebarResize(workspace = document.getElementById("songsWorkspace")) {
@@ -308,11 +313,11 @@ function bindSongSidebarResize(workspace = document.getElementById("songsWorkspa
 
   handle.addEventListener("keydown", (event) => {
     const step = event.shiftKey ? 32 : 16;
-    if (event.key === "ArrowLeft") {
+    if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
       event.preventDefault();
       applySongSidebarWidth(currentSongSidebarWidth() - step);
       finishResize();
-    } else if (event.key === "ArrowRight") {
+    } else if (event.key === "ArrowDown" || event.key === "ArrowRight") {
       event.preventDefault();
       applySongSidebarWidth(currentSongSidebarWidth() + step);
       finishResize();
@@ -336,7 +341,7 @@ function bindSongSidebarResize(workspace = document.getElementById("songsWorkspa
     handle.setPointerCapture(pointerId);
 
     const onPointerMove = (moveEvent) => {
-      applySongSidebarWidth(moveEvent.clientX - workspaceRect.left, { persist: false });
+      applySongSidebarWidth(moveEvent.clientY - workspaceRect.top, { persist: false });
       scheduleSongPreviewRerender();
     };
 

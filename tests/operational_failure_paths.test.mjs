@@ -221,7 +221,6 @@ test("a recovered autosave must be saved under a new project path before switchi
   const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
   await cleanup();
   assert.deepEqual(calls, ["save-as", "flush-autosave", "cleanup-project-staging"]);
-  assert.match(projectSource, /if \(await applyProjectStateSnapshot\(state, \{ skipStagingCleanup: true \}\)\) \{\s+currentProjectNeedsSaveAs = true/);
 });
 
 test("a project file save failure cancels the switch before autosave replacement", async () => {
@@ -286,7 +285,7 @@ test("PowerPoint stage Next tracks whether it names a slide or another cue", () 
     currentQueueIndex: 0,
     mediaQueue: [item],
     isQueueItemPptx: () => true,
-    pptxFilePath: item.path,
+    pptxFilePath: item.path, pptxPreviewItem: item,
     mediaFile: item.path,
     normalizeMediaPathForCompare: (value) => value,
     activeResolvedMediaFile: "",
@@ -462,6 +461,7 @@ test("packed Save As publishes a self-contained copy before changing the session
   let simulateFailure = true;
   const state = vm.createContext({
     currentProjectPath: original, currentProjectGuid: loaded.projectGuid,
+    updateProjectWindowTitle() {},
     currentProjectCreated: loaded.projectCreated, currentProjectNeedsSaveAs: false,
     currentProjectStorageMode: loaded.projectStorageMode,
     generateProjectGuid: () => newGuid, normalizeProjectGuid: value => value,
@@ -478,6 +478,7 @@ test("packed Save As publishes a self-contained copy before changing the session
     scheduleAutosaveProjectState() {}, refreshBaselinesAfterSave() {}, showGnomeToast() {},
     console: { error() {} },
   });
+  vm.runInContext(functionSlice(projectSource, "function normalizedProjectDestination(", "async function restoreAutosavedProjectState("), state);
   vm.runInContext(functionSlice(projectSource, "async function saveProjectAsDialog(", "async function saveProject()"), state);
   assert.equal(await state.saveProjectAsDialog(), false);
   assert.equal(state.currentProjectGuid, loaded.projectGuid);

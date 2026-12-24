@@ -92,7 +92,8 @@ async function main() {
   });
 
   win = new BrowserWindow({
-    show: false,
+    // Headless Chromium still needs a presented surface for frame and pixel checks.
+    show: app.commandLine.hasSwitch("headless"),
     width: 640,
     height: 480,
     webPreferences: {
@@ -116,6 +117,11 @@ async function main() {
       assert.ok(match, name);
       return match[0];
     }).join("\n");
+
+  const shellSource = controller.slice(
+    controller.indexOf("function ensurePptxPreviewShell("),
+    controller.indexOf("function updatePptxNavigatorSelection("),
+  );
 
   const parts = unzipSync(await fs.readFile(path.join(root, "tests/fixtures/impress/builds.pptx")));
   const slide = strFromU8(parts["ppt/slides/slide1.xml"])
@@ -164,6 +170,22 @@ async function main() {
     document.head.appendChild(css);
     await new Promise((resolve, reject) => { css.onload = resolve; css.onerror = reject; });
 
+    ${shellSource}
+    function stopPptxPreviewClick() {}
+    function restorePptxSidebarWidth() {}
+    function bindPptxSidebarResize() {}
+    const shell = document.createElement("div");
+    shell.id = "pptxPreviewContainer";
+    shell.style.display = "flex";
+    document.body.appendChild(shell);
+    ensurePptxPreviewShell(shell);
+    const handle = shell.querySelector("#pptxSidebarResizeHandle");
+    const divider = {
+      width: handle.offsetWidth, height: handle.offsetHeight, panelHeight: shell.clientHeight,
+      cursor: getComputedStyle(handle).cursor,
+    };
+    shell.remove();
+
     const rail = document.createElement('div');
     rail.style.cssText = 'position:fixed;left:0;top:0;width:240px;background:black';
     rail.innerHTML = '<span class="pptx-thumbnail-frame song-slide-thumbnail-button__viewport"><span class="pptx-thumbnail-viewport slides-page-list__thumb song-slide-thumbnail-button__thumb"></span></span>';
@@ -179,6 +201,7 @@ async function main() {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
     return {
+      divider,
       iframes: document.querySelectorAll('iframe').length,
       mime,
       pixels: ctx.getImageData(0, 0, image.naturalWidth, image.naturalHeight).data,
@@ -190,6 +213,9 @@ async function main() {
     };
   })()`, true);
 
+  assert.equal(result.divider.cursor, "col-resize");
+  assert.ok(result.divider.width >= 10 && result.divider.panelHeight > 0);
+  assert.equal(result.divider.height, result.divider.panelHeight);
   assert.equal(result.iframes, 0, "Renderer must not create a local thumbnail iframe");
   assert.equal(result.forbiddenStatus, 403);
   assert.equal(result.naturalWidth, 240);

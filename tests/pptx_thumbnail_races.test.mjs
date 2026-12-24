@@ -18,7 +18,7 @@ function harness() {
   const context = vm.createContext({
     pptxPlayback: { frame: { isConnected: true } },
     pptxThumbnailMediaUrl: "ems-media://e0123456789abcdef/deck-1/deck.pptx",
-    pptxPreviewEpoch: 1, pptxFilePath: "/deck.pptx", pptxThumbnailRenderToken: 1,
+    pptxPreviewItem: null, pptxPreviewEpoch: 1, pptxFilePath: "/deck.pptx", pptxThumbnailRenderToken: 1,
     pptxThumbnailRequests: new Map(), pptxThumbnailHandleOwners: new Map(), pptxThumbnailHandles: new Map(),
     pptxPreviewRequestToken: 1, pptxCurrentSlide: 0, pptxSlideNavigationPromise: null,
     pptxSlideNavigationTarget: null, pptxSlideCount: 1,
@@ -299,7 +299,8 @@ test("Next and Take Live observe queued thumbnail jumps in operator order", asyn
   const first = context.jumpToPptxSlide(1);
   const second = context.jumpToPptxSlide(4);
   const next = context.stepPptxPreview(true);
-  const snapshot = context.pptxPositionForItem({ path: "/deck.pptx" });
+  context.pptxPreviewItem = { path: "/deck.pptx" };
+  const snapshot = context.pptxPositionForItem(context.pptxPreviewItem);
   const last = context.jumpToPptxSlide(4);
   gate.resolve();
   await Promise.all([first, second, next, last]);
@@ -314,7 +315,8 @@ test("a tab restore cannot remember an audience reply for another deck or reopen
   Object.assign(context, {
     isActiveMediaWindow: () => true,
     audiencePlaybackCoordinator: { activePlaybackId: () => "live" },
-    currentLiveQueueItem: () => ({ path: "/a.pptx" }),
+    mediaQueue: [{ path: "/a.pptx" }], currentPreviewCue: () => null,
+    currentLiveQueueItem: () => context.mediaQueue[0], updateQueueFileLabel() {},
     activeResolvedMediaFile: "/staged-a.pptx",
     currentPptxPreviewFilePath: () => "/a.pptx",
     isNonPptxPreviewCueActive: () => false,
@@ -333,7 +335,7 @@ test("a tab restore cannot remember an audience reply for another deck or reopen
   assert.equal(await context.getLivePptxSlideFromMediaWindow("/b.pptx"), undefined);
   assert.deepEqual(saved, []);
   assert.equal(await context.getLivePptxSlideFromMediaWindow("/a.pptx"), 2);
-  assert.deepEqual(saved, [["/a.pptx", 2]]);
+  assert.deepEqual(saved, [["/a.pptx", 2, context.mediaQueue[0]]]);
 });
 
 test("replacing a pending source check cancels only the obsolete read", async () => {
@@ -342,7 +344,7 @@ test("replacing a pending source check cancels only the obsolete read", async ()
   const context = vm.createContext({
     AbortController, pptxSourceCheckController: null, pptxOpenAbortController: live,
     pptxPreviewRequestToken: 0, pptxSlideNavigationPromise: null, pptxSlideNavigationTarget: null,
-    pptxPreviewSource: {}, pptxCurrentSlide: 0, document: { getElementById: () => ({style: {}}) },
+    pptxPreviewItem: null, pptxPreviewSource: {}, pptxCurrentSlide: 0, document: { getElementById: () => ({style: {}}) },
     video: null, resolvePptxPreviewStartSlide: () => 0, hasLoadedPptxPreview: () => true,
     stopPreviewAudioCue() {}, clearVideoPreviewCueOverlay() {}, invoke: () => "ems-media://test/deck",
     openPowerPointSource(_, signal) {
@@ -381,7 +383,7 @@ test("loadPptxPreview reuses an open deck even when resolvedPath is omitted", as
     pptxPreviewRequestToken: 0,
     pptxSlideNavigationPromise: null,
     pptxSlideNavigationTarget: null,
-    pptxPreviewSource: existingSource,
+    pptxPreviewItem: null, pptxPreviewSource: existingSource,
     pptxThumbnailMediaUrl: "",
     pptxCurrentSlide: 2,
     document: { getElementById: () => ({ style: { setProperty() {} } }) },
@@ -437,4 +439,30 @@ test("selecting a new cue cancels an opening deck before resolving the new path"
   context.nextPreviewLoadToken();
   assert.equal(check.signal.aborted, true);
   assert.equal(displayed.signal.aborted, false);
+});
+
+test("duplicate PowerPoint cues keep separate saved slides and playback positions", async () => {
+  const { context } = harness();
+  const first = { path: "/deck.pptx", pptxSlideIndex: 1 };
+  const second = { path: "/deck.pptx", pptxSlideIndex: 6 };
+  Object.assign(context, {
+    mediaQueue: [first, second], pptxPreviewItem: first, pptxSlideCount: 10,
+    pptxCurrentSlide: 1, scheduleAutosaveProjectState() {},
+    pptxPlayback: { viewer: {}, snapshotPosition: async () => ({ slideIndex: 1, clickCount: 2 }) },
+  });
+  vm.runInContext([
+    "rememberPptxSlide", "isLivePptxPreviewLoaded", "remotePptxSelectSlide",
+    "pptxPositionForItem", "resolvePptxPreviewStartSlide",
+  ].map(fn).join("\n"), context);
+  assert.equal((await context.remotePptxSelectSlide(second, 1, 7)).ok, true);
+  assert.equal(first.pptxSlideIndex, 1);
+  assert.equal(second.pptxSlideIndex, 7);
+  assert.equal(context.resolvePptxPreviewStartSlide(second.path, { queueItem: second }), 7);
+  assert.equal((await context.pptxPositionForItem(second)).slideIndex, 7);
+  assert.equal((await context.pptxPositionForItem(first)).clickCount, 2);
+  context.mediaQueue.reverse();
+  assert.equal(context.rememberPptxSlide(first.path, 3), true);
+  assert.deepEqual(context.mediaQueue.map(item => item.pptxSlideIndex), [7, 3]);
+  context.mediaQueue.pop();
+  assert.equal(context.rememberPptxSlide(first.path, 4), false);
 });

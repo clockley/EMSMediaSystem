@@ -355,12 +355,12 @@ test("project/schedule load, pinning, clear-undo, and main batch registration gu
 
   assert.match(
     projectSessionSrc,
-    /const restorePreviewToken =[\s\S]*?nextPreviewLoadToken\(\)[\s\S]*?await pinQueueMediaSources\(mediaQueue,[\s\S]*?await initialSchedulePrewarm;[\s\S]*?if \(projectSessionRevision !== sessionRevision\) return;[\s\S]*?if \(previewLoadToken !== restorePreviewToken\)/,
-    "applyProjectStateSnapshot prewarms before preview load and aborts stale session/preview tokens",
+    /prewarmScheduleMediaPaths\(incomingQueue,[\s\S]*?pinQueueMediaSources\(incomingQueue,[\s\S]*?if \(projectSessionRevision !== sessionRevision\) return false;[\s\S]*?await opts\.commitOpen\(\)[\s\S]*?setSharedRendererState\(\{ mediaQueue: incomingQueue \}\)[\s\S]*?previewLoadToken: nextPreviewLoadToken\(\)/,
+    "stale sessions cannot activate prepared cues and preview loads get a fresh token",
   );
   assert.match(
     projectSessionSrc,
-    /if \(projectSessionRevision !== sessionRevision\) return false;[\s\S]*?if \(!mediaQueue\.includes\(item\)\) continue;[\s\S]*?await prewarmScheduleMediaPaths\(pinnedTargets,\s*\{\s*extraPaths:\s*resolvedPaths\s*\}\)/,
+    /if \(projectSessionRevision !== sessionRevision\) return false;[\s\S]*?if \(!opts\.pendingProject && !mediaQueue\.includes\(item\)\) continue;[\s\S]*?await prewarmScheduleMediaPaths\(pinnedTargets,\s*\{\s*extraPaths:\s*resolvedPaths\s*\}\)/,
     "pinQueueMediaSources guards sessionRevision and live queue membership across awaits",
   );
   assert.match(

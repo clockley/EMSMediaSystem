@@ -4530,10 +4530,11 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
 
 .songs-workspace {
     --song-sidebar-width: 320px;
+    --song-browser-height: 290px;
     position: absolute;
     inset: 0;
     display: flex;
-    flex-direction: row;
+    flex-direction: column;
     background: var(--window-bg-color);
     color: var(--window-fg-color);
     overflow: hidden;
@@ -4545,13 +4546,30 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
     display: none !important;
 }
 
-/* ── Navigator sidebar ────────────────────────────────────── */
+/* Expand editor drawer and slide overview to the full workspace */
+.songs-workspace:has(#songEditorDrawer:not([hidden])) > .songs-workspace__navigator,
+.songs-workspace:has(#songEditorDrawer:not([hidden])) > .song-sidebar-resize-handle,
+.songs-workspace:has(#songSlidesOverviewOverlay:not([hidden])) > .songs-workspace__navigator,
+.songs-workspace:has(#songSlidesOverviewOverlay:not([hidden])) > .song-sidebar-resize-handle,
+.songs-workspace:has(#songEditorDrawer:not([hidden])) .songs-workspace__toolbar,
+.songs-workspace:has(#songEditorDrawer:not([hidden])) .song-arrangement-wrapper,
+.songs-workspace:has(#songSlidesOverviewOverlay:not([hidden])) .songs-workspace__toolbar,
+.songs-workspace:has(#songSlidesOverviewOverlay:not([hidden])) .song-arrangement-wrapper {
+    display: none;
+}
+
+/* ── Top browser pane (stacked layout) ────────────────────── */
 
 .songs-workspace__navigator {
     position: relative;
-    width: var(--song-sidebar-width);
-    flex: 0 0 var(--song-sidebar-width);
-    border-right: 1px solid var(--border-color);
+    width: 100%;
+    height: var(--song-browser-height);
+    flex: 0 0 var(--song-browser-height);
+    min-height: 170px;
+    max-height: 58%;
+    background: color-mix(in srgb, var(--window-bg-color) 96%, var(--card-bg-color));
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
     display: flex;
     flex-direction: column;
     padding: 0;
@@ -4559,11 +4577,24 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
     overflow: hidden;
 }
 
+/* Keep the song list reachable when the folder list or bulk toolbar grows. */
+.songs-workspace__browser-tools {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.songs-workspace__browser-tools .songs-folder-list {
+    max-height: none;
+}
+
 .song-sidebar-resize-handle {
     position: relative;
     flex: 0 0 6px;
+    width: 100%;
+    height: 6px;
     align-self: stretch;
-    cursor: col-resize;
+    cursor: row-resize;
     touch-action: none;
     outline: none;
     background: transparent;
@@ -4572,12 +4603,12 @@ body.is-deck-pages-resizing .deck-pages-resize-handle::before {
 .song-sidebar-resize-handle::before {
     content: "";
     position: absolute;
-    top: 12px;
-    bottom: 12px;
-    left: 2px;
-    width: 1px;
+    left: 16px;
+    right: 16px;
+    top: 2px;
+    height: 2px;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--window-fg-color) 12%, transparent);
+    background: color-mix(in srgb, var(--window-fg-color) 10%, transparent);
     transition: background-color 120ms ease, box-shadow 120ms ease;
 }
 
@@ -4592,6 +4623,11 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     outline: none;
 }
 
+body.is-song-sidebar-resizing {
+    cursor: row-resize;
+    user-select: none;
+}
+
 .songs-workspace__nav-header {
     display: flex;
     align-items: center;
@@ -4599,6 +4635,11 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     padding: 12px 16px;
     border-bottom: 1px solid color-mix(in srgb, var(--border-color) 50%, transparent);
     flex-shrink: 0;
+}
+
+.songs-workspace .songs-workspace__nav-header {
+    padding: 12px 16px 8px;
+    border-bottom: none;
 }
 
 .songs-workspace__heading {
@@ -4626,6 +4667,12 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     cursor: pointer;
     transition: background 0.15s, opacity 0.15s;
     flex-shrink: 0;
+}
+
+.songs-workspace .songs-icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
 }
 
 .songs-icon-btn:hover {
@@ -4670,10 +4717,10 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 14px;
-    border: 1px solid var(--border-color);
+    padding: 6px 13px;
+    border: 1px solid transparent;
     border-radius: 8px;
-    background: color-mix(in srgb, var(--window-fg-color) 6%, transparent);
+    background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
     color: var(--window-fg-color);
     font-size: 13px;
     font-weight: 600;
@@ -4723,7 +4770,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     position: relative;
     display: flex;
     align-items: center;
-    margin: 8px 16px;
+    margin: 0 16px 10px;
     flex-shrink: 0;
 }
 
@@ -4736,9 +4783,9 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 
 .songs-search-field input {
     width: 100%;
-    padding: 8px 32px 8px 34px;
+    padding: 7px 32px 7px 34px;
     border: 1px solid var(--border-color);
-    border-radius: 9999px;
+    border-radius: 8px;
     background-color: var(--input-bg-color, var(--card-bg-color));
     color: var(--window-fg-color);
     font-size: 13px;
@@ -4815,6 +4862,14 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 
 .songs-list-item__checkbox {
     flex: 0 0 auto;
+    opacity: 0.35;
+    transition: opacity 0.12s ease;
+}
+
+.songs-list-item:hover .songs-list-item__checkbox,
+.songs-list-item:focus-within .songs-list-item__checkbox,
+.songs-list-item.is-checked .songs-list-item__checkbox {
+    opacity: 1;
 }
 
 .songs-list-item__number {
@@ -4862,8 +4917,8 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 .songs-folder-list {
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    max-height: 160px;
+    gap: 2px;
+    max-height: 108px;
     overflow-y: auto;
 }
 
@@ -4872,8 +4927,8 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 10px;
-    border-radius: 8px;
+    padding: 5px 10px;
+    border-radius: 7px;
     cursor: pointer;
     font-size: 13px;
     transition: background-color 0.12s;
@@ -4884,7 +4939,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 }
 
 .songs-folder-item.is-selected {
-    background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+    background-color: color-mix(in srgb, var(--window-fg-color) 11%, transparent);
     font-weight: 600;
 }
 
@@ -4907,9 +4962,9 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    padding: 4px 8px;
-    min-height: 0;
+    gap: 3px;
+    padding: 4px 16px 10px;
+    min-height: 84px;
 }
 
 .song-folder-prompt {
@@ -4974,10 +5029,10 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 10px;
-    border-radius: 10px;
+    padding: 7px 12px;
+    border-radius: 8px;
     cursor: default;
-    transition: background-color 0.12s ease;
+    transition: background-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .songs-list-item:focus-within {
@@ -5016,7 +5071,8 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 }
 
 .songs-list-item.is-selected {
-    background-color: color-mix(in srgb, var(--accent-bg-color) 16%, transparent);
+    background-color: color-mix(in srgb, var(--accent-bg-color) 26%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 34%, transparent);
 }
 
 .songs-list-item.is-checked {
@@ -5029,7 +5085,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 4px 0;
+    padding: 2px 0;
     cursor: pointer;
     overflow: hidden;
 }
@@ -5039,8 +5095,8 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 13px;
-    font-weight: 500;
+    font-size: 13.5px;
+    font-weight: 650;
     line-height: 1.3;
 }
 
@@ -5049,10 +5105,10 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 11px;
+    font-size: 11.5px;
     line-height: 1.3;
-    color: color-mix(in srgb, var(--window-fg-color) 50%, transparent);
-    font-style: italic;
+    color: color-mix(in srgb, var(--window-fg-color) 55%, transparent);
+    font-style: normal;
 }
 
 .songs-list-item__delete {
@@ -5198,21 +5254,22 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     min-height: 0;
     display: flex;
     flex-direction: column;
-    padding: 16px;
-    gap: 12px;
-    overflow-x: hidden;
-    overflow-y: auto;
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
+    background: var(--view-bg-color);
 }
 
 .songs-folder-move-field select {
-    min-width: 150px;
+    min-width: 140px;
     max-width: 220px;
-    padding: 6px 10px;
+    height: 30px;
+    padding: 4px 10px;
     border: 1px solid var(--border-color);
-    border-radius: 8px;
+    border-radius: 7px;
     background-color: var(--input-bg-color, var(--card-bg-color));
     color: var(--window-fg-color);
-    font-size: 13px;
+    font-size: 12.5px;
 }
 
 .songs-folder-move-field select:disabled {
@@ -5224,13 +5281,16 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+    padding: 10px 16px;
+    background: color-mix(in srgb, var(--window-bg-color) 96%, var(--card-bg-color));
+    border-bottom: 1px solid var(--border-color);
     flex-shrink: 0;
 }
 
 .songs-workspace__title {
-    font-size: 20px;
+    font-size: 16px;
     font-weight: 700;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.015em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -5266,20 +5326,24 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 .song-arrangement-wrapper {
     display: flex;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
+    gap: 6px;
+    padding: 8px 16px;
+    margin-bottom: 0;
+    background: color-mix(in srgb, var(--window-bg-color) 98%, black 2%);
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
 }
 
 .song-arrangement-wrapper .songs-nav-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 9999px;
-    padding: 6px;
+    border-radius: 6px;
+    padding: 4px;
     min-width: 26px;
     height: 26px;
-    border: 1px solid var(--border-color);
-    background: color-mix(in srgb, var(--card-bg-color) 92%, var(--window-fg-color));
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
     color: var(--window-fg-color);
     cursor: pointer;
     transition: background 0.12s, color 0.12s, border-color 0.12s;
@@ -5287,7 +5351,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 }
 
 .song-arrangement-wrapper .songs-nav-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--card-bg-color) 85%, var(--window-fg-color));
+    background: color-mix(in srgb, var(--window-fg-color) 14%, transparent);
 }
 
 .song-arrangement-wrapper .songs-nav-btn:disabled {
@@ -5308,21 +5372,22 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     justify-content: center;
     border-radius: 9999px;
     font-size: 12px;
-    padding: 4px 14px;
-    border: 1px solid var(--border-color);
-    background: color-mix(in srgb, var(--card-bg-color) 92%, var(--window-fg-color));
+    font-weight: 600;
+    padding: 4px 12px;
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--window-fg-color) 8%, transparent);
     color: var(--window-fg-color);
     cursor: pointer;
     transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 
 .song-arrangement-strip .pill-button:hover {
-    background: color-mix(in srgb, var(--card-bg-color) 85%, var(--window-fg-color));
+    background: color-mix(in srgb, var(--window-fg-color) 14%, transparent);
 }
 
 .song-arrangement-strip .pill-button.primary-action {
     background: var(--accent-bg-color);
-    border-color: var(--accent-bg-color-hover);
+    border-color: var(--accent-bg-color);
     color: #ffffff;
 }
 
@@ -5335,13 +5400,13 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    border-radius: 9999px;
+    border-radius: 7px;
     font-size: 12px;
     font-weight: 600;
-    padding: 4px 12px;
+    padding: 4px 11px;
     min-height: 26px;
-    border: 1px solid var(--border-color);
-    background: color-mix(in srgb, var(--card-bg-color) 92%, var(--window-fg-color));
+    border: 1px solid transparent;
+    background: color-mix(in srgb, var(--window-fg-color) 9%, transparent);
     color: var(--window-fg-color);
     cursor: pointer;
     flex-shrink: 0;
@@ -5349,7 +5414,7 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
 }
 
 .songs-all-slides-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--card-bg-color) 85%, var(--window-fg-color));
+    background: color-mix(in srgb, var(--window-fg-color) 15%, transparent);
 }
 
 .songs-all-slides-btn:disabled {
@@ -5369,13 +5434,13 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     flex: 1;
     border: 0;
     border-radius: 0;
-    background-color: #000;
+    background-color: #141417;
     position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
     box-sizing: border-box;
-    padding: 28px 32px 88px;
+    padding: 16px 20px;
     overflow: hidden;
     min-height: 0;
 }
@@ -5451,16 +5516,17 @@ body.is-song-sidebar-resizing .song-sidebar-resize-handle::before {
     align-items: center;
     justify-content: center;
     padding: 32px;
+    border-radius: 10px;
     overflow: hidden;
     background-repeat: no-repeat;
     background-size: cover;
     background-position: center;
-    box-shadow: 0 0 0 1px color-mix(in srgb, #fff 10%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, #fff 12%, transparent), 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 
 @media (max-width: 760px) {
     .songs-preview-container {
-        padding: 18px 18px 78px;
+        padding: 12px 14px;
     }
 }
 

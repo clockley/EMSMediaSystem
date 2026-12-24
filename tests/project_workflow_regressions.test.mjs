@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { queueBasename } from "../src/shared/app-media-utils.mjs";
 
 const source = await readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
 
@@ -17,6 +18,7 @@ function sessionHarness() {
     .match(/^  (\w+),?$/gm).map(name => name.trim().replace(",", ""));
   const context = Object.fromEntries(importedNames.map(name => [name, () => {}]));
   const calls = [];
+  const header = { textContent: "old.emproj - EMS Media System" };
   Object.assign(context, {
     console: { error() {} }, structuredClone,
     currentProjectPath: "/projects/old.emproj", currentProjectGuid: "old-guid",
@@ -28,7 +30,8 @@ function sessionHarness() {
     bibleStyleDirtyState: {}, stageContentCache: {}, projectStageConfig: {},
     projectThemeDefaults: { old: true }, appliedPresentationTheme: { id: "old-theme" },
     hold: { logoPath: "/old-logo.png" }, live: false,
-    document: { getElementById: () => null },
+    queueBasename,
+    document: { body: { inert: false }, title: header.textContent, getElementById: id => id === "WindowTitle" ? header : null },
     queueClearBlockedByLivePresentation: () => context.live,
     isActiveMediaWindow: () => false, isLocalAppWindowPresentationActive: () => false,
     bibleLowerThirdOutputActive: false, activeLowerThirdContentType: null,
@@ -42,7 +45,7 @@ function sessionHarness() {
     normalizeOutputHoldPreferences: prefs => ({ logoPath: "", ...prefs }),
     applyOutputHoldPreferences: prefs => { context.hold = prefs; },
     buildProjectStateSnapshot: (options = {}) => structuredClone({
-      projectPath: context.currentProjectPath, projectGuid: context.currentProjectGuid,
+      projectPath: context.currentProjectPath, projectGuid: context.currentProjectGuid, projectCreated: context.currentProjectCreated,
       backgroundAudio: context.projectBackgroundAudio, projectThemes: context.projectThemeDefaults,
       projectScriptureText: {}, projectOutputs: {}, projectOutputHold: context.hold,
       mediaQueue: context.mediaQueue, ...options,
@@ -58,22 +61,108 @@ function sessionHarness() {
     },
     fallbackUnavailableBibleTranslationsOnLoad: async () => false,
     refreshMissingFlagsAndWarn: async () => {}, scheduleAutosaveProjectState() {},
-    syncCurrentPptxSlideForProjectSnapshot: async () => {},
+    syncCurrentPptxSlideForProjectSnapshot: async () => {}, refreshBaselinesAfterSave() {},
+    applyRememberedBibleVersion: async () => {},
     navigator: { platform: "Linux" },
   });
   vm.createContext(context);
   vm.runInContext([
+    slice("function restoredQueueMediaType(", "function liveSourceSnapshotFields("),
+    slice("function queueItemFingerprintSnapshotFields(", "function ensureProjectQueueItemId("),
+    slice("async function saveCurrentProjectInStorageMode(", "function queueItemHasStoredFileHash("),
     slice("function projectSessionIsActive(", "async function preserveCurrentProjectBeforeSwitch("),
     slice("async function cleanupStagingForCurrentProjectBeforeSwitch(", "function scheduleAutosaveProjectState("),
-    slice("async function openProjectByPathSerialized(", "async function saveProjectAsDialog("),
-    slice("async function exportPortableProjectDialog(", "async function restoreAutosavedProjectState("),
+    slice("async function openProjectByPathSerialized(", "function firstDroppedProjectPath("),
   ].join("\n"), context);
-  return { context, calls };
+  function assertTitle(title) {
+    assert.equal(context.document.title, title);
+    assert.equal(header.textContent, title);
+  }
+  return { context, calls, assertTitle };
 }
 
-for (const phase of ["preservation", "archive read", "stage reset"]) {
+test("the window identifies a project only after the open commits", async () => {
+  const { context, assertTitle } = sessionHarness();
+  const invoke = context.invoke;
+  context.invoke = async (channel, payload) => {
+    if (channel === "commit-project-file-open") {
+      assertTitle("old.emproj - EMS Media System");
+      assert.equal(context.document.body.inert, true);
+    }
+    return invoke(channel, payload);
+  };
+  await context.openProjectByPathSerialized("C:\\Services\\Live Service.emproj");
+  assertTitle("Live Service.emproj - EMS Media System");
+});
+
+for (const phase of ["apply", "commit"]) {
+  test(`a failed ${phase} preserves the outgoing project and its save destination`, async () => {
+    const { context, calls, assertTitle } = sessionHarness();
+    const invoke = context.invoke;
+    if (phase === "apply") {
+      context.pinQueueMediaSources = async () => { throw new Error("staging failed"); };
+    } else {
+      context.invoke = async (channel, payload) => {
+        if (channel === "commit-project-file-open") throw new Error("expired open");
+        return invoke(channel, payload);
+      };
+    }
+    await assert.rejects(context.openProjectByPathSerialized("/projects/failed.emproj"));
+    assertTitle("old.emproj - EMS Media System");
+    assert.ok(calls.includes("discard-project-file-open"));
+    assert.equal(context.currentProjectNeedsSaveAs, false);
+    assert.equal(context.currentProjectPath, "/projects/old.emproj");
+    assert.equal(context.currentProjectGuid, "old-guid");
+    assert.equal(context.mediaQueue[0].id, "old-cue");
+    assert.equal(context.projectThemeDefaults.old, true);
+    assert.equal(context.hold.logoPath, "/old-logo.png");
+    assert.equal(context.projectSessionRevision, 0);
+    assert.equal(context.document.body.inert, false);
+    context.invoke = async (channel, payload) => {
+      assert.equal(channel, "write-project-file");
+      assert.equal(payload.filePath, "/projects/old.emproj");
+      assert.equal(payload.snapshot.mediaQueue[0].id, "old-cue");
+      return { ok: true };
+    };
+    assert.equal(await context.saveCurrentProjectInStorageMode({ quiet: true }), true);
+  });
+}
+
+test("a recovery copy has no displayed filename until Save As succeeds", async () => {
+  const { context, assertTitle } = sessionHarness();
+  context.invoke = async channel => channel === "load-autosave-project-state"
+    ? { projectPath: "/userData/autosave.emproj", mediaQueue: [] } : {};
+  await context.restoreAutosavedProjectState();
+  assert.equal(context.currentProjectNeedsSaveAs, true);
+  assertTitle("EMS Media System");
+  context.invoke = async () => ({ canceled: true });
+  assert.equal(await context.saveProject(), false);
+  assertTitle("EMS Media System");
+  context.invoke = async () => ({ filePath: "/projects/Evening.emproj" });
+  assert.equal(await context.saveProject(), true);
+  assertTitle("Evening.emproj - EMS Media System");
+});
+
+test("Save As keeps the active title while writing and after a failed write", async () => {
+  const { context, assertTitle } = sessionHarness();
+  const write = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  context.invoke = async channel => {
+    if (channel === "show-save-project-dialog") return { filePath: "/projects/copy.emproj" };
+    started.resolve();
+    return write.promise;
+  };
+  const save = context.saveProjectAsDialog();
+  await started.promise;
+  assertTitle("old.emproj - EMS Media System");
+  write.reject(new Error("disk full"));
+  assert.equal(await save, false);
+  assertTitle("old.emproj - EMS Media System");
+});
+
+for (const phase of ["preservation", "archive read", "pinning", "stage reset"]) {
   test(`project edits during ${phase} cancel replacement and discard pending media`, async () => {
-    const { context, calls } = sessionHarness();
+    const { context, calls, assertTitle } = sessionHarness();
     if (phase === "preservation") {
       context.preserveCurrentProjectBeforeSwitch = async () => { context.mediaQueue[0].notes = "edited"; };
     } else if (phase === "archive read") {
@@ -83,12 +172,15 @@ for (const phase of ["preservation", "archive read", "stage reset"]) {
         if (args[0] === "read-project-file") context.mediaQueue[0].notes = "edited";
         return result;
       };
+    } else if (phase === "pinning") {
+      context.pinQueueMediaSources = async () => { context.mediaQueue[0].notes = "edited"; };
     } else {
       context.resetStageContentForProjectChange = async () => { context.mediaQueue[0].notes = "edited"; };
     }
     await assert.rejects(context.openProjectByPathSerialized("/projects/incoming.emproj"),
       error => error.code === "EMS_PROJECT_SWITCH_BLOCKED");
     assert.equal(context.currentProjectPath, "/projects/old.emproj");
+    assertTitle("old.emproj - EMS Media System");
     assert.equal(context.mediaQueue[0].notes, "edited");
     assert.ok(calls.includes("discard-project-file-open"));
     assert.ok(!calls.includes("commit-project-file-open"));
@@ -150,7 +242,7 @@ for (const destination of ["/projects/old.emproj", "/projects/./old.emproj", "/p
 }
 
 test("portable export writes a separate packed copy without activating it", async () => {
-  const { context } = sessionHarness();
+  const { context, assertTitle } = sessionHarness();
   let write;
   context.invoke = async (channel, payload) => {
     if (channel === "show-export-project-dialog") return { filePath: payload.defaultPath };
@@ -164,4 +256,43 @@ test("portable export writes a separate packed copy without activating it", asyn
   assert.equal(write.snapshot.projectGuid, "new-guid");
   assert.equal(context.currentProjectPath, "/projects/old.emproj");
   assert.equal(context.currentProjectGuid, "old-guid");
+  assertTitle("old.emproj - EMS Media System");
+});
+
+test("Save As to the same destination preserves identity and creation time", async () => {
+  const { context } = sessionHarness();
+  context.invoke = async (channel, payload) => {
+    if (channel === "show-save-project-dialog") return { filePath: "/projects/./old.emproj" };
+    assert.equal(payload.snapshot.projectGuid, "old-guid");
+    assert.equal(payload.snapshot.projectCreated, "old-created");
+    return { ok: true };
+  };
+  assert.equal(await context.saveProjectAsDialog(), true);
+  assert.equal(context.currentProjectGuid, "old-guid");
+  assert.equal(context.currentProjectCreated, "old-created");
+});
+
+test("autosave restores the separate preview cue while retaining the current selection", async () => {
+  const { context } = sessionHarness();
+  const previews = [];
+  Object.assign(context, {
+    currentMode: context.MEDIAPLAYER,
+    queueIndexInRange: index => index >= 0 && index < context.mediaQueue.length,
+    isScheduleItemCurrentlyPlayable: () => true,
+    scheduleNoteFields: () => ({}),
+    loadQueueItemIntoPreviewCue: async index => previews.push(index),
+    loadQueueItemIntoControlWindow: async () => previews.push("current"),
+    resetPreviewSurfaceToEmptyState: () => previews.push("empty"),
+  });
+  const state = {
+    mediaQueue: [0, 1, 2].map(index => ({ id: String(index), type: "image", path: "/slide-" + index + ".png" })),
+    currentMode: context.MEDIAPLAYER, currentQueueIndex: 1, previewCueIndex: 2,
+  };
+  assert.equal(await context.applyProjectStateSnapshot(state, { skipStagingCleanup: true }), true);
+  assert.equal(context.currentQueueIndex, 1);
+  assert.equal(context.previewCueIndex, 2);
+  assert.equal(context.selectedQueueAnchorIndex, 2);
+  assert.deepEqual(previews, [2]);
+  assert.equal(await context.applyProjectStateSnapshot({ mediaQueue: [] }, { skipStagingCleanup: true }), true);
+  assert.deepEqual(previews, [2, "empty"]);
 });

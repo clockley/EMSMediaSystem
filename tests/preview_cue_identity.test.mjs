@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { mediaSourceAsLocalPath, pathToMediaUrl } from "../src/shared/app-media-utils.mjs";
 
 const presentationPlayback = await readFile(
   new URL("../src/control-window/app-presentation-playback.mjs", import.meta.url),
@@ -566,7 +567,7 @@ test("PPTX preview cue and live-restore resolve staged path before loadPptxPrevi
   );
   assert.match(
     liveRestore,
-    /if \(isQueueItemPptx\(item\)\) \{[\s\S]*?resolveQueueItemMediaPath\(item\)[\s\S]*?if \(!isCurrentPreviewLoad\(token\)\) return;[\s\S]*?await loadPptxPreview\(item\.path, \{ startSlide, resolvedPath \}\);/,
+    /if \(isQueueItemPptx\(item\)\) \{[\s\S]*?resolveQueueItemMediaPath\(item\)[\s\S]*?if \(!isCurrentPreviewLoad\(token\)\) return;[\s\S]*?await loadPptxPreview\(item\.path, \{ startSlide, resolvedPath, queueItem: item \}\);/,
   );
   assert.match(
     tabRestore,
@@ -718,4 +719,33 @@ test("pinMediaSource reuses intact staged snapshot before hashing the full sourc
   assert.equal(hashCalls, 0);
   assert.equal(result.resolvedPath, "/staging/abcdef0123456789.pptx");
   assert.deepEqual(registered, [{ guid: "guid-1", path: "/proj/show.emproj", id: "abcdef0123456789" }]);
+});
+
+test("live detection distinguishes YouTube videos and duplicate PowerPoint cues", () => {
+  const mediaQueue = ["AAAAAAAAAAA", "BBBBBBBBBBB"].map(id => ({
+    path: "https://www.youtube.com/watch?v=" + id, networkSource: { isLive: false }, cueStartTime: 35,
+  }));
+  const context = vm.createContext({
+    mediaQueue, mediaFile: mediaQueue[0].path, currentQueueIndex: 0, mediaSourceAsLocalPath,
+    isQueuePresentationActive: () => true, isQueueItemPptx: item => item.type === "pptx",
+    renderQueue() {}, updatePreviewCueUI() {}, scheduleAutosaveProjectState() {},
+    clearUnsupportedQueueItemCueStartTime(item) { item.cueStartTime = 0; return true; },
+  });
+  vm.runInContext([
+    functionSource(renderer, "function normalizeMediaPathForCompare(", "function mediaPathMatchesCurrentLiveMedia("),
+    functionSource(renderer, "function mediaSourcesMatch(", "function setMediaLoopEnabled("),
+    functionSource(renderer, "function queueIndexMatchesCurrentLiveOutput(", "function currentLiveQueueItemForSwitchPrompt("),
+  ].join("\n"), context);
+  assert.equal(context.queueIndexMatchesCurrentLiveOutput(1), false);
+  context.normalizeLiveEdgeQueueItemsForSources(mediaQueue[0].path);
+  assert.equal(mediaQueue[0].networkSource.isLive, true);
+  assert.equal(mediaQueue[0].cueStartTime, 0);
+  assert.equal(mediaQueue[1].networkSource.isLive, false);
+  assert.equal(mediaQueue[1].cueStartTime, 35);
+  const image = "/tmp/slide 1.png";
+  assert.equal(context.mediaSourcesMatch(image, pathToMediaUrl(image, "version")), true);
+  context.mediaFile = "/tmp/same.pptx";
+  context.mediaQueue = [1, 2].map(() => ({ type: "pptx", path: context.mediaFile }));
+  assert.equal(context.queueIndexMatchesCurrentLiveOutput(0), true);
+  assert.equal(context.queueIndexMatchesCurrentLiveOutput(1), false);
 });

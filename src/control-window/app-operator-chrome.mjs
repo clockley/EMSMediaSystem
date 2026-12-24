@@ -79,7 +79,6 @@ import {
   firstDroppedProjectPath,
   flushAutosaveOnClose,
   focusableControls,
-  getHostnameOrBasename,
   getLivePreviewDisplayVolume,
   getPreviewControlMediaElement,
   getPreviewCueDisplayVolume,
@@ -1551,14 +1550,6 @@ async function changeAudioOutput(deviceIds) {
   );
 }
 
-function addFilenameToTitlebar(path) {
-  document.title = getHostnameOrBasename(path) + " - EMS Media System";
-}
-
-function removeFilenameFromTitlebar() {
-  document.title = "EMS Media System";
-}
-
 function handleWindowMax(event, isMaximized) {
   document
     .querySelector(".window-container")
@@ -2694,7 +2685,6 @@ async function loadOpMode(mode) {
 }
 
 export {
-  addFilenameToTitlebar,
   audioContext,
   audioOutputs,
   audioSource,
@@ -2727,7 +2717,6 @@ export {
   openSettingsControls,
   populateDisplaySelect,
   preModeChangeFixups,
-  removeFilenameFromTitlebar,
   renderGlobalNavigationState,
   selectNavigationForQueueItem,
   setSBFormMediaPlayer,

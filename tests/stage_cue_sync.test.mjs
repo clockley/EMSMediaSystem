@@ -135,7 +135,7 @@ test("PowerPoint slide changes respect the cue and preserve the following slide"
   const s = harness();
   Object.assign(s.mediaQueue[0], { type: "pptx", path: "/live.pptx", name: "Live slides" });
   Object.assign(s, {
-    isQueuePlaying: true, pptxFilePath: "/live.pptx", mediaFile: "/live.pptx",
+    isQueuePlaying: true, pptxPreviewItem: s.mediaQueue[0], pptxFilePath: "/live.pptx", mediaFile: "/live.pptx",
     activeResolvedMediaFile: "/live.pptx", pptxSlideCount: 3,
     audiencePlaybackCoordinator: { activePlaybackId: () => "live" },
     normalizeMediaPathForCompare: (path) => path,

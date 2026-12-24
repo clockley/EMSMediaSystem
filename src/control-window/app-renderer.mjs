@@ -819,7 +819,6 @@ import {
   updatePreviewEmptyState,
 } from "./app-preview-surfaces.mjs";
 import {
-  addFilenameToTitlebar,
   closeSettingsControls,
   consumePendingCueVolume,
   executeLiveCommand,
@@ -833,7 +832,6 @@ import {
   openPreferencesWindow,
   openSettingsControls,
   populateDisplaySelect,
-  removeFilenameFromTitlebar,
   renderGlobalNavigationState,
   selectNavigationForQueueItem,
   setSBFormMediaPlayer,
@@ -1510,14 +1508,14 @@ function isNonVideoPresentationItem(filePath) {
   return isNonVideoPresentationPath(filePath, isImg);
 }
 
-function syncSongResizeHandleAria(width = currentSongSidebarWidth()) {
+function syncSongResizeHandleAria(height = currentSongSidebarWidth()) {
   const handle = document.getElementById("songSidebarResizeHandle");
   if (!handle) return;
-  const safeWidth = clampSongSidebarWidth(width);
+  const safeHeight = clampSongSidebarWidth(height);
   handle.setAttribute("aria-valuemin", String(SONG_SIDEBAR_MIN_WIDTH));
   handle.setAttribute("aria-valuemax", String(SONG_SIDEBAR_MAX_WIDTH));
-  handle.setAttribute("aria-valuenow", String(safeWidth));
-  handle.setAttribute("aria-valuetext", `Song slides pane width ${safeWidth} pixels`);
+  handle.setAttribute("aria-valuenow", String(safeHeight));
+  handle.setAttribute("aria-valuetext", `Songs browser pane height ${safeHeight} pixels`);
 }
 
 function isQueueItemAutoAdvanceEnabled(index) {
@@ -2119,6 +2117,7 @@ function queueIndexMatchesCurrentLiveOutput(index) {
   if (index < 0 || index >= mediaQueue.length) return false;
   const item = mediaQueue[index];
   if (!item?.path || !mediaFile) return false;
+  if (isQueueItemPptx(item) && currentQueueIndex >= 0 && index !== currentQueueIndex) return false;
   return (
     normalizeMediaPathForCompare(mediaFile) ===
     normalizeMediaPathForCompare(item.path)
@@ -3604,7 +3603,6 @@ async function pauseQueuePresentationAtBoundary(index) {
   playingMediaAudioOnly = false;
   masterPauseState = false;
   setMediaCountdownText("");
-  removeFilenameFromTitlebar();
 
   if (index >= 0 && index < mediaQueue.length) {
     currentQueueIndex = index;
@@ -3661,13 +3659,12 @@ function updateQueueFileLabel(name) {
 function normalizeMediaPathForCompare(filePath) {
   if (!filePath || typeof filePath !== "string") return "";
   try {
-    let s = mediaSourceAsLocalPath(filePath.trim());
-    if (s === filePath.trim()) s = decodeURI(s);
-    // The preview mirror loads media via pathToMediaUrl, which appends a
-    // "?v=<hash>" cache-bust. The projection and queue entries carry the raw
-    // path, so comparisons (mediaPathMatchesCurrentLiveMedia, endLocalMedia,
-    // previewShowsSameClipAsPath) would spuriously fail without dropping it.
-    s = s.replace(/[?&]v=[^?&]*$/, "");
+    // Only local preview URLs get a cache key. For YouTube, v identifies the video.
+    const source = filePath.trim();
+    const localUrl = /^(file|ems-media):\/\//i.test(source);
+    const path = localUrl ? source.replace(/[?&]v=[^?&]*$/, "") : source;
+    const localPath = mediaSourceAsLocalPath(path);
+    const s = localPath === path ? decodeURI(path) : localPath;
     return s.replace(/\\/g, "/");
   } catch {
     return filePath.replace(/\\/g, "/");
@@ -4175,7 +4172,6 @@ export {
   showPreviewWarningToast,
   stashLivePreview,
   suppressPreviewForwarding,
-  addFilenameToTitlebar,
   executeLiveCommand,
   installEvents,
   installIPCHandler,
@@ -4421,7 +4417,6 @@ export {
   queueItemNeedsPendingUpdateApproval,
   queueSlipstreamTransitionInProgress,
   activeQueueSlipstreamPromise,
-  removeFilenameFromTitlebar,
   resetAudienceOutputHold,
   resetCountdownSync,
   resetVideoState,

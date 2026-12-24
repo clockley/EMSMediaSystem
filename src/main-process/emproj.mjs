@@ -23,7 +23,7 @@ import { normalizeSnapshotId, stagedMediaPathForSnapshot } from "./staging-index
 import { normalizeToSongAST } from "../shared/app-song-utils.mjs";
 import { DEFAULT_SCHEDULE_GROUP_NAME } from "../shared/schedule-item-availability.mjs";
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
-import { classifyQueueMediaType, SLIDE_TRANSITION_EFFECT_LABELS } from "../shared/app-media-utils.mjs";
+import { classifyQueueMediaType, slideTransitionOverrideSnapshot } from "../shared/app-media-utils.mjs";
 import yauzl from "yauzl";
 import yazl from "yazl";
 
@@ -47,9 +47,6 @@ const SCRIPTURE_AUTOSIZE_NONE = "none";
 const SCRIPTURE_AUTOSIZE_FIT = "fit";
 const SCRIPTURE_AUTOSIZE_NORMALIZE = "normalize";
 const SCRIPTURE_DEFAULT_AUTOSIZE_MODE = SCRIPTURE_AUTOSIZE_FIT;
-const SLIDE_TRANSITION_INHERIT = "inherit";
-const SLIDE_TRANSITION_NONE = "none";
-const DEFAULT_SLIDE_TRANSITION_DURATION_MS = 350;
 const MAX_PROJECT_ARCHIVE_ENTRIES = 10_000;
 const MAX_PROJECT_METADATA_ENTRY_BYTES = 128 * 1024 * 1024;
 const MAX_PROJECT_ARCHIVE_ENTRY_BYTES = 128 * 1024 * 1024 * 1024;
@@ -136,35 +133,6 @@ function stableBundledBaseName(normalizedPath, preferredName = "") {
   }
   const rawBase = preferredBase || sourceBase || `asset${sourceExt}`;
   return rawBase.replace(/[^A-Za-z0-9._-]/g, "_");
-}
-
-function normalizeProjectSlideTransition(transition = {}, { allowInherit = false } = {}) {
-  const source =
-    typeof transition === "string"
-      ? { effect: transition }
-      : transition && typeof transition === "object"
-        ? transition
-        : {};
-  let effect = String(source.effect || source.type || "").trim().toLowerCase();
-  if (effect === "global") effect = SLIDE_TRANSITION_INHERIT;
-  if (allowInherit && (!effect || effect === SLIDE_TRANSITION_INHERIT)) {
-    effect = SLIDE_TRANSITION_INHERIT;
-  } else if (effect === SLIDE_TRANSITION_INHERIT || !Object.hasOwn(SLIDE_TRANSITION_EFFECT_LABELS, effect)) {
-    effect = SLIDE_TRANSITION_NONE;
-  }
-  const duration = Number(source.durationMs ?? source.duration);
-  return {
-    effect,
-    durationMs: Number.isFinite(duration)
-      ? Math.max(0, Math.min(3000, Math.round(duration)))
-      : DEFAULT_SLIDE_TRANSITION_DURATION_MS,
-  };
-}
-
-function projectSlideTransitionOverride(transition) {
-  if (!transition || typeof transition !== "object") return undefined;
-  const normalized = normalizeProjectSlideTransition(transition, { allowInherit: true });
-  return normalized.effect === SLIDE_TRANSITION_INHERIT ? undefined : normalized;
 }
 
 function bibleArchivePath(reference, version) {
@@ -1182,7 +1150,7 @@ function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
     cueVolume: Number.isFinite(item?.playback?.volume) ? item.playback.volume : undefined,
     loop: item?.playback?.loop === true && kind !== "presentation",
     pptxSlideIndex: Number.isFinite(item?.startSlide) ? item.startSlide - 1 : -1,
-    transition: ["presentation", "image", "video"].includes(kind) ? projectSlideTransitionOverride(item?.transition) : undefined,
+    transition: ["presentation", "image", "video"].includes(kind) ? slideTransitionOverrideSnapshot(item?.transition) : undefined,
     liveSource:
       item?.liveSource && typeof item.liveSource === "object"
         ? liveSourceFields(item.liveSource, resolvedPath, {
@@ -1228,7 +1196,7 @@ function buildBibleQueueItemFromSequenceItem(item, assetById, extractedMediaPath
     autoAdvance: item?.playback?.autoAdvance !== false,
     cueStartTime: 0,
     cueVolume: Number.isFinite(item?.playback?.volume) ? item.playback.volume : undefined,
-    transition: projectSlideTransitionOverride(item?.transition),
+    transition: slideTransitionOverrideSnapshot(item?.transition),
     bible: scriptureReference,
     itemTheme: item?.itemTheme && typeof item.itemTheme === "object" ? item.itemTheme : undefined,
     currentSlideId: scriptureReference.currentSlideId,
@@ -1289,7 +1257,7 @@ function buildSongQueueItemFromSequenceItem(item, assetById, extractedMediaPaths
     autoAdvance: item?.playback?.autoAdvance !== false,
     cueStartTime: 0,
     cueVolume: Number.isFinite(item?.playback?.volume) ? item.playback.volume : undefined,
-    transition: projectSlideTransitionOverride(item?.transition),
+    transition: slideTransitionOverrideSnapshot(item?.transition),
     source: item?.source,
     songSnapshot: deckSnapshot ? undefined : snapshot,
     sequence: item?.sequence,
@@ -1834,9 +1802,9 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
     backgroundAudio: backgroundAudioPath
       ? { path: backgroundAudioPath, name: audioAsset.originalName || basenameAny(backgroundAudioPath) }
       : null,
-    currentMode: 0,
-    currentQueueIndex: -1,
-    previewCueIndex: -1,
+    currentMode: Number.isInteger(queueJson.autosave?.currentMode) ? queueJson.autosave.currentMode : 0,
+    currentQueueIndex: mediaQueue.findIndex(item => item.id === queueJson.autosave?.currentCueId),
+    previewCueIndex: mediaQueue.findIndex(item => item.id === queueJson.autosave?.previewCueId),
     projectStorageMode: manifestJson?.storage?.mode === "packed" ? "packed" : "working",
     projectScriptureText: projectScriptureTextFromOverrides(projectScriptureOverrides),
     projectThemes:
@@ -2017,7 +1985,7 @@ async function saveEmprojSnapshotUnlocked(
       record.sizeBytes = (await stat(captured)).size;
       if (fingerprint) Object.assign(record, baselineFileHashFields(fingerprint));
       Object.assign(record, packedIntegrityFields(await sha256File(captured)));
-      fileEntries.push({ realPath: captured, path: archivePath, compress: false });
+      fileEntries.push({ realPath: captured, path: archivePath, uncompressedSize: record.sizeBytes, compress: false });
     }
     return entry;
   }
@@ -2115,15 +2083,18 @@ async function saveEmprojSnapshotUnlocked(
 
   const deckSnapshotsForExport = new WeakMap();
 
-  async function registerDeckMediaRef(holder, key = "path") {
-    if (!holder || typeof holder !== "object" || typeof holder[key] !== "string") return;
+  async function registerDeckMediaRef(holder, key = "path", idKey = "assetId") {
+    if (!holder || typeof holder !== "object") return;
+    // IDs are local to one archive. A missing link must not alias a new asset.
+    delete holder[idKey];
+    if (typeof holder[key] !== "string") return;
     const originalPath = holder[key];
     const asset = await registerAssetForPath(originalPath, {
       originalPath,
       originalName: basenameAny(originalPath),
     });
     if (!asset?.assetId) return;
-    holder.assetId = asset.assetId;
+    holder[idKey] = asset.assetId;
     if (packMedia && asset.bundledPath) holder[key] = asset.bundledPath;
   }
 
@@ -2135,16 +2106,7 @@ async function saveEmprojSnapshotUnlocked(
       return deckSnapshotsForExport.get(item);
     }
     const copy = cloneJsonValue(deck);
-    if (copy?.theme && typeof copy.theme.backgroundPath === "string") {
-      const asset = await registerAssetForPath(copy.theme.backgroundPath, {
-        originalPath: copy.theme.backgroundPath,
-        originalName: basenameAny(copy.theme.backgroundPath),
-      });
-      if (asset?.assetId) {
-        copy.theme.backgroundAssetId = asset.assetId;
-        if (packMedia && asset.bundledPath) copy.theme.backgroundPath = asset.bundledPath;
-      }
-    }
+    await registerDeckMediaRef(copy?.theme, "backgroundPath", "backgroundAssetId");
     for (const page of Array.isArray(copy?.pages) ? copy.pages : []) {
       await registerDeckMediaRef(page?.background);
       for (const obj of Array.isArray(page?.objects) ? page.objects : []) {
@@ -2212,7 +2174,7 @@ async function saveEmprojSnapshotUnlocked(
         scripture: projectScripture,
         itemTheme,
         currentSlideId: scripture.currentSlideId,
-        transition: projectSlideTransitionOverride(item.transition),
+        transition: slideTransitionOverrideSnapshot(item.transition),
         playback: {
           startTime: 0,
           volume: Number.isFinite(item.cueVolume) ? item.cueVolume : undefined,
@@ -2292,7 +2254,7 @@ async function saveEmprojSnapshotUnlocked(
               : undefined,
         render,
         itemTheme,
-        transition: projectSlideTransitionOverride(item.transition),
+        transition: slideTransitionOverrideSnapshot(item.transition),
         playback: {
           startTime: 0,
           volume: Number.isFinite(item.cueVolume) ? item.cueVolume : undefined,
@@ -2338,7 +2300,7 @@ async function saveEmprojSnapshotUnlocked(
         missingBehavior: sourceKind === "missing" ? "showPlaceholder" : undefined,
       },
       presentationPath: isPresentation ? bundledPath : undefined,
-      transition: ["presentation", "image", "video"].includes(kind) ? projectSlideTransitionOverride(item.transition) : undefined,
+      transition: ["presentation", "image", "video"].includes(kind) ? slideTransitionOverrideSnapshot(item.transition) : undefined,
       liveSource: queueLiveSource,
       networkSource: item.networkSource && typeof item.networkSource === "object"
         ? cloneJsonValue(item.networkSource)
@@ -2386,6 +2348,12 @@ async function saveEmprojSnapshotUnlocked(
     throw new Error("Cannot bundle missing background audio");
   }
   const queueJson = {
+    // Only recovery snapshots retain navigation. Cue IDs survive filtered entries.
+    autosave: opts.autosave === true ? {
+      currentMode: snapshot.currentMode,
+      currentCueId: queue[snapshot.currentQueueIndex]?.id,
+      previewCueId: queue[snapshot.previewCueIndex]?.id,
+    } : undefined,
     backgroundAudioAssetId: backgroundAudioAsset?.assetId,
     id: "queue_main",
     name: "EMS Project",
@@ -2570,6 +2538,12 @@ async function saveEmprojSnapshotUnlocked(
     })),
   ];
 
+  // Apply the reader's limits before replacing an existing project.
+  const budget = createProjectArchiveBudget();
+  for (const { path, buffer } of zipBuffers) {
+    accountProjectArchiveEntry(budget, { uncompressedSize: buffer.length }, path);
+  }
+  for (const file of fileEntries) accountProjectArchiveEntry(budget, file, file.path);
   await addZipFromBuffersAndFiles(tmpPath, zipBuffers, fileEntries, archiveComment);
   const backup = path.join(captureDir, "previous.zip");
   let hasPrevious = true;

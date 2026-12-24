@@ -242,6 +242,36 @@ await test("style font control selects custom families without duplicating or re
   syncSongEditorFontInput(null, first);
 });
 
+await test("the song list remains reachable with folders and bulk actions", async () => {
+  const template = document.createElement("template");
+  template.innerHTML = generateMediaFormHTML();
+  const workspace = template.content.querySelector("#songsWorkspace");
+  workspace.hidden = false;
+  document.body.append(workspace);
+  try {
+    const navigator = workspace.querySelector(".songs-workspace__navigator");
+    const folders = workspace.querySelector("#songsFolderList");
+    const songs = workspace.querySelector("#songsList");
+    folders.innerHTML = '<div class="songs-folder-item">Folder</div>'.repeat(7);
+    songs.innerHTML = '<div class="songs-list-item">Song</div>'.repeat(30);
+    for (const height of [170, 290, 420]) {
+      workspace.style.setProperty("--song-browser-height", height + "px");
+      for (const bulk of [false, true]) {
+        workspace.querySelector("#songsBulkActions").hidden = !bulk;
+        const list = songs.getBoundingClientRect();
+        const panel = navigator.getBoundingClientRect();
+        const visible = Math.min(list.bottom, panel.bottom) - Math.max(list.top, panel.top);
+        assert(visible >= 84, `Song list clipped at ${height}px with bulk actions ${bulk}`);
+        folders.lastElementChild.scrollIntoView({ block: "nearest" });
+        assert(folders.lastElementChild.getBoundingClientRect().bottom <= list.top + 1,
+          "Last folder can scroll into view above the song list");
+      }
+    }
+  } finally {
+    workspace.remove();
+  }
+});
+
 await test("lower-third view stays hidden only while the song editor is open", async () => {
   const h = mount();
   const workspace = document.createElement("section");

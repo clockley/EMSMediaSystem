@@ -28,7 +28,6 @@ import {
   activeNetworkPreviewSource,
   activePreviewResolvedMediaFile,
   activeResolvedMediaFile,
-  addFilenameToTitlebar,
   advanceQueueAfterMediaWindowClosed,
   applyVideoPoster,
   audioOnlyFile,
@@ -158,7 +157,6 @@ import {
   refreshNetworkPreviewTransportControls,
   refreshNetworkPreviewTransportState,
   removeFileProtocol,
-  removeFilenameFromTitlebar,
   renderQueue,
   repeatButton,
   resetNetworkPreviewTransportState,
@@ -514,7 +512,6 @@ async function toggleLocalAudioOnlyPlaybackFromControls() {
   }
   renderQueue();
   send("localMediaState", 0, "stop");
-  removeFilenameFromTitlebar();
   setSharedRendererState({ localTimeStampUpdateIsRunning: false });
   // The preview <video> the operator may have scrubbed during the audio-only
   // presentation is typically already paused, so the pause-event re-sync in
@@ -1274,7 +1271,6 @@ async function playMedia(e) {
     }
     if (audioOnlyFile) {
       send("localMediaState", 0, "stop");
-      removeFilenameFromTitlebar();
       setSharedRendererState({ activeLiveStream: false });
       saveMediaFile();
       setSharedRendererState({ audioOnlyFile: false });
@@ -1620,7 +1616,6 @@ function playLocalMedia(event) {
       }
     }
     send("localMediaState", 0, "play");
-    addFilenameToTitlebar(removeFileProtocol(video.src));
     setSharedRendererState({ isPlaying: true });
     setSharedRendererState({ playingMediaAudioOnly: true });
     setSharedRendererState({ isActiveMediaWindowCache: false });
@@ -1907,7 +1902,6 @@ function endLocalMedia(event) {
   if (!(isQueuePlaying && isActiveMediaWindow())) {
     send("close-media-window", 0);
   }
-  removeFilenameFromTitlebar();
   video?.pause();
   setSharedRendererState({ masterPauseState: false });
   resetPIDOnSeek();
@@ -2064,7 +2058,6 @@ async function endLiveAudioPresentation() {
     setSharedRendererState({ liveAudioQueueIndex: -1 });
     updateDynUI();
     send("localMediaState", 0, "stop");
-    removeFilenameFromTitlebar();
     setSharedRendererState({ masterPauseState: false });
     setSharedRendererState({ localTimeStampUpdateIsRunning: false });
     // The presentation no longer owns preview audio: re-enable the audio
@@ -2143,13 +2136,6 @@ async function playAudioOnlyLocally(startOverride = null) {
   }
   syncMediaLoopState({ notify: false });
   send("localMediaState", 0, "play");
-  if (source) {
-    try {
-      addFilenameToTitlebar(source);
-    } catch (err) {
-      console.error("Failed to update titlebar for audio-only:", err);
-    }
-  }
   syncPreviewAudioTrackState();
   updateDynUI();
   try {
@@ -2316,7 +2302,7 @@ async function createMediaWindow(options) {
     showGnomeToast("Could not load the scheduled song");
     return false;
   }
-  const pptxItem = { path: mediaFile, type: "pptx" };
+  const pptxItem = presentationQueueItem ?? { path: mediaFile, type: "pptx" };
   const pptxStart = isPptxFile && await pptxPositionForItem(pptxItem);
   if (isPptxFile && (!pptxStart || !transitionStillOwnsItem())) return false;
 

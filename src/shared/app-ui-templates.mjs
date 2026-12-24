@@ -291,43 +291,45 @@ export function generateMediaFormHTML() {
         
         <div id="songsWorkspace" class="songs-workspace" hidden>
           <aside class="songs-workspace__navigator" aria-label="Songs navigator">
-            <div class="songs-workspace__nav-header">
-              <span class="songs-workspace__heading">Songs</span>
-              <div class="songs-workspace__nav-actions">
-                <button type="button" id="importSongBtn" class="songs-icon-btn" title="Import songs" aria-label="Import songs">
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4 1.5h5.5L13 5v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-13z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9.5 1.5v3.5h3.5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1 8h5M4 5.5L6.5 8 4 10.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                </button>
-                <button type="button" id="newSongBtn" class="songs-icon-btn songs-icon-btn--suggested" title="New song" aria-label="New song">
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+            <div class="songs-workspace__browser-tools">
+              <div class="songs-workspace__nav-header">
+                <span class="songs-workspace__heading">Songs</span>
+                <div class="songs-workspace__nav-actions">
+                  <button type="button" id="importSongBtn" class="songs-icon-btn" title="Import songs" aria-label="Import songs">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4 1.5h5.5L13 5v9.5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-13z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9.5 1.5v3.5h3.5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M1 8h5M4 5.5L6.5 8 4 10.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <button type="button" id="newSongBtn" class="songs-icon-btn songs-icon-btn--suggested" title="New song" aria-label="New song">
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="songs-search-field">
+                <svg class="songs-search-field__icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <input type="text" id="songsSearchInput" placeholder="Search songs…" aria-label="Search songs">
+                <button type="button" id="songsSearchClearBtn" class="songs-search-field__clear" aria-label="Clear search" hidden>
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 4l6 6M10 4l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                 </button>
               </div>
-            </div>
-            <div class="songs-search-field">
-              <svg class="songs-search-field__icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              <input type="text" id="songsSearchInput" placeholder="Search songs…" aria-label="Search songs">
-              <button type="button" id="songsSearchClearBtn" class="songs-search-field__clear" aria-label="Clear search" hidden>
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 4l6 6M10 4l-6 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-              </button>
-            </div>
-            <div id="songsBulkActions" class="songs-bulk-actions" hidden>
-              <span id="songsBulkCount" class="songs-bulk-actions__count">0 selected</span>
-              <select id="songsBulkMoveFolder" aria-label="Move selected songs to folder">
-                <option value="">Move to folder…</option>
-                <option value="__unfiled__">Default</option>
-              </select>
-              <button type="button" id="songsBulkMoveBtn" class="pill-button">Move</button>
-              <button type="button" id="songsBulkScheduleBtn" class="pill-button">Schedule</button>
-              <button type="button" id="songsBulkDeleteBtn" class="pill-button">Delete</button>
-              <button type="button" id="songsBulkClearBtn" class="pill-button">Clear</button>
-            </div>
-            <div class="songs-folder-panel" aria-label="Song folders">
-              <div class="songs-folder-panel__header">
-                <span class="songs-folder-panel__title">Folders</span>
-                <button type="button" id="newSongFolderBtn" class="songs-icon-btn songs-icon-btn--small" title="New folder" aria-label="New folder">
-                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                </button>
+              <div id="songsBulkActions" class="songs-bulk-actions" hidden>
+                <span id="songsBulkCount" class="songs-bulk-actions__count">0 selected</span>
+                <select id="songsBulkMoveFolder" aria-label="Move selected songs to folder">
+                  <option value="">Move to folder…</option>
+                  <option value="__unfiled__">Default</option>
+                </select>
+                <button type="button" id="songsBulkMoveBtn" class="pill-button">Move</button>
+                <button type="button" id="songsBulkScheduleBtn" class="pill-button">Schedule</button>
+                <button type="button" id="songsBulkDeleteBtn" class="pill-button">Delete</button>
+                <button type="button" id="songsBulkClearBtn" class="pill-button">Clear</button>
               </div>
-              <div id="songsFolderList" class="songs-folder-list" role="listbox" aria-label="Song folders"></div>
+              <div class="songs-folder-panel" aria-label="Song folders">
+                <div class="songs-folder-panel__header">
+                  <span class="songs-folder-panel__title">Folders</span>
+                  <button type="button" id="newSongFolderBtn" class="songs-icon-btn songs-icon-btn--small" title="New folder" aria-label="New folder">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M6 1v10M1 6h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                  </button>
+                </div>
+                <div id="songsFolderList" class="songs-folder-list" role="listbox" aria-label="Song folders"></div>
+              </div>
             </div>
             <div id="songsList" class="songs-list" role="listbox">
                <span class="list-placeholder-title">No songs found</span>
@@ -343,7 +345,7 @@ export function generateMediaFormHTML() {
               </form>
             </div>
           </aside>
-          <div id="songSidebarResizeHandle" class="song-sidebar-resize-handle" role="separator" aria-label="Resize song slides pane" aria-orientation="vertical" tabindex="0"></div>
+          <div id="songSidebarResizeHandle" class="song-sidebar-resize-handle" role="separator" aria-label="Resize songs browser pane" aria-orientation="horizontal" tabindex="0"></div>
           <section class="songs-workspace__main" aria-label="Songs preview">
              <div class="songs-workspace__toolbar">
                <span id="songsWorkspaceTitle" class="songs-workspace__title">Select a Song</span>

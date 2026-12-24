@@ -173,7 +173,6 @@ import {
   recheckMissingItemForTake,
   refreshPreviewControlsForCurrentMedia,
   refreshStageNotesForLiveItem,
-  removeFilenameFromTitlebar,
   renderQueue,
   resetAudienceOutputHold,
   resetCountdownSync,
@@ -622,6 +621,7 @@ async function restorePreviewCueAfterPresentationStopped() {
     const resolvedPath = await resolveQueueItemMediaPath(cue.item);
     if (currentCueIndex() < 0) return true;
     await loadPptxPreview(cue.item.path, {
+      queueItem: cue.item,
       resolvedPath,
       startSlide: pptxStartSlideForItem(cue.item),
     });
@@ -841,6 +841,7 @@ async function loadQueueItemIntoPreviewCue(index) {
     const resolvedPath = await resolveQueueItemMediaPath(item);
     if (previewCueIndexForItem(item, token) < 0) return;
     await loadPptxPreview(item.path, {
+      queueItem: item,
       resolvedPath,
       preserveLiveAudio: isLocalAppWindowPresentationActive(),
       preserveLiveVideo: isQueuePresentationActive() && isQueueItemVideo(currentLiveQueueItem()),
@@ -1049,7 +1050,6 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
       }
     }
     send("localMediaState", 0, "stop");
-    removeFilenameFromTitlebar();
     setSharedRendererState({ playingMediaAudioOnly: false });
     setSharedRendererState({ audioOnlyFile: false });
     setSharedRendererState({ isActiveMediaWindowCache: false });
@@ -1149,7 +1149,6 @@ async function stopQueuePresentationUserClosed() {
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
-    removeFilenameFromTitlebar();
     syncPreviewMediaAfterPresentationStateChange();
     return;
   }
@@ -1181,7 +1180,6 @@ async function stopQueuePresentationUserClosed() {
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
-    removeFilenameFromTitlebar();
     setMediaCountdownText("");
     syncPreviewMediaAfterPresentationStateChange();
     return;
@@ -1197,7 +1195,6 @@ async function stopQueuePresentationUserClosed() {
   updatePlayButtonOnMediaWindow();
   setSharedRendererState({ masterPauseState: false });
   saveMediaFile();
-  removeFilenameFromTitlebar();
   setMediaCountdownText("");
   syncPreviewMediaAfterPresentationStateChange();
 }
@@ -1419,6 +1416,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
     opts?.skipNetworkPreviewLoad === true && itemIsNetworkVideo && !itemIsAudio;
   if (itemIsPptx) {
     await loadPptxPreview(item.path, {
+      queueItem: item,
       resolvedPath: resolvedItemPath,
       pptxPosition: opts?.pptxPosition,
       startSlide: Number.isFinite(opts?.pptxStartSlide) ? opts.pptxStartSlide : undefined,
@@ -2621,7 +2619,6 @@ async function handleMediaWindowClosed(event, id) {
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
-    removeFilenameFromTitlebar();
     syncPreviewMediaAfterPresentationStateChange();
     return;
   }
@@ -2646,7 +2643,6 @@ async function handleMediaWindowClosed(event, id) {
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
-    removeFilenameFromTitlebar();
     setMediaCountdownText("");
     syncPreviewMediaAfterPresentationStateChange();
     return;
@@ -2661,7 +2657,6 @@ async function handleMediaWindowClosed(event, id) {
   updatePlayButtonOnMediaWindow();
   setSharedRendererState({ masterPauseState: false });
   saveMediaFile();
-  removeFilenameFromTitlebar();
   setMediaCountdownText("");
   syncPreviewMediaAfterPresentationStateChange();
 }

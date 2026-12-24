@@ -112,3 +112,74 @@ for (const packMedia of [false, true]) {
     }
   });
 }
+
+test("a missing linked image cannot inherit the next asset's path on resave", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-missing-link-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "service.emproj");
+  const first = path.join(root, "first.png");
+  const second = path.join(root, "second.png");
+  await writeFile(first, "first");
+  await writeFile(second, "second");
+  await saveEmprojSnapshot(project, { mediaQueue: [{
+    type: "deck", path: "deck://test", source: { kind: "deck", deckId: "test" },
+    deckSnapshot: {
+      id: "test", theme: { backgroundPath: first },
+      pages: [{ id: "page", background: { path: first }, objects: [
+        { type: "image", image: { path: first } },
+        { type: "image", image: { path: second } },
+      ] }],
+    },
+  }] });
+  await rm(first);
+  const missing = await loadEmprojSnapshot(project);
+  t.after(() => cleanupExtractedProjectMedia(missing));
+  await saveEmprojSnapshot(project, missing);
+  await writeFile(first, "restored");
+  const restored = await loadEmprojSnapshot(project);
+  t.after(() => cleanupExtractedProjectMedia(restored));
+  const deck = restored.mediaQueue[0].deckSnapshot;
+  assert.equal(deck.theme.backgroundPath, first);
+  assert.equal(deck.pages[0].background.path, first);
+  assert.deepEqual(deck.pages[0].objects.map(obj => obj.image.path), [first, second]);
+});
+
+test("an oversized archive cannot replace the last readable project", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-save-budget-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "service.emproj");
+  await saveEmprojSnapshot(project, { mediaQueue: [] });
+  const before = await readFile(project);
+  // One document per deck plus the six root entries exceeds the 10,000 entry limit.
+  const mediaQueue = Array.from({ length: 9995 }, (_, i) => ({
+    type: "deck", path: "deck://" + i, source: { kind: "deck", deckId: String(i) },
+    deckSnapshot: { id: String(i), pages: [{ id: "page" }] },
+  }));
+  await assert.rejects(saveEmprojSnapshot(project, { mediaQueue }), /too many entries/);
+  assert.deepEqual(await readFile(project), before);
+});
+
+test("project transitions retain independent overrides and only autosaves retain navigation", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-recovery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const image = path.join(root, "cue.png");
+  await writeFile(image, "image");
+  const transitions = [
+    { durationMs: 200 }, { effect: "fade" },
+    { effect: "wipe-right", durationMs: 800, easing: "ease-in", ramp: 0.4, lockBackground: true, mirrorEasing: false },
+  ];
+  const snapshot = {
+    mediaQueue: transitions.map(transition => ({ type: "image", path: image, transition })),
+    currentMode: 1, currentQueueIndex: 1, previewCueIndex: 2,
+  };
+  for (const autosave of [true, false]) {
+    const project = path.join(root, "service.emproj");
+    await saveEmprojSnapshot(project, snapshot, {}, { autosave });
+    const restored = await loadEmprojSnapshot(project);
+    t.after(() => cleanupExtractedProjectMedia(restored));
+    assert.deepEqual(restored.mediaQueue.map(item => item.transition), transitions);
+    assert.equal(restored.currentMode, autosave ? 1 : 0);
+    assert.equal(restored.currentQueueIndex, autosave ? 1 : -1);
+    assert.equal(restored.previewCueIndex, autosave ? 2 : -1);
+  }
+});
