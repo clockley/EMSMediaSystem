@@ -212,6 +212,7 @@ let bibleLowerThirdPreviewSourceKey = "";
 let biblePurgeGeneration = 0;
 
 let biblePreviewRenderToken = 0;
+let bibleLiveSyncPending = 0;
 let bibleAudienceOutputUpdateToken = 0;
 const bibleScheduleInsertionCoalescer = createAsyncActionCoalescer();
 let bibleVerseNavigationTail = Promise.resolve();
@@ -1591,7 +1592,9 @@ function selectScriptureResolvedSlide(entry, presentation, slideId) {
       lowerThirdSlideId: lowerThirdSlide?.slideId || null,
     });
   }
-  applyBiblePreview(entry);
+  applyBiblePreview(entry, {
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   saveMediaFile();
   syncActiveScheduledBiblePresentation();
   void syncShowNowBiblePresentation().catch(console.error);
@@ -1703,14 +1706,20 @@ function syncBibleShowNowButton(live) {
     : "Present this Scripture on the audience display";
 }
 
-function syncBibleOperatorPreviewState(previewMessage = null) {
+function syncBibleOperatorPreviewState(previewMessage = null, { preserveLive = false } = {}) {
   const shell = document.getElementById("bibleAudiencePreviewShell");
   if (!shell) return false;
   const message = previewMessage || buildBibleTextMessage(bibleDesignerState, {
     look: SCRIPTURE_LOOK_FULLSCREEN,
   });
   const hasCue = Boolean(String(message?.bodyText || message?.text || "").trim());
-  const live = hasCue && bibleAudiencePreviewIsLive(message);
+  const wasLive = Boolean(
+    document.getElementById("bibleShowNowBtn")?.classList.contains("is-live-status"),
+  );
+  const live = hasCue && (
+    bibleAudiencePreviewIsLive(message) ||
+    ((preserveLive || bibleLiveSyncPending > 0) && wasLive && isBiblePresentationActive())
+  );
   renderOperatorPreviewState(shell, { live, cued: hasCue });
   syncBibleShowNowButton(live);
   syncBibleVerseListSelection();
@@ -1899,7 +1908,7 @@ function applyBiblePreview(entry = bibleDesignerState, opts = {}) {
   );
   applyOperatorSelectionContrast(audienceRender, audienceMessage);
   markAudiencePreviewTextSelection(audienceText, lowerThirdMessage?.bodyText);
-  syncBibleOperatorPreviewState(audienceMessage);
+  syncBibleOperatorPreviewState(audienceMessage, { preserveLive: Boolean(opts.preserveLive) });
   reportWebBiblePreviewUsage(audienceMessage);
   if (lowerThirdEnabled && lowerThirdMessage) {
     const lowerThirdLive = Boolean(
@@ -2075,7 +2084,10 @@ async function commitBibleDesignerRenderState({ rebuildLowerThird = false } = {}
     bibleDesignerState.lowerThirdSegmentIndex = 0;
     bibleDesignerState.currentLowerThirdSlideId = null;
   }
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (await syncBibleDesignerStateToPreviewedQueueItem()) {
     saveMediaFile();
   }
@@ -2194,7 +2206,10 @@ async function setBibleLowerThirdSegmentIndex(index) {
     bibleDesignerState,
     updatedAudienceMessage.resolvedPresentation,
   );
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: Boolean(audienceSlideChanged && targetIsLive && stateOwnsTarget),
+  });
   persistBibleLowerThirdCueState();
   if (audienceSlideChanged && targetIsLive && stateOwnsTarget) {
     const expectedRevision = scripturePresentation.state.revision;
@@ -2323,9 +2338,13 @@ function navigateBibleVerse(direction) {
     owner = selectionKey();
     await renderBibleVerseList();
     if (!isCurrent()) return false;
-    applyBiblePreview(bibleDesignerState, { show: false });
+    const followLive = Boolean(follow.checked && isScripturePresentationLive());
+    applyBiblePreview(
+      bibleDesignerState,
+      followLive ? { show: false, preserveLive: true } : { show: false },
+    );
     scrollBibleViewerToCurrentVerse();
-    if (follow.checked && isScripturePresentationLive()) {
+    if (followLive) {
       return performShowBibleTextNow({ isCurrent, followLive: true });
     }
     return true;
@@ -2426,7 +2445,10 @@ async function advanceBibleDesignerToNextVerse() {
   bibleVerseSelection.anchor = nextEntry.verse;
   syncBibleSelectorsFromState();
   void renderBibleVerseList();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   window.requestAnimationFrame(scrollBibleViewerToCurrentVerse);
   if (await syncBibleDesignerStateToPreviewedQueueItem()) {
     saveMediaFile();
@@ -2942,7 +2964,10 @@ async function setBiblePreviewText(reference, text, opts = {}) {
     currentLowerThirdSlideId: null,
     ...getBibleDesignerStyle(),
   });
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   syncActiveScheduledBiblePresentation();
   void syncShowNowBiblePresentation().catch(console.error);
   return Boolean(bibleDesignerState.text);
@@ -3420,7 +3445,10 @@ async function applySelectedBibleVersePreview({ liveSync = true } = {}) {
   Object.assign(bibleDesignerState, selectedEntry);
   const referenceInput = document.getElementById("bibleReferenceInput");
   if (referenceInput) referenceInput.value = selectedEntry.reference;
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: Boolean(liveSync) && typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (liveSync) {
     syncActiveScheduledBiblePresentation();
     void syncShowNowBiblePresentation().catch(console.error);
@@ -3485,7 +3513,10 @@ async function refreshBibleLookupPreview(opts = {}) {
     setBibleVerseSelectionFromEntry(result);
     syncBibleVerseListSelection();
   }
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: opts.liveSync !== false && typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (opts.liveSync !== false) {
     syncActiveScheduledBiblePresentation();
     void syncShowNowBiblePresentation().catch(console.error);
@@ -4654,7 +4685,10 @@ async function applyBibleBackgroundToAllProjectText() {
   });
 
   renderQueue();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (commitProjectStyle || changedCount > 0) {
     void saveCurrentProjectInStorageMode({ quiet: true });
   }
@@ -4696,7 +4730,10 @@ async function applyBibleTextColorToAllProjectText() {
   });
 
   renderQueue();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (commitProjectStyle || changedCount > 0) {
     void saveCurrentProjectInStorageMode({ quiet: true });
   }
@@ -4740,7 +4777,10 @@ async function applyBibleFontToAllProjectText() {
   });
 
   renderQueue();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (commitProjectStyle || changedCount > 0) {
     void saveCurrentProjectInStorageMode({ quiet: true });
   }
@@ -4783,7 +4823,10 @@ async function applyBibleFontSizeToAllProjectText() {
   });
 
   renderQueue();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (commitProjectStyle || changedCount > 0) {
     void saveCurrentProjectInStorageMode({ quiet: true });
   }
@@ -4883,7 +4926,10 @@ async function applyBibleStyleToScheduledText() {
   });
 
   renderQueue();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   if (changedCount > 0) {
     void saveCurrentProjectInStorageMode({ quiet: true });
   }
@@ -4939,41 +4985,47 @@ async function syncShowNowBiblePresentation() {
   ) {
     return false;
   }
-  const entry = await currentBibleTextOnlyEntry();
-  if (!entry) return false;
-  const transientEntry = bibleEntryWithShowNowStyle(entry);
-  const audienceLive = isBibleShowNowLiveMode();
-  const lowerThirdLive = hasLowerThirdOutputSelected();
-  const presentationRevision = beginScriptureTake(transientEntry.bible, {
-    audience: audienceLive,
-    lowerThird: lowerThirdLive,
-  });
-  let audienceUpdated = false;
-  let lowerThirdUpdated = false;
-  if (isBibleShowNowLiveMode()) {
-    audienceUpdated = await sendBibleTextToOutput(
-      transientEntry.bible,
-      presentationRevision,
-    );
-  }
-  if (hasLowerThirdOutputSelected()) {
-    lowerThirdUpdated = await ensureBibleLowerThirdOutput(
-      transientEntry.bible,
-      presentationRevision,
-    );
-  }
-  confirmScriptureTake(presentationRevision, {
-    audience: audienceUpdated === true,
-    lowerThird: lowerThirdUpdated === true,
-  });
-  if (audienceUpdated || lowerThirdUpdated) {
-    setSharedRendererState({ liveTextTitle: entry.name || entry.bible?.reference || "" });
-    if (!audienceLive && lowerThirdLive && lowerThirdUpdated) {
-      void syncStageContentFromQueueItem(transientEntry).catch(() => {});
+  bibleLiveSyncPending++;
+  try {
+    const entry = await currentBibleTextOnlyEntry();
+    if (!entry) return false;
+    const transientEntry = bibleEntryWithShowNowStyle(entry);
+    const audienceLive = isBibleShowNowLiveMode();
+    const lowerThirdLive = hasLowerThirdOutputSelected();
+    const presentationRevision = beginScriptureTake(transientEntry.bible, {
+      audience: audienceLive,
+      lowerThird: lowerThirdLive,
+    });
+    let audienceUpdated = false;
+    let lowerThirdUpdated = false;
+    if (isBibleShowNowLiveMode()) {
+      audienceUpdated = await sendBibleTextToOutput(
+        transientEntry.bible,
+        presentationRevision,
+      );
     }
-    updateDynUI();
+    if (hasLowerThirdOutputSelected()) {
+      lowerThirdUpdated = await ensureBibleLowerThirdOutput(
+        transientEntry.bible,
+        presentationRevision,
+      );
+    }
+    confirmScriptureTake(presentationRevision, {
+      audience: audienceUpdated === true,
+      lowerThird: lowerThirdUpdated === true,
+    });
+    if (audienceUpdated || lowerThirdUpdated) {
+      setSharedRendererState({ liveTextTitle: entry.name || entry.bible?.reference || "" });
+      if (!audienceLive && lowerThirdLive && lowerThirdUpdated) {
+        void syncStageContentFromQueueItem(transientEntry).catch(() => {});
+      }
+      updateDynUI();
+    }
+    return true;
+  } finally {
+    bibleLiveSyncPending = Math.max(0, bibleLiveSyncPending - 1);
+    if (bibleLiveSyncPending === 0) syncBibleOperatorPreviewState();
   }
-  return true;
 }
 
 function syncActiveScheduledBiblePresentation() {
@@ -4999,140 +5051,151 @@ function showBibleTextNow() {
 }
 
 async function performShowBibleTextNow({ isCurrent = () => true, followLive = false } = {}) {
-  const entry = await currentBibleTextOnlyEntry();
-  if (!isCurrent()) return false;
-  if (!entry) {
-    showGnomeToast("Choose Bible text to show");
-    return false;
-  }
-  const transientEntry = bibleEntryWithShowNowStyle(entry);
-  const sourceOwner = scripturePresentationSource(transientEntry.bible).id;
-  let wantsAudience = followLive ? isBiblePresentationActive() : hasAudienceOutputSelected();
-  const wantsLowerThird = followLive
-    ? bibleLowerThirdOutputActive && activeLowerThirdContentType === "bible"
-    : hasLowerThirdOutputSelected();
-  if (!wantsAudience && !wantsLowerThird) {
-    if (followLive) return false;
-    wantsAudience = Boolean(await requestAudienceOutputDevice({ invoke }));
-    if (!wantsAudience) return false;
-  }
-  if (!isCurrent() || scripturePresentationSource(bibleDesignerState).id !== sourceOwner) {
-    return false;
-  }
-  if (followLive && !wantsAudience) {
-    // A Scripture lower third can accompany unrelated audience content.
-    // Updating that layer must preserve the audience queue and playback owner.
-    return sendBibleLowerThirdTextToOutput(transientEntry.bible, undefined, null,
-      () => isCurrent() && bibleLowerThirdOutputActive && activeLowerThirdContentType === "bible");
-  }
-  const previousQueueIndex = currentQueueIndex;
-  let presentationRevision = null;
-  let audienceStarted = false;
-  let lowerThirdStarted = false;
+  const trackLiveSync = Boolean(followLive && typeof bibleLiveSyncPending === "number");
+  if (trackLiveSync) bibleLiveSyncPending++;
   try {
-    setSharedRendererState({ mediaPlaybackEndedPending: false });
-    setSharedRendererState({ pendingQueueSwitchIndex: null });
-    setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
-    setSharedRendererState({ userStopPresentationPending: false });
-    setSharedRendererState({ currentQueueIndex: -1 });
-    presentationRevision = beginScriptureTake(transientEntry.bible, {
-      audience: wantsAudience,
-      lowerThird: wantsLowerThird,
-    });
-    lowerThirdStarted = wantsLowerThird
-      ? await ensureBibleLowerThirdOutput(transientEntry.bible, presentationRevision, isCurrent)
-      : false;
-    const shouldSlipstreamAudience = wantsAudience && isCurrent() && isActiveMediaWindow();
-    if (shouldSlipstreamAudience) {
-      const didSlipstream = await slipstreamBiblePresentation(
-        transientEntry.bible,
-        presentationRevision,
-        {
-          isCurrent: () => isCurrent() && (!followLive || isBiblePresentationActive()),
-          fallbackTextItem: followLive ? null : transientEntry,
+    const entry = await currentBibleTextOnlyEntry();
+    if (!isCurrent()) return false;
+    if (!entry) {
+      showGnomeToast("Choose Bible text to show");
+      return false;
+    }
+    const transientEntry = bibleEntryWithShowNowStyle(entry);
+    const sourceOwner = scripturePresentationSource(transientEntry.bible).id;
+    let wantsAudience = followLive ? isBiblePresentationActive() : hasAudienceOutputSelected();
+    const wantsLowerThird = followLive
+      ? bibleLowerThirdOutputActive && activeLowerThirdContentType === "bible"
+      : hasLowerThirdOutputSelected();
+    if (!wantsAudience && !wantsLowerThird) {
+      if (followLive) return false;
+      wantsAudience = Boolean(await requestAudienceOutputDevice({ invoke }));
+      if (!wantsAudience) return false;
+    }
+    if (!isCurrent() || scripturePresentationSource(bibleDesignerState).id !== sourceOwner) {
+      return false;
+    }
+    if (followLive && !wantsAudience) {
+      // A Scripture lower third can accompany unrelated audience content.
+      // Updating that layer must preserve the audience queue and playback owner.
+      return sendBibleLowerThirdTextToOutput(transientEntry.bible, undefined, null,
+        () => isCurrent() && bibleLowerThirdOutputActive && activeLowerThirdContentType === "bible");
+    }
+    const previousQueueIndex = currentQueueIndex;
+    let presentationRevision = null;
+    let audienceStarted = false;
+    let lowerThirdStarted = false;
+    try {
+      setSharedRendererState({ mediaPlaybackEndedPending: false });
+      setSharedRendererState({ pendingQueueSwitchIndex: null });
+      setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
+      setSharedRendererState({ userStopPresentationPending: false });
+      setSharedRendererState({ currentQueueIndex: -1 });
+      presentationRevision = beginScriptureTake(transientEntry.bible, {
+        audience: wantsAudience,
+        lowerThird: wantsLowerThird,
+      });
+      lowerThirdStarted = wantsLowerThird
+        ? await ensureBibleLowerThirdOutput(transientEntry.bible, presentationRevision, isCurrent)
+        : false;
+      const shouldSlipstreamAudience = wantsAudience && isCurrent() && isActiveMediaWindow();
+      if (shouldSlipstreamAudience) {
+        const didSlipstream = await slipstreamBiblePresentation(
+          transientEntry.bible,
+          presentationRevision,
+          {
+            isCurrent: () => isCurrent() && (!followLive || isBiblePresentationActive()),
+            fallbackTextItem: followLive ? null : transientEntry,
+            onAudienceStarted: () => {
+              audienceStarted = true;
+            },
+          },
+        );
+        if (didSlipstream) {
+          audienceStarted = true;
+          setSharedRendererState({ isPlaying: true });
+          setSharedRendererState({ isQueuePlaying: false });
+          setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
+          clearSongShowNowPresentation();
+          updateDynUI();
+          renderQueue();
+          syncStreamRendererPreviewCapture();
+          rememberRecentScripture(entry.bible);
+          confirmScriptureTake(presentationRevision, {
+            audience: true,
+            lowerThird: lowerThirdStarted,
+          });
+          return true;
+        }
+      }
+      if (wantsAudience && !followLive && isCurrent() && !shouldSlipstreamAudience) {
+        const createdAudience = await createMediaWindow({
+          textItem: transientEntry,
+          transientText: true,
+          presentationRevision,
           onAudienceStarted: () => {
             audienceStarted = true;
           },
-        },
-      );
-      if (didSlipstream) {
-        audienceStarted = true;
-        setSharedRendererState({ isPlaying: true });
-        setSharedRendererState({ isQueuePlaying: false });
-        setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
-        clearSongShowNowPresentation();
-        updateDynUI();
-        renderQueue();
-        syncStreamRendererPreviewCapture();
-        rememberRecentScripture(entry.bible);
-        confirmScriptureTake(presentationRevision, {
-          audience: true,
-          lowerThird: lowerThirdStarted,
         });
-        return true;
+        audienceStarted = audienceStarted || createdAudience === true;
+      }
+      if (!audienceStarted && !lowerThirdStarted) {
+        confirmScriptureTake(presentationRevision, {
+          audience: false,
+          lowerThird: false,
+        });
+        setSharedRendererState({ currentQueueIndex: previousQueueIndex });
+        renderQueue();
+        showGnomeToast("No Bible output started");
+        return false;
+      }
+      if (!audienceStarted && lowerThirdStarted) {
+        void syncStageContentFromQueueItem(transientEntry).catch(() => {});
+      }
+      setSharedRendererState({ activeMediaWindowContentType: audienceStarted ? "bible" : null });
+      setSharedRendererState({ isPlaying: true });
+      setSharedRendererState({ isQueuePlaying: false });
+      setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
+      clearSongShowNowPresentation();
+      setSharedRendererState({ isActiveMediaWindowCache: audienceStarted });
+      updateDynUI();
+      renderQueue();
+      rememberRecentScripture(entry.bible);
+      confirmScriptureTake(presentationRevision, {
+        audience: audienceStarted,
+        lowerThird: lowerThirdStarted,
+      });
+      return true;
+    } catch (err) {
+      console.error("Failed to show Bible text:", err);
+      showGnomeToast("Failed to show Bible text");
+      return false;
+    } finally {
+      const ownsPresentationTake =
+        presentationRevision !== null &&
+        scripturePresentation.state.status === "taking" &&
+        scripturePresentation.state.takeRevision === presentationRevision;
+      if (ownsPresentationTake) {
+        confirmScriptureTake(presentationRevision, {
+          audience: audienceStarted === true,
+          lowerThird: lowerThirdStarted === true,
+        });
+      }
+      if (
+        !audienceStarted &&
+        !lowerThirdStarted &&
+        (ownsPresentationTake || presentationRevision === null) &&
+        currentQueueIndex === -1
+      ) {
+        setSharedRendererState({ currentQueueIndex: previousQueueIndex });
+        renderQueue();
       }
     }
-    if (wantsAudience && !followLive && isCurrent() && !shouldSlipstreamAudience) {
-      const createdAudience = await createMediaWindow({
-        textItem: transientEntry,
-        transientText: true,
-        presentationRevision,
-        onAudienceStarted: () => {
-          audienceStarted = true;
-        },
-      });
-      audienceStarted = audienceStarted || createdAudience === true;
-    }
-    if (!audienceStarted && !lowerThirdStarted) {
-      confirmScriptureTake(presentationRevision, {
-        audience: false,
-        lowerThird: false,
-      });
-      setSharedRendererState({ currentQueueIndex: previousQueueIndex });
-      renderQueue();
-      showGnomeToast("No Bible output started");
-      return false;
-    }
-    if (!audienceStarted && lowerThirdStarted) {
-      void syncStageContentFromQueueItem(transientEntry).catch(() => {});
-    }
-    setSharedRendererState({ activeMediaWindowContentType: audienceStarted ? "bible" : null });
-    setSharedRendererState({ isPlaying: true });
-    setSharedRendererState({ isQueuePlaying: false });
-    setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
-    clearSongShowNowPresentation();
-    setSharedRendererState({ isActiveMediaWindowCache: audienceStarted });
-    updateDynUI();
-    renderQueue();
-    rememberRecentScripture(entry.bible);
-    confirmScriptureTake(presentationRevision, {
-      audience: audienceStarted,
-      lowerThird: lowerThirdStarted,
-    });
-    return true;
-  } catch (err) {
-    console.error("Failed to show Bible text:", err);
-    showGnomeToast("Failed to show Bible text");
-    return false;
   } finally {
-    const ownsPresentationTake =
-      presentationRevision !== null &&
-      scripturePresentation.state.status === "taking" &&
-      scripturePresentation.state.takeRevision === presentationRevision;
-    if (ownsPresentationTake) {
-      confirmScriptureTake(presentationRevision, {
-        audience: audienceStarted === true,
-        lowerThird: lowerThirdStarted === true,
-      });
-    }
-    if (
-      !audienceStarted &&
-      !lowerThirdStarted &&
-      (ownsPresentationTake || presentationRevision === null) &&
-      currentQueueIndex === -1
-    ) {
-      setSharedRendererState({ currentQueueIndex: previousQueueIndex });
-      renderQueue();
+    if (trackLiveSync) {
+      bibleLiveSyncPending = Math.max(0, bibleLiveSyncPending - 1);
+      if (bibleLiveSyncPending === 0 && typeof syncBibleOperatorPreviewState === "function") {
+        syncBibleOperatorPreviewState();
+      }
     }
   }
 }
@@ -5195,85 +5258,91 @@ async function syncLiveBiblePresentation() {
   if (!audienceLive && !bibleLowerThirdOutputActive && !hasLowerThirdOutputSelected()) {
     return false;
   }
-  const expectedRevision = ["live", "taking"].includes(scripturePresentation.state.status)
-    ? scripturePresentation.state.revision
-    : null;
-  const targetIsLiveItem = isBibleEditorTargetLiveItem();
-  const liveItemOwner =
-    targetIsLiveItem &&
-    isQueuePlaying &&
-    currentQueueIndex >= 0 &&
-    currentQueueIndex < mediaQueue.length &&
-    isQueueItemBible(mediaQueue[currentQueueIndex])
-      ? mediaQueue[currentQueueIndex]
+  bibleLiveSyncPending++;
+  try {
+    const expectedRevision = ["live", "taking"].includes(scripturePresentation.state.status)
+      ? scripturePresentation.state.revision
       : null;
-  const entry = targetIsLiveItem ? await currentBibleQueueEntry() : await currentBibleTextOnlyEntry();
-  if (!entry) return false;
-  if (
-    expectedRevision !== null &&
-    !scripturePresentation.isCurrentRevision(expectedRevision)
-  ) {
-    return false;
-  }
-  if (
-    targetIsLiveItem &&
-    liveItemOwner
-  ) {
-    const liveItem = liveItemOwner;
-    if (!(await bibleEntryMatchesQueueItem(entry.bible, liveItem))) {
-      return false;
-    }
-    const liveIndex = mediaQueue.indexOf(liveItem);
+    const targetIsLiveItem = isBibleEditorTargetLiveItem();
+    const liveItemOwner =
+      targetIsLiveItem &&
+      isQueuePlaying &&
+      currentQueueIndex >= 0 &&
+      currentQueueIndex < mediaQueue.length &&
+      isQueueItemBible(mediaQueue[currentQueueIndex])
+        ? mediaQueue[currentQueueIndex]
+        : null;
+    const entry = targetIsLiveItem ? await currentBibleQueueEntry() : await currentBibleTextOnlyEntry();
+    if (!entry) return false;
     if (
-      liveIndex < 0 ||
-      currentQueueIndex !== liveIndex ||
-      mediaQueue[liveIndex] !== liveItem ||
-      !isQueuePlaying ||
-      !isBibleEditorTargetLiveItem() ||
-      (expectedRevision !== null &&
-        !scripturePresentation.isCurrentRevision(expectedRevision))
+      expectedRevision !== null &&
+      !scripturePresentation.isCurrentRevision(expectedRevision)
     ) {
       return false;
     }
-  }
-  if (audienceLive) {
-    const audienceUpdated = await sendBibleTextToOutput(entry.bible, expectedRevision);
-    if (!audienceUpdated) return false;
-  }
-  if (targetIsLiveItem && liveItemOwner) {
-    const liveItem = liveItemOwner;
-    const liveIndex = mediaQueue.indexOf(liveItem);
     if (
-      liveIndex < 0 ||
-      currentQueueIndex !== liveIndex ||
-      mediaQueue[liveIndex] !== liveItem ||
-      !isQueuePlaying ||
-      !isBibleEditorTargetLiveItem() ||
-      (expectedRevision !== null &&
-        !scripturePresentation.isCurrentRevision(expectedRevision))
+      targetIsLiveItem &&
+      liveItemOwner
     ) {
-      return false;
+      const liveItem = liveItemOwner;
+      if (!(await bibleEntryMatchesQueueItem(entry.bible, liveItem))) {
+        return false;
+      }
+      const liveIndex = mediaQueue.indexOf(liveItem);
+      if (
+        liveIndex < 0 ||
+        currentQueueIndex !== liveIndex ||
+        mediaQueue[liveIndex] !== liveItem ||
+        !isQueuePlaying ||
+        !isBibleEditorTargetLiveItem() ||
+        (expectedRevision !== null &&
+          !scripturePresentation.isCurrentRevision(expectedRevision))
+      ) {
+        return false;
+      }
     }
-    const transitionOverride = normalizeItemSlideTransitionOverride(entry.bible.transition);
-    const { transition, ...bible } = entry.bible;
-    Object.assign(liveItem, {
-      path: entry.path,
-      name: entry.name,
-      type: "bible",
-      bible: { ...bible },
-    });
-    if (transitionOverride) {
-      liveItem.transition = transitionOverride;
-    } else {
-      delete liveItem.transition;
+    if (audienceLive) {
+      const audienceUpdated = await sendBibleTextToOutput(entry.bible, expectedRevision);
+      if (!audienceUpdated) return false;
     }
-    renderQueue();
-    saveMediaFile();
+    if (targetIsLiveItem && liveItemOwner) {
+      const liveItem = liveItemOwner;
+      const liveIndex = mediaQueue.indexOf(liveItem);
+      if (
+        liveIndex < 0 ||
+        currentQueueIndex !== liveIndex ||
+        mediaQueue[liveIndex] !== liveItem ||
+        !isQueuePlaying ||
+        !isBibleEditorTargetLiveItem() ||
+        (expectedRevision !== null &&
+          !scripturePresentation.isCurrentRevision(expectedRevision))
+      ) {
+        return false;
+      }
+      const transitionOverride = normalizeItemSlideTransitionOverride(entry.bible.transition);
+      const { transition, ...bible } = entry.bible;
+      Object.assign(liveItem, {
+        path: entry.path,
+        name: entry.name,
+        type: "bible",
+        bible: { ...bible },
+      });
+      if (transitionOverride) {
+        liveItem.transition = transitionOverride;
+      } else {
+        delete liveItem.transition;
+      }
+      renderQueue();
+      saveMediaFile();
+    }
+    if (hasLowerThirdOutputSelected()) {
+      await ensureBibleLowerThirdOutput(entry.bible, expectedRevision);
+    }
+    return true;
+  } finally {
+    bibleLiveSyncPending = Math.max(0, bibleLiveSyncPending - 1);
+    if (bibleLiveSyncPending === 0) syncBibleOperatorPreviewState();
   }
-  if (hasLowerThirdOutputSelected()) {
-    await ensureBibleLowerThirdOutput(entry.bible, expectedRevision);
-  }
-  return true;
 }
 
 async function insertBibleInSchedule() {
@@ -5550,35 +5619,46 @@ async function changeScheduledBibleVersion(item, path, chosen) {
   delete item.unavailableTranslation;
   renderQueue();
   scheduleAutosaveProjectState();
-  if (resolvedEntry) {
-    await pushLiveScheduledBibleVersion(item, resolvedEntry);
-  }
-  const latestIndex = mediaQueue.indexOf(item);
-  if (latestIndex === previewCueIndex) {
-    await loadQueueItemIntoPreviewCue(latestIndex);
-  } else {
-    const matchesLiveEditor =
-      isLive &&
-      previewCueIndex < 0 &&
-      isBibleWorkspaceVisible() &&
-      (mediaFile === path ||
-        (typeof isBibleEditorTargetLiveItem === "function" && isBibleEditorTargetLiveItem()));
-    if (matchesLiveEditor) {
-      await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
-    } else if (latestIndex === currentQueueIndex && previewCueIndex < 0 && mediaFile === path) {
-      if (isBibleWorkspaceVisible()) {
+  const trackLiveSync = Boolean(resolvedEntry && typeof bibleLiveSyncPending === "number");
+  if (trackLiveSync) bibleLiveSyncPending++;
+  try {
+    if (resolvedEntry) {
+      await pushLiveScheduledBibleVersion(item, resolvedEntry);
+    }
+    const latestIndex = mediaQueue.indexOf(item);
+    if (latestIndex === previewCueIndex) {
+      await loadQueueItemIntoPreviewCue(latestIndex);
+    } else {
+      const matchesLiveEditor =
+        isLive &&
+        previewCueIndex < 0 &&
+        isBibleWorkspaceVisible() &&
+        (mediaFile === path ||
+          (typeof isBibleEditorTargetLiveItem === "function" && isBibleEditorTargetLiveItem()));
+      if (matchesLiveEditor) {
         await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
-      } else {
+      } else if (latestIndex === currentQueueIndex && previewCueIndex < 0 && mediaFile === path) {
+        if (isBibleWorkspaceVisible()) {
+          await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
+        } else {
+          setSharedRendererState({ mediaFile: item.path });
+          mediaPlayerInputState.filePaths = [item.path];
+          updateQueueFileLabel(item.name);
+        }
+      } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === path) {
         setSharedRendererState({ mediaFile: item.path });
         mediaPlayerInputState.filePaths = [item.path];
         updateQueueFileLabel(item.name);
       }
-    } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === path) {
-      setSharedRendererState({ mediaFile: item.path });
-      mediaPlayerInputState.filePaths = [item.path];
-      updateQueueFileLabel(item.name);
+      void refreshStageNotesForLiveItem().catch(() => {});
     }
-    void refreshStageNotesForLiveItem().catch(() => {});
+  } finally {
+    if (trackLiveSync) {
+      bibleLiveSyncPending = Math.max(0, bibleLiveSyncPending - 1);
+      if (bibleLiveSyncPending === 0 && typeof syncBibleOperatorPreviewState === "function") {
+        syncBibleOperatorPreviewState();
+      }
+    }
   }
 }
 
@@ -5641,39 +5721,52 @@ async function changeScheduledBibleVersions(targets, chosenEntries) {
   invalidateQueueUndoToastAfterMutation();
   renderQueue();
   scheduleAutosaveProjectState();
-  for (const { item, resolvedEntry } of updated) {
-    if (resolvedEntry) {
-      await pushLiveScheduledBibleVersion(item, resolvedEntry);
-    }
-  }
+  const trackLiveSync = Boolean(
+    updated.some((entry) => entry.resolvedEntry) && typeof bibleLiveSyncPending === "number",
+  );
+  if (trackLiveSync) bibleLiveSyncPending++;
   let refreshedPreviewCue = false;
-  for (const { item, oldPath, wasLive } of updated) {
-    const index = mediaQueue.indexOf(item);
-    if (index < 0) continue;
-    if (index === previewCueIndex) {
-      refreshedPreviewCue = true;
-      await loadQueueItemIntoPreviewCue(index);
-    } else {
-      const matchesLiveEditor =
-        wasLive &&
-        previewCueIndex < 0 &&
-        isBibleWorkspaceVisible() &&
-        (mediaFile === oldPath ||
-          (typeof isBibleEditorTargetLiveItem === "function" && isBibleEditorTargetLiveItem()));
-      if (matchesLiveEditor) {
-        await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
-      } else if (index === currentQueueIndex && previewCueIndex < 0 && mediaFile === oldPath) {
-        if (isBibleWorkspaceVisible()) {
+  try {
+    for (const { item, resolvedEntry } of updated) {
+      if (resolvedEntry) {
+        await pushLiveScheduledBibleVersion(item, resolvedEntry);
+      }
+    }
+    for (const { item, oldPath, wasLive } of updated) {
+      const index = mediaQueue.indexOf(item);
+      if (index < 0) continue;
+      if (index === previewCueIndex) {
+        refreshedPreviewCue = true;
+        await loadQueueItemIntoPreviewCue(index);
+      } else {
+        const matchesLiveEditor =
+          wasLive &&
+          previewCueIndex < 0 &&
+          isBibleWorkspaceVisible() &&
+          (mediaFile === oldPath ||
+            (typeof isBibleEditorTargetLiveItem === "function" && isBibleEditorTargetLiveItem()));
+        if (matchesLiveEditor) {
           await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
-        } else {
+        } else if (index === currentQueueIndex && previewCueIndex < 0 && mediaFile === oldPath) {
+          if (isBibleWorkspaceVisible()) {
+            await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
+          } else {
+            setSharedRendererState({ mediaFile: item.path });
+            mediaPlayerInputState.filePaths = [item.path];
+            updateQueueFileLabel(item.name);
+          }
+        } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === oldPath) {
           setSharedRendererState({ mediaFile: item.path });
           mediaPlayerInputState.filePaths = [item.path];
           updateQueueFileLabel(item.name);
         }
-      } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === oldPath) {
-        setSharedRendererState({ mediaFile: item.path });
-        mediaPlayerInputState.filePaths = [item.path];
-        updateQueueFileLabel(item.name);
+      }
+    }
+  } finally {
+    if (trackLiveSync) {
+      bibleLiveSyncPending = Math.max(0, bibleLiveSyncPending - 1);
+      if (bibleLiveSyncPending === 0 && typeof syncBibleOperatorPreviewState === "function") {
+        syncBibleOperatorPreviewState();
       }
     }
   }
@@ -5744,7 +5837,10 @@ async function changeBiblePassageVersion(passage, { item, path, targets, recent 
   }
   await renderBibleVerseList(chapter);
   scrollBibleViewerToCurrentVerse();
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, {
+    show: false,
+    preserveLive: typeof biblePreviewMirrorsLiveOutput === "function" && biblePreviewMirrorsLiveOutput(),
+  });
   syncBibleSearchResultActiveState();
   if (bibleSearchState.active && bibleSearchState.scope === "current") scheduleBibleSearch(0);
   void syncShowNowBiblePresentation().catch(console.error);
@@ -7560,7 +7656,7 @@ async function remoteBibleChapter(version, book, chapter) {
 }
 
 /** Load an entry into the Bible workspace the way navigating to a verse does. */
-async function applyRemoteBibleEntry(entry, isCurrent = () => true) {
+async function applyRemoteBibleEntry(entry, isCurrent = () => true, { preserveLive = false } = {}) {
   const generation = biblePurgeGeneration;
   if (entry.version !== bibleDesignerState.version) setBibleDesignerVersion(entry.version);
   Object.assign(bibleDesignerState, entry, getBibleDesignerStyle());
@@ -7569,7 +7665,7 @@ async function applyRemoteBibleEntry(entry, isCurrent = () => true) {
   syncBibleSelectorsFromState();
   await renderBibleVerseList();
   if (generation !== biblePurgeGeneration || !isCurrent()) return;
-  applyBiblePreview(bibleDesignerState, { show: false });
+  applyBiblePreview(bibleDesignerState, preserveLive ? { show: false, preserveLive: true } : { show: false });
   scrollBibleViewerToCurrentVerse();
 }
 
@@ -7600,7 +7696,7 @@ async function remoteBiblePresent({ version, book, chapter, verses }) {
     },
     rows,
   );
-  await applyRemoteBibleEntry(entry);
+  await applyRemoteBibleEntry(entry, undefined, { preserveLive: isBiblePresentationActive() });
   if (generation !== biblePurgeGeneration) return false;
   return isScripturePresentationLive()
     ? performShowBibleTextNow({ followLive: true })
@@ -7658,7 +7754,7 @@ async function remoteScriptureStep(direction) {
     stillLive,
   );
   if (!next || !stillLive()) return false;
-  await applyRemoteBibleEntry(next, stillLive);
+  await applyRemoteBibleEntry(next, stillLive, { preserveLive: true });
   if (!stillLive()) return false;
   return performShowBibleTextNow({ isCurrent: stillLive, followLive: true });
 }
