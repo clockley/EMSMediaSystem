@@ -97,6 +97,7 @@ import {
   pendingQueueSwitchStartTime,
   playCurrentQueueItem,
   playingMediaAudioOnly,
+  presentationStartTimeForQueueItem,
   queueClearBlockedByLivePresentation,
   previewAudioCueIndex,
   previewCueIndex,
@@ -440,12 +441,27 @@ function setScheduleItemNoteOnStage(index, onStage) {
   updateQueueStartControls();
 }
 
-/**
- * Add note actions to an already-positioned schedule context menu (song,
- * Scripture, group, or generic item), then keep it inside the viewport.
- */
-function attachScheduleNoteMenuItems(menu, index) {
+/** Add shared schedule actions, then keep the expanded menu inside the viewport. */
+function attachScheduleMenuItems(menu, index) {
   if (!menu || menu.hidden || !queueIndexInRange(index)) return;
+  const item = mediaQueue[index];
+  if (!isQueueItemSection(item)) {
+    let take = menu.querySelector("[data-schedule-take-live]");
+    if (!take) {
+      take = document.createElement("button");
+      take.type = "button";
+      take.setAttribute("role", "menuitem");
+      take.dataset.scheduleTakeLive = "";
+      take.textContent = "Take Live";
+      menu.prepend(take);
+    }
+    take.disabled = !isScheduleItemCurrentlyPlayable(item);
+    take.onclick = () => {
+      menu.hidden = true;
+      // Schedule edits can move or remove the row while the menu is open.
+      requestQueueItemLive(mediaQueue.indexOf(item));
+    };
+  }
   if (!menu.querySelector("[data-schedule-note-menu]")) {
     const destructiveSeparator = menu.querySelector(
       ".song-context-menu__separator:not([data-schedule-note-menu])",
@@ -474,7 +490,6 @@ function attachScheduleNoteMenuItems(menu, index) {
       }
     });
   }
-  const item = mediaQueue[index];
   const hasNote = scheduleItemHasNote(item);
   const editButton = menu.querySelector('[data-schedule-note-action="edit"]');
   const stageButton = menu.querySelector('[data-schedule-note-action="stage"]');
@@ -659,9 +674,14 @@ function cancelPendingQueueItemActivation() {
 }
 
 function requestQueueItemLiveFromDoubleClick(index) {
+  if (!document.getElementById("doubleClickLive")?.checked) return;
+  requestQueueItemLive(index);
+}
+
+function requestQueueItemLive(index) {
   if (!queueIndexInRange(index)) return;
   const item = mediaQueue[index];
-  if (!document.getElementById("doubleClickLive")?.checked || !isScheduleItemCurrentlyPlayable(item)) return;
+  if (!isScheduleItemCurrentlyPlayable(item)) return;
   const requestTime = performance.now();
   if (
     queueItemLiveTakeInFlight ||
@@ -671,13 +691,12 @@ function requestQueueItemLiveFromDoubleClick(index) {
     return;
   }
 
-  // A first click may already have started an asynchronous preview load before
-  // the user's second click arrives. Invalidate it immediately so it cannot
-  // repaint the workspace or shared preview while the live take is starting.
+  // Capture the audio scrub before cancelling any outstanding preview load.
+  const startTime = presentationStartTimeForQueueItem(index);
   nextPreviewLoadToken();
   lastQueueItemLiveTakeRequest = { item, time: requestTime };
   queueItemLiveTakeInFlight = true;
-  void releaseOutputHoldsAndGoLiveQueueIndex(index)
+  void releaseOutputHoldsAndGoLiveQueueIndex(index, startTime)
     .catch((error) => {
       console.error("Failed to take the selected schedule item live:", error);
       showGnomeToast(error?.message || "Could not take the selected item live");
@@ -2168,7 +2187,7 @@ function showScheduleSongContextMenu(event, index) {
   const top = Math.max(8, Math.min(event.clientY, window.innerHeight - menuRect.height - 8));
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
-  attachScheduleNoteMenuItems(menu, index);
+  attachScheduleMenuItems(menu, index);
 }
 
 function ensureScheduleSectionContextMenu() {
@@ -2259,7 +2278,7 @@ function showScheduleSectionContextMenu(event, index, options = {}) {
   const top = Math.max(8, Math.min(requestedTop, window.innerHeight - menuRect.height - 8));
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
-  attachScheduleNoteMenuItems(menu, index);
+  attachScheduleMenuItems(menu, index);
 }
 
 async function resumeQueueFromManualBoundaryIfReady(index) {
@@ -2320,18 +2339,20 @@ function installMediaQueueListDelegation() {
     if (!row || !list.contains(row)) return;
     const index = Number.parseInt(row.getAttribute("data-queue-index"), 10);
     if (!queueIndexInRange(index)) return;
+    cancelPendingQueueItemActivation();
+    lastQueueItemClick = null;
     setSelectedQueueAnchor(index, { explicit: true });
     updateQueueSelectionVisual();
     if (isQueueItemBible(mediaQueue[index])) {
       showScheduleBibleContextMenu(event, index);
-      attachScheduleNoteMenuItems(document.getElementById("scheduleBibleContextMenu"), index);
+      attachScheduleMenuItems(document.getElementById("scheduleBibleContextMenu"), index);
     } else if (isQueueItemSection(mediaQueue[index])) {
       showScheduleSectionContextMenu(event, index);
     } else if (["song", "deck"].includes(mediaQueue[index]?.type)) {
       showScheduleSongContextMenu(event, index);
     } else {
       showScheduleItemContextMenu(event, index);
-      attachScheduleNoteMenuItems(document.getElementById("scheduleItemContextMenu"), index);
+      attachScheduleMenuItems(document.getElementById("scheduleItemContextMenu"), index);
     }
   });
   list.addEventListener("click", (e) => {

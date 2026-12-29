@@ -446,12 +446,15 @@ test("Schedule accepts drops from library cards, preview media, and the OS file 
   assert.match(chrome, /#mediaLibraryPreview/);
 });
 
-test("Media files can be added to the Schedule from a context menu", async () => {
+test("Media files can be taken live or added to the Schedule from a context menu", async () => {
   const workspace = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const css = await readFile(new URL("../src/main.css", import.meta.url), "utf8");
   assert.match(workspace, /function showMediaLibraryContextMenu\(/);
   assert.match(workspace, /function ensureMediaLibraryContextMenu\(/);
   assert.match(workspace, /menu\.className = "song-context-menu"/);
+  assert.match(workspace, /data-media-library-action="take-live">Take Live/);
+  assert.match(workspace, /take\.hidden = Boolean\(pickerRequest\)/);
+  assert.match(workspace, /if \(action === "take-live"\) void showItemNow\(item\)/);
   assert.match(workspace, /Add to Schedule/);
   assert.match(workspace, /pickerRequest \? "Choose" : "Add to Schedule"/);
   assert.match(workspace, /addEventListener\("contextmenu"/);

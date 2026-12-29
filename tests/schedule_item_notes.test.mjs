@@ -280,7 +280,7 @@ test("the note editor is modeless, keyboard-first, and never stops live output",
     const start = controller.indexOf(`function ${menu}`);
     assert.ok(start >= 0, menu);
     const end = controller.indexOf("\nfunction ", start + 1);
-    assert.match(controller.slice(start, end), /attachScheduleNoteMenuItems\(menu, index\)/, menu);
+    assert.match(controller.slice(start, end), /attachScheduleMenuItems\(menu, index\)/, menu);
   }
 });
 

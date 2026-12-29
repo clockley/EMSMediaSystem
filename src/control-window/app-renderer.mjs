@@ -1040,10 +1040,10 @@ function attachElectronBridge() {
         index = findQueueIndexByPath(localPath);
       }
       if (index < 0) throw new Error("Media item could not be added to the schedule");
-      await takeQueueItemLive(
+      await releaseOutputHoldsAndGoLiveQueueIndex(
         index,
-        queueItemCueStartTime(mediaQueue[index]),
-        { pptxPosition },
+        presentationStartTimeForQueueItem(index),
+        pptxPosition,
       );
     },
     isLivePresentationActive: () =>

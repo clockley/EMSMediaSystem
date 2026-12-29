@@ -1413,6 +1413,7 @@ function ensureMediaLibraryContextMenu() {
   menu.setAttribute("role", "menu");
   menu.hidden = true;
   menu.innerHTML = `
+    <button type="button" role="menuitem" data-media-library-action="take-live">Take Live</button>
     <button type="button" role="menuitem" data-media-library-action="add-schedule">Add to Schedule</button>
     <button type="button" role="menuitem" data-media-library-action="remove-missing" hidden>Remove Missing Entry</button>
   `;
@@ -1426,7 +1427,8 @@ function ensureMediaLibraryContextMenu() {
     hideMediaLibraryContextMenu();
     const action = button.getAttribute("data-media-library-action");
     if (!item) return;
-    if (action === "add-schedule") void addItemToSchedule(item);
+    if (action === "take-live") void showItemNow(item);
+    else if (action === "add-schedule") void addItemToSchedule(item);
     else if (action === "remove-missing") void removeMissingLibraryItem(item);
   });
 
@@ -1453,6 +1455,9 @@ function showMediaLibraryContextMenu(event, item) {
   event.stopPropagation();
   const menu = ensureMediaLibraryContextMenu();
   menu._mediaItem = item;
+  const take = menu.querySelector("[data-media-library-action='take-live']");
+  take.hidden = Boolean(pickerRequest);
+  take.disabled = !canTakeLibraryItemLive(item);
   const action = menu.querySelector("[data-media-library-action='add-schedule']");
   if (action) {
     action.disabled = item.availability !== MEDIA_AVAILABILITY.available || !item.localPath;
@@ -1523,11 +1528,19 @@ async function addItemToSchedule(item = selectedItem()) {
   bridge.showToast(`Added ${item.displayName} to the schedule`);
 }
 
+function canTakeLibraryItemLive(item) {
+  return !pickerRequest && item?.availability === MEDIA_AVAILABILITY.available &&
+    Boolean(item.localPath) && !bridge.isPathLive?.(item.localPath);
+}
+
 async function showItemNow(item = selectedItem()) {
-  if (!item || item.availability !== MEDIA_AVAILABILITY.available || !item.localPath) return;
-  const button = element("mediaLibraryShowNowBtn");
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
+  if (!canTakeLibraryItemLive(item)) return;
+  // A right click can target a different card from the one in the details pane.
+  const button = state.selectedId === item.id ? element("mediaLibraryShowNowBtn") : null;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  }
   try {
     let pptxPosition;
     if (item.localPath === presentationPreviewPath && presentationViewer) {
@@ -1546,10 +1559,8 @@ async function showItemNow(item = selectedItem()) {
     console.error("Failed to show Media item:", error);
     bridge.showToast("This media item could not be shown");
   } finally {
-    button.removeAttribute("aria-busy");
-    if (state.selectedId === item.id && !bridge.isPathLive?.(item.localPath)) {
-      button.disabled = false;
-    }
+    button?.removeAttribute("aria-busy");
+    if (button && state.selectedId === item.id) button.disabled = !canTakeLibraryItemLive(item);
   }
 }
 

@@ -8,7 +8,7 @@ import { syncPreviewMediaAudioTracks } from "../src/shared/preview-audio-tracks.
 
 const sourceFiles = await Promise.all([
   "app-renderer.mjs", "app-media-runtime.mjs", "app-presentation-playback.mjs",
-  "app-operator-chrome.mjs", "app-logo-hold.mjs",
+  "app-operator-chrome.mjs", "app-logo-hold.mjs", "app-schedule-controller.mjs",
 ].map((name) => readFile(new URL(`../src/control-window/${name}`, import.meta.url), "utf8")));
 
 // Execute complete production functions, without importing the renderer's DOM boot sequence.
@@ -256,6 +256,68 @@ for (const audio of [false, true]) {
     }
   }
 }
+
+function scheduleMenuHarness() {
+  const context = harness({ audio: true });
+  const { state } = context;
+  Object.assign(state, {
+    queueItemLiveTakeInFlight: false, lastQueueItemLiveTakeRequest: null,
+    SCHEDULE_DOUBLE_CLICK_WINDOW_MS: 650,
+    isQueueItemSection: (item) => item.type === "section",
+    isScheduleItemCurrentlyPlayable: (item) => !item.missing,
+    scheduleItemHasNote: () => false,
+  });
+  state.document.getElementById("doubleClickLive").checked = false;
+  state.document.createElement = () => ({ dataset: {}, setAttribute() {} });
+  vm.runInContext([
+    "queueIndexInRange", "attachScheduleMenuItems", "requestQueueItemLive",
+    "requestQueueItemLiveFromDoubleClick",
+  ].map(productionFunction).join("\n"), state);
+  const menu = {
+    querySelector(selector) {
+      if (selector === "[data-schedule-note-menu]") return {};
+      if (selector === "[data-schedule-take-live]") return this.take;
+      return null;
+    },
+    prepend(button) { this.take = button; },
+    getBoundingClientRect: () => ({ bottom: 0, right: 0 }),
+  };
+  return { ...context, menu };
+}
+
+test("right-click Take Live follows the chosen item and its audio seek with double-click off", async () => {
+  const { state, menu, elements, item, liveAudio } = scheduleMenuHarness();
+  item.cueStartTime = 8;
+  elements.get("timeline").value = 25;
+  elements.get("timeline").emit("input");
+  state.requestQueueItemLiveFromDoubleClick(0);
+  assert.equal(state.queueItemLiveTakeInFlight, false);
+  state.attachScheduleMenuItems(menu, 0);
+  assert.equal(menu.take.textContent, "Take Live");
+  assert.equal(menu.take.disabled, false);
+  state.mediaQueue.unshift({ ...item, path: "/other.mp3" });
+  menu.take.onclick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(menu.hidden, true);
+  assert.equal(state.currentQueueIndex, 1);
+  assert.equal(liveAudio.src, "file:///clip.mp3");
+  assert.equal(liveAudio.playedAt, 30);
+  assert.equal(item.cueStartTime, 8);
+});
+
+test("right-click Take Live skips groups, disables missing items and ignores removed targets", () => {
+  const { state, menu, item } = scheduleMenuHarness();
+  state.mediaQueue.push({ type: "section" }, { ...item, missing: true });
+  state.attachScheduleMenuItems(menu, 1);
+  assert.equal(menu.take, undefined);
+  state.attachScheduleMenuItems(menu, 2);
+  assert.equal(menu.take.disabled, true);
+  state.attachScheduleMenuItems(menu, 0);
+  assert.equal(menu.take.disabled, false);
+  state.mediaQueue[0] = { ...item, path: "/replacement.mp3" };
+  menu.take.onclick();
+  assert.equal(state.queueItemLiveTakeInFlight, false);
+});
 
 test("dragging to zero overrides the saved cue and rewinds a reused live audio source", async () => {
   const { state, liveAudio, elements, item } = harness({ audio: true, cue: true });

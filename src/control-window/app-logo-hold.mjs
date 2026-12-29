@@ -322,7 +322,7 @@ async function releaseOutputHoldsForRecovery() {
   return changed;
 }
 
-async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = null) {
+async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = null, pptxPosition) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
   const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
@@ -354,6 +354,7 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = null) {
         ? startTime
         : queueItemCueStartTime(item);
     return await takeQueueItemLive(currentIndex, itemStart, {
+      pptxPosition,
       onTaken: releaseBackground,
       skipLogoHoldPrep: true,
       clearOutputHold: true,
