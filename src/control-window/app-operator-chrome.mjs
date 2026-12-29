@@ -1586,6 +1586,7 @@ function installIPCHandler() {
       bindings: { song: theme.id, scripture: theme.id, text: theme.id, lowerThird: theme.id },
       snapshots: { [theme.id]: { theme } },
     } });
+    scheduleAutosaveProjectState();
     void applyThemeToLivePresentation(theme).catch(error => {
       console.error("Failed to apply theme to live presentation:", error);
       showGnomeToast("Theme saved, but the live output could not be updated");

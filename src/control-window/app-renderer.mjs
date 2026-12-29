@@ -1010,7 +1010,7 @@ function attachElectronBridge() {
   on("app-close-autosave-requested", (_event, requestId) => {
     send("app-close-autosave-progress", { requestId, phase: "received" });
     if (!shouldFlushProjectOnClose()) {
-      send("app-close-autosave-complete", { requestId, ok: true });
+      send("app-close-autosave-complete", { requestId, ok: true, skipped: true });
       return;
     }
     void flushAutosaveOnClose({

@@ -156,7 +156,7 @@ test("flushAutosaveOnClose reuses an identical in-flight or committed save and f
     projectSessionRevision: 1, currentMode: 0, currentQueueIndex: 0, previewCueIndex: -1,
     mediaQueue: [{ id: "cue-1", name: "first" }, { id: "cue-2", name: "second" }],
     projectQueueIdentitySteps: function* () {}, buildProjectQueueItemSnapshot: item => item,
-    buildProjectStateSnapshot: ({ queue }) => ({ mediaQueue: queue }),
+    buildProjectStateSnapshot: ({ queue }) => ({ currentQueueIndex: context.currentQueueIndex, mediaQueue: queue }),
     async invoke(channel, token) {
       if (channel === "begin-autosave-upload") return ++uploads;
       if (channel === "save-autosave-project-state") {
@@ -185,4 +185,91 @@ test("flushAutosaveOnClose reuses an identical in-flight or committed save and f
   context.currentQueueIndex = 1;
   await context.flushAutosaveOnClose();
   assert.deepEqual(commits, [1, 2], "must flush when navigation state changed after the last commit");
+});
+
+test("flushAutosaveOnClose flushes untracked edits made during an in-flight save", async () => {
+  const entered = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  const chunks = new Map();
+  const saved = [];
+  let uploads = 0;
+  const context = vm.createContext({
+    paintProjectStatus() {},
+    console, performance, setTimeout, clearTimeout, writeAutosaveChunks,
+    autosaveRevision: 0, committedAutosaveRevision: -1, autosaveInFlight: null,
+    projectHasChanges: async () => false, projectModified: false, currentProjectNeedsSaveAs: false,
+    autosaveWriteWaiters: [], autosaveWriteTimer: null, AUTOSAVE_WRITE_DEBOUNCE_MS: 0,
+    projectSessionRevision: 1, currentQueueIndex: 0,
+    mediaQueue: [{ id: "cue-1", cueVolume: 1 }],
+    projectQueueIdentitySteps: function* () {}, buildProjectQueueItemSnapshot: item => ({ ...item }),
+    buildProjectStateSnapshot: ({ queue }) => ({ currentQueueIndex: context.currentQueueIndex, mediaQueue: queue }),
+    async invoke(channel, token, chunk) {
+      if (channel === "begin-autosave-upload") {
+        chunks.set(++uploads, []);
+        return uploads;
+      }
+      if (channel === "append-autosave-chunk") {
+        chunks.get(token).push(chunk);
+      } else if (channel === "save-autosave-project-state") {
+        const parsed = JSON.parse(chunks.get(token).join(""));
+        saved.push({ idx: parsed.currentQueueIndex, vol: parsed.mediaQueue[0].cueVolume });
+        chunks.delete(token);
+        if (token === 1) {
+          entered.resolve();
+          await proceed.promise;
+        }
+        return { ok: true };
+      }
+    },
+  });
+  vm.runInContext(section("async function persistAutosave()", "async function stampBaseline") +
+    section("async function flushAutosaveOnClose(", "/** Re-stamp"), context);
+
+  const scheduled = context.scheduleAutosaveProjectState();
+  await entered.promise;
+  // Mutate both navigation and cueVolume without calling scheduleAutosaveProjectState.
+  context.currentQueueIndex = 1;
+  context.mediaQueue[0].cueVolume = 0.25;
+  const close = context.flushAutosaveOnClose();
+  proceed.resolve();
+  await Promise.all([scheduled, close]);
+  assert.deepEqual(saved, [
+    { idx: 0, vol: 1 },
+    { idx: 1, vol: 0.25 },
+  ], "must persist untracked mutations made while an earlier autosave was in flight");
+});
+
+test("flushAutosaveOnClose flushes a new project session even when revisions match", async () => {
+  const commits = [];
+  let uploads = 0;
+  const context = vm.createContext({
+    paintProjectStatus() {},
+    console, performance, setTimeout, clearTimeout, writeAutosaveChunks,
+    autosaveRevision: 1, committedAutosaveRevision: 1, autosaveInFlight: null,
+    projectHasChanges: async () => false, projectModified: false, currentProjectNeedsSaveAs: false,
+    autosaveWriteWaiters: [], autosaveWriteTimer: null, AUTOSAVE_WRITE_DEBOUNCE_MS: 0,
+    projectSessionRevision: 1,
+    mediaQueue: [{ id: "cue-1" }],
+    projectQueueIdentitySteps: function* () {}, buildProjectQueueItemSnapshot: item => item,
+    buildProjectStateSnapshot: ({ queue }) => ({ mediaQueue: queue }),
+    async invoke(channel, token) {
+      if (channel === "begin-autosave-upload") return ++uploads;
+      if (channel === "save-autosave-project-state") {
+        commits.push({ session: context.projectSessionRevision, token });
+        return { ok: true };
+      }
+    },
+  });
+  vm.runInContext(section("async function persistAutosave()", "async function stampBaseline") +
+    section("async function flushAutosaveOnClose(", "/** Re-stamp"), context);
+
+  await context.flushAutosaveOnClose();
+  assert.deepEqual(commits, [{ session: 1, token: 1 }]);
+
+  context.projectSessionRevision = 2;
+  await context.flushAutosaveOnClose();
+  assert.deepEqual(commits, [
+    { session: 1, token: 1 },
+    { session: 2, token: 2 },
+  ], "switching projectSessionRevision must flush even when autosaveRevision matches");
 });

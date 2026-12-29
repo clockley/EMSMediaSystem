@@ -671,10 +671,13 @@ async function sha256Buffer(buf) {
   return hash.digest("hex");
 }
 
-async function sha256File(filePath) {
+async function sha256File(filePath, onProgress = null) {
   const hash = createHash(SHA256_HASH_ALG);
   const input = createReadStream(filePath);
-  input.on("data", (chunk) => hash.update(chunk));
+  input.on("data", (chunk) => {
+    hash.update(chunk);
+    onProgress?.();
+  });
   await new Promise((resolve, reject) => {
     input.on("end", resolve);
     input.on("error", reject);
@@ -682,11 +685,12 @@ async function sha256File(filePath) {
   return hash.digest("hex");
 }
 
-function sha256Transform() {
+function sha256Transform(onProgress = null) {
   const hash = createHash(SHA256_HASH_ALG);
   const stream = new Transform({
     transform(chunk, _encoding, callback) {
       hash.update(chunk);
+      onProgress?.();
       callback(null, chunk);
     },
   });
@@ -1337,10 +1341,11 @@ async function copyStableMedia(source, destination, info) {
   }
 }
 
-async function copyStableMediaWithSha256(source, destination, info) {
+async function copyStableMediaWithSha256(source, destination, info, onProgress = null) {
   // Prefer an O(1) CoW clone when supported; otherwise compute SHA-256 while
   // streaming the copy so non-CoW filesystems avoid an extra full read pass.
   for (let attempt = 0; ; attempt++) {
+    if (attempt > 0) await rm(destination, { force: true }).catch(() => {});
     let sha256 = null;
     let cloned = false;
     if (typeof constants.COPYFILE_FICLONE_FORCE === "number") {
@@ -1352,7 +1357,7 @@ async function copyStableMediaWithSha256(source, destination, info) {
       }
     }
     if (!cloned) {
-      const hasher = sha256Transform();
+      const hasher = sha256Transform(onProgress);
       try {
         await pipeline(createReadStream(source), hasher.stream, createWriteStream(destination));
       } catch (err) {
@@ -1361,9 +1366,19 @@ async function copyStableMediaWithSha256(source, destination, info) {
       }
       sha256 = hasher.digest();
     }
-    const after = await stat(source);
+    onProgress?.();
+    let after;
+    try {
+      after = await stat(source);
+    } catch (err) {
+      await rm(destination, { force: true }).catch(() => {});
+      throw err;
+    }
     if (fileIdentityMatches(after, info)) return { info: after, sha256 };
-    if (attempt > 0) throw new Error(`Media changed while saving: ${source}`);
+    if (attempt > 0) {
+      await rm(destination, { force: true }).catch(() => {});
+      throw new Error(`Media changed while saving: ${source}`);
+    }
     info = after;
   }
 }
@@ -1854,9 +1869,10 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
   };
 }
 
-async function addZipFromBuffersAndFiles(targetZipPath, buffers, files, comment = "") {
+async function addZipFromBuffersAndFiles(targetZipPath, buffers, files, comment = "", onProgress = null) {
   await mkdir(path.dirname(targetZipPath), { recursive: true });
   const zipFile = new yazl.ZipFile();
+  if (onProgress) zipFile.outputStream.on("data", () => onProgress());
   const done = pipeline(zipFile.outputStream, createWriteStream(targetZipPath));
   zipFile.on("error", error => zipFile.outputStream.destroy(error));
   try {
@@ -1881,6 +1897,16 @@ async function saveEmprojSnapshotUnlocked(
   captureDir,
 ) {
   const packMedia = opts?.packMedia === true;
+  const rawOnProgress = typeof opts?.onProgress === "function" ? opts.onProgress : null;
+  let lastProgressAt = 0;
+  const reportProgress = rawOnProgress
+    ? () => {
+        const now = Date.now();
+        if (now - lastProgressAt < 1000) return;
+        lastProgressAt = now;
+        try { rawOnProgress(); } catch {}
+      }
+    : null;
   const applicationInfo = normalizeApplicationInfo(appInfo);
   const queue = Array.isArray(snapshot?.mediaQueue) ? snapshot.mediaQueue : [];
   prepareRuntimeQueueServiceGroups(queue);
@@ -1940,6 +1966,7 @@ async function saveEmprojSnapshotUnlocked(
   }
 
   async function registerAssetForPath(filePath, fallback = {}, { cue = false } = {}) {
+    reportProgress?.();
     if (!filePath || typeof filePath !== "string" || isRemoteMediaPath(filePath)) return null;
     const normalizedPath = /^file:\/\//i.test(filePath) ? fileUrlToPath(filePath) : filePath;
     const bundle = packMedia || fallback.forcePack === true;
@@ -2007,7 +2034,7 @@ async function saveEmprojSnapshotUnlocked(
     fileIndex.set(key, entry);
     if (bundle && info) {
       const captured = path.join(captureDir, assetId);
-      const copied = await copyStableMediaWithSha256(source, captured, info);
+      const copied = await copyStableMediaWithSha256(source, captured, info, reportProgress);
       info = copied.info;
       record.modifiedTime = statModifiedTime(info);
       const storedFallbackHash = storedFileHashFromRecord(fallback);
@@ -2023,8 +2050,12 @@ async function saveEmprojSnapshotUnlocked(
             if (pin) throw new Error(`Cannot verify pinned media: ${filePath}`, { cause: error });
             return undefined;
           });
-      const shaTask = copied.sha256 ? Promise.resolve(copied.sha256) : sha256File(captured);
-      const [fingerprint, integritySha256] = await Promise.all([hashTask, shaTask]);
+      const shaTask = copied.sha256 ? Promise.resolve(copied.sha256) : sha256File(captured, reportProgress);
+      const [hashResult, shaResult] = await Promise.allSettled([hashTask, shaTask]);
+      if (hashResult.status === "rejected") throw hashResult.reason;
+      if (shaResult.status === "rejected") throw shaResult.reason;
+      const fingerprint = hashResult.value;
+      const integritySha256 = shaResult.value;
       if (pin && fingerprint !== pin) throw new Error(`Pinned media does not match: ${filePath}`);
       const archivePath = bundledArchivePathForFile(normalizedPath, kind, index, record.originalName);
       entry.bundled = true;
@@ -2597,7 +2628,7 @@ async function saveEmprojSnapshotUnlocked(
     accountProjectArchiveEntry(budget, { uncompressedSize: buffer.length }, path);
   }
   for (const file of fileEntries) accountProjectArchiveEntry(budget, file, file.path);
-  await addZipFromBuffersAndFiles(tmpPath, zipBuffers, fileEntries, archiveComment);
+  await addZipFromBuffersAndFiles(tmpPath, zipBuffers, fileEntries, archiveComment, reportProgress);
   if (opts?.autosave !== true) {
     const backup = path.join(captureDir, "previous.zip");
     let hasPrevious = true;

@@ -195,8 +195,8 @@ async function loadEmprojSnapshotOffThread(projectPath) {
   return snapshot;
 }
 
-async function saveEmprojSnapshotOffThread(payload) {
-  return mainWorker.call("saveEmprojSnapshot", payload);
+async function saveEmprojSnapshotOffThread(payload, options) {
+  return mainWorker.call("saveEmprojSnapshot", payload, options);
 }
 
 async function importProjectBackgroundAudioOffThread(snapshot, source) {
@@ -265,6 +265,7 @@ const STAGE_DISPLAY_KEY = "lastStageDisplayIndex";
 const SWITCHER_CONNECTIONS_KEY = "switcherConnections";
 const ACTIVE_THEME_ID_KEY = "activeThemeId";
 let allowMainWindowClose = false;
+let acknowledgeAutosaveOnClose = false;
 let quitCleanupStarted = false;
 let quitCleanupComplete = false;
 const TIME_REMAINING_PORT_CHANNEL = "timeRemaining-port";
@@ -986,7 +987,7 @@ function createWindow() {
   win.on("closed", () => {
     // Only a confirmed close acknowledges the last committed session. The
     // before-quit cleanup flushes settings before terminating the process.
-    if (allowMainWindowClose && activeAutosaveId) {
+    if (allowMainWindowClose && acknowledgeAutosaveOnClose && activeAutosaveId) {
       settings.setSync("lastClosedAutosaveId", activeAutosaveId);
     }
     clearIdentifyDisplayBadges();
@@ -5438,7 +5439,7 @@ async function handleDiscardProjectFileOpen(event, payload = {}) {
   };
 }
 
-async function handleWriteProjectFile(_, payload) {
+async function handleWriteProjectFile(event, payload) {
   const filePath = typeof payload?.filePath === "string" ? payload.filePath : "";
   const data = typeof payload?.data === "string" ? payload.data : "";
   const mode = payload?.mode === "packed" ? "packed" : "working";
@@ -5446,6 +5447,10 @@ async function handleWriteProjectFile(_, payload) {
   if (!filePath) throw new Error("Invalid project path");
   const snapshot = payload?.snapshot;
   if (!data && (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot))) throw new Error("Project data is empty");
+  const sender = event?.sender || null;
+  const workerCallOptions = sender && typeof notifyCloseAutosaveActivity === "function"
+    ? { onProgress: () => notifyCloseAutosaveActivity(sender) }
+    : undefined;
   const result = await saveEmprojSnapshotOffThread({
     projectPath: filePath,
     ...(data ? { serializedSnapshot: data } : { snapshot }),
@@ -5455,7 +5460,7 @@ async function handleWriteProjectFile(_, payload) {
       packMedia: mode === "packed",
       stagingDir: mediaStagingDir(),
     },
-  });
+  }, workerCallOptions);
   const projectGuid = normalizeProjectGuid(result?.projectGuid);
   if (activateProject) {
     // The snapshot from open owns this session's extracted media until the next open.
@@ -5498,11 +5503,14 @@ async function handleWriteProjectFile(_, payload) {
   };
 }
 
-async function handleSaveAutosaveProjectState(token) {
+async function handleSaveAutosaveProjectState(token, sender = null) {
   const filePath = autosaveProjectFilePath();
+  const workerCallOptions = sender && typeof notifyCloseAutosaveActivity === "function"
+    ? { onProgress: () => notifyCloseAutosaveActivity(sender) }
+    : undefined;
   const result = await mainWorker.call("commitAutosave", {
     token, filePath, stagingDir: mediaStagingDir(), appInfo: projectWriterAppInfo(),
-  });
+  }, workerCallOptions);
   activeAutosaveId = token;
   if (typeof result.sourceProjectPath === "string") activeProjectPath = result.sourceProjectPath;
   activeProjectGuid = result.projectGuid;
@@ -6539,76 +6547,104 @@ async function handlePreflightCheckMedia(_, items) {
 
 function wireMainWindowCloseAutosave(mainWindow) {
   const CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS = 30000;
+  const MAX_STALLED_ACTIVE_SAVE_EXTENSIONS = 10;
   allowMainWindowClose = false;
+  if (typeof acknowledgeAutosaveOnClose !== "undefined") {
+    acknowledgeAutosaveOnClose = false;
+  }
   let closeRequestInProgress = false;
-
-  const requestAutosave = () => new Promise((resolve) => {
-    const requestId = randomUUID();
-    let settled = false;
-    let timer = null;
-    let timerGeneration = 0;
-    const onActivity = (sender) => {
-      if (sender === mainWindow.webContents) resetTimer();
-    };
-    const onAutosaveProgress = (event, payload) => {
-      if (event.sender !== mainWindow.webContents || payload?.requestId !== requestId) return;
-      resetTimer();
-    };
-    const onRenderProcessGone = () => {
-      finish({ ok: false, error: "The control window stopped responding while saving." });
-    };
-    const onClosed = () => {
-      finish({ ok: false, error: "The window closed before saving finished." });
-    };
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      timerGeneration += 1;
-      clearTimeout(timer);
-      ipcMain.removeListener("app-close-autosave-complete", onAutosaveComplete);
-      ipcMain.removeListener("app-close-autosave-progress", onAutosaveProgress);
-      if (typeof closeAutosaveActivityListeners !== "undefined") {
-        closeAutosaveActivityListeners.delete(onActivity);
-      }
-      mainWindow.webContents?.removeListener?.("render-process-gone", onRenderProcessGone);
-      mainWindow.removeListener?.("closed", onClosed);
-      resolve(result);
-    };
-    const resetTimer = () => {
-      if (settled) return;
-      const currentGeneration = ++timerGeneration;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (currentGeneration !== timerGeneration) return;
-        if (typeof hasActiveProjectSave === "function" && hasActiveProjectSave(mainWindow.webContents)) {
-          resetTimer();
-          return;
-        }
-        finish({ ok: false, error: "The save did not finish within 30 seconds." });
-      }, CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS);
-    };
-    const onAutosaveComplete = (event, result) => {
-      if (event.sender !== mainWindow.webContents || result?.requestId !== requestId) return;
-      finish(result?.ok === true
-        ? { ok: true }
-        : { ok: false, error: result?.error || "The project could not be saved." });
-    };
-    ipcMain.on("app-close-autosave-complete", onAutosaveComplete);
-    ipcMain.on("app-close-autosave-progress", onAutosaveProgress);
-    if (typeof closeAutosaveActivityListeners !== "undefined") {
-      closeAutosaveActivityListeners.add(onActivity);
-    }
-    mainWindow.webContents?.once?.("render-process-gone", onRenderProcessGone);
-    mainWindow.once?.("closed", onClosed);
-    resetTimer();
-    try {
-      mainWindow.webContents.send("app-close-autosave-requested", requestId);
-    } catch (error) {
-      finish({ ok: false, error: error?.message || String(error) });
-    }
+  let rendererGone = false;
+  const onWindowRendererGone = () => {
+    rendererGone = true;
+  };
+  mainWindow.webContents?.on?.("render-process-gone", onWindowRendererGone);
+  mainWindow.once?.("closed", () => {
+    mainWindow.webContents?.removeListener?.("render-process-gone", onWindowRendererGone);
   });
 
-  const finishClose = () => {
+  const requestAutosave = () => {
+    if (rendererGone || mainWindow.webContents?.isCrashed?.()) {
+      return Promise.resolve({ ok: false, error: "The control window stopped responding while saving." });
+    }
+    return new Promise((resolve) => {
+      const requestId = randomUUID();
+      let settled = false;
+      let timer = null;
+      let timerGeneration = 0;
+      let stalledActiveSaveExtensions = 0;
+      const onActivity = (sender) => {
+        if (sender === mainWindow.webContents) resetTimer();
+      };
+      const onAutosaveProgress = (event, payload) => {
+        if (event.sender !== mainWindow.webContents || payload?.requestId !== requestId) return;
+        resetTimer();
+      };
+      const onRenderProcessGone = () => {
+        rendererGone = true;
+        finish({ ok: false, error: "The control window stopped responding while saving." });
+      };
+      const onClosed = () => {
+        finish({ ok: false, error: "The window closed before saving finished." });
+      };
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        timerGeneration += 1;
+        clearTimeout(timer);
+        ipcMain.removeListener("app-close-autosave-complete", onAutosaveComplete);
+        ipcMain.removeListener("app-close-autosave-progress", onAutosaveProgress);
+        if (typeof closeAutosaveActivityListeners !== "undefined") {
+          closeAutosaveActivityListeners.delete(onActivity);
+        }
+        mainWindow.webContents?.removeListener?.("render-process-gone", onRenderProcessGone);
+        mainWindow.removeListener?.("closed", onClosed);
+        resolve(result);
+      };
+      const resetTimer = ({ fromStallExtension = false } = {}) => {
+        if (settled) return;
+        if (!fromStallExtension) stalledActiveSaveExtensions = 0;
+        const currentGeneration = ++timerGeneration;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          if (currentGeneration !== timerGeneration) return;
+          if (
+            typeof hasActiveProjectSave === "function" &&
+            hasActiveProjectSave(mainWindow.webContents) &&
+            stalledActiveSaveExtensions < MAX_STALLED_ACTIVE_SAVE_EXTENSIONS
+          ) {
+            stalledActiveSaveExtensions += 1;
+            resetTimer({ fromStallExtension: true });
+            return;
+          }
+          finish({ ok: false, error: "The save did not finish within 30 seconds." });
+        }, CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS);
+      };
+      const onAutosaveComplete = (event, result) => {
+        if (event.sender !== mainWindow.webContents || result?.requestId !== requestId) return;
+        finish(result?.ok === true
+          ? { ok: true, skipped: result?.skipped === true }
+          : { ok: false, error: result?.error || "The project could not be saved." });
+      };
+      ipcMain.on("app-close-autosave-complete", onAutosaveComplete);
+      ipcMain.on("app-close-autosave-progress", onAutosaveProgress);
+      if (typeof closeAutosaveActivityListeners !== "undefined") {
+        closeAutosaveActivityListeners.add(onActivity);
+      }
+      mainWindow.webContents?.once?.("render-process-gone", onRenderProcessGone);
+      mainWindow.once?.("closed", onClosed);
+      resetTimer();
+      try {
+        mainWindow.webContents.send("app-close-autosave-requested", requestId);
+      } catch (error) {
+        finish({ ok: false, error: error?.message || String(error) });
+      }
+    });
+  };
+
+  const finishClose = (acknowledge = false) => {
+    if (typeof acknowledgeAutosaveOnClose !== "undefined") {
+      acknowledgeAutosaveOnClose = acknowledge === true;
+    }
     allowMainWindowClose = true;
     if (!mainWindow.isDestroyed()) mainWindow.close();
   };
@@ -6625,7 +6661,7 @@ function wireMainWindowCloseAutosave(mainWindow) {
         const result = await requestAutosave();
         if (mainWindow.isDestroyed()) return;
         if (result.ok) {
-          finishClose();
+          finishClose(result.skipped !== true);
           return;
         }
         const choice = await dialog.showMessageBox(mainWindow, {
@@ -6639,7 +6675,7 @@ function wireMainWindowCloseAutosave(mainWindow) {
           noLink: true,
         });
         if (choice.response === 0) continue;
-        if (choice.response === 2) finishClose();
+        if (choice.response === 2) finishClose(false);
         return;
       }
     })().catch((error) => {
@@ -7164,7 +7200,7 @@ function setIPC() {
       enqueueActiveProjectOperation(async () => {
         autosaveOwner(event, token);
         try {
-          return await handleSaveAutosaveProjectState(token);
+          return await handleSaveAutosaveProjectState(token, event.sender);
         } finally {
           releaseAutosave(owner);
         }

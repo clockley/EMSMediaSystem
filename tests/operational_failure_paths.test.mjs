@@ -199,6 +199,88 @@ test("closing while the main frame is still loading does not block on autosave",
   assert.equal(harness.window.destroyed, true);
 });
 
+test("Retry Save after render-process-gone fails immediately instead of hanging", async () => {
+  const harness = closeHarness([0, 1]);
+  harness.window.close();
+  assert.equal(harness.sends.length, 1);
+  harness.window.webContents.emit("render-process-gone");
+  await settle();
+  assert.equal(harness.prompts.length, 2, "Retry Save should immediately re-open the dialog without resending");
+  assert.equal(harness.sends.length, 1, "must not resend to a crashed renderer");
+  assert.equal(harness.timers.size, 0);
+  assert.match(harness.prompts[1].detail, /stopped responding/);
+});
+
+test("skipped close and Exit Without Saving do not acknowledge lastClosedAutosaveId", async () => {
+  for (const scenario of [
+    { name: "skipped", complete: { ok: true, skipped: true }, responses: [], expectedAck: false },
+    { name: "exit-without-saving", complete: { ok: false, error: "failed" }, responses: [2], expectedAck: false },
+    { name: "committed", complete: { ok: true }, responses: [], expectedAck: true },
+  ]) {
+    const code = functionSlice(mainSource, "function wireMainWindowCloseAutosave(", "function createPreflightDialogWindow(");
+    const freshIpc = new EventEmitter();
+    const freshWindow = new EventEmitter();
+    freshWindow.destroyed = false;
+    freshWindow.webContents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      send: (...args) => freshWindow.sends.push(args),
+    });
+    freshWindow.sends = [];
+    freshWindow.isDestroyed = () => freshWindow.destroyed;
+    freshWindow.close = () => {
+      let prevented = false;
+      freshWindow.emit("close", { preventDefault: () => { prevented = true; } });
+      if (!prevented) freshWindow.destroyed = true;
+    };
+    const sandbox = {
+      allowMainWindowClose: false,
+      acknowledgeAutosaveOnClose: false,
+      clearTimeout() {},
+      console,
+      dialog: { showMessageBox: async () => ({ response: scenario.responses.shift() ?? 1 }) },
+      ipcMain: freshIpc,
+      randomUUID: () => "req-ack",
+      setTimeout: () => 1,
+      mainWindow: freshWindow,
+    };
+    vm.runInNewContext(`${code}\nwireMainWindowCloseAutosave(mainWindow);`, sandbox);
+    freshWindow.close();
+    freshIpc.emit("app-close-autosave-complete", { sender: freshWindow.webContents }, { requestId: "req-ack", ...scenario.complete });
+    await settle();
+    assert.equal(freshWindow.destroyed, true, scenario.name);
+    assert.equal(sandbox.acknowledgeAutosaveOnClose, scenario.expectedAck, scenario.name);
+  }
+});
+
+test("stalled active saves eventually time out after bounded extensions and progress resets the bound", async () => {
+  const harness = closeHarness([1], {
+    hasActiveProjectSave: () => true,
+  });
+  harness.window.close();
+  const requestId = harness.sends[0][1];
+
+  // 5 stalled extensions, then a progress event resets the counter.
+  for (let i = 0; i < 5; i++) {
+    const [timer] = [...harness.timers.values()];
+    timer();
+  }
+  assert.equal(harness.prompts.length, 0);
+  harness.ipcMain.emit("app-close-autosave-progress", { sender: harness.window.webContents }, { requestId, phase: "saving" });
+
+  // After progress resets the counter, a full 10 stalled extensions still re-arm,
+  // and the 11th times out so the user can choose Exit Without Saving.
+  for (let i = 0; i < 10; i++) {
+    const [timer] = [...harness.timers.values()];
+    timer();
+    assert.equal(harness.prompts.length, 0, `extension ${i + 1} should re-arm`);
+  }
+  const [finalTimer] = [...harness.timers.values()];
+  finalTimer();
+  await settle();
+  assert.equal(harness.prompts.length, 1);
+  assert.match(harness.prompts[0].detail, /30 seconds/);
+});
+
 function switchContext(context, response = 2) {
   const invoke = context.invoke;
   return {

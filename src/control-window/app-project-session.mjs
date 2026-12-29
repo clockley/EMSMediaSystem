@@ -1061,11 +1061,6 @@ async function persistAutosave() {
   const session = projectSessionRevision;
   for (;;) {
     const revision = autosaveRevision;
-    const nav = currentAutosaveNavigationSignature();
-    if (autosaveInFlight && autosaveInFlight.session === session) {
-      autosaveInFlight.revision = revision;
-      autosaveInFlight.nav = nav;
-    }
     const superseded = new Error("Autosave changed during capture");
     function checkpoint() {
       if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
@@ -1073,32 +1068,22 @@ async function persistAutosave() {
     }
     let upload;
     try {
-      let deadline = performance.now() + 4;
-      for (const _ of projectQueueIdentitySteps(true)) {
-        if (performance.now() < deadline) continue;
-        await scheduler.yield();
-        checkpoint();
-        deadline = performance.now() + 4;
-      }
-      function* queueItems() {
-        for (const item of mediaQueue) yield buildProjectQueueItemSnapshot(item, true);
-      }
-      const snapshot = buildProjectStateSnapshot({ queue: queueItems() });
-      snapshot.modified = await projectHasChanges(snapshot, checkpoint);
-      checkpoint();
-      snapshot.mediaQueue = queueItems();
-      snapshot.needsSaveAs = currentProjectNeedsSaveAs;
+      const snapshot = await captureAutosaveSnapshot(checkpoint);
       if (snapshot.modified !== projectModified) updateProjectWindowTitle(snapshot.modified);
       upload = await invoke("begin-autosave-upload");
       checkpoint();
-      await writeAutosaveChunks(snapshot, chunk => invoke("append-autosave-chunk", upload, chunk), checkpoint);
+      const digest = createAutosaveDigest();
+      await writeAutosaveChunks(snapshot, chunk => {
+        digest.update(chunk);
+        return invoke("append-autosave-chunk", upload, chunk);
+      }, checkpoint);
       const result = await invoke("save-autosave-project-state", upload);
       if (result?.ok !== true) throw new Error("Autosave was not committed");
       upload = null;
       checkpoint();
       committedAutosaveRevision = revision;
       committedAutosaveSession = session;
-      committedAutosaveNav = nav;
+      committedAutosaveDigest = digest.value();
       return;
     } catch (error) {
       if (error !== superseded) throw error;
@@ -1109,43 +1094,70 @@ async function persistAutosave() {
 }
 
 let committedAutosaveSession = -1;
-let committedAutosaveNav = "";
+let committedAutosaveDigest = "";
 
-function currentAutosaveNavigationSignature() {
-  const mode = typeof currentMode === "number" ? currentMode : -1;
-  const currentId = typeof currentQueueIndex === "number" && currentQueueIndex >= 0
-    ? (mediaQueue[currentQueueIndex]?.id ?? currentQueueIndex)
-    : -1;
-  const previewId = typeof previewCueIndex === "number" && previewCueIndex >= 0
-    ? (mediaQueue[previewCueIndex]?.id ?? previewCueIndex)
-    : -1;
-  const stageDisplay = typeof document !== "undefined"
-    ? (document.getElementById("stageDisplaySelect")?.value || "")
-    : "";
-  const stageProfile = typeof document !== "undefined"
-    ? (document.getElementById("stageProfileSelect")?.value || "")
-    : "";
-  return `${mode}|${currentId}|${previewId}|${stageDisplay}|${stageProfile}`;
+function createAutosaveDigest() {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  let length = 0;
+  return {
+    update(chunk) {
+      length += chunk.length;
+      for (let i = 0; i < chunk.length; i++) {
+        const c = chunk.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+      }
+    },
+    value() {
+      return `${h1.toString(16)}:${h2.toString(16)}:${length}`;
+    },
+  };
+}
+
+async function captureAutosaveSnapshot(checkpoint) {
+  let deadline = performance.now() + 4;
+  for (const _ of projectQueueIdentitySteps(true)) {
+    if (performance.now() < deadline) continue;
+    if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+    else await new Promise(resolve => setTimeout(resolve, 0));
+    checkpoint();
+    deadline = performance.now() + 4;
+  }
+  function* queueItems() {
+    for (const item of mediaQueue) yield buildProjectQueueItemSnapshot(item, true);
+  }
+  const snapshot = buildProjectStateSnapshot({ queue: queueItems() });
+  snapshot.modified = await projectHasChanges(snapshot, checkpoint);
+  checkpoint();
+  snapshot.mediaQueue = queueItems();
+  snapshot.needsSaveAs = currentProjectNeedsSaveAs;
+  return snapshot;
+}
+
+async function computeCurrentAutosaveDigest(session) {
+  const checkpoint = () => {
+    if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
+  };
+  const snapshot = await captureAutosaveSnapshot(checkpoint);
+  const digest = createAutosaveDigest();
+  await writeAutosaveChunks(snapshot, chunk => { digest.update(chunk); }, checkpoint);
+  return digest.value();
 }
 
 async function commitLatestAutosave() {
   const session = projectSessionRevision;
-  while (committedAutosaveRevision !== autosaveRevision) {
+  while (committedAutosaveRevision !== autosaveRevision || committedAutosaveSession !== session) {
     if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
     if (autosaveInFlight && autosaveInFlight.session !== session) {
       // The previous project still owns the upload slot until its cleanup finishes.
       await autosaveInFlight.completion.catch(() => {});
       continue;
     }
-    if (!autosaveInFlight) {
-      autosaveInFlight = {
-        session,
-        revision: autosaveRevision,
-        nav: currentAutosaveNavigationSignature(),
-        completion: null,
-      };
-      autosaveInFlight.completion = persistAutosave().finally(() => { autosaveInFlight = null; });
-    }
+    autosaveInFlight ??= {
+      session,
+      completion: persistAutosave().finally(() => { autosaveInFlight = null; }),
+    };
     await autosaveInFlight.completion;
   }
 }
@@ -1213,31 +1225,32 @@ async function flushAutosaveOnClose(opts = {}) {
   const waiters = autosaveWriteWaiters;
   autosaveWriteWaiters = [];
   opts?.onProgress?.();
-  const nav = currentAutosaveNavigationSignature();
-  if (
-    committedAutosaveSession === projectSessionRevision &&
-    committedAutosaveRevision === autosaveRevision &&
-    committedAutosaveNav === nav &&
-    !autosaveInFlight
-  ) {
-    for (const resolve of waiters) resolve(true);
-    return;
-  }
-  const sameSaveInFlight = Boolean(
-    autosaveInFlight &&
-      autosaveInFlight.session === projectSessionRevision &&
-      autosaveInFlight.revision === autosaveRevision &&
-      autosaveInFlight.nav === nav,
-  );
-  if (
-    !sameSaveInFlight &&
-    committedAutosaveSession === projectSessionRevision &&
-    committedAutosaveRevision === autosaveRevision
-  ) {
-    autosaveRevision++;
-  }
+  const session = projectSessionRevision;
   try {
-    await commitLatestAutosave();
+    for (;;) {
+      if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
+      if (autosaveInFlight || committedAutosaveRevision !== autosaveRevision || committedAutosaveSession !== session) {
+        await commitLatestAutosave();
+      }
+      opts?.onProgress?.();
+      const digest = await computeCurrentAutosaveDigest(session);
+      if (
+        session === projectSessionRevision &&
+        committedAutosaveSession === session &&
+        committedAutosaveRevision === autosaveRevision &&
+        committedAutosaveDigest === digest &&
+        !autosaveInFlight
+      ) {
+        break;
+      }
+      if (
+        session === projectSessionRevision &&
+        committedAutosaveSession === session &&
+        committedAutosaveRevision === autosaveRevision
+      ) {
+        autosaveRevision++;
+      }
+    }
     for (const resolve of waiters) resolve(true);
   } catch (error) {
     for (const resolve of waiters) resolve(false);

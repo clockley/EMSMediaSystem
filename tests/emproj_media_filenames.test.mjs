@@ -443,3 +443,52 @@ test("packed saves compute accurate SHA-256 integrity on non-CoW copy fallback a
     /missing media/,
   );
 });
+
+test("packed saves emit progress and await sha256 cleanup when a pinned hash check rejects", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ems-packed-progress-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "clip.mp4");
+  const project = path.join(dir, "portable.emproj");
+  const bytes = Buffer.from("pinned-video-payload");
+  await writeFile(source, bytes);
+  const copy = fsPromises.copyFile;
+  // Simulate CoW clone succeeding so hashMediaFile and sha256File run concurrently.
+  const mock = t.mock.method(fsPromises, "copyFile", async (from, to, flags) => {
+    return copy(from, to, flags === fsConstants.COPYFILE_FICLONE_FORCE ? 0 : flags);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+
+  let progressCalls = 0;
+  configureMediaFileHasher(async () => createHash("sha256").update(bytes).digest("hex").slice(0, 16));
+  await saveEmprojSnapshot(
+    project,
+    { mediaQueue: [{ path: source, type: "video", name: "Clip" }] },
+    {},
+    { packMedia: true, onProgress: () => { progressCalls += 1; } },
+  );
+  assert.ok(progressCalls >= 1, "expected at least one progress notification");
+
+  const pin = "0123456789abcdef";
+  configureMediaFileHasher(async () => {
+    throw new Error("hash sidecar failed");
+  });
+  await assert.rejects(
+    saveEmprojSnapshot(
+      project,
+      {
+        mediaQueue: [{
+          path: source,
+          type: "video",
+          name: "Clip",
+          liveSource: { mode: "linked", strategy: "snapshot", stagingTier: "full", snapshotId: pin },
+        }],
+      },
+      {},
+      { packMedia: true },
+    ),
+    /Cannot verify pinned media/,
+  );
+  const leftover = (await readdir(dir)).filter(name => name.startsWith(".ems-save-"));
+  assert.deepEqual(leftover, [], "capture directory must be removed cleanly after rejection");
+});

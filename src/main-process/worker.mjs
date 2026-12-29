@@ -182,7 +182,7 @@ async function computeMediaBaseline(p, resolvedFsPath = "") {
 // losing its owner releases an incomplete buffer without touching the archive.
 let autosaveUpload = null;
 
-async function commitAutosave({ token, filePath, stagingDir, appInfo }) {
+async function commitAutosave({ token, filePath, stagingDir, appInfo }, requestId = "") {
   if (!autosaveUpload || token !== autosaveUpload.token) throw new Error("Autosave upload expired");
   const chunks = autosaveUpload.chunks;
   autosaveUpload = null;
@@ -194,8 +194,11 @@ async function commitAutosave({ token, filePath, stagingDir, appInfo }) {
     if (item.bible?.itemTheme) item.bible.itemTheme = normalizeItemTheme(item.bible.itemTheme);
     if (item.type !== "section") item.itemTheme = normalizeItemTheme(item.itemTheme);
   }
+  const onProgress = requestId
+    ? () => postToHost({ id: requestId, type: "progress", progress: { stage: "saving" } })
+    : undefined;
   const result = await saveEmprojSnapshot(filePath, state, appInfo, {
-    autosave: true, autosaveId: token, packMedia: state.projectStorageMode === "packed", stagingDir,
+    autosave: true, autosaveId: token, packMedia: state.projectStorageMode === "packed", stagingDir, onProgress,
   });
   const projectGuid = normalizeProjectGuid(result.projectGuid) || projectGuidFromSnapshot(state);
   await enqueueStagingMutation(() => reconcileStagingForProject({
@@ -226,7 +229,7 @@ async function loadProject(payload = {}) {
   return { snapshot, data, snapshotSessionId, extractedRoot };
 }
 
-async function saveProject(payload = {}) {
+async function saveProject(payload = {}, requestId = "") {
   const {
     projectPath,
     serializedSnapshot,
@@ -242,7 +245,13 @@ async function saveProject(payload = {}) {
       throw new Error("Project data is invalid JSON");
     }
   }
-  const result = await saveEmprojSnapshot(projectPath, snapshot, appInfo, options);
+  const onProgress = requestId
+    ? () => postToHost({ id: requestId, type: "progress", progress: { stage: "saving" } })
+    : undefined;
+  const result = await saveEmprojSnapshot(projectPath, snapshot, appInfo, {
+    ...(options && typeof options === "object" ? options : {}),
+    ...(onProgress ? { onProgress } : {}),
+  });
   if (!returnMetadata) {
     return result;
   }
@@ -1058,7 +1067,7 @@ hostPort?.on("message", async (rawEvent) => {
           result = true;
           break;
         case "commitAutosave":
-          result = await commitAutosave(payload);
+          result = await commitAutosave(payload, id);
           break;
         case "slideStoreOperation":
           slidesStore ??= new SlidesStore({ userDataPath: payload.userDataPath });
@@ -1071,7 +1080,7 @@ hostPort?.on("message", async (rawEvent) => {
           result = await loadProject(payload);
           break;
         case "saveEmprojSnapshot":
-          result = await saveProject(payload);
+          result = await saveProject(payload, id);
           break;
         case "importProjectBackgroundAudio":
           result = await importBackgroundAudioForProject(payload);
