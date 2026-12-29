@@ -152,7 +152,7 @@ func (r *ewReader) flushBytes() error {
 		enc, err = htmlindex.Get(aliases[cp])
 	}
 	if err != nil {
-		return fmt.Errorf("unsupported RTF code page %d", r.state.cp)
+		return fmt.Errorf("unsupported RTF code page %d", cp)
 	}
 	decoded, err := enc.NewDecoder().Bytes(r.bytes)
 	r.bytes = r.bytes[:0]
@@ -356,6 +356,23 @@ func readEWRTF(raw string, warnings *[]string) ([]ewParagraph, int, error) {
 				r.bytes = append(r.bytes, byte(n))
 			}
 			i += 3
+			continue
+		}
+		if c >= 128 {
+			v, size := utf8.DecodeRuneInString(raw[i-1:])
+			if size == 1 {
+				if r.fallback > 0 {
+					r.fallback--
+				} else if r.state.dest != "skip" {
+					r.bytes = append(r.bytes, c)
+				}
+				continue
+			}
+			if err := r.flushBytes(); err != nil {
+				return nil, 0, err
+			}
+			r.literal(v)
+			i += size - 1
 			continue
 		}
 		if err := r.flushBytes(); err != nil {

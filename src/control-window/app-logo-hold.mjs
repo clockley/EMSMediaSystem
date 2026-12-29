@@ -11,6 +11,7 @@ the Free Software Foundation, either version 3 of the License, or
  * Logo hold, output-hold recovery, and staged playback under hold.
  */
 
+import { getAudienceHoldRevision } from "../shared/app-output-hold.mjs";
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 
@@ -341,6 +342,8 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = null, pp
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
   const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
+  const holdRevisionAfterRelease =
+    typeof getAudienceHoldRevision === "function" ? getAudienceHoldRevision() : null;
   try {
     if (!ownsRequest()) return false;
     const currentIndex = mediaQueue.indexOf(item);
@@ -360,7 +363,10 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = null, pp
       clearOutputHold: true,
     });
   } finally {
-    if (syncDeferredHoldRelease) {
+    if (
+      syncDeferredHoldRelease &&
+      (holdRevisionAfterRelease === null || getAudienceHoldRevision() === holdRevisionAfterRelease)
+    ) {
       resetAudienceOutputHold({ quiet: true, force: true });
     }
   }
@@ -372,6 +378,8 @@ async function recoverOutputHoldsToSongSection(sectionId, options = {}) {
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
   const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
+  const holdRevisionAfterRelease =
+    typeof getAudienceHoldRevision === "function" ? getAudienceHoldRevision() : null;
   try {
     await selectSongSection(sectionId, {
       syncLive: false,
@@ -400,7 +408,10 @@ async function recoverOutputHoldsToSongSection(sectionId, options = {}) {
     }
     return true;
   } finally {
-    if (syncDeferredHoldRelease) {
+    if (
+      syncDeferredHoldRelease &&
+      (holdRevisionAfterRelease === null || getAudienceHoldRevision() === holdRevisionAfterRelease)
+    ) {
       resetAudienceOutputHold({ quiet: true, force: true });
     }
   }
@@ -412,6 +423,8 @@ async function recoverOutputHoldsToDeckPage(pageId) {
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
   const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });
+  const holdRevisionAfterRelease =
+    typeof getAudienceHoldRevision === "function" ? getAudienceHoldRevision() : null;
   try {
     const synced = selectDeckPage(pageId);
     const queueIndex = queueIndexForCurrentDeck();
@@ -426,7 +439,10 @@ async function recoverOutputHoldsToDeckPage(pageId) {
     }
     return true;
   } finally {
-    if (syncDeferredHoldRelease) {
+    if (
+      syncDeferredHoldRelease &&
+      (holdRevisionAfterRelease === null || getAudienceHoldRevision() === holdRevisionAfterRelease)
+    ) {
       resetAudienceOutputHold({ quiet: true, force: true });
     }
   }

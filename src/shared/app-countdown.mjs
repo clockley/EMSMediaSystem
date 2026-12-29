@@ -183,14 +183,26 @@ function update(time) {
   const cueOwnsCountdown =
     getCountdownSourceElement() !== null || isImagePreviewCueActive();
   if (!cueOwnsCountdown && time - lastUpdateTimeLocalPlayer > 33) {
-    NUM_BUFFER[3] = activeEl.duration - activeEl.currentTime;
+    const duration = activeEl.duration;
+    const currentTime = activeEl.currentTime;
+    const valid =
+      Number.isFinite(duration) &&
+      Number.isFinite(currentTime) &&
+      duration > 0;
+    const remaining = valid ? Math.max(0, duration - Math.max(0, currentTime)) : 0;
+    SECONDSFLOAT[0] = remaining;
+    let totalWhole = SECONDSFLOAT[0] | 0;
+    let millis = ((SECONDSFLOAT[0] - totalWhole) * 1000 + 0.5) | 0;
+    if (millis >= 1000) {
+      totalWhole += 1;
+      millis = 0;
+    }
 
-    NUM_BUFFER[0] = (NUM_BUFFER[3] * 0.000277777777778) | 0;
-    NUM_BUFFER[1] =
-      ((NUM_BUFFER[3] - NUM_BUFFER[0] * 3600) * 0.0166666666667) | 0;
-    NUM_BUFFER[2] =
-      (NUM_BUFFER[3] | 0) - NUM_BUFFER[0] * 3600 - NUM_BUFFER[1] * 60;
-    NUM_BUFFER[3] = ((NUM_BUFFER[3] - (NUM_BUFFER[3] | 0)) * 1000) | 0;
+    NUM_BUFFER[0] = (totalWhole / 3600) | 0;
+    REM_BUFFER[0] = totalWhole % 3600;
+    NUM_BUFFER[1] = (REM_BUFFER[0] / 60) | 0;
+    NUM_BUFFER[2] = REM_BUFFER[0] % 60;
+    NUM_BUFFER[3] = millis;
 
     idx0 = NUM_BUFFER[0] << 1;
     mask0 = NUM_BUFFER[0] < 10;
@@ -199,8 +211,10 @@ function update(time) {
     idx2 = NUM_BUFFER[2] << 1;
     mask2 = NUM_BUFFER[2] < 10;
 
-    updatePending[0] = 1;
-    requestAnimationFrame(updateCountdownNode);
+    if (!updatePending[0]) {
+      updatePending[0] = 1;
+      requestAnimationFrame(updateCountdownNode);
+    }
     lastUpdateTimeLocalPlayer = time;
   }
 
@@ -463,12 +477,17 @@ export function handleTimeMessage(
     if (!getCountdownSourceElement() && !isImagePreviewCueActive()) {
       const remaining = duration - currentTime;
       SECONDSFLOAT[0] = remaining > 0 ? remaining : 0;
-      NUM_BUFFER[0] = ((SECONDSFLOAT[0] | 0) / 3600) | 0;
-      REM_BUFFER[0] = (SECONDSFLOAT[0] | 0) % 3600;
+      let totalWhole = SECONDSFLOAT[0] | 0;
+      let millis = ((SECONDSFLOAT[0] - totalWhole) * 1000 + 0.5) | 0;
+      if (millis >= 1000) {
+        totalWhole += 1;
+        millis = 0;
+      }
+      NUM_BUFFER[0] = (totalWhole / 3600) | 0;
+      REM_BUFFER[0] = totalWhole % 3600;
       NUM_BUFFER[1] = (REM_BUFFER[0] / 60) | 0;
       NUM_BUFFER[2] = REM_BUFFER[0] % 60;
-      NUM_BUFFER[3] =
-        ((SECONDSFLOAT[0] - (SECONDSFLOAT[0] | 0)) * 1000 + 0.5) | 0;
+      NUM_BUFFER[3] = millis;
       // Keep the PAD_CODES lookup metadata in sync with NUM_BUFFER on
       // every IPC tick. Historically only the local update() RAF loop
       // refreshed mask*/idx*, which meant updateCountdownNode would
@@ -507,7 +526,7 @@ export function handleTimeMessage(
   if (now - lastUpdateTime > 500) {
     const video = getVideo();
     if (video && !video.paused && !video.seeking) {
-      const nextTargetTime = currentTime - (now - timestamp + (Date.now() - now)) * 0.001;
+      const nextTargetTime = currentTime + Math.max(0, Date.now() - timestamp) * 0.001;
       setTargetTime(nextTargetTime);
       hybridSync(nextTargetTime);
       lastUpdateTime = now;

@@ -348,7 +348,7 @@ export function chooseBiblePassageVersion(api, initialVersions, passageOrPassage
       sourcePending = true;
       sourcePromise = Promise.allSettled([
         probeVersion(currentMeta),
-        preloadOtherSourceBooks(currentMeta.abbreviation),
+        preloadOtherSourceBooks(null),
       ]).finally(() => {
         sourcesPreloaded = true;
         sourcePending = false;

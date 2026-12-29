@@ -290,6 +290,46 @@ const hasAudiencePeerSupport = () =>
   typeof LocalVideoRelay === "function" &&
   typeof api?.sendAudiencePeerSignal === "function";
 
+const AUDIENCE_PEER_MAX_RETRIES = 5;
+let audiencePeerRetryTimer = null;
+let audiencePeerRetryAttempts = 0;
+let audiencePeerRetrySourceKey = "";
+let audiencePeerRetryBlockedSourceKey = "";
+
+function clearAudiencePeerRetry() {
+  if (audiencePeerRetryTimer !== null) {
+    clearTimeout(audiencePeerRetryTimer);
+    audiencePeerRetryTimer = null;
+  }
+}
+
+function resetAudiencePeerRetry() {
+  clearAudiencePeerRetry();
+  audiencePeerRetryAttempts = 0;
+  audiencePeerRetrySourceKey = "";
+  audiencePeerRetryBlockedSourceKey = "";
+}
+
+function scheduleAudiencePeerRetry(sourceKey) {
+  if (stageDisposed || !sourceKey) return;
+  if (audiencePeerRetrySourceKey !== sourceKey) {
+    clearAudiencePeerRetry();
+    audiencePeerRetrySourceKey = sourceKey;
+    audiencePeerRetryAttempts = 0;
+  }
+  if (audiencePeerRetryAttempts >= AUDIENCE_PEER_MAX_RETRIES) {
+    audiencePeerRetryBlockedSourceKey = sourceKey;
+    return;
+  }
+  if (audiencePeerRetryTimer !== null) return;
+  const delayMs = Math.min(15000, 500 * 2 ** audiencePeerRetryAttempts);
+  audiencePeerRetryAttempts += 1;
+  audiencePeerRetryTimer = setTimeout(() => {
+    audiencePeerRetryTimer = null;
+    if (!stageDisposed) render();
+  }, delayMs);
+}
+
 function closeAudiencePeerSession({ notify = true } = {}) {
   const active = audiencePeerSession;
   audiencePeerSession = null;
@@ -307,9 +347,16 @@ function syncAudiencePeerConnection({ allowStream = true } = {}) {
       ? getAudienceSourceKey()
       : "";
   if (!sourceKey) {
+    resetAudiencePeerRetry();
     if (audiencePeerSession || audienceStream) {
       closeAudiencePeerSession({ notify: true });
     }
+    return;
+  }
+  if (audiencePeerRetrySourceKey && audiencePeerRetrySourceKey !== sourceKey) {
+    resetAudiencePeerRetry();
+  }
+  if (audiencePeerRetryBlockedSourceKey === sourceKey || audiencePeerRetryTimer !== null) {
     return;
   }
   if (audiencePeerSession?.sourceKey === sourceKey) {
@@ -324,12 +371,14 @@ function syncAudiencePeerConnection({ allowStream = true } = {}) {
     },
     onStream(stream) {
       if (audiencePeerSession !== session) return;
+      resetAudiencePeerRetry();
       attachAudienceStream(stream);
     },
     onClose() {
       if (audiencePeerSession === session) {
         audiencePeerSession = null;
         detachAudienceStream({ stopTracks: true });
+        scheduleAudiencePeerRetry(sourceKey);
         render();
       }
     },
@@ -619,7 +668,9 @@ const removeAudiencePeerListener = api.onAudiencePeerSignal?.((message) => {
     return;
   }
   if (message.type === "close") {
+    const failedSourceKey = audiencePeerSession.sourceKey;
     closeAudiencePeerSession({ notify: false });
+    scheduleAudiencePeerRetry(failedSourceKey);
     render();
     return;
   }
@@ -638,6 +689,7 @@ window.addEventListener("beforeunload", () => {
   stageDisposed = true;
   clearInterval(clockInterval);
   clearInterval(overlayInterval);
+  clearAudiencePeerRetry();
   removeCommandListener?.();
   removeAudienceSourceListener?.();
   removeAudiencePeerListener?.();

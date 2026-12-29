@@ -692,6 +692,13 @@ test("pinMediaSource reuses intact staged snapshot before hashing the full sourc
       info: { mtimeMs: 1234, size: 999999999 },
     }),
     registerSessionStagedSnapshot: async (guid, path, id) => registered.push({ guid, path, id }),
+    verifyAndRegisterStagedSnapshot: async (guid, path, _src, snapshotId) => {
+      registered.push({ guid, path, id: snapshotId });
+      return {
+        stagedPath: `/staging/${snapshotId}.pptx`,
+        info: { mtimeMs: 1234, size: 999999999 },
+      };
+    },
     buildLinkedSnapshotPinResult: (rawPath, _src, snapshotId, _cap, opts) => ({
       path: rawPath,
       resolvedPath: opts.resolvedPath,

@@ -116,16 +116,16 @@ func ParseTXTImport(trimmed string, sourceName string) (ParsedSong, error) {
 		switch role {
 		case "verse":
 			verseCount++
-			return fmt.Sprintf("Verse %d", verseCount), &verseCount
+			return fmt.Sprintf("Verse %d", verseCount), intPtr(verseCount)
 		case "chorus":
 			chorusCount++
-			return fmt.Sprintf("Chorus %d", chorusCount), &chorusCount
+			return fmt.Sprintf("Chorus %d", chorusCount), intPtr(chorusCount)
 		case "bridge":
 			bridgeCount++
-			return fmt.Sprintf("Bridge %d", bridgeCount), &bridgeCount
+			return fmt.Sprintf("Bridge %d", bridgeCount), intPtr(bridgeCount)
 		default:
 			otherCount++
-			return fmt.Sprintf("%s %d", strings.Title(role), otherCount), &otherCount
+			return fmt.Sprintf("%s %d", strings.Title(role), otherCount), intPtr(otherCount)
 		}
 	}
 

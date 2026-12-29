@@ -551,7 +551,10 @@ window.openPptxPlayback = async function (source, index, signal, { audience = tr
         const loadedDeck = await loadPresentation(fallbackSource, { allowExternalImages: false });
         localFallbackDeck = loadedDeck;
         return loadedDeck.handler;
-      })();
+      })().catch((error) => {
+        localFallbackPromise = null;
+        throw error;
+      });
       return localFallbackPromise;
     };
 

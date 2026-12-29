@@ -4988,6 +4988,12 @@ async function syncShowNowBiblePresentation() {
   bibleLiveSyncPending++;
   try {
     const entry = await currentBibleTextOnlyEntry();
+    if (
+      !isBibleShowNowLiveMode() &&
+      !(bibleShowNowModeActive && (bibleLowerThirdOutputActive || hasLowerThirdOutputSelected()))
+    ) {
+      return false;
+    }
     if (!entry) return false;
     const transientEntry = bibleEntryWithShowNowStyle(entry);
     const audienceLive = isBibleShowNowLiveMode();
@@ -5137,6 +5143,12 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
           },
         });
         audienceStarted = audienceStarted || createdAudience === true;
+      }
+      if (
+        !isCurrent() ||
+        (presentationRevision !== null && !scripturePresentation.isCurrentRevision(presentationRevision))
+      ) {
+        return false;
       }
       if (!audienceStarted && !lowerThirdStarted) {
         confirmScriptureTake(presentationRevision, {
@@ -5824,7 +5836,7 @@ async function changeBiblePassageVersion(passage, { item, path, targets, recent 
     showGnomeToast("This passage is no longer available in that version");
     return;
   }
-  bibleReferenceRequestId++;
+  const nextRequestId = ++bibleReferenceRequestId;
   cancelBibleVerseNavigation();
   setBibleDesignerVersion(chosen.version);
   applyBibleVersionReference(chosen.version, chosen);
@@ -5836,6 +5848,7 @@ async function changeBiblePassageVersion(passage, { item, path, targets, recent 
     rememberRecentScripture(chosen);
   }
   await renderBibleVerseList(chapter);
+  if (nextRequestId !== bibleReferenceRequestId || generation !== biblePurgeGeneration) return;
   scrollBibleViewerToCurrentVerse();
   applyBiblePreview(bibleDesignerState, {
     show: false,
@@ -6151,14 +6164,18 @@ async function syncBibleWorkspacePlanDiscoveryBanner(enabledVersions = []) {
 }
 
 let bibleVersionMetadataLoadPromise = null;
+let bibleCatalogLoadToken = 0;
 
 async function loadBibleVersionMetadataFromSidecar() {
   ensureBibleProvidersChangedSubscription();
   const generation = biblePurgeGeneration;
+  const loadToken = ++bibleCatalogLoadToken;
+  const isCurrentLoad = () =>
+    generation === biblePurgeGeneration && loadToken === bibleCatalogLoadToken;
   let loadPromise;
   loadPromise = (async () => {
     const rawVersions = await bibleAPI.getVersions();
-    if (generation !== biblePurgeGeneration) return [];
+    if (!isCurrentLoad()) return [];
     const versions = normalizedBibleVersions(rawVersions)
       .map(normalizeBibleVersionMetadata)
       .sort((left, right) => {
@@ -6182,6 +6199,7 @@ async function loadBibleVersionMetadataFromSidecar() {
         versions.length ? versions : [normalizeBibleVersionMetadata("KJV")],
         bibleDesignerState.version || select.value,
       );
+      if (!isCurrentLoad()) return [];
       const pickedVersion = select.value;
       if (pickedVersion && pickedVersion !== bibleDesignerState.version) {
         setBibleDesignerVersion(pickedVersion, { syncControls: false });
@@ -6191,6 +6209,7 @@ async function loadBibleVersionMetadataFromSidecar() {
         }
       }
     }
+    if (!isCurrentLoad()) return [];
     void syncBibleWorkspacePlanDiscoveryBanner(versions);
     return versions;
   })().finally(() => {

@@ -335,3 +335,17 @@ func TestReconnectAnswerSentWhileHeartbeatOutstanding(t *testing.T) {
 		}
 	}
 }
+
+func TestDialClampsHugeExpiresAtWithoutOverflow(t *testing.T) {
+	huge := `{"type":"welcome","peerId":"host-1","serverTime":1000,"expiresAt":9223372036854770000,"maxMessageSize":65536,` +
+		`"metadata":{"iceServers":[{"urls":["stun:stun.example:3478"]}]}}`
+	f := newFakeServer(t, huge)
+	c, err := Dial(context.Background(), Config{Endpoint: f.endpoint(), Token: testJWT, Room: "room-1", SelfID: "host-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if c.TTL() != maxTTL {
+		t.Fatalf("TTL = %v, want %v", c.TTL(), maxTTL)
+	}
+}

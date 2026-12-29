@@ -1413,16 +1413,24 @@ function setupGtkVolumeControl() {
     }
   });
 
-  video.addEventListener("volumechange", () => {
-    if (isPreviewCueVolumeActive()) return;
-    if (networkPreviewUsesRendererCapture()) return;
-    if (video.muted && !isLivePreviewMirrorInternallyMuted(video)) {
-      slider.value = 0;
-    } else {
-      slider.value = Math.round(video.volume * 100);
-    }
-    updateIcon(slider.value);
-  });
+  setupGtkVolumeControl._abortController?.abort();
+  const volAbortController = new AbortController();
+  setupGtkVolumeControl._abortController = volAbortController;
+
+  video.addEventListener(
+    "volumechange",
+    () => {
+      if (isPreviewCueVolumeActive()) return;
+      if (networkPreviewUsesRendererCapture()) return;
+      if (video.muted && !isLivePreviewMirrorInternallyMuted(video)) {
+        slider.value = 0;
+      } else {
+        slider.value = Math.round(video.volume * 100);
+      }
+      updateIcon(slider.value);
+    },
+    { signal: volAbortController.signal },
+  );
 
   let lastVolume = slider.value / 100;
 
@@ -2081,7 +2089,7 @@ function setSBFormMediaPlayer() {
     video.load();
     const overlay = document.getElementById("customControls");
     overlay.style.visibility = "hidden";
-    img.src = mediaFile;
+    img.src = pathToMediaUrl(mediaFile);
     img.setAttribute("id", "preview");
     document.getElementById("preview").style.display = "none";
     document.getElementById("preview").parentNode.appendChild(img);
@@ -2127,7 +2135,7 @@ function setSBFormMediaPlayer() {
     video.load();
     const overlay = document.getElementById("customControls");
     overlay.style.visibility = "hidden";
-    img.src = mediaFile;
+    img.src = pathToMediaUrl(mediaFile);
     img.setAttribute("id", "preview");
     document.getElementById("preview").style.display = "none";
     document.getElementById("preview").parentNode.appendChild(img);

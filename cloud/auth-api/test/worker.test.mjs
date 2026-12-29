@@ -239,3 +239,45 @@ test("seat limits resolve from feature slugs, PLAN_SEATS, DEFAULT_PLAN_SEATS, an
     assert.equal(await authorize(env, forged, "licensed_bible_translations"), null);
   }
 });
+
+test("multi-plan seat entitlement preserves default seat count and longest matching periodEnd", async () => {
+  const baseEnv = {
+    ...env,
+    DEFAULT_PLAN_SEATS: 3,
+    PLAN_SEATS: JSON.stringify({ single: 1, triple: 3 }),
+  };
+  const makeClerk = (items) => ({
+    idPOAuthAccessToken: { verify: async () => access },
+    users: { getUser: async () => ({ id: account }) },
+    billing: { getUserBillingSubscription: async () => ({ subscriptionItems: items }) },
+  });
+  const makeItem = (slug, periodEnd) => ({
+    status: "active",
+    periodStart: now - 60_000,
+    periodEnd,
+    plan: {
+      isDefault: false,
+      forPayerType: "user",
+      slug,
+      features: [{ slug: "licensed_bible_translations" }],
+    },
+  });
+
+  // Plan with implicit default (3 seats, longer periodEnd) + single (1 seat, shorter periodEnd).
+  const res1 = await session(
+    makeClerk([makeItem("legacy_default", now + 200_000), makeItem("single", now + 100_000)]),
+    baseEnv,
+    oauth,
+  );
+  const claims1 = await authorize(baseEnv, res1.grants.licensed_bible_translations.token, "licensed_bible_translations");
+  assert.equal(claims1.seats, 3);
+
+  // Plan with implicit default (3 seats, longer periodEnd) + explicit triple (3 seats, shorter periodEnd).
+  const expectedEnd = Math.floor((now + 200_000) / 1000) * 1000;
+  const res2 = await session(
+    makeClerk([makeItem("legacy_default", now + 200_000), makeItem("triple", now + 100_000)]),
+    baseEnv,
+    oauth,
+  );
+  assert.equal(res2.grants.licensed_bible_translations.expiresAt, expectedEnd);
+});

@@ -368,3 +368,23 @@ CREATE TABLE bible_chapter_text (
 		t.Fatal("resolveReferenceData(Acts 8:37) error = nil, want omitted verse error")
 	}
 }
+
+func TestReferenceSuffixAfterAliasHandlesLocalizedNumericAndRomanAliases(t *testing.T) {
+	suffix, ok := referenceSuffixAfterAlias("1. Mose 3:16", "1 mose")
+	if !ok || suffix != "3:16" {
+		t.Fatalf("referenceSuffixAfterAlias(1. Mose 3:16, 1 mose) = %q, %v; want %q, true", suffix, ok, "3:16")
+	}
+	ch, sel, err := parseReferenceNumbers(suffix)
+	if err != nil || ch != 3 || sel != "16" {
+		t.Fatalf("parseReferenceNumbers(3:16) = %d, %q, %v; want 3, 16, nil", ch, sel, err)
+	}
+
+	suffix, ok = referenceSuffixAfterAlias("I John 1:5", "i john")
+	if !ok || suffix != "1:5" {
+		t.Fatalf("referenceSuffixAfterAlias(I John 1:5, i john) = %q, %v; want %q, true", suffix, ok, "1:5")
+	}
+	ch, sel, err = parseReferenceNumbers(suffix)
+	if err != nil || ch != 1 || sel != "5" {
+		t.Fatalf("parseReferenceNumbers(1:5) = %d, %q, %v; want 1, 5, nil", ch, sel, err)
+	}
+}

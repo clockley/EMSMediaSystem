@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/fsnotify/fsnotify"
 	_ "modernc.org/sqlite"
@@ -1603,10 +1604,22 @@ func normalizeQuery(options queryOptions) queryOptions {
 	return options
 }
 
+func hasSearchableFTSRune(value string) bool {
+	for _, r := range value {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func ftsQuery(query string) string {
 	parts := strings.Fields(query)
 	quoted := make([]string, 0, len(parts))
 	for _, part := range parts {
+		if !hasSearchableFTSRune(part) {
+			continue
+		}
 		quoted = append(quoted, `"`+strings.ReplaceAll(part, `"`, `""`)+`"*`)
 	}
 	return strings.Join(quoted, " AND ")
@@ -1652,8 +1665,12 @@ func (s *libraryService) Query(raw queryOptions) (queryResult, error) {
 		args = append(args, options.Availability)
 	}
 	if options.Query != "" {
+		compiled := ftsQuery(options.Query)
+		if compiled == "" {
+			return queryResult{Items: []itemView{}, Total: 0, HasMore: false}, nil
+		}
 		where = append(where, "i.id IN (SELECT item_id FROM items_fts WHERE items_fts MATCH ?)")
-		args = append(args, ftsQuery(options.Query))
+		args = append(args, compiled)
 	}
 	from := ` FROM items i LEFT JOIN sources s ON s.id=i.source_id LEFT JOIN recent_activity r ON r.item_id=i.id `
 	_ = joinRecent

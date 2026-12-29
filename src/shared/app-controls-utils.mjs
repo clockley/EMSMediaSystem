@@ -216,10 +216,14 @@ export class PIDController {
 
     if (wallTimeDelta > this.maxTimeGap) {
       this.beginPidSeekSuppression();
+      this.video.playbackRate = 1.0;
       this.video.currentTime = targetTime;
+      this.lastUpdateTime = now;
       this.lastWallTime = wallNow;
+      this.integral = 0;
       this.isFirstAdjustment = false;
       const timeDifference = targetTime - this.video.currentTime;
+      this.lastTimeDifference = timeDifference;
       this.updateSystemMetrics(timeDifference, wallNow);
       return timeDifference;
     }

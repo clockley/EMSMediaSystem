@@ -75,7 +75,9 @@ async function internalIO(task, cancellation, timeoutMs = INTERNAL_IO_MS) {
         cancellation?.abort();
       }, timeoutMs);
     });
-    return await Promise.race([task(), timeout]);
+    const pending = Promise.resolve().then(task);
+    pending.catch(() => {});
+    return await Promise.race([pending, timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -442,7 +444,7 @@ async function verifyDeviceCredential(env, token, device, keyId, country, now) {
     const exp = Number(expiry);
     const seconds = Math.floor(now / 1000);
     return uuidHex === device.replace(/-/g, "") && exp >= DEVICE_TOKEN_TTL &&
-      exp - DEVICE_TOKEN_TTL <= seconds && exp > seconds;
+      exp - DEVICE_TOKEN_TTL <= seconds + 30 && exp > seconds;
   } catch {
     return false;
   }

@@ -27,6 +27,7 @@ function saveMisses(kv, entries) {
 export class UpstreamBreaker extends DurableObject {
   #shared = new SharedCache();
   #fills = new Map();
+  #unshareableFills = new Map();
   #waitUnits = 0;
 
   // Only an admitted caller can start a fill. Keep the handle private to
@@ -51,9 +52,13 @@ export class UpstreamBreaker extends DurableObject {
   remember(kind, slot, at, bytes, id = null) {
     const fill = this.#fills.get(slot);
     if (fill ? fill.id !== id || fill.kind !== kind : id !== null) return;
-    if (this.env.SHARED_CACHE === true) this.#shared.put(kind, slot, at, bytes, Date.now());
+    const now = Date.now();
+    if (this.env.SHARED_CACHE === true) this.#shared.put(kind, slot, at, bytes, now);
     // A successful but oversized response can still be cached at the edge.
     // Its waiters must make their own quota decisions.
+    if (at !== null && bytes === null) {
+      this.#unshareableFills.set(slot, now + FILL_TIMEOUT_MS);
+    }
     this.#finishFill(slot, id, at !== null);
   }
 
@@ -67,9 +72,14 @@ export class UpstreamBreaker extends DurableObject {
       this.#waitUnits += units;
       if (!await fill.promise) return null;
     } else if (!this.#shared.get(kind, slot, Date.now())) {
-      // A fast failure, timeout or restart can race the second RPC. Do not
-      // turn every delayed waiter into a fresh independent upstream fetch.
-      return null;
+      const now = Date.now();
+      const unshareableUntil = this.#unshareableFills.get(slot) ?? 0;
+      if (unshareableUntil <= now) {
+        if (unshareableUntil) this.#unshareableFills.delete(slot);
+        // A fast failure, timeout or restart can race the second RPC. Do not
+        // turn every delayed waiter into a fresh independent upstream fetch.
+        return null;
+      }
     }
     // The fill may have finished before this RPC arrived. Recheck the
     // ciphertext and every admission constraint after the wait.

@@ -766,8 +766,11 @@ export function installMobileRemote({ invoke, on, send }) {
 
   toggle.addEventListener("click", async () => {
     toggle.disabled = true;
+    let toggleError = "";
+    const previousResumeSlot = resumeSlot;
+    const enabling = !(resumeSlot || status.state === "on");
     try {
-      if (resumeSlot || status.state === "on") {
+      if (!enabling) {
         localStorage.removeItem(preferenceKey);
         resumeSlot = "";
         clearTimeout(restoreTimer);
@@ -779,9 +782,15 @@ export function installMobileRemote({ invoke, on, send }) {
         await invokeStatus("remote:enable", slot);
       }
     } catch (error) {
-      statusLine.textContent = friendlyError(error);
+      if (enabling) {
+        resumeSlot = previousResumeSlot;
+        if (previousResumeSlot) localStorage.setItem(preferenceKey, previousResumeSlot);
+        else localStorage.removeItem(preferenceKey);
+      }
+      toggleError = friendlyError(error);
     } finally {
       renderStatus();
+      if (toggleError) statusLine.textContent = toggleError;
     }
   });
   copyButton?.addEventListener("click", async () => {

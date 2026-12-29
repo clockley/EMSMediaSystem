@@ -134,6 +134,13 @@ export function sendAudienceOutputHold(mode = audienceHoldMode) {
   outputHoldDeps.send("set-output-hold", { ...buildHoldPayload(mode), transition, transitionDurationMs: transition.durationMs });
 }
 
+let audienceHoldRevision = 0;
+let logoHoldToggleInFlight = false;
+
+export function getAudienceHoldRevision() {
+  return audienceHoldRevision;
+}
+
 export function setAudienceHoldMode(mode, options = {}) {
   const next =
     mode === OUTPUT_HOLD_BLACK
@@ -151,6 +158,7 @@ export function setAudienceHoldMode(mode, options = {}) {
   }
 
   audienceHoldMode = next;
+  audienceHoldRevision += 1;
   if (canUseAudienceHold()) {
     sendAudienceOutputHold(next);
   }
@@ -185,15 +193,21 @@ export async function toggleLogoHold() {
     outputHoldDeps.showGnomeToast("Set logo media in Preferences");
     return false;
   }
-  if (audienceHoldMode === OUTPUT_HOLD_LOGO) {
-    await outputHoldDeps.onLogoHoldDeactivated?.();
-    return setAudienceHoldMode(OUTPUT_HOLD_NONE);
+  if (logoHoldToggleInFlight) return false;
+  logoHoldToggleInFlight = true;
+  try {
+    if (audienceHoldMode === OUTPUT_HOLD_LOGO) {
+      await outputHoldDeps.onLogoHoldDeactivated?.();
+      return setAudienceHoldMode(OUTPUT_HOLD_NONE);
+    }
+    if (!canUseAudienceHold()) {
+      const started = await outputHoldDeps.startLogoHoldPresentation?.();
+      if (!started) return false;
+    }
+    return setAudienceHoldMode(OUTPUT_HOLD_LOGO);
+  } finally {
+    logoHoldToggleInFlight = false;
   }
-  if (!canUseAudienceHold()) {
-    const started = await outputHoldDeps.startLogoHoldPresentation?.();
-    if (!started) return false;
-  }
-  return setAudienceHoldMode(OUTPUT_HOLD_LOGO);
 }
 
 export function resetAudienceOutputHold(options = {}) {
@@ -205,6 +219,7 @@ export function resetAudienceOutputHold(options = {}) {
   }
   const previous = audienceHoldMode;
   audienceHoldMode = OUTPUT_HOLD_NONE;
+  audienceHoldRevision += 1;
   if (sendToAudience && (canUseAudienceHold() || force)) {
     sendAudienceOutputHold(OUTPUT_HOLD_NONE);
   }

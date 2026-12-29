@@ -15,12 +15,15 @@ export function createAlertState() {
   return { schema: ALERT_STATE_SCHEMA, revision: 0, live: null, queue: [] };
 }
 
+let fallbackAlertSeq = 0;
+
 export function prepareAlert(input, now = Date.now()) {
   const alert = normalizeAlert(input);
   const repeats = repeatCount(input.repeatCount);
+  fallbackAlertSeq += 1;
   return {
     ...alert,
-    id: alert.id || `alert-${now}`,
+    id: alert.id || `alert-${now}-${fallbackAlertSeq}`,
     repeatCount: repeats,
     repeatsRemaining: repeats,
     lifecycle: "queued",

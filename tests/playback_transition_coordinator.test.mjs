@@ -500,6 +500,7 @@ test("live mute control uses volume zero without taking autoplay mute ownership"
     preview: video,
   };
   const context = vm.createContext({
+    AbortController,
     STREAMPLAYER: "stream-player",
     currentMode: "media-player",
     currentQueueIndex: -1,

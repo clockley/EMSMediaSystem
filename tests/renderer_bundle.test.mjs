@@ -295,8 +295,8 @@ test("Show Now slipstreams songs and decks over an existing non-song output", as
   assert.match(helper, /return createMediaWindow\(\{/);
   assert.match(source.slice(songActionStart, songStart), /showNowPresentationCoalescer\.run/);
   assert.match(source.slice(deckActionStart, deckStart), /showNowPresentationCoalescer\.run/);
-  assert.match(source.slice(songStart, songEnd), /slipstreamSongTextToOutput\(transientEntry\)/);
-  assert.match(source.slice(deckStart, deckEnd), /slipstreamSongTextToOutput\(entry\)/);
+  assert.match(source.slice(songStart, songEnd), /slipstreamSongTextToOutput\(transientEntry, \{ isCurrent \}\)/);
+  assert.match(source.slice(deckStart, deckEnd), /slipstreamSongTextToOutput\(entry, \{ isCurrent \}\)/);
 });
 
 test("scheduled song preview loads do not commit stale workspace identity", async () => {

@@ -318,7 +318,14 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
   }
   try {
     await syncCurrentPptxSlideForProjectSnapshot();
-    const snapshot = { ...buildProjectStateSnapshot(), backgroundAudio };
+    const snapshot = {
+      ...buildProjectStateSnapshot({ backgroundAudio }),
+      backgroundAudio,
+    };
+    const writtenSnapshot = buildProjectStateSnapshot({
+      deferNormalization: true,
+      backgroundAudio,
+    });
     const result = await invoke("write-project-file", {
       filePath: currentProjectPath,
       snapshot,
@@ -329,9 +336,16 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
     if (typeof result?.projectCreated === "string" && result.projectCreated.length > 0) {
       currentProjectCreated = result.projectCreated;
     }
-    savedContent = projectSwitchContentFingerprint(
-      buildProjectStateSnapshot({ deferNormalization: true, backgroundAudio }),
-    );
+    savedContent = projectSwitchContentFingerprint({
+      ...writtenSnapshot,
+      projectGuid: currentProjectGuid,
+      projectCreated: currentProjectCreated,
+      project: {
+        ...writtenSnapshot.project,
+        guid: currentProjectGuid,
+        created: currentProjectCreated,
+      },
+    });
     updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
@@ -518,7 +532,9 @@ function buildProjectStateSnapshot(opts = {}) {
       created: projectCreated,
     },
     projectStorageMode: currentProjectStorageMode,
-    backgroundAudio: projectBackgroundAudio,
+    backgroundAudio: Object.hasOwn(opts, "backgroundAudio")
+      ? opts.backgroundAudio
+      : projectBackgroundAudio,
     projectScriptureText: projectScriptureTextFromOverrides(projectScriptureOverrides),
     projectThemes: projectThemeDefaults,
     projectOutputHold: buildProjectOutputHoldSnapshot(),
@@ -1398,6 +1414,12 @@ async function saveProjectAsDialog() {
       projectPath: res.filePath,
       ...(newDestination ? { projectGuid: generateProjectGuid(), projectCreated: new Date().toISOString() } : {}),
     });
+    const writtenSnapshot = buildProjectStateSnapshot({
+      deferNormalization: true,
+      projectPath: res.filePath,
+      projectGuid: snapshot.projectGuid,
+      projectCreated: snapshot.projectCreated,
+    });
     const result = await invoke("write-project-file", {
       filePath: res.filePath,
       snapshot,
@@ -1409,12 +1431,17 @@ async function saveProjectAsDialog() {
     currentProjectCreated = result?.projectCreated || snapshot.projectCreated;
     currentProjectNeedsSaveAs = false;
     recoveredProject = false;
-    savedContent = projectSwitchContentFingerprint(buildProjectStateSnapshot({
-      deferNormalization: true,
+    savedContent = projectSwitchContentFingerprint({
+      ...writtenSnapshot,
       projectPath: res.filePath,
       projectGuid: currentProjectGuid,
       projectCreated: currentProjectCreated,
-    }));
+      project: {
+        ...writtenSnapshot.project,
+        guid: currentProjectGuid,
+        created: currentProjectCreated,
+      },
+    });
     updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();

@@ -341,6 +341,8 @@ function openConfidenceMonitorWindow() {
     existingWindow.focus();
     return syncConfidenceMonitorPopoutWindow();
   }
+  const sourceVideo = currentConfidenceMonitorVideo();
+  if (!sourceVideo?.srcObject) return false;
   const windowRef = window.open(
     "about:blank",
     "ems-confidence-monitor",
@@ -349,7 +351,12 @@ function openConfidenceMonitorWindow() {
   if (!windowRef) return false;
   confidenceMonitorPopoutWindow = windowRef;
   buildConfidenceMonitorPopout(windowRef);
-  return syncConfidenceMonitorPopoutWindow();
+  if (!syncConfidenceMonitorPopoutWindow()) {
+    confidenceMonitorPopoutWindow = null;
+    if (!windowRef.closed) windowRef.close();
+    return false;
+  }
+  return true;
 }
 
 function confidenceMonitorPopoutButtonLabels(active) {

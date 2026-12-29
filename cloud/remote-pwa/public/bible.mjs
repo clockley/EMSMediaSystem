@@ -330,7 +330,10 @@ export function createBibleTab({ els, query, onChange = () => {}, storage = null
       }
       await loadChapter();
     } catch (error) {
-      if (mine === seq) fail(error, "books");
+      if (mine === seq) {
+        if (books.length === 0) started = false;
+        fail(error, "books");
+      }
     }
   }
 

@@ -7,6 +7,11 @@
   Cross-Origin-Opener-Policy: same-origin
 
 /sw.js
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; connect-src 'self'
+  Cache-Control: no-cache
+
+/qr-worker.js
   Cache-Control: no-cache
 
 /index.html

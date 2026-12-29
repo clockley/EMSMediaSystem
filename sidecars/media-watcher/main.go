@@ -20,6 +20,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -274,6 +275,15 @@ func nonNegativeOrDefault(value *int, fallback int) int {
 	return *value
 }
 
+const maxRetryCount = 20
+
+func clampRetryCount(value int) int {
+	if value > maxRetryCount {
+		return maxRetryCount
+	}
+	return value
+}
+
 func normalizeWatchOptions(patch watchOptionsPatch) watchOptions {
 	defaults := defaultWatchOptions()
 	return watchOptions{
@@ -281,16 +291,20 @@ func normalizeWatchOptions(patch watchOptionsPatch) watchOptions {
 		StabilityIntervalMs:     positiveOrDefault(patch.StabilityIntervalMs, defaults.StabilityIntervalMs),
 		StabilitySamples:        positiveOrDefault(patch.StabilitySamples, defaults.StabilitySamples),
 		MaxStabilityPolls:       positiveOrDefault(patch.MaxStabilityPolls, defaults.MaxStabilityPolls),
-		StatRetryCount:          nonNegativeOrDefault(patch.StatRetryCount, defaults.StatRetryCount),
+		StatRetryCount:          clampRetryCount(nonNegativeOrDefault(patch.StatRetryCount, defaults.StatRetryCount)),
 		StatRetryInitialDelayMs: positiveOrDefault(patch.StatRetryInitialDelayMs, defaults.StatRetryInitialDelayMs),
-		HashRetryCount:          nonNegativeOrDefault(patch.HashRetryCount, defaults.HashRetryCount),
+		HashRetryCount:          clampRetryCount(nonNegativeOrDefault(patch.HashRetryCount, defaults.HashRetryCount)),
 		HashRetryInitialDelayMs: positiveOrDefault(patch.HashRetryInitialDelayMs, defaults.HashRetryInitialDelayMs),
 		PollIntervalMs:          nonNegativeOrDefault(patch.PollIntervalMs, defaults.PollIntervalMs),
 	}
 }
 
 func comparablePathKey(filePath string) string {
-	return filepath.Clean(filePath)
+	cleaned := filepath.Clean(filePath)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
 }
 
 func normalizePath(filePath string) (string, error) {
@@ -594,6 +608,10 @@ func eventRelatesToTarget(eventPath, targetPath string) bool {
 	}
 	eventBase := filepath.Base(eventPath)
 	targetBase := filepath.Base(targetPath)
+	if runtime.GOOS == "windows" {
+		eventBase = strings.ToLower(eventBase)
+		targetBase = strings.ToLower(targetBase)
+	}
 	if eventBase == "" || targetBase == "" {
 		return false
 	}
@@ -917,13 +935,22 @@ func statLocalFile(filePath string) (fileSignature, error) {
 }
 
 func retryDelay(initial time.Duration, attempt int) time.Duration {
-	if attempt <= 0 {
+	if initial <= 0 {
+		return 0
+	}
+	maxDelay := 2 * time.Second
+	if initial >= maxDelay || attempt <= 0 {
+		if initial > maxDelay {
+			return maxDelay
+		}
 		return initial
 	}
-	delay := initial << attempt
-	maxDelay := 2 * time.Second
-	if delay > maxDelay {
-		return maxDelay
+	delay := initial
+	for range attempt {
+		if delay >= maxDelay/2 {
+			return maxDelay
+		}
+		delay *= 2
 	}
 	return delay
 }

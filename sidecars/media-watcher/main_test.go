@@ -627,3 +627,14 @@ func TestStalePollCannotNotifyReplacementWatchOrOverwriteMissingObservation(t *t
 		t.Fatal("delayed initial stat replaced a verified missing observation")
 	}
 }
+
+func TestRetryDelayDoesNotOverflow(t *testing.T) {
+	if got := retryDelay(100*time.Millisecond, 60); got != 2*time.Second {
+		t.Fatalf("retryDelay(100ms, 60) = %v, want 2s", got)
+	}
+	huge := 999
+	opts := normalizeWatchOptions(watchOptionsPatch{StatRetryCount: &huge, HashRetryCount: &huge})
+	if opts.StatRetryCount != maxRetryCount || opts.HashRetryCount != maxRetryCount {
+		t.Fatalf("retry counts = (%d, %d), want (%d, %d)", opts.StatRetryCount, opts.HashRetryCount, maxRetryCount, maxRetryCount)
+	}
+}

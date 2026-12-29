@@ -1120,6 +1120,7 @@ async function stopQueuePresentationUserClosed() {
   setSharedRendererState({ isQueuePlaying: false });
   setSharedRendererState({ isPlaying: false });
   setSharedRendererState({ isActiveMediaWindowCache: false });
+  setSharedRendererState({ activeLiveStream: false });
   setSharedRendererState({ activeResolvedMediaFile: "" });
   setSharedRendererState({ activePreviewResolvedMediaFile: "" });
   // The lower third survives every mid-schedule item change as a keyed-only
@@ -1984,6 +1985,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     const resolvedBibleEntry = isBibleItem
       ? await resolvedBibleEntryForItem(nextItem, { requireLookup: true })
       : null;
+    if (!audiencePlaybackCoordinator.owns(transitionToken)) return false;
     if (isBibleItem && !resolvedBibleEntry) return false;
     scriptureTakeRevision = resolvedBibleEntry
       ? beginScriptureTake(resolvedBibleEntry, {
@@ -2375,6 +2377,7 @@ async function handleMediaWindowClosed(event, id) {
   setSharedRendererState({ logoHoldOnlyPresentation: false });
   setSharedRendererState({ logoHoldStagedPlayback: false });
   setSharedRendererState({ activeMediaWindowContentType: null });
+  setSharedRendererState({ activeLiveStream: false });
   setSharedRendererState({ activeResolvedMediaFile: "" });
   setSharedRendererState({ activePreviewResolvedMediaFile: "" });
   setSharedRendererState({ bibleShowNowModeActive: false });
@@ -2454,7 +2457,9 @@ async function handleMediaWindowClosed(event, id) {
       const iM = isImg(mediaFile);
       if (iM) {
         const started = await createMediaWindow({ transitionToken });
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         if (!started) throw new Error("Could not start the audience output");
+        void syncStageContentFromQueueItem(item).catch(() => {});
         if (localVideo) {
           localVideo.currentTime = 0;
           if (!localVideo.paused) {
@@ -2466,13 +2471,14 @@ async function handleMediaWindowClosed(event, id) {
         const entry = await resolvedBibleEntryForItem(item, {
           requireLookup: true,
         });
-        if (!entry) throw new Error("Could not load the scheduled Scripture text");
         if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
+        if (!entry) throw new Error("Could not load the scheduled Scripture text");
         if (
           !hasAudienceOutputSelected() &&
           !hasLowerThirdOutputSelected() &&
           !(await requestAudienceOutputDevice({ invoke }))
         ) {
+          if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
           setSharedRendererState({ isPlaying: false });
           setSharedRendererState({ isQueuePlaying: false });
           syncPreviewMediaAfterPresentationStateChange();
@@ -2480,7 +2486,9 @@ async function handleMediaWindowClosed(event, id) {
           renderQueue();
           return;
         }
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         const lowerThirdStarted = await updateLowerThirdForSupportedScheduleItem(item);
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         const audienceStarted = hasAudienceOutputSelected()
           ? await createMediaWindow({
               textItem: item,
@@ -2488,6 +2496,7 @@ async function handleMediaWindowClosed(event, id) {
               transitionToken,
             })
           : false;
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         if (!audienceStarted && !lowerThirdStarted) {
           showGnomeToast("No Bible output started");
           setSharedRendererState({ isPlaying: false });
@@ -2497,12 +2506,16 @@ async function handleMediaWindowClosed(event, id) {
           renderQueue();
           return;
         }
+        if (!audienceStarted && lowerThirdStarted) {
+          void syncStageContentFromQueueItem(item).catch(() => {});
+        }
       } else if (isQueueItemSong(item)) {
         if (
           !hasAudienceOutputSelected() &&
           !hasLowerThirdOutputSelected() &&
           !(await requestAudienceOutputDevice({ invoke }))
         ) {
+          if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
           setSharedRendererState({ isPlaying: false });
           setSharedRendererState({ isQueuePlaying: false });
           syncPreviewMediaAfterPresentationStateChange();
@@ -2510,10 +2523,13 @@ async function handleMediaWindowClosed(event, id) {
           renderQueue();
           return;
         }
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         const lowerThirdStarted = await updateLowerThirdForSupportedScheduleItem(item);
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         const audienceStarted = hasAudienceOutputSelected()
           ? await createMediaWindow({ textItem: item, songItem: true, transitionToken })
           : false;
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         if (!audienceStarted && !lowerThirdStarted) {
           showGnomeToast("No song output started");
           setSharedRendererState({ isPlaying: false });
@@ -2522,6 +2538,9 @@ async function handleMediaWindowClosed(event, id) {
           updateDynUI();
           renderQueue();
           return;
+        }
+        if (!audienceStarted && lowerThirdStarted) {
+          void syncStageContentFromQueueItem(item).catch(() => {});
         }
       } else if (
         audioOnlyFile ||
@@ -2532,7 +2551,9 @@ async function handleMediaWindowClosed(event, id) {
         }
       } else {
         const started = await createMediaWindow({ transitionToken });
+        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         if (!started) throw new Error("Could not start the audience output");
+        void syncStageContentFromQueueItem(item).catch(() => {});
       }
       if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
       idx = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
@@ -2606,12 +2627,14 @@ async function handleMediaWindowClosed(event, id) {
   setSharedRendererState({ isActiveMediaWindowCache: false });
 
   if (await restorePreviewCueAfterPresentationStopped()) {
+    if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
     syncPreviewMediaAfterPresentationStateChange();
     return;
   }
+  if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 
   // ADDED: Restore queued file if we're in media player mode
   if (
@@ -2630,6 +2653,7 @@ async function handleMediaWindowClosed(event, id) {
       startTime: queueItemCueStartTime(closedQueueItem),
     })
   ) {
+    if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
     updatePlayButtonOnMediaWindow();
     setSharedRendererState({ masterPauseState: false });
     saveMediaFile();
@@ -2637,10 +2661,12 @@ async function handleMediaWindowClosed(event, id) {
     syncPreviewMediaAfterPresentationStateChange();
     return;
   }
+  if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 
   let isImgFile = isImg(mediaFile);
   if (!pptxRegex.test(mediaFile || "")) hidePptxPreviewIfNeeded();
   await restoreStagedPreviewPlayback(isImgFile);
+  if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 
   resetVideoState();
 

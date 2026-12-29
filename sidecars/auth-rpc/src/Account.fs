@@ -88,7 +88,13 @@ type Account(http: HttpClient, keyring: IKeyring, profile: string, now: unit -> 
             let status = int res.StatusCode
             if status = 429 then fail "Too many sign-in requests. Try again shortly."
             if status >= 500 then fail "EMS account service is unavailable. Try again shortly."
-            status, JsonNode.Parse(ReadOnlySpan<byte>(bytes))
+            if bytes.Length = 0 then
+                status, null
+            else
+                try
+                    status, JsonNode.Parse(ReadOnlySpan<byte>(bytes))
+                with
+                | :? System.Text.Json.JsonException when status = 401 || status = 204 -> status, null
         finally CryptographicOperations.ZeroMemory(bytes)
 
     let get url =
@@ -153,7 +159,10 @@ type Account(http: HttpClient, keyring: IKeyring, profile: string, now: unit -> 
     let expiry (node: JsonNode) = node["expiresAt"].GetValue<int64>()
     let grant (name: string) =
         if isNull session then null
-        else session["grants"][name]
+        else
+            match session["grants"] with
+            | :? JsonObject as grants -> grants[name]
+            | _ -> null
 
     let check force =
         load()

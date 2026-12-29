@@ -193,7 +193,7 @@ test("async UI handlers validate stable ownership after awaits", async () => {
   assert.match(deckShowNowAction, /const deckOwner = currentDeck/);
   assert.match(deckShowNowAction, /const editRevision = deckEditRevision/);
   assert.match(deckShowNowAction, /showNowPresentationCoalescer\.run/);
-  assert.match(deckShowNowAction, /performShowCurrentDeckNow\(\{ deckOwner, pageOwner, editRevision \}\)/);
+  assert.match(deckShowNowAction, /performShowCurrentDeckNow\(\{ deckOwner, pageOwner, editRevision, isCurrent \}\)/);
 
   const deckShowNow = functionSource(
     songs,

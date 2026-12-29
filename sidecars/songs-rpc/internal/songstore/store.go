@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	_ "modernc.org/sqlite"
 )
@@ -2106,6 +2107,16 @@ func (s *SongStore) searchWithQuery(ctx context.Context, db searchReader, query 
 	var escaped []string
 	var rawWords []string
 	for _, word := range words {
+		hasSearchable := false
+		for _, r := range word {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				hasSearchable = true
+				break
+			}
+		}
+		if !hasSearchable {
+			continue
+		}
 		word = strings.ReplaceAll(word, `"`, `""`)
 		if word != "" {
 			escaped = append(escaped, `"`+word+`"*`)

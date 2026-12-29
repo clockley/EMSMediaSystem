@@ -50,30 +50,46 @@ export class StdioRpcClient {
     }
   }
 
-  async ensureSession({ skipSeed = false } = {}) {
-    if (this.closed) throw new Error(`${this.label} sidecar closed`);
-    const child = this.child;
-    const alive =
+  isSessionAlive(session) {
+    const child = session?.child;
+    return Boolean(
+      session &&
       child &&
       !child.killed &&
       child.exitCode === null &&
       child.signalCode == null &&
-      child.stdin.writable;
-    if (alive) {
-      if (!skipSeed && this.seedPromise) await this.seedPromise;
-      return this.session;
+      child.stdin?.writable,
+    );
+  }
+
+  async ensureSession({ skipSeed = false } = {}) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (this.closed) throw new Error(`${this.label} sidecar closed`);
+      if (this.isSessionAlive(this.session)) {
+        if (!skipSeed && this.seedPromise) await this.seedPromise;
+        if (this.closed) throw new Error(`${this.label} sidecar closed`);
+        if (this.isSessionAlive(this.session)) return this.session;
+        continue;
+      }
+      const session = this.start();
+      if (this.onSessionStart) {
+        const seedTask = Promise.resolve()
+          .then(() => this.onSessionStart((m, p) => this.request(session, m, p)))
+          .finally(() => {
+            if (this.seedPromise === seedTask) this.seedPromise = null;
+          });
+        this.seedPromise = seedTask;
+        if (!skipSeed) {
+          await seedTask;
+          if (this.closed) throw new Error(`${this.label} sidecar closed`);
+          if (this.session !== session || !this.isSessionAlive(session)) continue;
+        } else {
+          seedTask.catch(() => {});
+        }
+      }
+      return session;
     }
-    const session = this.start();
-    if (this.onSessionStart) {
-      const seedTask = Promise.resolve()
-        .then(() => this.onSessionStart((m, p) => this.request(session, m, p)))
-        .finally(() => {
-          if (this.seedPromise === seedTask) this.seedPromise = null;
-        });
-      this.seedPromise = seedTask;
-      if (!skipSeed) await seedTask;
-    }
-    return session;
+    throw new Error(`${this.label} sidecar closed`);
   }
 
   async call(method, params = [], options = {}) {
@@ -150,6 +166,9 @@ export class StdioRpcClient {
   }
 
   request(session, method, params = []) {
+    if (!this.isSessionAlive(session)) {
+      return Promise.reject(new Error(`${this.label} sidecar unavailable`));
+    }
     const id = this.nextId;
     this.nextId += 1;
     const payload = JSON.stringify({

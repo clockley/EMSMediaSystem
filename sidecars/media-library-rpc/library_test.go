@@ -1125,3 +1125,12 @@ func TestNotificationsDoNotHoldServiceLock(t *testing.T) {
 		t.Fatal(scanErr)
 	}
 }
+
+func TestFTSQuerySkipsPunctuationOnlyTokens(t *testing.T) {
+	if got := ftsQuery("Amazing Grace - Acoustic & Live"); got != `"Amazing"* AND "Grace"* AND "Acoustic"* AND "Live"*` {
+		t.Fatalf("ftsQuery() = %q", got)
+	}
+	if got := ftsQuery("- & !"); got != "" {
+		t.Fatalf("ftsQuery(punctuation only) = %q, want empty", got)
+	}
+}

@@ -83,6 +83,7 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   let quit;
   const context = {
     app: { on: (_, listener) => { quit = listener; }, quit: () => events.push("quit") },
+    gotSingleInstanceLock: true,
     win: null, quitCleanupComplete: false, quitCleanupStarted: false,
     pptxThumbnailService: null, bibleService: { close() {} }, remoteService: { close() {} },
     authService: { close() { events.push("auth"); } },

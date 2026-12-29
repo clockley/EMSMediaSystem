@@ -3910,7 +3910,7 @@ async function sendSongTextToOutput(item = null, options = {}) {
   return true;
 }
 
-async function slipstreamSongTextToOutput(item) {
+async function slipstreamSongTextToOutput(item, { isCurrent = () => true } = {}) {
   const sourceItem = songItemForAudienceResolution(item);
   await waitForTextFonts(
     [
@@ -3923,6 +3923,7 @@ async function slipstreamSongTextToOutput(item) {
       fontSize: sourceItem?.render?.fontSize,
     },
   );
+  if (!isCurrent()) return false;
   const presentation = resolvedSongPresentation(sourceItem);
   if (!presentation?.message) return false;
   const transition = slideTransitionPayloadForQueueItem(item);
@@ -3930,6 +3931,7 @@ async function slipstreamSongTextToOutput(item) {
     ...presentation.message,
     transition,
   };
+  if (!isCurrent()) return false;
   const activation = await activateAudienceSlipstream(
     (activationPayload) => invoke("slipstream-media-window", activationPayload),
     {
@@ -3941,6 +3943,7 @@ async function slipstreamSongTextToOutput(item) {
   );
   if (!activation.ok) {
     if (activation.reason !== "rejected") return false;
+    if (!isCurrent()) return false;
     // The failed renderer already released the outgoing presentation. Rebuild
     // the requested song in a fresh window; create-media-window replaces the
     // blank renderer without emitting a misleading natural-close event.
@@ -3950,6 +3953,7 @@ async function slipstreamSongTextToOutput(item) {
       songItem: true,
     });
   }
+  if (!isCurrent()) return false;
   if (
     !audiencePlaybackCoordinator.matchesActivePlayback({
       playbackId: activation.playbackId,
@@ -4103,12 +4107,12 @@ async function syncActiveScheduledSongPresentation({ applyDraft = false } = {}) 
 function showSongTextNow() {
   const songOwner = currentWorkspaceSong;
   const deckOwner = currentWorkspaceSongDeck;
-  return showNowPresentationCoalescer.run("audience:show-now", () =>
-    performShowSongTextNow({ songOwner, deckOwner }),
+  return showNowPresentationCoalescer.run("audience:show-now", ({ isCurrent }) =>
+    performShowSongTextNow({ songOwner, deckOwner, isCurrent }),
   );
 }
 
-async function performShowSongTextNow({ songOwner, deckOwner }) {
+async function performShowSongTextNow({ songOwner, deckOwner, isCurrent = () => true }) {
   if (!songOwner || currentWorkspaceSong !== songOwner) {
     showGnomeToast("Choose a song to show");
     return false;
@@ -4128,6 +4132,7 @@ async function performShowSongTextNow({ songOwner, deckOwner }) {
     return false;
   }
   if (
+    !isCurrent() ||
     currentWorkspaceSong !== songOwner ||
     currentWorkspaceSongDeck !== deckOwner
   ) {
@@ -4137,13 +4142,14 @@ async function performShowSongTextNow({ songOwner, deckOwner }) {
   try {
     const audienceStarted = isActiveMediaWindow()
       ? activeMediaWindowContentType === "song"
-        ? await sendSongTextToOutput(transientEntry)
-        : await slipstreamSongTextToOutput(transientEntry)
+        ? await sendSongTextToOutput(transientEntry, { isCurrent })
+        : await slipstreamSongTextToOutput(transientEntry, { isCurrent })
       : await createMediaWindow({
           textItem: transientEntry,
           transientText: true,
           songItem: true,
         });
+    if (!isCurrent()) return false;
     if (!audienceStarted) {
       showGnomeToast("No song output started");
       return false;
@@ -4154,6 +4160,7 @@ async function performShowSongTextNow({ songOwner, deckOwner }) {
     setSharedRendererState({ userStopPresentationPending: false });
     setSharedRendererState({ currentQueueIndex: -1 });
     setSharedRendererState({ activeMediaWindowContentType: "song" });
+    setSharedRendererState({ bibleShowNowModeActive: false });
     setSharedRendererState({ isPlaying: true });
     setSharedRendererState({ isQueuePlaying: false });
     markSongShowNowPresentation(transientEntry);
@@ -4163,6 +4170,7 @@ async function performShowSongTextNow({ songOwner, deckOwner }) {
     syncStreamRendererPreviewCapture();
     return true;
   } catch (err) {
+    if (!isCurrent()) return false;
     console.error("Failed to show song:", err);
     showGnomeToast("Failed to show song");
     return false;
@@ -5116,15 +5124,18 @@ async function saveCurrentDeck() {
       currentWorkspaceSong = deckToTransientSong(currentDeck);
       currentSongRenderState = mergeSongRenderState(currentSongRenderState, deckDefaultRender(currentDeck));
       currentEditingSongId = currentDeck.id;
+      const savedEditorDeck = currentDeck;
+      const savedEditRevision = deckEditRevision;
       await updateScheduleSongsWithUpdatedSong(currentDeck, {
         render: deckDefaultRender(currentDeck),
         currentSectionId: pageIdToSave,
         previousSongId: deckIdToSave,
       });
-      const savedTitle = currentDeck.title || "song";
-      const savedEditorDeck = currentDeck;
-      clearSlideUndoHistory();
-      setDeckDirty(false);
+      const savedTitle = savedEditorDeck.title || "song";
+      if (currentDeck === savedEditorDeck && deckEditRevision === savedEditRevision) {
+        clearSlideUndoHistory();
+        setDeckDirty(false);
+      }
       const searchInput = document.getElementById("songsSearchInput");
       await refreshSongFolders();
       if (searchInput) await refreshSongsBrowser(searchInput.value);
@@ -9292,12 +9303,17 @@ function showCurrentDeckNow() {
   const deckOwner = currentDeck;
   const pageOwner = currentDeckPageId;
   const editRevision = deckEditRevision;
-  return showNowPresentationCoalescer.run("audience:show-now", () =>
-    performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision }),
+  return showNowPresentationCoalescer.run("audience:show-now", ({ isCurrent }) =>
+    performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision, isCurrent }),
   );
 }
 
-async function performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision }) {
+async function performShowCurrentDeckNow({
+  deckOwner,
+  pageOwner,
+  editRevision,
+  isCurrent = () => true,
+}) {
   if (!deckOwner || currentDeck !== deckOwner) {
     showGnomeToast("Select a deck first");
     return false;
@@ -9310,6 +9326,7 @@ async function performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision })
     return false;
   }
   if (
+    !isCurrent() ||
     currentDeck !== deckOwner ||
     currentDeckPageId !== pageOwner ||
     deckEditRevision !== editRevision
@@ -9321,16 +9338,17 @@ async function performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision })
   try {
     const started = isActiveMediaWindow()
       ? activeMediaWindowContentType === "song"
-        ? await sendSongTextToOutput(entry)
-        : await slipstreamSongTextToOutput(entry)
+        ? await sendSongTextToOutput(entry, { isCurrent })
+        : await slipstreamSongTextToOutput(entry, { isCurrent })
       : await createMediaWindow({
           textItem: entry,
           transientText: true,
           songItem: true,
         });
+    if (!isCurrent()) return false;
     if (!started) {
       showGnomeToast("No output started");
-      return;
+      return false;
     }
     if (
       currentDeck === deckOwner &&
@@ -9352,6 +9370,7 @@ async function performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision })
     if (typeof userStopPresentationPending !== "undefined") setSharedRendererState({ userStopPresentationPending: false });
     if (typeof currentQueueIndex !== "undefined") setSharedRendererState({ currentQueueIndex: -1 });
     setSharedRendererState({ activeMediaWindowContentType: "song" });
+    setSharedRendererState({ bibleShowNowModeActive: false });
     if (typeof isPlaying !== "undefined") setSharedRendererState({ isPlaying: true });
     if (typeof isQueuePlaying !== "undefined") setSharedRendererState({ isQueuePlaying: false });
     if (typeof markSongShowNowPresentation === "function") {
@@ -9363,6 +9382,7 @@ async function performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision })
     syncStreamRendererPreviewCapture();
     return true;
   } catch (err) {
+    if (!isCurrent()) return false;
     console.error("Failed to show deck:", err);
     showGnomeToast(`Failed to show deck: ${err.message || err}`);
     return false;

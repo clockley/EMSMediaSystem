@@ -324,3 +324,15 @@ test('revocation while the approval response is rate limited prevents credential
   assert.equal(response.status, 403);
   assert.deepEqual(await response.json(), { error: 'not_approved' });
 });
+
+test('unauthenticated requests cannot exhaust the host credential or poll limiter', async () => {
+  const env = createFakeEnv({ CRED_LIMITER: makeLimiter(1), POLL_LIMITER: makeLimiter(1) });
+  const s = await (await req(env, 'POST', '/v1/sessions')).json();
+  const base = '/v1/sessions/' + s.sessionId;
+  assert.equal((await req(env, 'POST', base + '/credentials', { body: {} })).status, 401);
+  assert.equal((await req(env, 'GET', base)).status, 401);
+  const hostCreds = await req(env, 'POST', base + '/credentials', { bearer: s.hostSecret, body: {} });
+  assert.equal(hostCreds.status, 200);
+  const hostPoll = await req(env, 'GET', base, { bearer: s.hostSecret });
+  assert.equal(hostPoll.status, 200);
+});

@@ -445,9 +445,12 @@ function setScheduleItemNoteOnStage(index, onStage) {
 function attachScheduleMenuItems(menu, index) {
   if (!menu || menu.hidden || !queueIndexInRange(index)) return;
   const item = mediaQueue[index];
-  const isMulti = selectedQueueItems.size > 1 && selectedQueueItems.has(item);
+  const isMulti =
+    typeof selectedQueueItems !== "undefined" &&
+    selectedQueueItems.size > 1 &&
+    selectedQueueItems.has(item);
+  let take = menu.querySelector("[data-schedule-take-live]");
   if (!isQueueItemSection(item)) {
-    let take = menu.querySelector("[data-schedule-take-live]");
     if (!take) {
       take = document.createElement("button");
       take.type = "button";
@@ -464,6 +467,11 @@ function attachScheduleMenuItems(menu, index) {
       // Schedule edits can move or remove the row while the menu is open.
       requestQueueItemLive(mediaQueue.indexOf(item));
     };
+  } else if (take) {
+    take.hidden = true;
+    take.style.display = "none";
+    take.disabled = true;
+    take.onclick = null;
   }
   if (!menu.querySelector("[data-schedule-note-menu]")) {
     const destructiveSeparator = menu.querySelector(
@@ -2755,7 +2763,7 @@ function installMediaQueueListDelegation() {
           const adjacent = mediaQueue[index + 1];
           if (isQueueItemSection(adjacent) && adjacent.collapsed) {
             const endIdx = scheduleSectionEndIndex(mediaQueue, index + 1);
-            reorderQueueEntriesAtInsertIndex(index, endIdx + 1, {
+            reorderQueueEntriesAtInsertIndex(index, endIdx, {
               forceSingle: true, keyboard: true, destinationGroupId: null,
             });
           } else {

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { commandForShortcut, LIVE_COMMANDS, shortcutConflict, shortcutDefaults } from "../src/shared/alert-shortcuts.mjs";
 import { showAlert, createAlertState } from "../src/shared/alert-state.mjs";
 import { PptxPlayback } from "../src/shared/pptx-playback.mjs";
+import { scheduleSectionEndIndex } from "../src/shared/schedule-item-availability.mjs";
 
 async function controller(name, first, last, globals) {
   const text = await readFile(new URL("../src/control-window/app-" + name + ".mjs", import.meta.url), "utf8");
@@ -385,11 +386,7 @@ test("Alt+Arrow preserves group membership across headers and skips collapsed gr
     queueIndexInRange: i => i >= 0 && i < mediaQueue.length,
     isQueueItemSection: entry => entry?.type === "section",
     isScheduleItemCurrentlyPlayable: () => true,
-    scheduleSectionEndIndex: (queue, start) => {
-      let end = start;
-      while (end + 1 < queue.length && queue[end + 1].groupId === queue[start].id) end++;
-      return end;
-    },
+    scheduleSectionEndIndex,
     reorderQueueEntriesAtInsertIndex: (from, insert, opts) => moves.push([from, insert, opts.destinationGroupId]),
     cancelPendingQueueItemActivation() {},
     lastQueueItemClick: null,

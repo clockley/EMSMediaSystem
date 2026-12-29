@@ -1381,8 +1381,8 @@ el.form.addEventListener("submit", async (event) => {
 function pairErrorText(error) {
   if (error instanceof ApiError) {
     if (error.status === 404) return "This pairing link has expired or was already used. Make a new link in EMS.";
+    if (error.code === "too_many_devices" || error.code === "device_limit" || error.status === 409) return "EMS has too many phones waiting. Ask the operator to clear some.";
     if (error.status === 429) return "Too many tries. Wait a minute and try again.";
-    if (error.code === "device_limit" || error.status === 409) return "EMS has too many phones waiting. Ask the operator to clear some.";
     if (error.status === 0) return "Cannot reach the remote service. Check your connection.";
   }
   return "Could not start pairing. Try again.";

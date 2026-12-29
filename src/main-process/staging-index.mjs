@@ -481,27 +481,29 @@ export class StagingIndex {
     return sortedUnique(eligibleSnapshotIds, normalizeSnapshotId);
   }
 
-  async orphanSnapshotIdsOnDisk() {
-    await this.load();
-    if (this.index.recoveryRequired) return [];
-    let entries = [];
-    try {
-      entries = await readdir(this.stagingDir);
-    } catch (err) {
-      if (err?.code === "ENOENT") return [];
-      throw err;
-    }
-    const orphanIds = new Set();
-    for (const entry of entries) {
-      if (entry === STAGING_INDEX_FILENAME || entry.startsWith(".ems-reflink-probe")) {
-        continue;
+  orphanSnapshotIdsOnDisk() {
+    return this.enqueueMutation(async () => {
+      await this.load();
+      if (this.index.recoveryRequired) return [];
+      let entries = [];
+      try {
+        entries = await readdir(this.stagingDir);
+      } catch (err) {
+        if (err?.code === "ENOENT") return [];
+        throw err;
       }
-      const snapshotId = snapshotIdFromStagedFilename(entry);
-      if (!snapshotId) continue;
-      if (snapshotHeldForRecovery(this.index, snapshotId)) continue;
-      const snapshot = this.index.snapshots[snapshotId];
-      if (snapshotDeletionEligible(snapshot)) orphanIds.add(snapshotId);
-    }
-    return [...orphanIds].sort();
+      const orphanIds = new Set();
+      for (const entry of entries) {
+        if (entry === STAGING_INDEX_FILENAME || entry.startsWith(".ems-reflink-probe")) {
+          continue;
+        }
+        const snapshotId = snapshotIdFromStagedFilename(entry);
+        if (!snapshotId) continue;
+        if (snapshotHeldForRecovery(this.index, snapshotId)) continue;
+        const snapshot = this.index.snapshots[snapshotId];
+        if (snapshotDeletionEligible(snapshot)) orphanIds.add(snapshotId);
+      }
+      return [...orphanIds].sort();
+    });
   }
 }

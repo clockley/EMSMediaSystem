@@ -904,7 +904,7 @@ function vlCtl(v) {
   } else if (liveAudio && liveAudioQueueIndex >= 0) {
     liveAudio.volume = v;
     if (video) video.volume = v;
-  } else {
+  } else if (video) {
     video.volume = v;
   }
 }
@@ -1264,7 +1264,7 @@ async function playMedia(e) {
     } else {
       setSharedRendererState({ playingMediaAudioOnly: false });
     }
-    if (!audioOnlyFile) setSharedRendererState({ activeLiveStream: true });
+    if (!audioOnlyFile) setSharedRendererState({ activeLiveStream: false });
     if (video) {
       video.pause();
       video.currentTime = 0;
@@ -1313,9 +1313,12 @@ function saveMediaFile() {
 
   if (playingMediaAudioOnly && currentMode === MEDIAPLAYER) {
     const f0 = mdfileElement?.files?.[0];
-    if (f0 != null && f0.length > 0) {
-      setSharedRendererState({ mediaFile: getPathForFile(f0) });
-      return;
+    if (f0 != null) {
+      const f0Path = getPathForFile(f0);
+      if (f0Path) {
+        setSharedRendererState({ mediaFile: f0Path });
+        return;
+      }
     }
     if (mediaQueue.length > 0) {
       const qi =
@@ -1412,7 +1415,7 @@ function saveMediaFile() {
     if (audioInfo) audioInfo.hidden = true;
     const audioDest = document.getElementById("audioDestination");
     if (audioDest) audioDest.hidden = true;
-    img.src = mediaFile;
+    img.src = pathToMediaUrl(mediaFile);
     img.setAttribute("id", "preview");
     document.getElementById("preview").style.display = "none";
     document.getElementById("preview").parentNode.appendChild(img);
@@ -1839,7 +1842,7 @@ function endLocalMedia(event) {
     if (document.getElementById("mediaWindowPlayButton") !== null) {
       updateDynUI();
     } else {
-      document.getElementById("MdPlyrRBtnFrmID").addEventListener(
+      document.getElementById("MdPlyrRBtnFrmID")?.addEventListener(
         "click",
         function () {
           updateDynUI();
@@ -2207,6 +2210,7 @@ async function createMediaWindow(options) {
   let selectedDisplay = displaySelectEl?.value || null;
   if (!selectedDisplay) {
     selectedDisplay = await requestAudienceOutputDevice({ invoke });
+    if (!transitionStillOwnsItem()) return false;
     if (!selectedDisplay) {
       setSharedRendererState({ isActiveMediaWindowCache: false });
       return false;
@@ -2239,6 +2243,7 @@ async function createMediaWindow(options) {
     resolvedBibleTextEntry = await resolvedBibleEntryForItem(textQueueItem, {
       requireLookup: true,
     });
+    if (!transitionStillOwnsItem()) return false;
     if (!resolvedBibleTextEntry) {
       showGnomeToast("Could not load the scheduled Scripture text");
       return false;

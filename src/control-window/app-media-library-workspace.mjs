@@ -900,6 +900,10 @@ async function addSource() {
     const result = await bridge.invoke("media-library:add-source-dialog");
     if (!result?.canceled && result?.source) {
       state.sourceId = result.source.id;
+      state.parentId = "";
+      closeDetails({ preserveScroll: false });
+      const titleEl = element("mediaLibraryTitle");
+      if (titleEl) titleEl.textContent = result.source.displayName || "Media";
       bridge.showToast(`Added ${result.source.displayName} to Media`, {
         onUndo: () => void bridge.invoke("media-library:remove-source", result.source.id).then(refresh),
       });
@@ -1074,6 +1078,11 @@ function bindLibraryPreviewTransport(media, { audio = false } = {}) {
     if (volume > 0) lastAudibleVolume = volume;
     paint();
   });
+  const stopDragging = () => {
+    if (!dragging) return;
+    dragging = false;
+    paint();
+  };
   timeline.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
     dragging = true;
@@ -1084,10 +1093,9 @@ function bindLibraryPreviewTransport(media, { audio = false } = {}) {
     media.currentTime = (Number(timeline.value) / 100) * duration;
     paintTransportTimeDisplay(currentEl, media.currentTime);
   });
-  timeline.addEventListener("change", () => {
-    dragging = false;
-    paint();
-  });
+  timeline.addEventListener("change", stopDragging);
+  window.addEventListener("pointerup", stopDragging);
+  window.addEventListener("pointercancel", stopDragging);
   media.addEventListener("timeupdate", paint);
   media.addEventListener("loadedmetadata", paint);
   media.addEventListener("durationchange", paint);
@@ -1689,6 +1697,7 @@ function bindEvents(workspace) {
   });
   element("mediaLibraryPreview")?.addEventListener("dragend", () => {
     mediaLibraryDragItemId = "";
+    mediaLibraryDragConsumedClick = false;
     clearLibraryPreviewDragGhost();
     element("mediaLibraryPreview")?.classList.remove("is-dragging");
     element("mediaLibraryPreview")?.querySelectorAll(".is-dragging").forEach((media) => {
@@ -1758,7 +1767,13 @@ function bindEvents(workspace) {
         : null;
       if (source && confirmation?.response === 1) {
         await bridge.invoke("media-library:remove-source", source.id);
-        if (state.sourceId === source.id) state.sourceId = "all";
+        if (state.sourceId === source.id) {
+          state.sourceId = "all";
+          state.parentId = "";
+          closeDetails({ preserveScroll: false });
+          const titleEl = element("mediaLibraryTitle");
+          if (titleEl) titleEl.textContent = "Media";
+        }
         bridge.showToast(`Removed ${source.displayName} from Media`);
         await refresh();
       }
@@ -1836,6 +1851,7 @@ function bindEvents(workspace) {
   });
   element("mediaLibraryItems")?.addEventListener("dragend", () => {
     mediaLibraryDragItemId = "";
+    mediaLibraryDragConsumedClick = false;
     element("mediaLibraryItems")?.querySelectorAll(".is-dragging").forEach((card) => {
       card.classList.remove("is-dragging");
     });

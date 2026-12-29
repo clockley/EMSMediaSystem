@@ -92,18 +92,25 @@ func main() {
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
-			if err == io.EOF {
+			if err != io.EOF {
 				return
 			}
-			continue
-		}
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+			line = strings.TrimSpace(line)
+			if line == "" {
+				return
+			}
+		} else {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
 		}
 		var req rpcRequest
 		if err := json.Unmarshal([]byte(line), &req); err != nil {
 			writer.fail(nil, -32700, fmt.Errorf("parse error"))
+			if err != nil {
+				return
+			}
 			continue
 		}
 		requests.Add(1)
@@ -116,6 +123,9 @@ func main() {
 				writer.result(request.ID, result)
 			}
 		}(req)
+		if err != nil {
+			return
+		}
 	}
 }
 

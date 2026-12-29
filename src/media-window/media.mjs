@@ -2244,7 +2244,15 @@ function createStageAudiencePeerHost({
     activeSourceKey = "";
     const previousSession = activeSession;
     activeSession = null;
-    previousSession?.relay?.close(notify);
+    if (previousSession?.relay) {
+      previousSession.relay.close(notify);
+    } else if (previousSession && notify) {
+      sendSignal({
+        type: "close",
+        peerId: previousSession.peerId,
+        sourceKey: previousSession.sourceKey,
+      });
+    }
     const currentStream = stream;
     stream = null;
     stopOwnedStream(currentStream);
@@ -3793,8 +3801,11 @@ function textPresentationSignature(message, bodyText, referenceText, attribution
     backgroundImage: message.backgroundImage || "",
     backgroundVideo: message.backgroundVideo || "",
     backgroundPath: message.backgroundPath || "",
-    themeRevision: message.themeRevision || "",
+    blocks: message.blocks ?? null,
+    backdrop: message.resolvedTheme?.backdrop ?? null,
     chromaKeyColor: message.chromaKeyColor || "",
+    lowerThirdColor: message.lowerThirdColor || "",
+    lowerThirdBackingPlateEnabled: message.lowerThirdBackingPlateEnabled ?? null,
     lowerThirdFontFamily: message.lowerThirdFontFamily || "",
     lowerThirdFontSize: Number.isFinite(message.lowerThirdFontSize)
       ? message.lowerThirdFontSize
@@ -4275,6 +4286,19 @@ function applyTextMessage(message, takingItem = false) {
   applyScriptureRenderVariables(textContent, safeMessage);
   if (look === SCRIPTURE_LOOK_LOWER_THIRD) {
     applyLowerThirdBarBackground(shell.box, safeMessage);
+  } else if (shell.box) {
+    shell.box.style.backgroundImage = "";
+    shell.box.style.backgroundSize = "";
+    shell.box.style.backgroundPosition = "";
+    const barVideo = shell.box.querySelector?.(".scripture-render__bar-video");
+    if (barVideo) {
+      try {
+        barVideo.pause();
+        barVideo.removeAttribute("src");
+        barVideo.load();
+      } catch {}
+      barVideo.remove();
+    }
   }
   if (shell.body) {
     const html = safeMessage.contentKind === "scripture"

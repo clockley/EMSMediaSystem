@@ -166,9 +166,17 @@ export class RemoteConnection {
           this.sendOfferWhenReady();
           return;
         }
+        if (this.opened || this.answerReceived) {
+          this.closeSignaling();
+          return;
+        }
         this.fail("signaling_failed");
         return;
       case "going_away":
+        if (this.opened || this.answerReceived) {
+          this.closeSignaling();
+          return;
+        }
         this.fail("signaling_failed");
         return;
       default:
@@ -187,7 +195,7 @@ export class RemoteConnection {
         this.note({});
       }
       if (!this.offerSent || this.awaitingDelivery) this.outIce.push(candidate);
-      else this.sendSignal({ kind: "ice", candidate });
+      else if (this.hostPresent !== false) this.sendSignal({ kind: "ice", candidate });
     };
     const checkPath = () => {
       const states = [pc.iceConnectionState, pc.connectionState];

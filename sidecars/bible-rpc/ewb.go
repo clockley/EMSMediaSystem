@@ -127,14 +127,13 @@ func nativeBookName(version string, bookID int, fallback string) string {
 // matchBookReferenceForVersion resolves a book reference using the
 // version's native book names before the shared alias table, so localized
 // input keeps working even when a name is ambiguous across translations.
-func matchBookReferenceForVersion(version string, rawReference string) (BookMetadata, bool) {
+func matchBookReferenceForVersion(version string, rawReference string) (BookMetadata, string, bool) {
 	key := defaultVersion(version)
 	if keys := ewbBookAliasKeys[key]; len(keys) > 0 {
-		cleanInput := normalizeBibleAlias(rawReference)
 		for _, alias := range keys {
-			if cleanInput == alias || strings.HasPrefix(cleanInput, alias+" ") {
+			if suffix, matched := referenceSuffixAfterAlias(rawReference, alias); matched {
 				if book, ok := cachedBookDetails[ewbBookAliases[key][alias]]; ok {
-					return book, true
+					return book, suffix, true
 				}
 			}
 		}

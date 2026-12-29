@@ -507,3 +507,18 @@ yea, so gently sustaineth!
 		t.Errorf("Expected Verse 2, got %q", sec2.Label)
 	}
 }
+
+func TestParseTXTImportAutoNumberedSectionsHaveDistinctNumbers(t *testing.T) {
+	song, err := ParseTXTImport("Line one\n\nLine two\n\nLine three\n", "plain.txt")
+	if err != nil {
+		t.Fatalf("ParseTXTImport failed: %v", err)
+	}
+	if len(song.Sections) != 4 {
+		t.Fatalf("expected title plus 3 sections, got %d", len(song.Sections))
+	}
+	for i, section := range song.Sections[1:] {
+		if section.Number == nil || *section.Number != i+1 {
+			t.Fatalf("section[%d].Number = %v, want %d", i+1, section.Number, i+1)
+		}
+	}
+}

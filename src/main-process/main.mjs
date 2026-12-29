@@ -307,11 +307,13 @@ async function purgeWebBibleDisplays() {
       if (!audience) return;
       ++mediaWindowSlipstreamGeneration;
       suppressNextMediaClosedNotification = true;
-      mediaWindow.destroy();
+      if (mediaWindow && !mediaWindow.isDestroyed()) mediaWindow.destroy();
       if (hasActiveAlerts()) await ensureAlertOverlayWindow();
     },
     async () => {
-      if (lowerThird) lowerThirdWindow.destroy();
+      if (lowerThird && lowerThirdWindow && !lowerThirdWindow.isDestroyed()) {
+        lowerThirdWindow.destroy();
+      }
     },
     () => new Promise((resolve, reject) => {
       const requestId = randomUUID();
@@ -437,7 +439,12 @@ let themeActivationRevision = 0;
 let themeActivationQueue = Promise.resolve();
 const pendingThemeAssetsBySender = new Map();
 function readyThemeLibrary() {
-  themeLibraryReady ||= themeLibrary.init();
+  if (!themeLibraryReady) {
+    themeLibraryReady = themeLibrary.init().catch((err) => {
+      themeLibraryReady = null;
+      throw err;
+    });
+  }
   return themeLibraryReady;
 }
 
@@ -612,7 +619,7 @@ function preRegisterEmsMediaBatch(candidates, { prewarmLimit = 0, excludeSender 
   return pairs;
 }
 
-const settingsReady = settings.init(app.getPath("userData"));
+let settingsReady = Promise.resolve();
 
 /**
  * Fullscreen presentation window must not use {@link session.defaultSession}.
@@ -1924,10 +1931,19 @@ function enableAudienceDevTools(targetWindow) {
 }
 */
 
+function openSafeExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      void shell.openExternal(parsed.toString());
+    }
+  } catch {}
+}
+
 function applyMediaWindowPresentationMode(targetWindow) {
   // Keep an opaque native surface behind renderer transitions so Windows never
   // composites the desktop through a fading or not-yet-painted media frame.
-  targetWindow.setBackgroundColor(audienceContentKind === "none" ? "#00000000" : MEDIA_WINDOW_BACKGROUND_COLOR);
+  targetWindow.setBackgroundColor(audienceWindowOverlayOnly ? "#00000000" : MEDIA_WINDOW_BACKGROUND_COLOR);
   targetWindow.setFullScreen(true);
   targetWindow.setAlwaysOnTop(true, "screen-saver");
   targetWindow.setIgnoreMouseEvents(false);
@@ -1964,8 +1980,10 @@ async function ensureAlertOverlayWindow() {
       additionalArguments: ["__alertOverlayOnly=true", String(Date.now() / 1000)],
     },
   }, selection);
-  audienceContentKind = "none";
-  if (id) setAudienceWindowTransparent(true);
+  if (id && audienceWindowOverlayOnly === true) {
+    audienceContentKind = "none";
+    setAudienceWindowTransparent(true);
+  }
   return Boolean(id);
 }
 
@@ -2108,9 +2126,12 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
         }
       }
     }
+    const bgColor = typeof MEDIA_WINDOW_BACKGROUND_COLOR === "string"
+      ? MEDIA_WINDOW_BACKGROUND_COLOR
+      : "#000000";
     const finalWindowOptions = {
       ...restWindowOptions,
-      backgroundColor: audienceContentKind === "none" ? "#00000000" : MEDIA_WINDOW_BACKGROUND_COLOR,
+      backgroundColor: requestedOverlayOnly ? "#00000000" : bgColor,
       transparent: true,
       fullscreen: true,
       frame: false,
@@ -2118,6 +2139,9 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       ...fullscreenWindowBoundsForDisplay(targetSelection.display),
       webPreferences: {
         ...incomingPrefs,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
         backgroundThrottling: false,
         // devTools: isDevMode ? true : incomingPrefs.devTools,
         // Electron 45's sandbox preload reader rejects otherwise valid paths
@@ -2134,6 +2158,10 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
     };
 
     const createdMediaWindow = new BrowserWindow(finalWindowOptions);
+    createdMediaWindow.webContents?.on?.("will-navigate", (navEvent) => {
+      navEvent.preventDefault();
+    });
+    createdMediaWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
     if (typeof emsMediaPathRegistry !== "undefined") {
       createdMediaWindow.webContents?.once?.("did-finish-load", () => {
         if (createdMediaWindow.isDestroyed() || createdMediaWindow.webContents?.isDestroyed?.()) return;
@@ -2242,70 +2270,76 @@ async function handleCreateLowerThirdWindow(event, windowOptions, displayIndex) 
     return lowerThirdWindow.id;
   };
 
-  if (lowerThirdWindowCreatePromise) {
-    await lowerThirdWindowCreatePromise;
-    return configureOpenWindow();
-  }
-  const existingWindowId = configureOpenWindow();
-  if (existingWindowId) return existingWindowId;
+  const create = async () => {
+    const existingWindowId = configureOpenWindow();
+    if (existingWindowId) return existingWindowId;
 
-  const creationPromise = measurePerformance("Creating lower third window", async () => {
-    const createdLowerThirdWindow = new BrowserWindow({
-      ...restWindowOptions,
-      backgroundColor,
-      transparent: false,
-      fullscreen: true,
-      frame: false,
-      skipTaskbar: true,
-      icon: `${derivedSrcDir}/icon.png`,
-      ...fullscreenWindowBoundsForDisplay(targetSelection.display),
-      webPreferences: {
-        ...incomingPrefs,
-        backgroundThrottling: false,
-        preload: path.join(derivedSrcDir, "media-window", "media_preload.min.js"),
-        session: mediaPresentationSession,
-      },
-    });
-    lowerThirdWindow = createdLowerThirdWindow;
-    lowerThirdContentKind = "none";
-    let creationComplete = false;
-    const releaseLowerThirdWindow = () => {
-      if (lowerThirdWindow === createdLowerThirdWindow) {
-        lowerThirdWindow = null;
-        lowerThirdContentKind = "none";
-        if (creationComplete && win && !win.isDestroyed()) {
-          win.webContents.send("lower-third-window-closed");
+    return measurePerformance("Creating lower third window", async () => {
+      const createdLowerThirdWindow = new BrowserWindow({
+        ...restWindowOptions,
+        backgroundColor,
+        transparent: false,
+        fullscreen: true,
+        frame: false,
+        skipTaskbar: true,
+        icon: `${derivedSrcDir}/icon.png`,
+        ...fullscreenWindowBoundsForDisplay(targetSelection.display),
+        webPreferences: {
+          ...incomingPrefs,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          backgroundThrottling: false,
+          preload: path.join(derivedSrcDir, "media-window", "media_preload.min.js"),
+          session: mediaPresentationSession,
+        },
+      });
+      createdLowerThirdWindow.webContents?.on?.("will-navigate", (navEvent) => {
+        navEvent.preventDefault();
+      });
+      createdLowerThirdWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
+      lowerThirdWindow = createdLowerThirdWindow;
+      lowerThirdContentKind = "none";
+      let creationComplete = false;
+      const releaseLowerThirdWindow = () => {
+        if (lowerThirdWindow === createdLowerThirdWindow) {
+          lowerThirdWindow = null;
+          lowerThirdContentKind = "none";
+          if (creationComplete && win && !win.isDestroyed()) {
+            win.webContents.send("lower-third-window-closed");
+          }
+          publishOutputStatus();
         }
-        publishOutputStatus();
+      };
+      createdLowerThirdWindow.once("closed", releaseLowerThirdWindow);
+      const bootstrap = waitForAudienceOutputBootstrap(createdLowerThirdWindow, "");
+      const bootstrapResult = bootstrap.promise.then(
+        (payload) => ({ payload, error: null }),
+        (error) => ({ payload: null, error }),
+      );
+      try {
+        createdLowerThirdWindow.setIgnoreMouseEvents(true);
+        await createdLowerThirdWindow.loadFile("derived/src/media-window/media.prod.html");
+        if (createdLowerThirdWindow.isDestroyed() || lowerThirdWindow !== createdLowerThirdWindow) {
+          throw new Error("Lower-third output closed while it was loading");
+        }
+        const { error: bootstrapError } = await bootstrapResult;
+        if (bootstrapError) throw bootstrapError;
+        creationComplete = true;
+      } catch (error) {
+        bootstrap.cancel();
+        if (!createdLowerThirdWindow.isDestroyed()) createdLowerThirdWindow.destroy();
+        releaseLowerThirdWindow();
+        throw error;
       }
-    };
-    createdLowerThirdWindow.once("closed", releaseLowerThirdWindow);
-    const bootstrap = waitForAudienceOutputBootstrap(createdLowerThirdWindow, "");
-    const bootstrapResult = bootstrap.promise.then(
-      (payload) => ({ payload, error: null }),
-      (error) => ({ payload: null, error }),
-    );
-    try {
-      createdLowerThirdWindow.setIgnoreMouseEvents(true);
-      await createdLowerThirdWindow.loadFile("derived/src/media-window/media.prod.html");
-      if (createdLowerThirdWindow.isDestroyed() || lowerThirdWindow !== createdLowerThirdWindow) {
-        throw new Error("Lower-third output closed while it was loading");
-      }
-      const { error: bootstrapError } = await bootstrapResult;
-      if (bootstrapError) throw bootstrapError;
-      creationComplete = true;
-    } catch (error) {
-      bootstrap.cancel();
-      if (!createdLowerThirdWindow.isDestroyed()) createdLowerThirdWindow.destroy();
-      releaseLowerThirdWindow();
-      throw error;
-    }
-    settings.set("lastLowerThirdDisplayIndex", targetSelection.value).catch((error) => {
-      console.error("Error saving lower third display preference:", error);
+      settings.set("lastLowerThirdDisplayIndex", targetSelection.value).catch((error) => {
+        console.error("Error saving lower third display preference:", error);
+      });
+      publishOutputStatus();
+      return createdLowerThirdWindow.id;
     });
-    publishOutputStatus();
-    return createdLowerThirdWindow.id;
-  });
+  };
+  const creationPromise = (lowerThirdWindowCreatePromise ?? Promise.resolve()).then(create, create);
   lowerThirdWindowCreatePromise = creationPromise;
   try {
     return await creationPromise;
@@ -2492,8 +2526,37 @@ function registerRemoteIpc() {
 }
 
 function assertControlSender(event) {
-  if (!win || event.sender !== win.webContents) {
+  if (!win || win.isDestroyed() || event?.sender !== win.webContents) {
     throw new TypeError("Output commands are accepted only from the control window");
+  }
+  if (event.senderFrame && event.senderFrame !== win.webContents.mainFrame) {
+    throw new TypeError("Output commands are accepted only from the control window main frame");
+  }
+}
+
+function assertControlOrPreferencesSender(event) {
+  const isControl =
+    win && !win.isDestroyed() && event?.sender === win.webContents &&
+    (!event.senderFrame || event.senderFrame === win.webContents.mainFrame);
+  const isPrefs =
+    preferencesWindow && !preferencesWindow.isDestroyed() &&
+    event?.sender === preferencesWindow.webContents &&
+    (!event.senderFrame || event.senderFrame === preferencesWindow.webContents.mainFrame);
+  if (!isControl && !isPrefs) {
+    throw new TypeError("This action is accepted only from the control or preferences window");
+  }
+}
+
+function assertControlOrThemeManagerSender(event) {
+  const isControl =
+    win && !win.isDestroyed() && event?.sender === win.webContents &&
+    (!event.senderFrame || event.senderFrame === win.webContents.mainFrame);
+  const isThemeManager =
+    themeManagerWindow && !themeManagerWindow.isDestroyed() &&
+    event?.sender === themeManagerWindow.webContents &&
+    (!event.senderFrame || event.senderFrame === themeManagerWindow.webContents.mainFrame);
+  if (!isControl && !isThemeManager) {
+    throw new TypeError("Theme actions are accepted only from the control or theme manager window");
   }
 }
 
@@ -2702,6 +2765,10 @@ async function createStageWindow(_event, displayIndex) {
         additionalArguments: [`__stage-session=${stageSessionId}`],
       },
     });
+    created.webContents?.on?.("will-navigate", (navEvent) => {
+      navEvent.preventDefault();
+    });
+    created.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
     stageWindow = created;
     stageHealth = "starting";
     const releaseStageWindow = () => {
@@ -3007,7 +3074,9 @@ function handlePlayCtl(event, cmd, id) {
 }
 
 function handleRemotePlayPause(_, arg) {
-  win.webContents.send("remoteplaypause", arg);
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send("remoteplaypause", arg);
+  }
 }
 
 function handlePlaybackStateChange(event, playbackState) {
@@ -3020,7 +3089,7 @@ function handlePlaybackStateChange(event, playbackState) {
   ) {
     return;
   }
-  if (win) {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
     win.webContents.send("update-playback-state", playbackState);
   }
   handleStageLocalPlayback(event, playbackState);
@@ -3820,7 +3889,7 @@ function createHelpWindow(section = "") {
   helpWindow.on("unmaximize", handleMaximizeChangeHelpWindow.bind(null, false));
 
   helpWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openSafeExternalUrl(url);
     return { action: "deny" };
   });
 
@@ -3828,6 +3897,7 @@ function createHelpWindow(section = "") {
 }
 
 function createAboutWindow(parentWindow) {
+  if (!parentWindow || parentWindow.isDestroyed()) return;
   if (aboutWindow != null && !aboutWindow?.isDestroyed()) {
     return;
   }
@@ -3857,15 +3927,18 @@ function createAboutWindow(parentWindow) {
 
   // Position it centered relative to parent
   aboutWindow.once("ready-to-show", () => {
+    if (!aboutWindow || aboutWindow.isDestroyed() || !parentWindow || parentWindow.isDestroyed()) {
+      return;
+    }
     const parentBounds = parentWindow.getBounds();
-    const x = parentBounds.x + (parentBounds.width - 500) / 2;
-    const y = parentBounds.y + (parentBounds.height - 480) / 2;
+    const x = Math.round(parentBounds.x + (parentBounds.width - 500) / 2);
+    const y = Math.round(parentBounds.y + (parentBounds.height - 480) / 2);
     aboutWindow.setBounds({ x, y, width: 500, height: 480 });
     aboutWindow.show();
   });
 
   aboutWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openSafeExternalUrl(url);
     return { action: "deny" };
   });
 
@@ -4025,21 +4098,23 @@ function createPreferencesWindow(parentWindow, options = {}) {
     },
   });
 
-  preferencesWindow.once("closed", () => {
-    preferencesWindow = null;
-  });
-
-  preferencesWindow.on("move", savePreferencesWindowBounds);
-  preferencesWindow.on("resize", savePreferencesWindowBounds);
-
-  ipcMain.once(PREFERENCES_DIALOG_CLOSE_CHANNEL, (event, openSettings) => {
-    if (openSettings === true && event.sender === preferencesWindow?.webContents && !parentWindow.isDestroyed()) {
+  const onPreferencesClose = (event, openSettings) => {
+    if (openSettings === true && event.sender === preferencesWindow?.webContents && parentWindow && !parentWindow.isDestroyed()) {
       parentWindow.webContents.send("open-operator-settings");
     }
     if (preferencesWindow && !preferencesWindow.isDestroyed()) {
       preferencesWindow.close();
     }
+  };
+  ipcMain.once(PREFERENCES_DIALOG_CLOSE_CHANNEL, onPreferencesClose);
+
+  preferencesWindow.once("closed", () => {
+    ipcMain.removeListener(PREFERENCES_DIALOG_CLOSE_CHANNEL, onPreferencesClose);
+    preferencesWindow = null;
   });
+
+  preferencesWindow.on("move", savePreferencesWindowBounds);
+  preferencesWindow.on("resize", savePreferencesWindowBounds);
 
   const query = {
     ...(page ? { page } : {}),
@@ -4061,7 +4136,7 @@ function createPreferencesWindow(parentWindow, options = {}) {
   });
 
   preferencesWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openSafeExternalUrl(url);
     return { action: "deny" };
   });
 
@@ -4124,13 +4199,21 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
       preload: path.join(derivedSrcDir, "dialogs", "theme_manager_preload.min.mjs"),
     },
   });
+  themeManagerWindow.webContents?.on?.("will-navigate", (navEvent) => {
+    navEvent.preventDefault();
+  });
+  themeManagerWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
   const themeManagerSenderId = themeManagerWindow.webContents.id;
+  const onThemeManagerClose = (event) => {
+    if (themeManagerWindow && !themeManagerWindow.isDestroyed() && event.sender === themeManagerWindow.webContents) {
+      themeManagerWindow.close();
+    }
+  };
+  ipcMain.once(THEME_MANAGER_CLOSE_CHANNEL, onThemeManagerClose);
   themeManagerWindow.once("closed", () => {
+    ipcMain.removeListener(THEME_MANAGER_CLOSE_CHANNEL, onThemeManagerClose);
     themeManagerWindow = null;
     void cleanupPendingThemeAssetsForSender(themeManagerSenderId);
-  });
-  ipcMain.once(THEME_MANAGER_CLOSE_CHANNEL, () => {
-    if (themeManagerWindow && !themeManagerWindow.isDestroyed()) themeManagerWindow.close();
   });
   bindDialogHelp(themeManagerWindow, "themes-preferences");
   themeManagerWindow.loadFile("derived/src/dialogs/theme_manager.prod.html", {
@@ -4270,7 +4353,7 @@ async function transformYoutubePathNUrl(url) {
     if (!transformedN || transformedN === originalN) return null;
     youtubePathNTransformCache.set(originalN, transformedN);
     youtubePathNTransformCache.set(transformedN, transformedN);
-    if (youtubePathNTransformCache.size > 512) {
+    while (youtubePathNTransformCache.size > 512) {
       const oldestKey = youtubePathNTransformCache.keys().next().value;
       youtubePathNTransformCache.delete(oldestKey);
     }
@@ -5581,6 +5664,29 @@ async function registerSessionStagedSnapshot(projectGuid, projectPath, snapshotI
   });
 }
 
+async function verifyAndRegisterStagedSnapshot(
+  projectGuid,
+  projectPath,
+  sourcePath,
+  snapshotId,
+  stagingDir,
+) {
+  const id = normalizeSnapshotId(snapshotId);
+  if (!id || !sourcePath || !stagingDir) return null;
+  const guid = normalizeProjectGuid(projectGuid) || activeProjectGuid;
+  if (!guid) return null;
+  return mainWorker.call("verifyAndRegisterStagedSnapshot", {
+    projectGuid: guid,
+    projectPath: typeof (projectPath || activeProjectPath) === "string"
+      ? projectPath || activeProjectPath
+      : "",
+    sourcePath,
+    snapshotId: id,
+    stagingDir,
+    activeProjectGuid,
+  });
+}
+
 async function maintainMediaStagingIndexOnStartup() {
   await mainWorker.call("maintainMediaStagingIndexOnStartup", {
     stagingDir: mediaStagingDir(),
@@ -5710,9 +5816,12 @@ function stagingCapabilityPayload(tier, reason, filesystem, stagingDir) {
   };
 }
 
+const stagingCapabilityProbes = new Map();
+
 async function canReflinkOnMount(stagingDir) {
-  const probeSrc = path.join(stagingDir, ".ems-reflink-probe-src");
-  const probeDst = path.join(stagingDir, ".ems-reflink-probe-dst");
+  const probeId = `${process.pid}-${randomUUID()}`;
+  const probeSrc = path.join(stagingDir, `.ems-reflink-probe-${probeId}-src`);
+  const probeDst = path.join(stagingDir, `.ems-reflink-probe-${probeId}-dst`);
   await writeFile(probeSrc, "x");
   try {
     // Match ensureStagedMediaFile: FICLONE works on ZFS/XFS/Btrfs/APFS but
@@ -5751,7 +5860,17 @@ async function getSessionMediaStagingCapability() {
   }
   const cacheKey = `${stagingInfo.dev}:${filesystem}`;
   if (!stagingCapabilityCache.has(cacheKey)) {
-    stagingCapabilityCache.set(cacheKey, await canReflinkOnMount(stagingDir));
+    let probe = stagingCapabilityProbes.get(cacheKey);
+    if (!probe) {
+      probe = canReflinkOnMount(stagingDir).then((result) => {
+        stagingCapabilityCache.set(cacheKey, result);
+        return result;
+      }).finally(() => {
+        stagingCapabilityProbes.delete(cacheKey);
+      });
+      stagingCapabilityProbes.set(cacheKey, probe);
+    }
+    await probe;
   }
   if (!stagingCapabilityCache.get(cacheKey)) {
     return stagingCapabilityPayload(
@@ -5939,14 +6058,14 @@ async function tryResolvePreservedStagedPin({
   if (!pinnedSnapshotId || capability.tier !== "full") return null;
   if (diskVersion.fileHash.toLowerCase() === pinnedSnapshotId) return null;
 
-  const staged = await stagedSnapshotFileExists(
-    capability.stagingDir,
+  const staged = await verifyAndRegisterStagedSnapshot(
+    projectGuid,
+    projectPath,
     sourcePath,
     pinnedSnapshotId,
+    capability.stagingDir,
   );
   if (!staged) return null;
-
-  await registerSessionStagedSnapshot(projectGuid, projectPath, pinnedSnapshotId);
 
   return buildLinkedSnapshotPinResult(rawPath, sourcePath, pinnedSnapshotId, capability, {
     previousLiveSource,
@@ -6000,13 +6119,14 @@ async function pinMediaSource(payload = {}) {
   ) {
     const sessionCapability = await getSessionMediaStagingCapability();
     if (sessionCapability.tier === "full") {
-      const staged = await stagedSnapshotFileExists(
-        sessionCapability.stagingDir,
+      const staged = await verifyAndRegisterStagedSnapshot(
+        projectGuid,
+        projectPath,
         sourcePath,
         existingSnapshotId,
+        sessionCapability.stagingDir,
       );
       if (staged) {
-        await registerSessionStagedSnapshot(projectGuid, projectPath, existingSnapshotId);
         return buildLinkedSnapshotPinResult(
           rawPath,
           sourcePath,
@@ -6199,13 +6319,14 @@ async function resolveStagedMediaPath(payload = {}) {
     const capability = await getSessionMediaStagingCapability();
     const pinnedSnapshotId = activePinnedSnapshotId(liveSource);
     if (!pinnedSnapshotId) return sourcePath;
-    const staged = await stagedSnapshotFileExists(
-      capability.stagingDir,
+    const staged = await verifyAndRegisterStagedSnapshot(
+      projectGuid,
+      projectPath,
       sourcePath,
       pinnedSnapshotId,
+      capability.stagingDir,
     );
     if (staged) {
-      await registerSessionStagedSnapshot(projectGuid, projectPath, pinnedSnapshotId);
       return staged.stagedPath;
     }
 
@@ -6585,14 +6706,14 @@ function createPreflightDialogWindow(parentWindow, payload) {
     });
 
     preflightDialogWindow.once("ready-to-show", () => {
-      if (!preflightDialogWindow || preflightDialogWindow.isDestroyed()) {
+      if (!preflightDialogWindow || preflightDialogWindow.isDestroyed() || !parentWindow || parentWindow.isDestroyed()) {
         return;
       }
       const parentBounds = parentWindow.getBounds();
       const w = 520;
       const h = dialogHeight;
-      const x = parentBounds.x + (parentBounds.width - w) / 2;
-      const y = parentBounds.y + (parentBounds.height - h) / 2;
+      const x = Math.round(parentBounds.x + (parentBounds.width - w) / 2);
+      const y = Math.round(parentBounds.y + (parentBounds.height - h) / 2);
       preflightDialogWindow.setBounds({ x, y, width: w, height: h });
       preflightDialogWindow.show();
       preflightDialogWindow.focus();
@@ -6602,7 +6723,7 @@ function createPreflightDialogWindow(parentWindow, payload) {
     });
 
     preflightDialogWindow.webContents.setWindowOpenHandler(({ url }) => {
-      shell.openExternal(url);
+      openSafeExternalUrl(url);
       return { action: "deny" };
     });
   });
@@ -6777,8 +6898,14 @@ function setIPC() {
   ipcMain.handle("cancel-youtube-resolution", handleCancelYouTubeResolution);
   ipcMain.handle("reset-youtube-session-mode", handleResetYouTubeSessionMode);
   ipcMain.on("set-mode", handleSetMode);
-  ipcMain.handle("get-setting", getSetting);
-  ipcMain.handle("set-setting", setSetting);
+  ipcMain.handle("get-setting", (event, ...args) => {
+    assertControlSender(event);
+    return getSetting(event, ...args);
+  });
+  ipcMain.handle("set-setting", (event, ...args) => {
+    assertControlSender(event);
+    return setSetting(event, ...args);
+  });
   ipcMain.handle("get-all-displays", handleGetAllDisplays);
   ipcMain.handle("identify-displays", (event) => {
     assertControlSender(event);
@@ -6807,9 +6934,16 @@ function setIPC() {
   });
   ipcMain.handle("show-media-files-dialog", handleShowMediaFilesDialog);
   ipcMain.handle("show-background-audio-dialog", handleShowBackgroundAudioDialog);
-  ipcMain.handle("media-library:snapshot", () => mediaLibrary.snapshot());
-  ipcMain.handle("media-library:changes", (_event, revision) => mediaLibrary.changesSince(revision));
-  ipcMain.handle("media-library:query", async (_event, options) => {
+  ipcMain.handle("media-library:snapshot", (event) => {
+    assertControlSender(event);
+    return mediaLibrary.snapshot();
+  });
+  ipcMain.handle("media-library:changes", (event, revision) => {
+    assertControlSender(event);
+    return mediaLibrary.changesSince(revision);
+  });
+  ipcMain.handle("media-library:query", async (event, options) => {
+    assertControlSender(event);
     const result = await mediaLibrary.query(options);
     const items = Array.isArray(result?.items) ? result.items : Array.isArray(result) ? result : [];
     if (items.length > 0) {
@@ -6820,47 +6954,92 @@ function setIPC() {
     }
     return result;
   });
-  ipcMain.handle("media-library:get-item", async (_event, itemId) => {
+  ipcMain.handle("media-library:get-item", async (event, itemId) => {
+    assertControlSender(event);
     const item = await mediaLibrary.getItem(itemId);
     if (typeof item?.localPath === "string" && isEmsMediaEligiblePath(item.localPath)) {
       emsMediaPathRegistry.registerPath(item.localPath);
     }
     return item;
   });
-  ipcMain.handle("media-library:list-folders", (_event, sourceId, parentId) => mediaLibrary.listFolders(sourceId, parentId));
-  ipcMain.handle("media-library:add-source-dialog", handleShowMediaSourceDialog);
-  ipcMain.handle("media-library:add-source", (_event, folderPath) => mediaLibrary.addSource(folderPath));
-  ipcMain.handle("media-library:add-files", (_event, filePaths) => mediaLibrary.addFiles(filePaths));
-  ipcMain.handle("media-library:add-dropped-paths", (_event, paths) => mediaLibrary.addDroppedPaths(paths));
-  ipcMain.handle("media-library:remove-source", (_event, sourceId) => mediaLibrary.removeSource(sourceId));
-  ipcMain.handle("media-library:remove-added-items", (_event, itemIds) => mediaLibrary.removeAddedItems(itemIds));
-  ipcMain.handle("media-library:remove-missing-items", (_event, itemIds) => mediaLibrary.removeMissingItems(itemIds));
-  ipcMain.handle("media-library:rescan", (_event, sourceId) =>
-    sourceId ? mediaLibrary.scanSource(sourceId) : mediaLibrary.refreshAll());
-  ipcMain.handle("media-library:record-activity", (_event, activity) => mediaLibrary.recordActivity(activity));
-  ipcMain.handle("media-library:thumbnail", (_event, request) => mediaLibrary.thumbnail(request));
+  ipcMain.handle("media-library:list-folders", (event, sourceId, parentId) => {
+    assertControlSender(event);
+    return mediaLibrary.listFolders(sourceId, parentId);
+  });
+  ipcMain.handle("media-library:add-source-dialog", (event, ...args) => {
+    assertControlSender(event);
+    return handleShowMediaSourceDialog(event, ...args);
+  });
+  ipcMain.handle("media-library:add-source", (event, folderPath) => {
+    assertControlSender(event);
+    return mediaLibrary.addSource(folderPath);
+  });
+  ipcMain.handle("media-library:add-files", (event, filePaths) => {
+    assertControlSender(event);
+    return mediaLibrary.addFiles(filePaths);
+  });
+  ipcMain.handle("media-library:add-dropped-paths", (event, paths) => {
+    assertControlSender(event);
+    return mediaLibrary.addDroppedPaths(paths);
+  });
+  ipcMain.handle("media-library:remove-source", (event, sourceId) => {
+    assertControlSender(event);
+    return mediaLibrary.removeSource(sourceId);
+  });
+  ipcMain.handle("media-library:remove-added-items", (event, itemIds) => {
+    assertControlSender(event);
+    return mediaLibrary.removeAddedItems(itemIds);
+  });
+  ipcMain.handle("media-library:remove-missing-items", (event, itemIds) => {
+    assertControlSender(event);
+    return mediaLibrary.removeMissingItems(itemIds);
+  });
+  ipcMain.handle("media-library:rescan", (event, sourceId) => {
+    assertControlSender(event);
+    return sourceId ? mediaLibrary.scanSource(sourceId) : mediaLibrary.refreshAll();
+  });
+  ipcMain.handle("media-library:record-activity", (event, activity) => {
+    assertControlSender(event);
+    return mediaLibrary.recordActivity(activity);
+  });
+  ipcMain.handle("media-library:thumbnail", (event, request) => {
+    assertControlSender(event);
+    return mediaLibrary.thumbnail(request);
+  });
   registerRemoteIpc();
   ipcMain.handle("show-import-song-dialog", handleShowImportSongDialog);
   ipcMain.handle("show-song-import-results-dialog", handleShowSongImportResultsDialog);
   ipcMain.handle("show-renderer-message-box", handleShowRendererMessageBox);
   ipcMain.handle("get-songs-database-path", () => songsRpcClient.databasePath());
-  ipcMain.handle("read-file-as-text", handleReadFileAsText);
+  ipcMain.handle("read-file-as-text", (event, ...args) => {
+    assertControlSender(event);
+    return handleReadFileAsText(event, ...args);
+  });
   ipcMain.handle("show-open-project-dialog", handleShowOpenProjectDialog);
   ipcMain.handle("show-save-project-dialog", handleShowSaveProjectDialog);
   ipcMain.handle("show-export-project-dialog", handleShowExportProjectDialog);
   ipcMain.handle("show-missing-project-files-dialog", handleShowMissingProjectFilesDialog);
   ipcMain.handle("show-relink-folder-dialog", handleShowRelinkFolderDialog);
-  ipcMain.handle("relink-missing-media", handleRelinkMissingMedia);
+  ipcMain.handle("relink-missing-media", (event, ...args) => {
+    assertControlSender(event);
+    return handleRelinkMissingMedia(event, ...args);
+  });
   ipcMain.handle("show-relink-summary-dialog", handleShowRelinkSummaryDialog);
   ipcMain.handle("next-project-open", handleNextProjectOpen);
-  ipcMain.handle("read-project-file", (...args) =>
-    enqueueActiveProjectOperation(() => handleReadProjectFile(...args)));
-  ipcMain.handle("commit-project-file-open", (...args) =>
-    enqueueActiveProjectOperation(() => handleCommitProjectFileOpen(...args)));
+  ipcMain.handle("read-project-file", (event, ...args) => {
+    assertControlSender(event);
+    return enqueueActiveProjectOperation(() => handleReadProjectFile(event, ...args));
+  });
+  ipcMain.handle("commit-project-file-open", (event, ...args) => {
+    assertControlSender(event);
+    return enqueueActiveProjectOperation(() => handleCommitProjectFileOpen(event, ...args));
+  });
   ipcMain.handle("discard-project-file-open", (...args) =>
     enqueueActiveProjectOperation(() => handleDiscardProjectFileOpen(...args)));
-  ipcMain.handle("write-project-file", (...args) =>
-    enqueueActiveProjectOperation(() => handleWriteProjectFile(...args)));
+  ipcMain.handle("write-project-file", (event, ...args) => {
+    assertControlSender(event);
+    return enqueueActiveProjectOperation(() => handleWriteProjectFile(event, ...args));
+  });
   let pendingAutosave = null;
   function releaseAutosave(owner) {
     if (pendingAutosave !== owner) return;
@@ -6936,7 +7115,10 @@ function setIPC() {
   ipcMain.handle("resolve-staged-media-path", handleResolveStagedMediaPath);
   ipcMain.handle("approve-media-refresh", handleApproveMediaRefresh);
   ipcMain.handle("rollback-media-refresh", handleRollbackMediaRefresh);
-  ipcMain.handle("read-media-original-bytes", handleReadMediaOriginalBytes);
+  ipcMain.handle("read-media-original-bytes", (event, ...args) => {
+    assertControlSender(event);
+    return handleReadMediaOriginalBytes(event, ...args);
+  });
   ipcMain.handle("register-media-watches", handleRegisterMediaWatches);
   ipcMain.handle("generate-video-poster", handleGenerateVideoPoster);
   ipcMain.handle("show-preflight-summary-dialog", handleShowPreflightSummaryDialog);
@@ -6978,7 +7160,8 @@ function setIPC() {
     "list-folders": "listFolders", "create-folder": "createFolder", "rename-folder": "renameFolder",
     "delete-folder": "deleteFolder", "move-to-folder": "moveToFolder", ready: "ready",
   })) {
-    ipcMain.handle(`slides:${channel}`, (_event, ...args) => {
+    ipcMain.handle(`slides:${channel}`, (event, ...args) => {
+      assertControlSender(event);
       if (method === "list") args[0] ??= {};
       if (method === "duplicate") args[1] ??= {};
       return mainWorker.call("slideStoreOperation", { userDataPath: app.getPath("userData"), method, args });
@@ -7022,9 +7205,18 @@ function setIPC() {
     handlePresentationPreviewSource,
   );
   ipcMain.handle("presentation-preview-frame", handlePresentationPreviewFrame);
-  ipcMain.handle("set-display-media-capture-target", handleSetDisplayMediaCaptureTarget);
-  ipcMain.on("close-media-window", handleCloseMediaWindow);
-  ipcMain.handle("close-media-window-now", handleCloseMediaWindowNow);
+  ipcMain.handle("set-display-media-capture-target", (event, ...args) => {
+    assertControlSender(event);
+    return handleSetDisplayMediaCaptureTarget(event, ...args);
+  });
+  ipcMain.on("close-media-window", (event, ...args) => {
+    assertControlSender(event);
+    handleCloseMediaWindow(event, ...args);
+  });
+  ipcMain.handle("close-media-window-now", (event, ...args) => {
+    assertControlSender(event);
+    return handleCloseMediaWindowNow(event, ...args);
+  });
   ipcMain.on("media-playback-ended", (event, endedMediaFile) => {
     if (
       !mediaWindow ||
@@ -7133,7 +7325,8 @@ function setIPC() {
   ipcMain.on("vlcl", handleVlcl);
   ipcMain.on("media-preview-rtc-to-media", handleMediaPreviewRtcToMedia);
   ipcMain.on("media-preview-rtc-to-control", handleMediaPreviewRtcToControl);
-  ipcMain.on("update-text", (_event, message) => {
+  ipcMain.on("update-text", (event, message) => {
+    assertControlSender(event);
     if (isApiBibleMessage(message) && (bibleService.purging || bibleService.purgeRetry)) return;
     audienceContentKind =
       message?.contentKind ||
@@ -7150,12 +7343,14 @@ function setIPC() {
     });
     publishOutputStatus();
   });
-  ipcMain.on("set-output-hold", (_event, payload) => {
+  ipcMain.on("set-output-hold", (event, payload) => {
+    assertControlSender(event);
     audienceHoldMode = ["black", "logo"].includes(payload?.mode) ? payload.mode : "none";
     audienceHoldPayload = audienceHoldMode === "none" ? null : payload;
     sendOutputLayer("audience", "hold", payload);
   });
-  ipcMain.on("update-lower-third-text", (_event, message) => {
+  ipcMain.on("update-lower-third-text", (event, message) => {
+    assertControlSender(event);
     if (isApiBibleMessage(message) && (bibleService.purging || bibleService.purgeRetry)) return;
     if (lowerThirdWindow && !lowerThirdWindow.isDestroyed()) {
       trackBibleOutput(lowerThirdWindow, message);
@@ -7178,7 +7373,8 @@ function setIPC() {
         );
     publishOutputStatus();
   });
-  ipcMain.on("clear-lower-third-text", (_event, payload = {}) => {
+  ipcMain.on("clear-lower-third-text", (event, payload = {}) => {
+    assertControlSender(event);
     lowerThirdContentKind = "none";
     publishOutputStatus();
     if (!lowerThirdWindow || lowerThirdWindow.isDestroyed()) return;
@@ -7192,13 +7388,23 @@ function setIPC() {
       chromaKeyColor,
     });
   });
-  ipcMain.handle("clear-lower-third-text-now", (_event, payload = {}) =>
-    clearLowerThirdRendererNow(payload),
-  );
-  ipcMain.handle("create-media-window", handleCreateMediaWindow);
+  ipcMain.handle("clear-lower-third-text-now", (event, payload = {}) => {
+    assertControlSender(event);
+    return clearLowerThirdRendererNow(payload);
+  });
+  ipcMain.handle("create-media-window", (event, ...args) => {
+    assertControlSender(event);
+    return handleCreateMediaWindow(event, ...args);
+  });
   ipcMain.handle("discard-media-window-now", handleDiscardMediaWindowNow);
-  ipcMain.handle("create-lower-third-window", handleCreateLowerThirdWindow);
-  ipcMain.handle("create-stage-window", handleCreateStageWindow);
+  ipcMain.handle("create-lower-third-window", (event, ...args) => {
+    assertControlSender(event);
+    return handleCreateLowerThirdWindow(event, ...args);
+  });
+  ipcMain.handle("create-stage-window", (event, ...args) => {
+    assertControlSender(event);
+    return handleCreateStageWindow(event, ...args);
+  });
   ipcMain.handle("stage-preview-source", handleStagePreviewSource);
   ipcMain.handle("stage-preview-frame", handleStagePreviewFrame);
   ipcMain.handle("stage-output-command", handleStageOutputCommand);
@@ -7249,7 +7455,7 @@ function setIPC() {
       return;
     }
     audienceHealth = "ok";
-    setAudienceWindowTransparent(audienceContentKind === "none");
+    setAudienceWindowTransparent(audienceWindowOverlayOnly === true);
     if (backgroundState.current) applyBackgroundState();
     routeLiveAlert();
     publishStageAudienceSource(true);
@@ -7308,17 +7514,22 @@ function setIPC() {
       mediaWindow.webContents.send("pptx-goto-slide", data);
     }
   });
-  ipcMain.on("set-display-index", handleSetDisplayIndex);
+  ipcMain.on("set-display-index", (event, ...args) => {
+    assertControlSender(event);
+    handleSetDisplayIndex(event, ...args);
+  });
   ipcMain.on("set-lower-third-display-index", handleSetLowerThirdDisplayIndex);
   ipcMain.on("minimize-window", (event) => {
     const senderWindow = BrowserWindow.fromWebContents(event.sender);
-    senderWindow.minimize();
+    if (senderWindow && !senderWindow.isDestroyed()) {
+      senderWindow.minimize();
+    }
   });
 
   ipcMain.on("maximize-window", (event) => {
     const senderWindow = BrowserWindow.fromWebContents(event.sender);
 
-    if (senderWindow) {
+    if (senderWindow && !senderWindow.isDestroyed()) {
       if (senderWindow.isMaximized()) {
         senderWindow.unmaximize();
       } else {
@@ -7328,7 +7539,9 @@ function setIPC() {
   });
   ipcMain.handle("open-about-window", (event) => {
     const mainWindow = BrowserWindow.fromWebContents(event.sender);
-    createAboutWindow(mainWindow);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      createAboutWindow(mainWindow);
+    }
   });
   ipcMain.handle("open-bible-copyright-window", (event, options = {}) => {
     const isMainFrame = Boolean(event?.senderFrame && event.senderFrame === event?.sender?.mainFrame);
@@ -7353,7 +7566,8 @@ function setIPC() {
       createThemeManagerWindow(mainWindow, context);
     }
   });
-  ipcMain.handle("themes:list", async () => {
+  ipcMain.handle("themes:list", async (event) => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary();
     const userThemes = await Promise.all((await themeLibrary.list()).map(async item => ({
       ...item, source: "user", theme: await resolveThemeRecordById(item.id),
@@ -7362,6 +7576,7 @@ function setIPC() {
     return { themes, activeThemeId: getActiveThemeId() };
   });
   ipcMain.handle("themes:save", async (event, theme) => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary();
     if (theme?.id === EMS_SAFE_DEFAULT_THEME.id) throw new Error("Built-in themes cannot be modified");
     const saved = await themeLibrary.save(stripThemeRuntimeAssetUrls(theme));
@@ -7373,17 +7588,21 @@ function setIPC() {
     return { ...saved, theme: await hydrateThemeAssetUrls(saved.theme), source: "user" };
   });
   ipcMain.handle("themes:chooseBackgroundAsset", async (event, id, rawContext = {}) => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary();
     const itemScope = rawContext?.scope === "item";
     if (!itemScope && id === EMS_SAFE_DEFAULT_THEME.id) {
       throw new Error("Duplicate the built-in theme before adding a background graphic");
     }
     const parent = BrowserWindow.fromWebContents(event.sender);
-    const selected = await dialog.showOpenDialog(parent, {
+    const dialogOptions = {
       title: "Choose Audience Background Graphic",
       properties: ["openFile"],
       filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "svg"] }],
-    });
+    };
+    const selected = parent && !parent.isDestroyed()
+      ? await dialog.showOpenDialog(parent, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
     if (selected.canceled || !selected.filePaths?.[0]) return { canceled: true };
     if (itemScope) {
       const selectedPath = selected.filePaths[0];
@@ -7415,7 +7634,8 @@ function setIPC() {
   // action so the operator can re-select the built-in default (or any theme
   // that has no unsaved changes) as the live theme, not just whatever was most
   // recently edited.
-  ipcMain.handle("themes:apply", (_event, id) => {
+  ipcMain.handle("themes:apply", (event, id) => {
+    assertControlOrThemeManagerSender(event);
     const revision = ++themeActivationRevision;
     const activation = themeActivationQueue.catch(() => {}).then(async () => {
       const theme = await resolveThemeRecordById(id);
@@ -7436,6 +7656,7 @@ function setIPC() {
     return activation;
   });
   ipcMain.handle("themes:applyToItem", async (event, id, rawContext, profile) => {
+    assertControlOrThemeManagerSender(event);
     const context = normalizeThemeManagerContext(rawContext);
     if (context.scope !== "item" || (context.queueItemId === null && context.queueIndex === null)) {
       throw new Error("A scheduled item is required");
@@ -7458,6 +7679,7 @@ function setIPC() {
     };
   });
   ipcMain.handle("themes:clearItem", async (event, rawContext) => {
+    assertControlOrThemeManagerSender(event);
     const context = normalizeThemeManagerContext(rawContext);
     if (context.scope !== "item" || (context.queueItemId === null && context.queueIndex === null)) {
       throw new Error("A scheduled item is required");
@@ -7470,7 +7692,8 @@ function setIPC() {
     });
     return { queueItemId: context.queueItemId, queueIndex: context.queueIndex };
   });
-  ipcMain.handle("themes:getActiveTheme", async () => {
+  ipcMain.handle("themes:getActiveTheme", async (event) => {
+    assertControlOrThemeManagerSender(event);
     const activeThemeId = getActiveThemeId();
     try {
       return { theme: await resolveThemeRecordById(activeThemeId), activeThemeId };
@@ -7478,7 +7701,8 @@ function setIPC() {
       return { theme: EMS_SAFE_DEFAULT_THEME, activeThemeId: EMS_SAFE_DEFAULT_THEME.id };
     }
   });
-  ipcMain.handle("themes:duplicate", async (_event, id) => {
+  ipcMain.handle("themes:duplicate", async (event, id) => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary();
     if (id === EMS_SAFE_DEFAULT_THEME.id) {
       return themeLibrary.save({ ...structuredClone(EMS_SAFE_DEFAULT_THEME), id: `theme_${randomUUID().replace(/-/g, "")}`, name: `${EMS_SAFE_DEFAULT_THEME.name} Copy`, baseThemeId: null });
@@ -7486,10 +7710,14 @@ function setIPC() {
     return themeLibrary.duplicate(id);
   });
   ipcMain.handle("themes:delete", async (event, id) => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary();
     if (id === EMS_SAFE_DEFAULT_THEME.id) throw new Error("Built-in themes cannot be deleted");
     const parent = BrowserWindow.fromWebContents(event.sender);
-    const result = await dialog.showMessageBox(parent, { type: "warning", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0, title: "Delete Theme?", message: "Delete this theme?", detail: "This cannot be undone. Projects with embedded snapshots will keep their saved appearance." });
+    const boxOptions = { type: "warning", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0, title: "Delete Theme?", message: "Delete this theme?", detail: "This cannot be undone. Projects with embedded snapshots will keep their saved appearance." };
+    const result = parent && !parent.isDestroyed()
+      ? await dialog.showMessageBox(parent, boxOptions)
+      : await dialog.showMessageBox(boxOptions);
     if (result.response !== 1) return { deleted: false };
     await themeLibrary.delete(id);
     // Active-theme writes share one serial queue. Without this, deleting the
@@ -7506,27 +7734,56 @@ function setIPC() {
     return { deleted: true, activeThemeId: getActiveThemeId() };
   });
   ipcMain.handle("themes:import", async event => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary(); const parent = BrowserWindow.fromWebContents(event.sender);
-    const selected = await dialog.showOpenDialog(parent, { title: "Import Theme", properties: ["openFile"], filters: [{ name: "EMS Theme Pack", extensions: ["emtheme"] }] });
+    const dialogOptions = { title: "Import Theme", properties: ["openFile"], filters: [{ name: "EMS Theme Pack", extensions: ["emtheme"] }] };
+    const selected = parent && !parent.isDestroyed()
+      ? await dialog.showOpenDialog(parent, dialogOptions)
+      : await dialog.showOpenDialog(dialogOptions);
     if (selected.canceled || !selected.filePaths[0]) return { canceled: true };
     return { canceled: false, ...(await importThemePack(selected.filePaths[0], themeLibrary, { conflict: "copy" })) };
   });
   ipcMain.handle("themes:export", async (event, id) => {
+    assertControlOrThemeManagerSender(event);
     await readyThemeLibrary(); const parent = BrowserWindow.fromWebContents(event.sender);
     const theme = id === EMS_SAFE_DEFAULT_THEME.id ? EMS_SAFE_DEFAULT_THEME : await themeLibrary.get(id);
-    const selected = await dialog.showSaveDialog(parent, { title: "Export Theme", defaultPath: `${theme.name.replace(/[^A-Za-z0-9._ -]/g, "_")}.emtheme`, filters: [{ name: "EMS Theme Pack", extensions: ["emtheme"] }] });
+    const dialogOptions = { title: "Export Theme", defaultPath: `${theme.name.replace(/[^A-Za-z0-9._ -]/g, "_")}.emtheme`, filters: [{ name: "EMS Theme Pack", extensions: ["emtheme"] }] };
+    const selected = parent && !parent.isDestroyed()
+      ? await dialog.showSaveDialog(parent, dialogOptions)
+      : await dialog.showSaveDialog(dialogOptions);
     if (selected.canceled || !selected.filePath) return { canceled: true };
     const themeDir = id === EMS_SAFE_DEFAULT_THEME.id ? path.join(app.getPath("userData"), "themes", id) : themeLibrary.themeDir(id);
     await exportThemePack({ theme, themeDir, destination: selected.filePath, app: { name: app.getName(), version: app.getVersion() } });
     return { canceled: false, filePath: selected.filePath };
   });
-  ipcMain.handle("get-output-hold-preferences", handleGetOutputHoldPreferences);
-  ipcMain.handle("save-output-hold-preferences", handleSaveOutputHoldPreferences);
-  ipcMain.handle("switcher-connections:add", handleAddSwitcherConnection);
-  ipcMain.handle("switcher-connections:update", handleUpdateSwitcherConnection);
-  ipcMain.handle("switcher-connections:remove", handleRemoveSwitcherConnection);
-  ipcMain.handle("clear-songs-database", handleClearSongsDatabase);
-  ipcMain.handle("show-logo-file-dialog", event => showVisualMediaDialog(event, "Choose Logo Image", "Logo Media"));
+  ipcMain.handle("get-output-hold-preferences", (event, ...args) => {
+    assertControlOrPreferencesSender(event);
+    return handleGetOutputHoldPreferences(event, ...args);
+  });
+  ipcMain.handle("save-output-hold-preferences", (event, ...args) => {
+    assertControlOrPreferencesSender(event);
+    return handleSaveOutputHoldPreferences(event, ...args);
+  });
+  ipcMain.handle("switcher-connections:add", (event, ...args) => {
+    assertControlOrPreferencesSender(event);
+    return handleAddSwitcherConnection(event, ...args);
+  });
+  ipcMain.handle("switcher-connections:update", (event, ...args) => {
+    assertControlOrPreferencesSender(event);
+    return handleUpdateSwitcherConnection(event, ...args);
+  });
+  ipcMain.handle("switcher-connections:remove", (event, ...args) => {
+    assertControlOrPreferencesSender(event);
+    return handleRemoveSwitcherConnection(event, ...args);
+  });
+  ipcMain.handle("clear-songs-database", (event, ...args) => {
+    assertControlOrPreferencesSender(event);
+    return handleClearSongsDatabase(event, ...args);
+  });
+  ipcMain.handle("show-logo-file-dialog", event => {
+    assertControlOrPreferencesSender(event);
+    return showVisualMediaDialog(event, "Choose Logo Image", "Logo Media");
+  });
   ipcMain.handle("show-song-background-dialog", event => showVisualMediaDialog(event, "Choose Song Background", "Images and Videos"));
   ipcMain.handle("open-help-window", (_event, section) => {
     createHelpWindow(section);
@@ -7559,6 +7816,7 @@ if (!gotSingleInstanceLock) {
   app.isQuitting = true;
   app.quit();
 } else {
+  settingsReady = settings.init(app.getPath("userData"));
   app.on("second-instance", (_event, argv) => {
     if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore();
@@ -7579,12 +7837,14 @@ app.on("open-file", (event, filePath) => {
 });
 
 app.on("window-all-closed", () => {
+  if (!gotSingleInstanceLock) return;
   if (process.platform !== "darwin") {
     app.quit();
   }
 });
 
 app.on("before-quit", (event) => {
+  if (!gotSingleInstanceLock) return;
   if (quitCleanupComplete) return;
   event.preventDefault();
   if (quitCleanupStarted) return;

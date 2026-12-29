@@ -62,13 +62,14 @@ function seatEntitlement(items, env) {
       const match = typeof entry?.slug === "string" ? SEAT_FEATURE.exec(entry.slug) : null;
       if (match && validSeatCount(Number(match[1]))) count = Math.max(count, Number(match[1]));
     }
+    const effective = count || fallback;
     // Only plans supplying the winning count can extend that entitlement.
-    if (count >= seats) {
-      periodEnd = count === seats ? Math.max(periodEnd, item.periodEnd) : item.periodEnd;
-      seats = count;
+    if (effective >= seats) {
+      periodEnd = effective === seats ? Math.max(periodEnd, item.periodEnd) : item.periodEnd;
+      seats = effective;
     }
   }
-  return { seats: seats || fallback, periodEnd };
+  return { seats, periodEnd };
 }
 
 function signingKey(env) {

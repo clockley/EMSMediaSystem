@@ -322,8 +322,9 @@ impl Deck {
                 }
                 _ => continue,
             };
-            let lines = text.lines().count().max(1) as f64;
-            let longest = text
+            let sanitized = text.replace('\x0b', "\n");
+            let lines = sanitized.lines().count().max(1) as f64;
+            let longest = sanitized
                 .lines()
                 .map(|s| s.chars().count())
                 .max()
@@ -332,14 +333,25 @@ impl Deck {
             let size = (row / lines * 0.8)
                 .min(h as f64 / 12.)
                 .min((w as f64 - 2. * margin) / (longest * 0.65));
-            for (line, content) in text.lines().enumerate() {
-                let content = content
-                    .replace('&', "&amp;")
-                    .replace('<', "&lt;")
-                    .replace('>', "&gt;");
+            for (line, content) in sanitized.lines().enumerate() {
+                let mut escaped = String::with_capacity(content.len());
+                for ch in content.chars() {
+                    if (ch < '\x20' && !matches!(ch, '\t' | '\n' | '\r'))
+                        || ch == '\u{FFFE}'
+                        || ch == '\u{FFFF}'
+                    {
+                        continue;
+                    }
+                    match ch {
+                        '&' => escaped.push_str("&amp;"),
+                        '<' => escaped.push_str("&lt;"),
+                        '>' => escaped.push_str("&gt;"),
+                        _ => escaped.push(ch),
+                    }
+                }
                 let _ = write!(
                     svg,
-                    r#"<text x="{margin}" y="{}" font-size="{size}" font-family="sans-serif">{content}</text>"#,
+                    r#"<text x="{margin}" y="{}" font-size="{size}" font-family="sans-serif">{escaped}</text>"#,
                     y + (line + 1) as f64 * size
                 );
             }

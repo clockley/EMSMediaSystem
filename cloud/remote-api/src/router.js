@@ -263,17 +263,20 @@ export async function handle(request, env, { now = Date.now } = {}) {
     }
 
     if (method === 'GET' && subPath === '') {
-      if (!(await checkLimit(env.POLL_LIMITER, `${sid}:host`))) {
-        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
-      }
       const secret = readBearer(request);
       if (!secret) {
         return respond(401, { error: 'unauthorized' });
+      }
+      if (!(await checkLimit(env.POLL_LIMITER, `ip:${clientIp(request)}:${sid}`))) {
+        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
       }
       const since = Number(url.searchParams.get('since'));
       const res = await stub.hostView(await sha256Hex(secret), Number.isSafeInteger(since) && since > 0 ? since : 0);
       if (!res.ok) {
         return respond(res.status, { error: res.error });
+      }
+      if (!(await checkLimit(env.POLL_LIMITER, `${sid}:host`))) {
+        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
       }
       return respond(200, {
         expiresAt: res.expiresAt,
@@ -341,18 +344,21 @@ export async function handle(request, env, { now = Date.now } = {}) {
       if (!DEVICE_ID_RE.test(did)) {
         return respond(401, { error: 'unauthorized' });
       }
-      if (!(await checkLimit(env.POLL_LIMITER, `${sid}:${did}`))) {
-        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
-      }
       const secret = readBearer(request);
       if (!secret) {
         return respond(401, { error: 'unauthorized' });
+      }
+      if (!(await checkLimit(env.POLL_LIMITER, `ip:${clientIp(request)}:${sid}:${did}`))) {
+        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
       }
       const wait = url.searchParams.get('wait') === '1';
       const deviceSecretHash = await sha256Hex(secret);
       const res = await stub.deviceStatus(did, deviceSecretHash, wait);
       if (!res.ok) {
         return respond(res.status, { error: res.error });
+      }
+      if (!(await checkLimit(env.POLL_LIMITER, `${sid}:${did}`))) {
+        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
       }
       let credentials;
       if (wait && res.status === 'approved') {
@@ -385,14 +391,12 @@ export async function handle(request, env, { now = Date.now } = {}) {
         return respond(400, { error: 'bad_request' });
       }
 
-      const limitKey = hasDeviceId ? `${sid}:${did}` : `${sid}:host`;
-      if (!(await checkLimit(env.CRED_LIMITER, limitKey))) {
-        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
-      }
-
       const secret = readBearer(request);
       if (!secret) {
         return respond(401, { error: 'unauthorized' });
+      }
+      if (!(await checkLimit(env.CRED_LIMITER, `ip:${clientIp(request)}:${sid}`))) {
+        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
       }
       const secretHash = await sha256Hex(secret);
       const auth = hasDeviceId
@@ -401,6 +405,11 @@ export async function handle(request, env, { now = Date.now } = {}) {
       const res = await stub.authorizeCredentials(auth);
       if (!res.ok) {
         return respond(res.status, { error: res.error });
+      }
+
+      const limitKey = hasDeviceId ? `${sid}:${did}` : `${sid}:host`;
+      if (!(await checkLimit(env.CRED_LIMITER, limitKey))) {
+        return respond(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
       }
 
       const payload = await credentialsPayload(env, res, now());

@@ -1331,7 +1331,7 @@ test("compact credentials reject tampering, wrong device, malformed records, exp
     { token: signRecord(exp, "EMS:another-service:device:ems3:") },
     { token: signRecord(exp, "EMS:ems-bible-api:device:ems2:") },
     { token: signRecord(exp, "EMS:ems-bible-api:device:ems3:", "") }, // Pre-country token.
-    ...[0n, 86_399n, exp + 1n, exp + 86_400n, 0xffffffffffffffffn]
+    ...[0n, 86_399n, exp + 31n, exp + 86_400n, 0xffffffffffffffffn]
       .map((value) => ({ token: signRecord(value) })),
   ];
   for (const change of cases) {

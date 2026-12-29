@@ -40,6 +40,14 @@ export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent =
       ? rows.find((candidate) => candidate.verseNumber > edge)
       : rows.findLast((candidate) => (candidate.verseEnd ?? candidate.verseNumber) < edge);
     if (row) {
+      const hasRange = Number.isInteger(row.verseEnd) && row.verseEnd > row.verseNumber;
+      const verseEnd = hasRange ? row.verseEnd : 0;
+      const verseSelector = hasRange
+        ? `${row.verseNumber}-${row.verseEnd}`
+        : String(row.verseNumber);
+      const selectedVerses = hasRange
+        ? Array.from({ length: row.verseEnd - row.verseNumber + 1 }, (_, i) => row.verseNumber + i)
+        : [row.verseNumber];
       return {
         ...entry,
         attribution: response.attribution || metadata.attribution || entry.attribution,
@@ -47,12 +55,12 @@ export async function adjacentBibleVerseEntry(entry, direction, api, isCurrent =
         bookAbbreviation: book.abbreviation || "",
         chapter,
         verse: row.verseNumber,
-        verseEnd: 0,
-        reference: `${book.name} ${chapter}:${row.verseNumber}`,
+        verseEnd,
+        reference: `${book.name} ${chapter}:${verseSelector}`,
         text: row.text,
-        selectedVerses: [row.verseNumber],
+        selectedVerses,
         verseRows: [{ ...row }],
-        verseSelector: String(row.verseNumber),
+        verseSelector,
         currentSlideId: null,
         lowerThirdSegmentIndex: 0,
         currentLowerThirdSlideId: null,

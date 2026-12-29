@@ -175,8 +175,9 @@ function fillEditor() {
   $("tmBackgroundAssetLabel").textContent = background.type === "image"
     ? background.name || backgroundAsset?.name || fileName(background.path) || "Selected graphic"
     : "None";
-  $("tmChooseBackground").disabled = isBuiltIn() && applyContext.scope !== "item";
-  $("tmClearBackground").disabled = background.type !== "image";
+  const builtInLocked = isBuiltIn() && applyContext.scope !== "item";
+  $("tmChooseBackground").disabled = builtInLocked;
+  $("tmClearBackground").disabled = builtInLocked || background.type !== "image";
   $("tmSafeMargin").value = Math.round(themeSafeMargin(target.canvas.safeMargins.left) * 100);
   $("tmBackdrop").checked = target.backdrop.enabled === true;
   $("tmBackdropColor").value = color(target.backdrop.background.color, "#101010");
@@ -284,7 +285,8 @@ async function chooseAudienceBackground() {
 }
 
 function clearAudienceBackground() {
-  if (!draft || outputRole !== "audience") return;
+  if (!draft || outputRole !== "audience" || (isBuiltIn() && applyContext.scope !== "item")) return;
+  applyRevision += 1;
   for (const kind of ["song", "scripture", "text"]) {
     const target = ensureProfile(kind, "audience");
     target.canvas.background = {
@@ -456,7 +458,7 @@ function wire() {
   $("tmKind").addEventListener("change", () => { applyRevision += 1; fillEditor(); });
   $("tmEditor").addEventListener("input", () => { applyRevision += 1; readEditor(); });
   $("tmEditor").addEventListener("change", () => { applyRevision += 1; readEditor(); });
-  $("tmApply").addEventListener("click", () => void apply()); $("tmRevert").addEventListener("click", () => { draft = copy(original); fillEditor(); renderList(); setStatus("Changes reverted."); });
+  $("tmApply").addEventListener("click", () => void apply()); $("tmRevert").addEventListener("click", () => { applyRevision += 1; draft = copy(original); fillEditor(); renderList(); setStatus("Changes reverted."); });
   $("tmUseDefault").addEventListener("click", () => void useProjectDefault());
   $("tmDuplicate").addEventListener("click", () => void duplicate());
   $("tmChooseBackground").addEventListener("click", () => {

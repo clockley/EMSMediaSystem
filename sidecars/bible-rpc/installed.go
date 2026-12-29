@@ -106,11 +106,17 @@ func prepareInstalledBibleDatabase(bundleDir, packagesDir, cacheDir string) (str
 		_ = os.Remove(temporary)
 		return "", err
 	}
-	_ = os.Remove(dbPath)
 	if err := os.Rename(temporary, dbPath); err != nil {
+		_ = os.Remove(temporary)
 		return "", err
 	}
-	if err := os.WriteFile(fingerprintPath, []byte(fingerprint+"\n"), 0o600); err != nil {
+	fingerprintTmp := fingerprintPath + ".tmp"
+	if err := os.WriteFile(fingerprintTmp, []byte(fingerprint+"\n"), 0o600); err != nil {
+		_ = os.Remove(fingerprintTmp)
+		return "", err
+	}
+	if err := os.Rename(fingerprintTmp, fingerprintPath); err != nil {
+		_ = os.Remove(fingerprintTmp)
 		return "", err
 	}
 	return dbPath, nil

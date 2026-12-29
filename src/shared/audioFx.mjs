@@ -146,7 +146,14 @@ export class FadeOut {
     if (record.intervalId !== null) clearInterval(record.intervalId);
 
     const initialVolume = mediaEl.volume;
-    if (initialVolume <= 0) return;
+    if (initialVolume <= 0) {
+      mediaEl.pause();
+      if (Number.isFinite(mediaEl.duration)) mediaEl.currentTime = mediaEl.duration;
+      mediaEl.dispatchEvent(new Event("ended"));
+      mediaEl.style.opacity = 1;
+      if (typeof onComplete === "function") onComplete();
+      return;
+    }
 
     const steps = Math.ceil((this.#duration * 1000) / this.#interval);
     const stepAmount = initialVolume / steps;
@@ -175,7 +182,7 @@ export class FadeOut {
         mediaEl.volume = 0;
         mediaEl.style.opacity = 0;
         mediaEl.pause();
-        mediaEl.currentTime = mediaEl.duration;
+        if (Number.isFinite(mediaEl.duration)) mediaEl.currentTime = mediaEl.duration;
         mediaEl.dispatchEvent(new Event("ended"));
         mediaEl.style.opacity = 1;
 

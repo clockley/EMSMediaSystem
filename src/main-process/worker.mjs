@@ -831,7 +831,6 @@ async function reconcileStagingForProject(payload) {
       await deleteStagedSnapshotsById(stagingDir, snapshotId);
     }
   }
-  await removeReflinkProbeFiles(stagingDir);
   return { ok: true };
 }
 
@@ -953,6 +952,31 @@ async function ensureStagedMediaFile(payload) {
   }
   await registerSessionStagedSnapshot({ projectGuid, projectPath, snapshotId, stagingDir, activeProjectGuid });
   return stagedPath;
+}
+
+async function verifyAndRegisterStagedSnapshot(payload) {
+  const { sourcePath, snapshotId, stagingDir, projectPath, projectGuid, activeProjectGuid } = payload;
+  const id = normalizeSnapshotId(snapshotId);
+  if (!id || !sourcePath || !stagingDir) return null;
+  const stagedPath = stagedMediaPathForSnapshot(stagingDir, sourcePath, id);
+  let info;
+  try {
+    info = await stat(stagedPath);
+    if (!info.isFile()) return null;
+  } catch {
+    return null;
+  }
+  await registerSessionStagedSnapshot({
+    projectGuid,
+    projectPath,
+    snapshotId: id,
+    stagingDir,
+    activeProjectGuid,
+  });
+  return {
+    stagedPath,
+    info: { size: info.size, mtimeMs: info.mtimeMs },
+  };
 }
 
 async function registerSessionStagedSnapshot(payload) {
@@ -1081,6 +1105,9 @@ hostPort?.on("message", async (rawEvent) => {
           break;
         case "registerSessionStagedSnapshot":
           result = await enqueueStagingMutation(() => registerSessionStagedSnapshot(payload));
+          break;
+        case "verifyAndRegisterStagedSnapshot":
+          result = await enqueueStagingMutation(() => verifyAndRegisterStagedSnapshot(payload));
           break;
         case "rememberSessionProject": {
           const { projectGuid, projectPath, queue } = payload;

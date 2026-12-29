@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"emsmediasystem/bible-rpc/internal/biblestore"
 	"emsmediasystem/bible-rpc/internal/ewb"
@@ -735,20 +736,57 @@ func safeTableName(tableName string) (string, error) {
 	return tableName, nil
 }
 
-func matchBookReference(rawReference string) (BookMetadata, bool) {
-	cleanInput := normalizeBibleAlias(rawReference)
-	if cleanInput == "" {
-		return BookMetadata{}, false
+func referenceSuffixAfterAlias(rawReference string, alias string) (string, bool) {
+	aliasTokens := strings.Fields(alias)
+	if len(aliasTokens) == 0 {
+		return "", false
+	}
+	byteIdx := 0
+	for _, token := range aliasTokens {
+		// Skip non-alphanumeric separators before the next token.
+		for byteIdx < len(rawReference) {
+			r, size := utf8.DecodeRuneInString(rawReference[byteIdx:])
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				break
+			}
+			byteIdx += size
+		}
+		var tokenBuilder strings.Builder
+		for byteIdx < len(rawReference) {
+			r, size := utf8.DecodeRuneInString(rawReference[byteIdx:])
+			if !(unicode.IsLetter(r) || unicode.IsDigit(r)) {
+				break
+			}
+			tokenBuilder.WriteRune(unicode.ToLower(r))
+			byteIdx += size
+		}
+		if tokenBuilder.String() != token {
+			return "", false
+		}
+	}
+	// Require token boundary after the matched alias.
+	if byteIdx < len(rawReference) {
+		r, _ := utf8.DecodeRuneInString(rawReference[byteIdx:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return "", false
+		}
+	}
+	return strings.TrimSpace(rawReference[byteIdx:]), true
+}
+
+func matchBookReference(rawReference string) (BookMetadata, string, bool) {
+	if normalizeBibleAlias(rawReference) == "" {
+		return BookMetadata{}, "", false
 	}
 	for _, alias := range cachedAliasKeys {
-		if cleanInput == alias || strings.HasPrefix(cleanInput, alias+" ") {
+		if suffix, matched := referenceSuffixAfterAlias(rawReference, alias); matched {
 			bookName := cachedAliases[alias]
 			bookID := cachedBooks[bookName]
 			book, ok := cachedBookDetails[bookID]
-			return book, ok
+			return book, suffix, ok
 		}
 	}
-	return BookMetadata{}, false
+	return BookMetadata{}, "", false
 }
 
 type referenceToken struct {
@@ -857,8 +895,8 @@ func parseSelectorTokens(tokens []referenceToken) (string, error) {
 	return strings.Join(parts, ","), nil
 }
 
-func parseReferenceNumbers(rawReference string, bookName string) (chapter int, verseSelector string, err error) {
-	tokens := dropBookPrefixToken(tokenizeReferenceNumbers(rawReference), bookName)
+func parseReferenceNumbers(referenceSuffix string) (chapter int, verseSelector string, err error) {
+	tokens := tokenizeReferenceNumbers(referenceSuffix)
 	if len(tokens) == 0 {
 		return 1, "1", nil
 	}
@@ -1040,12 +1078,12 @@ func resolveReferenceData(db *sql.DB, version string, rawReference string) (Refe
 		return ReferenceResponse{}, err
 	}
 
-	book, ok := matchBookReferenceForVersion(versionInfo.Abbreviation, rawReference)
+	book, suffix, ok := matchBookReferenceForVersion(versionInfo.Abbreviation, rawReference)
 	if !ok {
 		return ReferenceResponse{}, fmt.Errorf("book not found")
 	}
 
-	chapter, selector, err := parseReferenceNumbers(rawReference, book.Name)
+	chapter, selector, err := parseReferenceNumbers(suffix)
 	if err != nil {
 		return ReferenceResponse{}, err
 	}
@@ -1779,9 +1817,9 @@ func getBookInfoResult(versionKey, bookName string) (int, error) {
 }
 
 func fetchText(db *sql.DB, version string, bookName string, bookID int, chapterVerse string) (TextResponse, error) {
-	versionInfo, ok := cachedVersions[version]
-	if !ok {
-		return TextResponse{}, fmt.Errorf("version not found: %s", version)
+	versionInfo, err := versionInfoFor(version)
+	if err != nil {
+		return TextResponse{}, err
 	}
 
 	colonIndex := strings.Index(chapterVerse, ":")

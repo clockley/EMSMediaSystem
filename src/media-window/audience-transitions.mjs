@@ -922,8 +922,10 @@ async function startAudienceCompositor(canvas, planeEntries, onError, options) {
         paintRequested: false,
         warmup: undefined,
         invalidate(requireFirst = true) {
+          const hadBufferedFirst = Boolean(this.firstBitmap);
           this.firstBitmap?.close();
           this.firstBitmap = undefined;
+          if (hadBufferedFirst) busy = false;
           minValidId = nextId + 1;
           this.awaitingFirst = requireFirst;
           this.paintRequested = false;

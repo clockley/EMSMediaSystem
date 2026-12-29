@@ -262,13 +262,14 @@ function scheduleMenuHarness() {
   const { state } = context;
   Object.assign(state, {
     queueItemLiveTakeInFlight: false, lastQueueItemLiveTakeRequest: null,
+    selectedQueueItems: new Set(),
     SCHEDULE_DOUBLE_CLICK_WINDOW_MS: 650,
     isQueueItemSection: (item) => item.type === "section",
     isScheduleItemCurrentlyPlayable: (item) => !item.missing,
     scheduleItemHasNote: () => false,
   });
   state.document.getElementById("doubleClickLive").checked = false;
-  state.document.createElement = () => ({ dataset: {}, setAttribute() {} });
+  state.document.createElement = () => ({ dataset: {}, style: {}, setAttribute() {} });
   vm.runInContext([
     "queueIndexInRange", "attachScheduleMenuItems", "requestQueueItemLive",
     "requestQueueItemLiveFromDoubleClick",
@@ -279,6 +280,7 @@ function scheduleMenuHarness() {
       if (selector === "[data-schedule-take-live]") return this.take;
       return null;
     },
+    querySelectorAll: () => [],
     prepend(button) { this.take = button; },
     getBoundingClientRect: () => ({ bottom: 0, right: 0 }),
   };
@@ -313,6 +315,14 @@ test("right-click Take Live skips groups, disables missing items and ignores rem
   state.attachScheduleMenuItems(menu, 2);
   assert.equal(menu.take.disabled, true);
   state.attachScheduleMenuItems(menu, 0);
+  assert.equal(menu.take.disabled, false);
+  // Right-clicking a section header after a media item must hide/disable the reused button.
+  state.attachScheduleMenuItems(menu, 1);
+  assert.equal(menu.take.hidden, true);
+  assert.equal(menu.take.disabled, true);
+  assert.equal(menu.take.onclick, null);
+  state.attachScheduleMenuItems(menu, 0);
+  assert.equal(menu.take.hidden, false);
   assert.equal(menu.take.disabled, false);
   state.mediaQueue[0] = { ...item, path: "/replacement.mp3" };
   menu.take.onclick();

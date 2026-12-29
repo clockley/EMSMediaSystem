@@ -179,10 +179,12 @@ func Dial(parent context.Context, cfg Config) (*Conn, error) {
 		return nil, errors.New("invalid signaling message limit")
 	}
 	// Provider-relative expiry avoids trusting the desktop wall clock.
-	ttl := time.Duration(w.ExpiresAt-w.ServerTime) * time.Second
-	if ttl > maxTTL {
-		ttl = maxTTL
+	diff := w.ExpiresAt - w.ServerTime
+	maxSeconds := int64(maxTTL / time.Second)
+	if diff > maxSeconds {
+		diff = maxSeconds
 	}
+	ttl := time.Duration(diff) * time.Second
 	ice, err := parseICEServers(w.Metadata.ICEServers)
 	if err != nil {
 		_ = ws.CloseNow()
