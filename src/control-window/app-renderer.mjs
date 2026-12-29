@@ -3822,6 +3822,7 @@ function setSharedRendererState(patch) {
   if (["lastAudienceBibleTextMessage", "lastAudienceSongTextMessage", "currentQueueIndex",
        "isPlaying", "isQueuePlaying", "userStopPresentationPending", "isActiveMediaWindowCache",
        "activeMediaWindowContentType", "bibleShowNowModeActive", "bibleLowerThirdOutputActive",
+       "liveAudioQueueIndex", "playingMediaAudioOnly",
        "pendingQueueSwitchIndex"].some((key) => Object.hasOwn(patch, key))) {
     window.dispatchEvent(new Event("ems-presentation-changed"));
   }

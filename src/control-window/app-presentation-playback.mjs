@@ -2425,7 +2425,12 @@ async function handleMediaWindowClosed(event, id) {
     const switchStartTime = pendingSwitch.startTime;
 
     try {
-      setSharedRendererState({ currentQueueIndex: idx });
+      setSharedRendererState({
+        currentQueueIndex: idx,
+        isQueuePlaying: true,
+        bibleShowNowModeActive: false,
+      });
+      clearSongShowNowPresentation();
       setSelectedQueueAnchor(idx);
       // Switching live items through a window close/reopen cycle is the fallback
       // for transitions slipstream cannot do in place, so it needs the same
@@ -2535,9 +2540,11 @@ async function handleMediaWindowClosed(event, id) {
       setSharedRendererState({ currentQueueIndex: idx });
       clearCueAfterTake(idx);
       audiencePlaybackCoordinator.complete(transitionToken);
+      window.dispatchEvent(new Event("ems-presentation-changed"));
     } catch (error) {
       if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
       audiencePlaybackCoordinator.cancel();
+      window.dispatchEvent(new Event("ems-presentation-changed"));
       console.error("Failed to switch the live schedule item after closing the output:", error);
       setSharedRendererState({ isPlaying: false });
       setSharedRendererState({ isQueuePlaying: false });
@@ -2552,6 +2559,7 @@ async function handleMediaWindowClosed(event, id) {
       // A cancelled display picker or failed text output can return early.
       if (audiencePlaybackCoordinator.owns(transitionToken)) {
         audiencePlaybackCoordinator.cancel();
+        window.dispatchEvent(new Event("ems-presentation-changed"));
       }
     }
     return;

@@ -26,6 +26,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 import { waitForPresentation } from "./remote-stop.mjs";
 import { blocksToText } from "../shared/app-slide-utils.mjs";
+import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import { drawQr, encodeQr } from "../shared/qr.mjs";
 import {
   REMOTE_MAX_ITEMS,
@@ -49,6 +50,7 @@ import {
   isScheduleItemCurrentlyPlayable,
   lastAudienceBibleTextMessage,
   mediaQueue,
+  pendingQueueSwitchIndex,
   playMedia,
   queueIndexInRange,
   queueIndexIsLiveForDisplay,
@@ -314,6 +316,18 @@ export function installMobileRemote({ invoke, on, send }) {
 
   let actionRunning = false;
 
+  async function waitForScheduledItemLive(item) {
+    const isLive = () => {
+      const nowIndex = mediaQueue.indexOf(item);
+      return nowIndex >= 0 && queueIndexIsLiveForDisplay(nowIndex);
+    };
+    const isPending = () =>
+      pendingQueueSwitchIndex !== null || audiencePlaybackCoordinator.isTransitioningItem(item);
+    if (!isPending()) return isLive();
+    await waitForPresentation(() => !isPending(), PRESENTATION_WAIT_MS);
+    return isLive();
+  }
+
   async function handleRequest(payload) {
     const requestId = payload?.requestId;
     if (!Number.isSafeInteger(requestId)) return;
@@ -394,8 +408,7 @@ export function installMobileRemote({ invoke, on, send }) {
         if (!isRemoteDisplayable(item)) return reply({ ok: false, code: "not_displayable" });
         // The phone controls confirmation for Show Next.
         await switchQueueItemLive(index);
-        const nowIndex = mediaQueue.indexOf(item);
-        const live = nowIndex >= 0 && queueIndexIsLiveForDisplay(nowIndex);
+        const live = await waitForScheduledItemLive(item);
         return reply(live ? { ok: true } : { ok: false, code: "unavailable" });
       }
       return reply({ ok: false, code: "unavailable" });
@@ -554,8 +567,7 @@ export function installMobileRemote({ invoke, on, send }) {
         const preparedIndex = mediaQueue.indexOf(item);
         if (preparedIndex < 0) return { ok: false, code: "not_found" };
         await switchQueueItemLive(preparedIndex);
-        const nowIndex = mediaQueue.indexOf(item);
-        const live = nowIndex >= 0 && queueIndexIsLiveForDisplay(nowIndex);
+        const live = await waitForScheduledItemLive(item);
         return live ? { ok: true } : { ok: false, code: "unavailable" };
       }
       default:
