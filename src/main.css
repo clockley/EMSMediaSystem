@@ -8602,6 +8602,66 @@ body.is-song-sidebar-resizing {
     outline: none;
 }
 
+.bible-text-context-menu button:disabled {
+    opacity: 0.45;
+}
+
+.bible-passage-versions .adw-dialog__surface {
+    max-height: calc(100vh - 48px);
+}
+
+.bible-passage-versions .adw-dialog__body {
+    min-height: 0;
+    gap: 10px;
+    overflow-wrap: anywhere;
+}
+
+.bible-passage-versions [role="radiogroup"] {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    max-height: 50vh;
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    background: var(--card-bg-color);
+}
+
+.bible-passage-versions :is([role="radiogroup"], [role="status"]):empty {
+    display: none;
+}
+
+.bible-passage-versions label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 8px 14px;
+    box-sizing: border-box;
+    font-weight: 600;
+}
+
+.bible-passage-versions label + label {
+    border-top: 1px solid var(--border-color);
+}
+
+.bible-passage-versions label:is(:hover, :focus-within) {
+    background: var(--row-hover-bg-color);
+}
+
+.bible-passage-versions input {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent-bg-color);
+}
+
+.bible-passage-versions small,
+.bible-passage-versions [role="status"] {
+    display: block;
+    color: var(--text-color-secondary);
+    font-size: 13px;
+    font-weight: 400;
+}
+
 .bible-verse-list {
     flex: 1 1 0;
     min-height: 0;

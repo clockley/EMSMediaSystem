@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,6 +180,48 @@ func TestParseFileReadsInPlace(t *testing.T) {
 	}
 	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
 		t.Fatalf("source file was modified by ParseFile")
+	}
+}
+
+func TestLegacyOpenAndReadChapterMatchParse(t *testing.T) {
+	genesis := "1:1 In the beginning God created the heavens and the earth.\r\n\r\n" +
+		"1:2 And the earth was waste and empty.\r\n\r\n" +
+		"2:1 And the heavens and the earth were finished.\r\n\r\n" +
+		"3:5-6 Combined verse text spanning two numbers.\r\n\r\n" +
+		"Editorial note without a verse reference.\r\n\r\n" +
+		"3:7 It\x92s a cp1252 apostrophe.\r\n\r\n"
+	data := buildTestEWB(t, "ezFreeCHAP", []testBook{
+		{index: 0, name: "Genesis", text: genesis},
+	})
+	path := filepath.Join(t.TempDir(), "chapter.ewb")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	parsed, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+	source, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	defer source.Close()
+
+	if got := source.VerseCounts[1]; !reflect.DeepEqual(got, []int{2, 1, 2}) {
+		t.Fatalf("VerseCounts[1] = %v, want [2 1 2]", got)
+	}
+	for _, wantChapter := range parsed.Books[0].Chapters {
+		gotVerses, err := source.ReadChapter(1, wantChapter.Number)
+		if err != nil {
+			t.Fatalf("ReadChapter(1, %d) error = %v", wantChapter.Number, err)
+		}
+		if !reflect.DeepEqual(gotVerses, wantChapter.Verses) {
+			t.Fatalf("ReadChapter(1, %d) = %+v, want %+v", wantChapter.Number, gotVerses, wantChapter.Verses)
+		}
+	}
+	missing, err := source.ReadChapter(1, 99)
+	if err != nil || len(missing) != 0 {
+		t.Fatalf("ReadChapter(1, 99) = %+v, %v; want empty", missing, err)
 	}
 }
 

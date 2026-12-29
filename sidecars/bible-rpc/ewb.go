@@ -327,21 +327,32 @@ func registerEWBBookAliases(bibles []*ewb.Bible) {
 	cachedAliasKeys = keys
 }
 
-// openEWBBatch validates files concurrently and returns them in discovery
-// order. A failed open leaves its slot empty.
+// openEWBBatch validates files concurrently using a single bounded worker pool
+// and returns them in discovery order. A failed open leaves its slot empty.
 func openEWBBatch(paths []string) []*ewb.Source {
 	sources := make([]*ewb.Source, len(paths))
+	if len(paths) == 0 {
+		return sources
+	}
+	limit := min(max(ewb.DecodeConcurrency(), 4), len(paths))
+	jobs := make(chan int, len(paths))
+	for i := range paths {
+		jobs <- i
+	}
+	close(jobs)
 	var workers sync.WaitGroup
-	for i, path := range paths {
-		workers.Add(1)
+	workers.Add(limit)
+	for range limit {
 		go func() {
 			defer workers.Done()
-			source, err := ewb.Open(path)
-			if err != nil {
-				log.Printf("skipping EasyWorship Bible %s: %v", path, err)
-				return
+			for i := range jobs {
+				source, err := ewb.Open(paths[i])
+				if err != nil {
+					log.Printf("skipping EasyWorship Bible %s: %v", paths[i], err)
+					continue
+				}
+				sources[i] = source
 			}
-			sources[i] = source
 		}()
 	}
 	workers.Wait()
@@ -384,36 +395,31 @@ func loadEWBBibles(directories ...string) {
 		return
 	}
 
-	for len(paths) > 0 {
-		count := min(len(paths), ewb.DecodeConcurrency())
-		batch := openEWBBatch(paths[:count])
-		paths = paths[count:]
-		for _, source := range batch {
-			if source == nil {
-				continue
-			}
-			path := source.Path
-			key := ewbVersionKey(&source.Bible, path)
-			directory := filepath.Dir(path)
-			if first, exists := seenVersionDirectory[key]; exists && first != directory {
+	for _, source := range openEWBBatch(paths) {
+		if source == nil {
+			continue
+		}
+		path := source.Path
+		key := ewbVersionKey(&source.Bible, path)
+		directory := filepath.Dir(path)
+		if first, exists := seenVersionDirectory[key]; exists && first != directory {
+			source.Close()
+			continue
+		}
+		seenVersionDirectory[key] = directory
+		if _, exists := cachedVersions[key]; exists {
+			key += "-EW"
+			if _, exists := cachedVersions[key]; exists {
 				source.Close()
 				continue
 			}
-			seenVersionDirectory[key] = directory
-			if _, exists := cachedVersions[key]; exists {
-				key += "-EW"
-				if _, exists := cachedVersions[key]; exists {
-					source.Close()
-					continue
-				}
-			}
-			version := ewbVersionFor(key, fmt.Sprintf("ewb_%d", len(loaded)+1), &source.Bible)
-			version.ewbSource = source
-			cachedVersions[key] = version
-			registerEWBBookNames(key, &source.Bible)
-			loaded = append(loaded, &source.Bible)
-			log.Printf("loaded EasyWorship Bible %s as %s (%d books, direct file access)", filepath.Base(path), key, len(source.Books))
 		}
+		version := ewbVersionFor(key, fmt.Sprintf("ewb_%d", len(loaded)+1), &source.Bible)
+		version.ewbSource = source
+		cachedVersions[key] = version
+		registerEWBBookNames(key, &source.Bible)
+		loaded = append(loaded, &source.Bible)
+		log.Printf("loaded EasyWorship Bible %s as %s (%d books, direct file access)", filepath.Base(path), key, len(source.Books))
 	}
 	if len(loaded) > previousCount {
 		clear(cachedBookMetadataByVersion)

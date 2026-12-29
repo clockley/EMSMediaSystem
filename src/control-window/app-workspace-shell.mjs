@@ -1653,9 +1653,7 @@ function installBibleMediaControls() {
     void refreshSongsBrowser("").catch(console.error);
   });
 
-  ["biblePreviewText", "biblePreviewReference"].forEach((id) => {
-    document.getElementById(id)?.addEventListener("contextmenu", showBibleTextContextMenu);
-  });
+  document.getElementById("bibleAudiencePreviewShell")?.addEventListener("contextmenu", showBibleTextContextMenu);
   versionSelect.addEventListener("change", onBibleVersionChange);
   document.getElementById("bibleEditionSelect")?.addEventListener("change", onBibleVersionChange);
   function onBibleVersionChange(event) {

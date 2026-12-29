@@ -338,22 +338,47 @@ test("scheduled Scripture uses the row's verse and human-readable translation in
   }), { label: "1 Thess 1:1-2,4 · KJV", title: "1 Thessalonians 1:1-2,4 · KJV" });
 });
 
-test("startup applies the remembered Bible version over a restored schedule item and keeps its passage valid", async () => {
+test("startup applies the remembered Bible version unless a restored schedule item owns the preview", async () => {
   const source = functionSource(
     bibleWorkspace,
     "async function applyRememberedBibleVersion(",
     "function bibleAttributionText(",
   );
-  const run = async ({ reference, operatorChanges = false }) => {
-    const state = { version: "KJVA", reference };
+  const run = async ({
+    reference,
+    operatorChanges = false,
+    mediaQueue = [],
+    currentQueueIndex = -1,
+    previewCueIndex = -1,
+    onResolveStoredVersion = null,
+    initialVersion = "KJVA",
+  }) => {
+    const state = { version: initialVersion, reference };
     const calls = [];
+    let currentToken = 1;
     const context = vm.createContext({
       bibleDesignerState: state,
+      mediaQueue,
+      currentQueueIndex,
+      previewCueIndex,
+      get previewLoadToken() { return currentToken; },
+      isCurrentPreviewLoad: (token) => token === currentToken,
+      isQueueItemBible: (item) => item?.type === "bible",
       document: { getElementById: () => ({}) },
       normalizeScriptureReference: (value) => String(value || "").trim(),
       normalizedProjectBibleVersion: (value) => value,
       loadBibleVersionMetadataFromSidecar: async () => [],
-      resolveStoredBibleVersion: async () => "NIV-EW",
+      resolveStoredBibleVersion: async () => {
+        if (onResolveStoredVersion) {
+          onResolveStoredVersion({
+            mediaQueue,
+            setToken: (next) => { currentToken = next; },
+            setCurrentIndex: (next) => { context.currentQueueIndex = next; },
+            setStateVersion: (next) => { state.version = next; },
+          });
+        }
+        return "NIV-EW";
+      },
       setBibleDesignerVersion: (version, options) => {
         calls.push(["version", version, options.persist]);
         state.version = version;
@@ -392,9 +417,51 @@ test("startup applies the remembered Bible version over a restored schedule item
   assert.ok(!empty.calls.some((call) => call[0] === "lookup"));
   assert.ok(!empty.calls.some((call) => call[0] === "reference"));
 
+  const unavailable = await run({
+    reference: "Genesis 1:4",
+    initialVersion: "KJV",
+    mediaQueue: [{ type: "bible", unavailableTranslation: true }],
+    currentQueueIndex: 0,
+  });
+  assert.equal(unavailable.version, "NIV-EW");
+
   const changed = await run({ reference: "John 3:16", operatorChanges: true });
   assert.equal(changed.version, "ASV");
   assert.ok(!changed.calls.some((call) => call[0] === "refresh"));
+
+  const scheduledCurrent = await run({
+    reference: "Genesis 1:4",
+    initialVersion: "KJV",
+    mediaQueue: [{ type: "bible", name: "Genesis 1:4 KJV" }],
+    currentQueueIndex: 0,
+  });
+  assert.equal(scheduledCurrent.version, "KJV");
+  assert.deepEqual(scheduledCurrent.calls, []);
+
+  const scheduledCued = await run({
+    reference: "Genesis 1:4",
+    initialVersion: "KJV",
+    mediaQueue: [{ type: "audio" }, { type: "bible", name: "Genesis 1:4 KJV" }],
+    currentQueueIndex: 0,
+    previewCueIndex: 1,
+  });
+  assert.equal(scheduledCued.version, "KJV");
+  assert.deepEqual(scheduledCued.calls, []);
+
+  const restoredInFlight = await run({
+    reference: "Genesis 1:4",
+    initialVersion: "NIV-EW",
+    mediaQueue: [],
+    currentQueueIndex: -1,
+    onResolveStoredVersion({ mediaQueue, setToken, setCurrentIndex, setStateVersion }) {
+      mediaQueue.push({ type: "bible", name: "Genesis 1:4 KJV" });
+      setCurrentIndex(0);
+      setToken(2);
+      setStateVersion("KJV");
+    },
+  });
+  assert.equal(restoredInFlight.version, "KJV");
+  assert.deepEqual(restoredInFlight.calls, []);
 });
 
 test("loading a schedule item into the Bible editor does not replace the remembered version", () => {
@@ -411,4 +478,183 @@ test("startup and project restore both reapply the remembered Bible version", ()
   const session = readFileSync(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
   assert.match(shell, /await applyRememberedBibleVersion\(versions\)/);
   assert.match(session, /await applyRememberedBibleVersion\(\)/);
+});
+
+test("loadBibleEntryIntoEditor waits for preview fonts before painting and rechecks token ownership", async () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "async function loadBibleEntryIntoEditor(",
+    "function currentBibleEditorTargetIndex()",
+  );
+  const run = async (supersedeDuringFonts) => {
+    const fonts = Promise.withResolvers();
+    const state = { version: "KJV", text: "Old KJV", reference: "John 3:16" };
+    let currentToken = 1;
+    const calls = [];
+    const context = vm.createContext({
+      biblePurgeGeneration: 0,
+      bibleReferenceRequestId: 0,
+      bibleDesignerState: state,
+      SCRIPTURE_LOOK_FULLSCREEN: "fullscreen",
+      scripturePresentation: { state: { status: "live" }, dispatch() {} },
+      window: { requestAnimationFrame() {} },
+      hydrateBibleEntryStyle: (entry) => entry,
+      bibleEntryWithLookupText: async (entry) => entry,
+      isCurrentPreviewLoad: (token) => token === currentToken,
+      waitForBiblePreviewFonts: async () => {
+        calls.push(["fonts"]);
+        await fonts.promise;
+      },
+      setBibleDesignerVersion: (version) => calls.push(["version", version]),
+      setBibleVerseSelectionFromEntry() {},
+      syncBibleSelectorsFromState() {},
+      syncBibleStyleControlsFromState() {},
+      syncBibleBackgroundLabel() {},
+      renderBibleVerseList: async () => {},
+      scrollBibleViewerToCurrentVerse() {},
+      applyBiblePreview: (entry, opts) => calls.push(["preview", entry.version, entry.text, { ...opts }]),
+    });
+    vm.runInContext(`${source}; globalThis.load = loadBibleEntryIntoEditor;`, context);
+    const pending = context.load(
+      { version: "YLT", text: "New YLT", reference: "John 3:16" },
+      { previewLoadToken: 1, show: true },
+    );
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, [["fonts"]]);
+    assert.equal(state.version, "KJV");
+    if (supersedeDuringFonts) currentToken = 2;
+    fonts.resolve();
+    const result = await pending;
+    return { result, state, calls, requestId: context.bibleReferenceRequestId };
+  };
+
+  const completed = await run(false);
+  assert.equal(completed.result, true);
+  assert.equal(completed.state.version, "YLT");
+  assert.equal(completed.requestId, 1);
+  assert.deepEqual(completed.calls.at(-1), [
+    "preview",
+    "YLT",
+    "New YLT",
+    { show: true, fontsReadyRetry: true },
+  ]);
+
+  const superseded = await run(true);
+  assert.equal(superseded.result, false);
+  assert.equal(superseded.state.version, "KJV");
+  assert.equal(superseded.requestId, 0);
+  assert.deepEqual(superseded.calls, [["fonts"]]);
+});
+
+test("applyBiblePreview clears stale DOM text when revealing a hidden workspace for a new version", () => {
+  const fonts = Promise.withResolvers();
+  const nodes = {
+    bibleWorkspace: { hidden: true },
+    biblePreviewPanel: {},
+    bibleAudiencePreviewShell: {},
+    biblePreviewRender: {},
+    biblePreviewReference: { textContent: "Acts 8:37 KJV" },
+    biblePreviewText: {
+      textContent: "Old KJV text",
+      querySelectorAll: () => [],
+      normalize() {},
+    },
+    bibleWorkspaceTitle: { textContent: "Acts 8:37 KJV" },
+    bibleLowerThirdPreviewRender: {},
+    bibleLowerThirdPreviewReference: { textContent: "Acts 8:37 KJV" },
+    bibleLowerThirdPreviewText: { textContent: "Old LT text" },
+    bibleSlideThumbnailList: {
+      cleared: false,
+      replaceChildren() { this.cleared = true; },
+    },
+  };
+  let workspaceShown = false;
+  const context = vm.createContext({
+    bibleDesignerState: { version: "YLT", reference: "Acts 8:37", text: "New YLT text" },
+    biblePreviewRenderToken: 0,
+    bibleLowerThirdPreviewSourceKey: "KJV\u0000Acts 8:37\u0000Old KJV text",
+    appliedPresentationTheme: null,
+    SCRIPTURE_BODY_FONT_SIZE: 66,
+    document: { getElementById: (id) => nodes[id] || null },
+    showBibleWorkspace() {
+      workspaceShown = true;
+      nodes.bibleWorkspace.hidden = false;
+    },
+    isBibleLowerThirdFeatureEnabled: () => true,
+    syncLowerThirdFeatureAvailability() {},
+    normalizeScriptureReference: (value) => value,
+    cleanBibleVerseTextForDisplay: (value) => value,
+    waitForScriptureFonts: () => fonts.promise,
+    waitForTextFonts: async () => {},
+  });
+  const render = bibleWorkspace.match(/^function applyBiblePreview\([\s\S]*?^}/m)[0];
+  vm.runInContext(render, context);
+  context.applyBiblePreview();
+  assert.equal(workspaceShown, true);
+  assert.equal(nodes.biblePreviewText.textContent, "");
+  assert.equal(nodes.biblePreviewReference.textContent, "");
+  assert.equal(nodes.bibleWorkspaceTitle.textContent, "");
+  assert.equal(nodes.bibleLowerThirdPreviewText.textContent, "");
+  assert.equal(nodes.bibleLowerThirdPreviewReference.textContent, "");
+  assert.equal(nodes.bibleSlideThumbnailList.cleared, true);
+});
+
+test("changeScheduledBibleVersion avoids reopening a hidden workspace and keeps mediaFile and stage next current", async () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "async function changeScheduledBibleVersion(",
+    "async function changeBiblePassageVersion(",
+  );
+  const run = async ({ currentQueueIndex, workspaceVisible }) => {
+    const oldPath = bibleQueuePath("Acts 8:36-38", "KJV");
+    const newPath = bibleQueuePath("Acts 8:36-38", "YLT");
+    const item = { type: "bible", path: oldPath, name: "Acts 8:36-38 KJV", bible: { version: "KJV", text: "Old" } };
+    const mediaPlayerInputState = { filePaths: [oldPath] };
+    const calls = [];
+    const state = { mediaFile: oldPath };
+    const context = vm.createContext({
+      mediaQueue: [item],
+      previewCueIndex: -1,
+      currentQueueIndex,
+      get mediaFile() { return state.mediaFile; },
+      mediaPlayerInputState,
+      scheduledVersionChangeBlocked: () => false,
+      showGnomeToast: (msg) => calls.push(["toast", msg]),
+      invalidateQueueUndoToastAfterMutation() {},
+      bibleQueuePath,
+      projectBibleQueueName: (chosen) => `${chosen.reference} ${chosen.version}`,
+      renderQueue() {},
+      scheduleAutosaveProjectState() {},
+      isBibleWorkspaceVisible: () => workspaceVisible,
+      nextPreviewLoadToken: () => 42,
+      loadQueueItemIntoPreviewCue: async (idx) => calls.push(["cue", idx]),
+      loadQueueItemIntoControlWindow: async (target, opts) => calls.push(["control", target.path, opts.previewLoadToken]),
+      setSharedRendererState: (patch) => {
+        Object.assign(state, patch);
+        calls.push(["state", patch]);
+      },
+      updateQueueFileLabel: (name) => calls.push(["label", name]),
+      refreshStageNotesForLiveItem: async () => calls.push(["stage"]),
+    });
+    vm.runInContext(`${source}; globalThis.change = changeScheduledBibleVersion;`, context);
+    await context.change(item, oldPath, { version: "YLT", reference: "Acts 8:36-38" });
+    return { newPath, state, mediaPlayerInputState, calls };
+  };
+
+  const hiddenCurrent = await run({ currentQueueIndex: 0, workspaceVisible: false });
+  assert.equal(hiddenCurrent.state.mediaFile, hiddenCurrent.newPath);
+  assert.deepEqual([...hiddenCurrent.mediaPlayerInputState.filePaths], [hiddenCurrent.newPath]);
+  assert.ok(!hiddenCurrent.calls.some((call) => call[0] === "control"));
+  assert.deepEqual(hiddenCurrent.calls.find((call) => call[0] === "label"), ["label", "Acts 8:36-38 YLT"]);
+  assert.ok(hiddenCurrent.calls.some((call) => call[0] === "stage"));
+
+  const visibleCurrent = await run({ currentQueueIndex: 0, workspaceVisible: true });
+  assert.deepEqual(visibleCurrent.calls.find((call) => call[0] === "control"), ["control", visibleCurrent.newPath, 42]);
+  assert.ok(visibleCurrent.calls.some((call) => call[0] === "stage"));
+
+  const idleFirst = await run({ currentQueueIndex: -1, workspaceVisible: false });
+  assert.equal(idleFirst.state.mediaFile, idleFirst.newPath);
+  assert.deepEqual([...idleFirst.mediaPlayerInputState.filePaths], [idleFirst.newPath]);
+  assert.ok(!idleFirst.calls.some((call) => call[0] === "control"));
+  assert.ok(idleFirst.calls.some((call) => call[0] === "stage"));
 });

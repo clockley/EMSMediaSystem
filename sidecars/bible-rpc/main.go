@@ -1129,20 +1129,18 @@ func resolveReferenceData(db *sql.DB, version string, rawReference string) (Refe
 
 func fetchChapterVerses(db *sql.DB, version Version, bookID int, chapter int) ([]PassageVerse, error) {
 	if version.ewbSource != nil {
-		chapters, err := version.ewbSource.ReadBook(bookID)
+		verses, err := version.ewbSource.ReadChapter(bookID, chapter)
 		if err != nil {
 			return nil, err
 		}
-		for _, ch := range chapters {
-			if ch.Number == chapter {
-				rows := make([]PassageVerse, 0, len(ch.Verses))
-				for _, v := range ch.Verses {
-					rows = append(rows, PassageVerse{Verse: v.Number, Text: biblestore.CleanBibleVerseTextAtLocation(bookID, chapter, v.Number, v.Text)})
-				}
-				return rows, nil
-			}
+		if len(verses) == 0 {
+			return nil, sql.ErrNoRows
 		}
-		return nil, sql.ErrNoRows
+		rows := make([]PassageVerse, 0, len(verses))
+		for _, v := range verses {
+			rows = append(rows, PassageVerse{Verse: v.Number, Text: biblestore.CleanBibleVerseTextAtLocation(bookID, chapter, v.Number, v.Text)})
+		}
+		return rows, nil
 	}
 	tableName, err := safeTableName(version.TableName)
 	if err != nil {

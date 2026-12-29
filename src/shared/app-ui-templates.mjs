@@ -1382,7 +1382,7 @@ export function generateMediaFormHTML() {
             <span id="bibleWorkspaceTitle" class="bible-workspace__title">Bible</span>
           </div>
           <div id="biblePreviewPanel" class="bible-preview-panel bible-preview-panel--audience-only">
-            <section id="bibleAudiencePreviewShell" class="bible-preview-surface bible-preview-surface--audience" aria-label="Audience output preview">
+            <section id="bibleAudiencePreviewShell" class="bible-preview-surface bible-preview-surface--audience" aria-label="Audience output preview" tabindex="0" aria-haspopup="menu">
               <span class="bible-preview-surface-label">Audience</span>
               <video id="biblePreviewBackgroundVideo" class="bible-preview-background-video" muted loop playsinline hidden></video>
               <div id="biblePreviewRender" class="bible-preview-copy scripture-render scripture-render--fullscreen">

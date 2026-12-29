@@ -93,6 +93,20 @@ func TestSQLiteBible(t *testing.T) {
 	if err != nil || chapters[1].Verses[1].Text != "Nueve." {
 		t.Fatalf("direct book read = %v, %v", chapters, err)
 	}
+	ch24, err := source.ReadChapter(10, 24)
+	if err != nil {
+		t.Fatalf("ReadChapter(10, 24) error = %v", err)
+	}
+	wantCh24 := []Verse{
+		{Number: 8, Text: "🕊."}, {Number: 9, Text: "Nueve."}, {Number: 10, EndNumber: 11, Text: "Fin"},
+	}
+	if !reflect.DeepEqual(ch24, wantCh24) {
+		t.Fatalf("ReadChapter(10, 24) = %+v, want %+v", ch24, wantCh24)
+	}
+	chMissing, err := source.ReadChapter(10, 99)
+	if err != nil || len(chMissing) != 0 {
+		t.Fatalf("ReadChapter(10, 99) = %+v, %v; want empty", chMissing, err)
+	}
 	fromFile, err := ParseFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +180,89 @@ func TestSQLiteRejectsInvalidBookData(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := sqliteChapters(36, 10, tc.index, tc.stream); err == nil {
 				t.Fatal("accepted damaged SQLite Bible book")
+			}
+		})
+	}
+}
+
+func TestSQLiteOpenCountsWithoutInflatingStream(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "metadata-only.ewb")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE header (format_version INTEGER, id INTEGER, name TEXT, abbrev_name TEXT, lang_code TEXT);
+		CREATE TABLE books (name TEXT, verse_info BLOB);
+		CREATE TABLE streams (stream BLOB);
+		INSERT INTO header VALUES (1, 36, 'Meta Bible', 'MTB', 'EN');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := testVerseIndex(1, 1, 0, 0, 5)
+	index = append(index, testVerseIndex(1, 2, 0, 5, 5)...)
+	index = append(index, testVerseIndex(2, 1, 0, 10, 5)...)
+	if _, err := db.Exec("INSERT INTO books(rowid,name,verse_info) VALUES (10,'Samuel',?)", index); err != nil {
+		t.Fatal(err)
+	}
+	// Non-empty non-zlib bytes prove Open reads counts solely from verse_info.
+	if _, err := db.Exec("INSERT INTO streams(rowid,stream) VALUES (10,?)", []byte("not-zlib")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open() failed unexpectedly: %v", err)
+	}
+	defer source.Close()
+	if got := source.VerseCounts[10]; !reflect.DeepEqual(got, []int{2, 1}) {
+		t.Fatalf("VerseCounts[10] = %v, want [2 1]", got)
+	}
+	if _, err := source.ReadChapter(10, 1); err == nil {
+		t.Fatal("ReadChapter accepted corrupt stream")
+	}
+}
+
+func TestSQLiteOpenRejectsMissingStreamOrInvalidIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		index  []byte
+		stream []byte
+		insert bool
+	}{
+		{"missing stream row", testVerseIndex(1, 1, 0, 0, 5), nil, false},
+		{"empty stream", testVerseIndex(1, 1, 0, 0, 5), []byte{}, true},
+		{"invalid verse_info", testVerseIndex(0, 1, 0, 0, 5), deflate(t, "\x00\x24Hello"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bad.ewb")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(`
+				CREATE TABLE header (format_version INTEGER, id INTEGER, name TEXT, abbrev_name TEXT, lang_code TEXT);
+				CREATE TABLE books (name TEXT, verse_info BLOB);
+				CREATE TABLE streams (stream BLOB);
+				INSERT INTO header VALUES (1, 36, 'Bad', 'BAD', 'EN');`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("INSERT INTO books(rowid,name,verse_info) VALUES (10,'Samuel',?)", tc.index); err != nil {
+				t.Fatal(err)
+			}
+			if tc.insert {
+				if _, err := db.Exec("INSERT INTO streams(rowid,stream) VALUES (10,?)", tc.stream); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Open(path); err == nil {
+				t.Fatalf("Open() accepted %s", tc.name)
 			}
 		})
 	}

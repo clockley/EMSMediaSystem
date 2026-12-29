@@ -53,10 +53,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -117,14 +115,14 @@ type Bible struct {
 	Books []Book
 }
 
-var verseLine = regexp.MustCompile(`^(\d{1,3}):(\d{1,3})(?:-(\d{1,3}))? ?`)
-
 // Source reads books from an open plugin. Its catalog contains names and
 // chapter sizes only. Callers own the decoded book returned by ReadBook.
 type Source struct {
 	Bible
 	VerseCounts map[int][]int
 	readBook    func(int) ([]Chapter, error)
+	readChapter func(int, int) ([]Verse, error)
+	countBook   func(int) ([]int, error)
 	closer      io.Closer
 }
 
@@ -145,6 +143,24 @@ func (s *Source) ReadBook(id int) ([]Chapter, error) {
 	bookWorkers <- struct{}{}
 	defer func() { <-bookWorkers }()
 	return s.readBook(id)
+}
+
+func (s *Source) ReadChapter(bookID, chapter int) ([]Verse, error) {
+	bookWorkers <- struct{}{}
+	defer func() { <-bookWorkers }()
+	if s.readChapter != nil {
+		return s.readChapter(bookID, chapter)
+	}
+	chapters, err := s.readBook(bookID)
+	if err != nil {
+		return nil, err
+	}
+	for _, ch := range chapters {
+		if ch.Number == chapter {
+			return ch.Verses, nil
+		}
+	}
+	return nil, nil
 }
 
 // VisitBooks decodes and processes books concurrently. Each callback owns its
@@ -182,24 +198,69 @@ func (s *Source) VisitBooks(books []Book, visit func(index int, chapters []Chapt
 	return nil
 }
 
+func (s *Source) visitBookCounts(books []Book, visit func(index int, counts []int)) error {
+	var workers sync.WaitGroup
+	var failed atomic.Bool
+	errorsByBook := make([]error, len(books))
+	for index, book := range books {
+		bookWorkers <- struct{}{}
+		if failed.Load() {
+			<-bookWorkers
+			break
+		}
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			defer func() { <-bookWorkers }()
+			counts, err := s.countBook(book.ID)
+			if err != nil {
+				errorsByBook[index] = fmt.Errorf("book %d: %w", book.ID, err)
+				failed.Store(true)
+				return
+			}
+			visit(index, counts)
+		}()
+	}
+	workers.Wait()
+	for _, err := range errorsByBook {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Open validates books in parallel and retains only metadata for later lookups.
 func Open(path string) (*Source, error) {
 	source, err := openSource(path)
 	if err != nil {
 		return nil, err
 	}
-	byBook := make([][]int, len(source.Books))
-	err = source.VisitBooks(source.Books, func(index int, chapters []Chapter) error {
-		var counts []int
-		for _, chapter := range chapters {
-			for len(counts) < chapter.Number {
-				counts = append(counts, 0)
-			}
-			counts[chapter.Number-1] = len(chapter.Verses)
+	if source.VerseCounts != nil {
+		if len(source.Books) == 0 {
+			source.Close()
+			return nil, fmt.Errorf("no readable books")
 		}
-		byBook[index] = counts
-		return nil
-	})
+		return source, nil
+	}
+	byBook := make([][]int, len(source.Books))
+	if source.countBook != nil {
+		err = source.visitBookCounts(source.Books, func(index int, counts []int) {
+			byBook[index] = counts
+		})
+	} else {
+		err = source.VisitBooks(source.Books, func(index int, chapters []Chapter) error {
+			var counts []int
+			for _, chapter := range chapters {
+				for len(counts) < chapter.Number {
+					counts = append(counts, 0)
+				}
+				counts[chapter.Number-1] = len(chapter.Verses)
+			}
+			byBook[index] = counts
+			return nil
+		})
+	}
 	if err != nil {
 		source.Close()
 		return nil, err
@@ -353,16 +414,37 @@ func openLegacySource(file io.ReaderAt, size int64) (*Source, error) {
 		locations[id] = location{int64(offset), int64(length)}
 		source.Books = append(source.Books, Book{ID: id, Name: recordBookName(record)})
 	}
-	source.readBook = func(id int) ([]Chapter, error) {
+	readRawBook := func(id int) ([]byte, error) {
 		loc, ok := locations[id]
 		if !ok {
 			return nil, fmt.Errorf("unknown book %d", id)
 		}
-		raw, err := inflateReader(io.NewSectionReader(file, loc.offset, loc.length))
+		return inflateReader(io.NewSectionReader(file, loc.offset, loc.length))
+	}
+	source.countBook = func(id int) ([]int, error) {
+		raw, err := readRawBook(id)
 		if err != nil {
 			return nil, err
 		}
-		return parseBookText(decodeCP1252(raw))
+		return countLegacyBookChapters(raw), nil
+	}
+	source.readBook = func(id int) ([]Chapter, error) {
+		raw, err := readRawBook(id)
+		if err != nil {
+			return nil, err
+		}
+		return parseLegacyBookBytes(raw, 0), nil
+	}
+	source.readChapter = func(id, chapter int) ([]Verse, error) {
+		raw, err := readRawBook(id)
+		if err != nil {
+			return nil, err
+		}
+		chapters := parseLegacyBookBytes(raw, chapter)
+		if len(chapters) == 0 {
+			return nil, nil
+		}
+		return chapters[0].Verses, nil
 	}
 	return source, nil
 }
@@ -423,42 +505,123 @@ func inflateReader(compressed io.Reader) ([]byte, error) {
 	return out, nil
 }
 
-// parseBookText splits inflated book text into chapters and verses. Blocks
-// are separated by blank lines; each begins "chapter:verse " or
-// "chapter:first-last " for verses the translator combined.
-func parseBookText(text string) ([]Chapter, error) {
+func parseASCIIDigits(data []byte, pos, maxDigits int) (int, int, bool) {
+	value := 0
+	digits := 0
+	for pos < len(data) && digits < maxDigits {
+		b := data[pos]
+		if b < '0' || b > '9' {
+			break
+		}
+		value = value*10 + int(b-'0')
+		pos++
+		digits++
+	}
+	if digits == 0 {
+		return 0, pos, false
+	}
+	return value, pos, true
+}
+
+// parseLegacyVerseHeader matches `^(\d{1,3}):(\d{1,3})(?:-(\d{1,3}))? ?` without regexp.
+func parseLegacyVerseHeader(block []byte) (chapter, verse, end, prefixLen int, ok bool) {
+	chapter, pos, valid := parseASCIIDigits(block, 0, 3)
+	if !valid || pos >= len(block) || block[pos] != ':' {
+		return 0, 0, 0, 0, false
+	}
+	pos++
+	verse, pos, valid = parseASCIIDigits(block, pos, 3)
+	if !valid {
+		return 0, 0, 0, 0, false
+	}
+	if pos < len(block) && block[pos] == '-' {
+		if endVal, nextPos, hasEnd := parseASCIIDigits(block, pos+1, 3); hasEnd {
+			end = endVal
+			pos = nextPos
+		}
+	}
+	if pos < len(block) && block[pos] == ' ' {
+		pos++
+	}
+	return chapter, verse, end, pos, true
+}
+
+func hasNonSpaceCP1252(data []byte) bool {
+	for _, b := range data {
+		switch b {
+		case ' ', '\t', '\r', '\n', '\v', '\f', 0xA0:
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+var legacyBlockSeparator = []byte("\r\n\r\n")
+
+func forEachLegacyBlock(raw []byte, fn func(block []byte)) {
+	for {
+		sep := bytes.Index(raw, legacyBlockSeparator)
+		if sep < 0 {
+			fn(raw)
+			return
+		}
+		fn(raw[:sep])
+		raw = raw[sep+len(legacyBlockSeparator):]
+	}
+}
+
+func countLegacyBookChapters(raw []byte) []int {
+	var counts []int
+	forEachLegacyBlock(raw, func(block []byte) {
+		block = bytes.Trim(block, "\r\n ")
+		if len(block) == 0 {
+			return
+		}
+		chapterNumber, verseNumber, _, prefixLen, ok := parseLegacyVerseHeader(block)
+		if !ok || chapterNumber < 1 || verseNumber < 1 || !hasNonSpaceCP1252(block[prefixLen:]) {
+			return
+		}
+		for len(counts) < chapterNumber {
+			counts = append(counts, 0)
+		}
+		counts[chapterNumber-1]++
+	})
+	return counts
+}
+
+// parseLegacyBookBytes splits inflated CP1252 book bytes into chapters and
+// verses. When targetChapter > 0, only blocks for that chapter are decoded.
+func parseLegacyBookBytes(raw []byte, targetChapter int) []Chapter {
 	chaptersByNumber := map[int]*Chapter{}
 	order := []int{}
 
-	for _, block := range strings.Split(text, "\r\n\r\n") {
-		block = strings.Trim(block, "\r\n ")
-		if block == "" {
-			continue
+	forEachLegacyBlock(raw, func(block []byte) {
+		block = bytes.Trim(block, "\r\n ")
+		if len(block) == 0 {
+			return
 		}
-		match := verseLine.FindStringSubmatch(block)
-		if match == nil {
+		chapterNumber, verseNumber, endNumber, prefixLen, ok := parseLegacyVerseHeader(block)
+		if !ok {
 			// Real translations occasionally carry unnumbered editorial
 			// blocks; they are not verse text, so skip them.
-			continue
-		}
-		chapterNumber, _ := strconv.Atoi(match[1])
-		verseNumber, _ := strconv.Atoi(match[2])
-		endNumber := 0
-		if match[3] != "" {
-			endNumber, _ = strconv.Atoi(match[3])
-			if endNumber <= verseNumber {
-				endNumber = 0
-			}
+			return
 		}
 		if chapterNumber < 1 || verseNumber < 1 {
-			continue
+			return
 		}
-		verseText := normalizeVerseText(block[len(match[0]):])
+		if targetChapter > 0 && chapterNumber != targetChapter {
+			return
+		}
+		if endNumber <= verseNumber {
+			endNumber = 0
+		}
+		verseText := normalizeVerseText(decodeCP1252(block[prefixLen:]))
 		if verseText == "" {
-			continue
+			return
 		}
-		chapter, ok := chaptersByNumber[chapterNumber]
-		if !ok {
+		chapter, exists := chaptersByNumber[chapterNumber]
+		if !exists {
 			chapter = &Chapter{Number: chapterNumber}
 			chaptersByNumber[chapterNumber] = chapter
 			order = append(order, chapterNumber)
@@ -468,13 +631,13 @@ func parseBookText(text string) ([]Chapter, error) {
 			EndNumber: endNumber,
 			Text:      verseText,
 		})
-	}
+	})
 
 	chapters := make([]Chapter, 0, len(order))
 	for _, number := range order {
 		chapters = append(chapters, *chaptersByNumber[number])
 	}
-	return chapters, nil
+	return chapters
 }
 
 func normalizeVerseText(text string) string {

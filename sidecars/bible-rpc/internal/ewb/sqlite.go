@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/attilabuti/striprtf"
@@ -123,25 +122,39 @@ func sqliteCatalog(db *sql.DB) (*Source, error) {
 	bible.Copyright = publisherNotice(copyright.String)
 	bible.License = publisherNotice(license.String)
 
-	rows, err := db.Query(`SELECT rowid, name FROM books ORDER BY rowid`)
+	rows, err := db.Query(`SELECT b.rowid, b.name, b.verse_info, COALESCE(length(s.stream), 0)
+		FROM books b LEFT JOIN streams s ON s.rowid = b.rowid ORDER BY b.rowid`)
 	if err != nil {
 		return nil, fmt.Errorf("EasyWorship books: %w", err)
 	}
 	defer rows.Close()
+	verseCounts := make(map[int][]int)
 	for rows.Next() {
 		var book Book
-		if err := rows.Scan(&book.ID, &book.Name); err != nil {
+		var index []byte
+		var streamLen int
+		if err := rows.Scan(&book.ID, &book.Name, &index, &streamLen); err != nil {
 			return nil, err
 		}
 		if book.ID < 1 || book.ID > maxBooks {
 			return nil, fmt.Errorf("unsupported EasyWorship book ID %d", book.ID)
 		}
-		bible.Books = append(bible.Books, book)
+		if streamLen <= 0 {
+			return nil, fmt.Errorf("book %d: missing stream", book.ID)
+		}
+		counts, err := sqliteVerseCounts(translation, book.ID, index)
+		if err != nil {
+			return nil, fmt.Errorf("book %d: %w", book.ID, err)
+		}
+		if len(counts) > 0 {
+			bible.Books = append(bible.Books, book)
+			verseCounts[book.ID] = counts
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	source := &Source{Bible: *bible}
+	source := &Source{Bible: *bible, VerseCounts: verseCounts}
 	source.readBook = func(id int) ([]Chapter, error) {
 		var index, stream []byte
 		err := db.QueryRow(`SELECT b.verse_info, s.stream FROM books b JOIN streams s ON s.rowid=b.rowid WHERE b.rowid=?`, id).Scan(&index, &stream)
@@ -149,6 +162,14 @@ func sqliteCatalog(db *sql.DB) (*Source, error) {
 			return nil, err
 		}
 		return sqliteChapters(translation, id, index, stream)
+	}
+	source.readChapter = func(id, chapter int) ([]Verse, error) {
+		var index, stream []byte
+		err := db.QueryRow(`SELECT b.verse_info, s.stream FROM books b JOIN streams s ON s.rowid=b.rowid WHERE b.rowid=?`, id).Scan(&index, &stream)
+		if err != nil {
+			return nil, err
+		}
+		return sqliteChapterVerses(translation, id, chapter, index, stream)
 	}
 	return source, nil
 }
@@ -180,10 +201,93 @@ func decodeVerseIndex(record [8]byte) verseIndexRecord {
 	}
 }
 
-func sqliteChapters(translation, bookID int, index, stream []byte) ([]Chapter, error) {
-	if len(index) == 0 || len(index)%8 != 0 || len(index)/8 > 255*255 {
-		return nil, fmt.Errorf("invalid verse_info size %d", len(index))
+type utf16Cursor struct {
+	data    []byte
+	bytePos int
+	unitPos int
+}
+
+func (c *utf16Cursor) advanceTo(target int) error {
+	for c.unitPos < target {
+		if c.bytePos >= len(c.data) {
+			return fmt.Errorf("offset beyond text")
+		}
+		if b := c.data[c.bytePos]; b < utf8.RuneSelf {
+			c.bytePos++
+			c.unitPos++
+			continue
+		}
+		r, size := utf8.DecodeRune(c.data[c.bytePos:])
+		width := 1
+		if r >= 0x10000 {
+			width = 2
+		}
+		if c.unitPos+width > target {
+			return fmt.Errorf("split surrogate pair")
+		}
+		c.bytePos += size
+		c.unitPos += width
 	}
+	return nil
+}
+
+func (c *utf16Cursor) slice(offset, end int) ([]byte, error) {
+	if err := c.advanceTo(offset); err != nil {
+		return nil, err
+	}
+	start := c.bytePos
+	if err := c.advanceTo(end); err != nil {
+		return nil, err
+	}
+	return c.data[start:c.bytePos], nil
+}
+
+func validateSQLiteIndexSize(index []byte) error {
+	if len(index) == 0 || len(index)%8 != 0 || len(index)/8 > 255*255 {
+		return fmt.Errorf("invalid verse_info size %d", len(index))
+	}
+	return nil
+}
+
+func sqliteVerseCounts(translation, bookID int, index []byte) ([]int, error) {
+	if err := validateSQLiteIndexSize(index); err != nil {
+		return nil, err
+	}
+	var counts []int
+	var lastChapter, lastVerse, lastEnd int
+	for len(index) != 0 {
+		entry := decodeVerseIndex([8]byte(index))
+		index = index[8:]
+		offset := entry.offset
+		end := offset + entry.length
+		number, chapter := entry.verse, entry.chapter
+		lastInRange := number + entry.additionalVerses
+		// Some HCSB editions mistag 2 Samuel 24:9 as 2:9. Recover a
+		// backwards chapter only when both neighbors establish its place.
+		if chapter > 0 && chapter < lastChapter && number == lastVerse+1 && len(index) >= 8 {
+			next := decodeVerseIndex([8]byte(index))
+			if next.chapter == lastChapter && next.verse == lastInRange+1 {
+				chapter = lastChapter
+			}
+		}
+		if entry.translation != translation || entry.book != bookID ||
+			chapter == 0 || number == 0 || lastInRange > 255 ||
+			chapter < lastChapter || (chapter == lastChapter && number <= lastVerse) {
+			return nil, fmt.Errorf("invalid verse reference %d:%d", chapter, number)
+		}
+		if offset < lastEnd || end == offset {
+			return nil, fmt.Errorf("invalid text range for %d:%d", chapter, number)
+		}
+		for len(counts) < chapter {
+			counts = append(counts, 0)
+		}
+		counts[chapter-1]++
+		lastChapter, lastVerse, lastEnd = chapter, lastInRange, end
+	}
+	return counts, nil
+}
+
+func inflateSQLiteBookText(stream []byte) ([]byte, error) {
 	raw, err := inflate(stream)
 	if err != nil {
 		return nil, fmt.Errorf("book stream: %w", err)
@@ -193,7 +297,18 @@ func sqliteChapters(translation, bookID int, index, stream []byte) ([]Chapter, e
 	if len(raw) < 2 || !utf8.Valid(raw[2:]) {
 		return nil, fmt.Errorf("invalid UTF-8 book stream")
 	}
-	units := utf16.Encode([]rune(string(raw[2:])))
+	return raw[2:], nil
+}
+
+func sqliteChapters(translation, bookID int, index, stream []byte) ([]Chapter, error) {
+	if err := validateSQLiteIndexSize(index); err != nil {
+		return nil, err
+	}
+	text, err := inflateSQLiteBookText(stream)
+	if err != nil {
+		return nil, err
+	}
+	cursor := utf16Cursor{data: text}
 	var chapters []Chapter
 	var lastChapter, lastVerse, lastEnd int
 	for len(index) != 0 {
@@ -216,11 +331,14 @@ func sqliteChapters(translation, bookID int, index, stream []byte) ([]Chapter, e
 			chapter < lastChapter || (chapter == lastChapter && number <= lastVerse) {
 			return nil, fmt.Errorf("invalid verse reference %d:%d", chapter, number)
 		}
-		if offset < lastEnd || end > len(units) || end == offset ||
-			units[offset]&0xfc00 == 0xdc00 || units[end-1]&0xfc00 == 0xd800 {
+		if offset < lastEnd || end == offset {
 			return nil, fmt.Errorf("invalid text range for %d:%d", chapter, number)
 		}
-		verse := Verse{Number: number, Text: strings.TrimSpace(string(utf16.Decode(units[offset:end])))}
+		span, err := cursor.slice(offset, end)
+		if err != nil {
+			return nil, fmt.Errorf("invalid text range for %d:%d: %w", chapter, number, err)
+		}
+		verse := Verse{Number: number, Text: strings.TrimSpace(string(span))}
 		if entry.additionalVerses > 0 {
 			verse.EndNumber = lastInRange
 		}
@@ -232,4 +350,55 @@ func sqliteChapters(translation, bookID int, index, stream []byte) ([]Chapter, e
 		lastChapter, lastVerse, lastEnd = chapter, lastInRange, end
 	}
 	return chapters, nil
+}
+
+func sqliteChapterVerses(translation, bookID, targetChapter int, index, stream []byte) ([]Verse, error) {
+	if err := validateSQLiteIndexSize(index); err != nil {
+		return nil, err
+	}
+	text, err := inflateSQLiteBookText(stream)
+	if err != nil {
+		return nil, err
+	}
+	cursor := utf16Cursor{data: text}
+	var verses []Verse
+	var lastChapter, lastVerse, lastEnd int
+	for len(index) != 0 {
+		entry := decodeVerseIndex([8]byte(index))
+		index = index[8:]
+		offset := entry.offset
+		end := offset + entry.length
+		number, chapter := entry.verse, entry.chapter
+		lastInRange := number + entry.additionalVerses
+		if chapter > 0 && chapter < lastChapter && number == lastVerse+1 && len(index) >= 8 {
+			next := decodeVerseIndex([8]byte(index))
+			if next.chapter == lastChapter && next.verse == lastInRange+1 {
+				chapter = lastChapter
+			}
+		}
+		if entry.translation != translation || entry.book != bookID ||
+			chapter == 0 || number == 0 || lastInRange > 255 ||
+			chapter < lastChapter || (chapter == lastChapter && number <= lastVerse) {
+			return nil, fmt.Errorf("invalid verse reference %d:%d", chapter, number)
+		}
+		if offset < lastEnd || end == offset {
+			return nil, fmt.Errorf("invalid text range for %d:%d", chapter, number)
+		}
+		if chapter > targetChapter {
+			break
+		}
+		if chapter == targetChapter {
+			span, err := cursor.slice(offset, end)
+			if err != nil {
+				return nil, fmt.Errorf("invalid text range for %d:%d: %w", chapter, number, err)
+			}
+			verse := Verse{Number: number, Text: strings.TrimSpace(string(span))}
+			if entry.additionalVerses > 0 {
+				verse.EndNumber = lastInRange
+			}
+			verses = append(verses, verse)
+		}
+		lastChapter, lastVerse, lastEnd = chapter, lastInRange, end
+	}
+	return verses, nil
 }
