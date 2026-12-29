@@ -1587,8 +1587,8 @@ export function generateMediaFormHTML() {
             <span id="audioCueHelp" class="audio-cue-help">Scrubbing is silent so the live output is not interrupted.</span>
           </div>
         </div>
+        <div id="mediaCntDn"></div>
       </div>
-      <div id="mediaCntDn"></div>
 
       <div id="customControls" class="controls-overlay">
 

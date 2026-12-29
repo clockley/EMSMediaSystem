@@ -1262,12 +1262,8 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   ) {
     resumeAt = opts.startTime;
   }
-  // For audio-only items we never resume the preview <video>'s scrub position
-  // when transitioning to live playback: liveAudio handles the audio output,
-  // and seeking the preview <video> near the end of an audio file leaves the
-  // preview element in an "almost done" state that downstream code can
-  // misread as a playback position. The explicit cue start time on the queue
-  // entry (set via "Cue from Current Position") remains the source of truth.
+  // Audio takes pass the scrub target or saved cue explicitly. The preview
+  // clock can keep moving after a drag and may belong to a different item.
   const itemIsAudio = !isImgFile && isQueueItemAudio(item);
   if (preservePreviewSeek && !isImgFile && !itemIsAudio && localVideo) {
     const sameClip = previewShowsSameClipAsPath(item.path);
@@ -1772,7 +1768,7 @@ async function playCurrentQueueItem(opts) {
   }
 
   // Audio-only items (detected via metadata or by file extension) play
-  // locally in the preview <video>. If a previous queue item left a media
+  // locally through liveAudio. If a previous queue item left a media
   // window open, tear it down first so we don't hold a stale surface.
   const isAudioItem = audioOnlyFile || isQueueItemAudio(item);
   if (isAudioItem) {

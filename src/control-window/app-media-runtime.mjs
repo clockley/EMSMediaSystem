@@ -987,8 +987,12 @@ function waitForMetadata(mediaEl = video) {
 async function playMedia(e) {
   if (presentationStartInProgress) return;
 
-  // Unscheduled sources can follow the playhead. Schedule items use Set Start.
-  const requestedPreviewStartTime = validMediaStartTime(video?.currentTime);
+  // Capture the operator's start before saveMediaFile can reload the preview.
+  const previewIndex = previewCueIndex >= 0 ? previewCueIndex : currentQueueIndex;
+  const previewItem = mediaQueue[previewIndex];
+  const requestedPreviewStartTime = previewItem
+    ? presentationStartTimeForQueueItem(previewIndex)
+    : validMediaStartTime(video?.currentTime);
   if (video) {
     setSharedRendererState({ itc: performance.now() * 0.001 });
     setSharedRendererState({ startTime: video.currentTime });
@@ -1058,11 +1062,8 @@ async function playMedia(e) {
     const item = mediaQueue[startIdx];
     return runPresentationStart(async () => {
       if (!item) return;
-      const transitionToken = audiencePlaybackCoordinator.begin(item);
-      const presentStartTime = presentationStartTimeForQueueItem(
-        startIdx,
-        requestedPreviewStartTime,
-      );
+      const presentStartTime = item === previewItem ? requestedPreviewStartTime : queueItemCueStartTime(item);
+      const transitionToken = audiencePlaybackCoordinator.begin(item, { startTime: presentStartTime });
       setSharedRendererState({ isQueuePlaying: true });
       setSharedRendererState({ currentQueueIndex: startIdx });
       let started;
@@ -2058,12 +2059,11 @@ async function playAudioOnlyLocally(startOverride = null) {
   }
   if (!stillOwnsStart()) return false;
 
-  // Live audio starts at the saved cue, independently of the preview playhead.
+  // An explicit drag to zero overrides a nonzero saved cue.
   const audioUrl = pathToMediaUrl(source, queueItemMediaCacheBust(queueItem));
-  const queueCueStart = queueItem ? queueItemCueStartTime(queueItem) : 0;
-  const requestedStart =
-    Number.isFinite(startOverride) && startOverride > 0 ? startOverride : queueCueStart;
-  const startAt = Number.isFinite(requestedStart) && requestedStart > 0 ? requestedStart : 0;
+  const startAt = Number.isFinite(startOverride) && startOverride >= 0
+    ? startOverride
+    : queueItemCueStartTime(queueItem);
 
   setSharedRendererState({ audioOnlyFile: true });
   setSharedRendererState({ playingMediaAudioOnly: true });
@@ -2091,7 +2091,7 @@ async function playAudioOnlyLocally(startOverride = null) {
       await waitForLoadedMetadata(audio);
     }
     if (!stillOwnsStart()) return false;
-    if (Number.isFinite(startAt) && startAt > 0) {
+    if (startAt > 0 || audio.currentTime > 0) {
       await seekMedia(audio, startAt);
     }
     if (!stillOwnsStart()) return false;

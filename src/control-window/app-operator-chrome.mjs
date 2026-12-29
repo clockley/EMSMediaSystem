@@ -200,6 +200,7 @@ import {
   refreshNetworkPreviewTransportState,
   refreshPreviewControlsForCurrentMedia,
   recordScheduledMediaPaths,
+  rememberAudioPreviewSeek,
   relinkMissingFilesDialog,
   removeFileProtocol,
   renderQueue,
@@ -1043,6 +1044,7 @@ function setupCustomMediaControls() {
       const seekItem = mediaQueue[seekCueIndex >= 0 ? seekCueIndex : seekQueueIndex];
       const seekSource = mediaEl.src;
 
+      rememberAudioPreviewSeek(seekItem, mediaEl, seekTime);
       currentTimeDisplay && paintTransportTimeDisplay(currentTimeDisplay, seekTime);
       // A timeline input is explicit operator intent. Do not rely solely on the
       // preview element's asynchronous seeking/seeked events to forward it:

@@ -322,7 +322,7 @@ async function releaseOutputHoldsForRecovery() {
   return changed;
 }
 
-async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
+async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = null) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
   const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
@@ -350,7 +350,7 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
     }
     setSelectedQueueAnchor(currentIndex);
     const itemStart =
-      queueItemSupportsCueStartTime(item) && Number.isFinite(startTime) && startTime > 0
+      queueItemSupportsCueStartTime(item) && Number.isFinite(startTime) && startTime >= 0
         ? startTime
         : queueItemCueStartTime(item);
     return await takeQueueItemLive(currentIndex, itemStart, {

@@ -1129,6 +1129,7 @@ var streamVolume = 1;
 var video = null;
 let previewAudio = null;
 let previewAudioCueIndex = -1;
+let audioPreviewSeek = null;
 /**
  * Dedicated <video> overlay used for scrubbing a cued video item without
  * disturbing the main #preview element. Repurposing #preview for cue used
@@ -1761,6 +1762,7 @@ function seekMedia(mediaEl, requestedTime) {
 
 function nextPreviewLoadToken() {
   cancelPendingPptxPreviewLoad();
+  audioPreviewSeek = null;
   previewLoadToken += 1;
   return previewLoadToken;
 }
@@ -1927,8 +1929,22 @@ function validMediaStartTime(value) {
   return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
+// Only an operator scrub sets a temporary start. Preview playback can keep
+// moving after the drag, and the saved schedule cue must survive the take.
+function rememberAudioPreviewSeek(item, mediaEl, time) {
+  if (!item || mediaEl === liveAudio) return;
+  if (mediaEl === video && (previewCueIndex >= 0 || isPlaying || isActiveMediaWindow())) return;
+  if (mediaEl === previewAudio || (mediaEl === video && audioOnlyFile) ||
+      mediaElementLoadedAudioOnly(mediaEl, item.path)) {
+    audioPreviewSeek = { item, time };
+  }
+}
+
 function presentationStartTimeForQueueItem(index) {
-  return queueItemCueStartTime(mediaQueue[index]);
+  const item = mediaQueue[index];
+  return audioPreviewSeek && audioPreviewSeek.item === item
+    ? normalizedQueueItemCueStartTime(item, audioPreviewSeek.time)
+    : queueItemCueStartTime(item);
 }
 
 function isLikelyVideoItem(filePath) {
@@ -2169,13 +2185,14 @@ function queueStartIndexForPresent() {
 }
 
 function liveTakeTarget() {
+  let index = previewCueIndex;
   if (isAnyAudienceHoldActive() && isActiveMediaWindow()) {
-    const index = selectedQueueIndexForDisplay();
-    const item = mediaQueue[index];
-    if (isScheduleItemCurrentlyPlayable(item)) return { item, index, startTime: queueItemCueStartTime(item) };
+    const selected = selectedQueueIndexForDisplay();
+    if (isScheduleItemCurrentlyPlayable(mediaQueue[selected])) index = selected;
   }
-  const cue = currentPreviewCue();
-  return cue && isScheduleItemCurrentlyPlayable(cue.item) ? cue : null;
+  const item = mediaQueue[index];
+  if (!item || !isScheduleItemCurrentlyPlayable(item)) return null;
+  return { item, index, startTime: presentationStartTimeForQueueItem(index) };
 }
 
 function currentCueEditableQueueIndex() {
@@ -2358,6 +2375,7 @@ function updateQueueItemCueStartDisplay(index) {
 
 function setCueStartTime(index, start, opts = {}) {
   if (index < 0 || index >= mediaQueue.length) return false;
+  if (audioPreviewSeek?.item === mediaQueue[index]) audioPreviewSeek = null;
   const render = opts?.render !== false;
   if (!queueItemSupportsCueStartTime(mediaQueue[index])) {
     if (clearUnsupportedQueueItemCueStartTime(mediaQueue[index])) {
@@ -3941,6 +3959,7 @@ export {
   playbackStateSyncGeneration,
   playbackTraceEnabled,
   presentationStartTimeForQueueItem,
+  rememberAudioPreviewSeek,
   previewForwardingSuppressionDepth,
   projectionPlaybackStartupPending,
   queueStartIndexForPresent,

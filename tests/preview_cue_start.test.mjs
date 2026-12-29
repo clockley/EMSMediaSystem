@@ -8,7 +8,7 @@ import { syncPreviewMediaAudioTracks } from "../src/shared/preview-audio-tracks.
 
 const sourceFiles = await Promise.all([
   "app-renderer.mjs", "app-media-runtime.mjs", "app-presentation-playback.mjs",
-  "app-operator-chrome.mjs",
+  "app-operator-chrome.mjs", "app-logo-hold.mjs",
 ].map((name) => readFile(new URL(`../src/control-window/${name}`, import.meta.url), "utf8")));
 
 // Execute complete production functions, without importing the renderer's DOM boot sequence.
@@ -80,6 +80,14 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     mediaQueue: [item], currentQueueIndex: 0, previewCueIndex: cue ? 0 : -1,
     previewAudioCueIndex: cue && audio ? 0 : -1,
     previewCueVideoIndex: cue && !audio ? 0 : -1,
+    audioPreviewSeek: null, previewLoadToken: 0,
+    LIVE_COMMANDS: { GO_LIVE: "go-live" },
+    pendingQueueSwitchIndex: null, queueSlipstreamTransitionInProgress: false,
+    logoHoldStagedPlayback: false,
+    isAnyAudienceHoldActive: () => false,
+    isAudioOnlyQueuePresentationActive: () => false,
+    ensurePendingMediaUpdateApproved: async () => true,
+    backgroundOnlyReleaseForTake: () => undefined,
     video: main, previewAudio, previewCueVideo, liveAudio,
     currentMode: "media", MEDIAPLAYER: "media", STREAMPLAYER: "stream",
     mediaFile: item.path, activePreviewResolvedMediaFile: item.path,
@@ -120,6 +128,7 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     liveLoopTarget: () => null,
     currentPreviewSourcePath: () => item.path,
     isLikelyAudioItem: () => audio,
+    mediaElementLoadedAudioOnly: () => audio,
     mediaElementComparableSource: (element) => element.src,
     previewElementSourceMatchesMediaFile: () => false,
     isImg: () => false,
@@ -132,7 +141,7 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     // Reloading the preview is a real transition boundary: it loses currentTime.
     loadQueueItemIntoControlWindow: async () => { main.load(); },
     createMediaWindow: async (options) => { state.outputStartTime = options.startTime; return true; },
-    saveMediaFile: () => { state.startTime = 0; main.load(); },
+    saveMediaFile: () => { state.nextPreviewLoadToken(); state.startTime = 0; main.load(); },
     clearCueAfterTake: () => { state.previewCueIndex = -1; },
     toggleLocalAudioOnlyPlaybackFromControls: async () => false,
     removeFileProtocol: (value) => value,
@@ -145,7 +154,9 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     "renderQueue", "updatePreviewCueUI", "updateQueueItemCueStartDisplay",
     "scheduleAutosaveProjectState", "paintTransportTimeDisplay", "bindTransportTimeDisplay",
     "disableNativeVideoControls", "syncMediaLoopState", "updateLoopControlState",
-    "updateDynUI", "resolveQueuePresentationVideo", "hidePptxPreview", "nextPreviewLoadToken",
+    "updateDynUI", "resolveQueuePresentationVideo", "hidePptxPreview", "cancelPendingPptxPreviewLoad",
+    "releaseOutputHoldsForRecovery", "setSelectedQueueAnchor",
+    "hideMediaLibraryWorkspaceForSchedulePreview", "syncPreviewStackSurface",
     "clearLowerThirdForUnsupportedMediaSource", "consumePendingCueVolume",
     "syncPreviewAudioTrackState", "addFilenameToTitlebar", "refreshLiveAudioControls",
     "syncPreviewMediaAfterPresentationStateChange", "updateTimestamp",
@@ -153,7 +164,9 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
   vm.createContext(state);
   const names = [
     "queueItemSupportsCueStartTime", "queueItemCueStartTime", "normalizedQueueItemCueStartTime",
-    "validMediaStartTime", "presentationStartTimeForQueueItem",
+    "validMediaStartTime", "presentationStartTimeForQueueItem", "rememberAudioPreviewSeek",
+    "nextPreviewLoadToken", "liveTakeTarget", "executeLiveCommand",
+    "releaseOutputHoldsAndGoLiveQueueIndex", "takeQueueItemLive",
     "currentPreviewCue", "isAudioPreviewCueActive", "isVideoPreviewCueActive",
     "getPreviewControlMediaElement", "queueStartIndexForPresent", "isQueuePresentationActive",
     "isPreparingSeparateCue",
@@ -227,18 +240,72 @@ test("a failed direct media start restores preview audio", async () => {
 for (const audio of [false, true]) {
   for (const cue of [false, true]) {
     for (const paused of [false, true]) {
-      test(`${audio ? "audio" : "video"} ${cue ? "dedicated cue" : "main preview"}, ${paused ? "paused" : "playing"}: Take Live uses saved start even after preview scrub`, async () => {
-        const { state, liveAudio, elements, item } = harness({ audio, cue, paused });
+      test(`${audio ? "audio" : "video"} ${cue ? "dedicated cue" : "main preview"}, ${paused ? "paused" : "playing"}: Take Live uses the ${audio ? "dragged" : "saved"} start`, async () => {
+        const { state, liveAudio, elements, item, controlMedia } = harness({ audio, cue, paused });
         item.cueStartTime = 8;
         elements.get("timeline").value = 31.25;
         elements.get("timeline").emit("input");
         await new Promise((resolve) => setImmediate(resolve));
-        await state.playMedia();
-        assert.equal(audio ? liveAudio.playedAt : state.outputStartTime, 8);
+        if (!paused) controlMedia.currentTime += 2;
+        await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+        if (audio) assert.equal(liveAudio.playedAt, 37.5);
+        else assert.equal(state.outputStartTime, 8);
+        assert.equal(item.cueStartTime, 8);
+        assert.equal(state.presentationStartTimeForQueueItem(0), 8);
       });
     }
   }
 }
+
+test("dragging to zero overrides the saved cue and rewinds a reused live audio source", async () => {
+  const { state, liveAudio, elements, item } = harness({ audio: true, cue: true });
+  item.cueStartTime = 12;
+  liveAudio.src = `file://${item.path}`;
+  liveAudio.currentTime = 42;
+  elements.get("timeline").value = 0;
+  elements.get("timeline").emit("input");
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(liveAudio.playedAt, 0);
+  assert.equal(item.cueStartTime, 12);
+});
+
+test("the latest drag works immediately with autoplay off and no saved cue", async () => {
+  const { state, liveAudio, elements } = harness({ audio: true });
+  state.document.getElementById("autoPlayCtl").checked = false;
+  const timeline = elements.get("timeline");
+  timeline.emit("mousedown");
+  timeline.value = 10;
+  timeline.emit("input");
+  timeline.value = 40;
+  timeline.emit("input");
+  timeline.emit("change");
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(liveAudio.paused, true);
+  assert.equal(liveAudio.currentTime, 48);
+});
+
+test("Set Start and Reset Start supersede a temporary audio position", async () => {
+  for (const start of [0, 14]) {
+    const { state, elements, liveAudio } = harness({ audio: true });
+    elements.get("timeline").value = 25;
+    elements.get("timeline").emit("input");
+    state.setCueStartTime(0, start);
+    await state.playMedia();
+    assert.equal(liveAudio.playedAt, start);
+  }
+});
+
+test("live audio seeks and normal preview playback do not set the next start", async () => {
+  const { state, item, liveAudio, elements, main } = harness({ audio: true });
+  item.cueStartTime = 9;
+  main.currentTime = 34;
+  await state.playMedia();
+  assert.equal(liveAudio.playedAt, 9);
+  elements.get("timeline").value = 75;
+  elements.get("timeline").emit("input");
+  assert.equal(liveAudio.currentTime, 90);
+  assert.equal(state.presentationStartTimeForQueueItem(0), 9);
+});
 
 test("paused audio cue scrub only changes the saved cue after Set Start", async () => {
   const { state, item, controlMedia, elements } = harness({ audio: true, cue: true, paused: true });
@@ -266,6 +333,7 @@ test("a pending scrub cannot overwrite the newly selected item's saved cue", asy
   completeSeek(30);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(nextItem.cueStartTime, 12);
+  assert.equal(state.liveTakeTarget().startTime, 12);
   assert.equal(item.cueStartTime, 0);
 });
 
