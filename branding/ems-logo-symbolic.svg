@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none">
+  <!-- Outer projection frame -->
+  <path fill="#222222" fill-rule="evenodd" clip-rule="evenodd"
+        d="M3 2C1.895 2 1 2.895 1 4V10C1 11.105 1.895 12 3 12H13C14.105 12 15 11.105 15 10V4C15 2.895 14.105 2 13 2H3ZM3 4H13V10H3V4Z"/>
+  <!-- Centered beacon bar + play/present triangle -->
+  <rect x="5" y="5" width="1.5" height="4" rx="0.75" fill="#222222"/>
+  <path fill="#222222" d="M7.6 5.15C7.6 4.78 8.0 4.55 8.32 4.74L11.2 6.59C11.51 6.78 11.51 7.22 11.2 7.41L8.32 9.26C8.0 9.45 7.6 9.22 7.6 8.85V5.15Z"/>
+  <!-- Stand base -->
+  <path fill="#222222" d="M7 12H9V13.5H11C11.276 13.5 11.5 13.724 11.5 14V14.5C11.5 14.776 11.276 15 11 15H5C4.724 15 4.5 14.776 4.5 14.5V14C4.5 13.724 4.724 13.5 5 13.5H7V12Z"/>
+</svg>

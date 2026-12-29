@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <defs>
+    <linearGradient id="ogBg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b111c"/>
+      <stop offset="50%" stop-color="#111d32"/>
+      <stop offset="100%" stop-color="#0c1422"/>
+    </linearGradient>
+    <radialGradient id="ogBlueGlow" cx="250" cy="300" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3584e4" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0b111c" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ogGoldGlow" cx="980" cy="520" r="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f6c453" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0b111c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ogBezel" x1="252" y1="168" x2="252" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#334563"/>
+      <stop offset="100%" stop-color="#141d2d"/>
+    </linearGradient>
+    <linearGradient id="ogScreen" x1="138" y1="194" x2="366" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0e2c61"/>
+      <stop offset="48%" stop-color="#1c71d8"/>
+      <stop offset="100%" stop-color="#3584e4"/>
+    </linearGradient>
+    <radialGradient id="ogSanctuary" cx="252" cy="396" r="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f6c453" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#0f1520" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ogGold" x1="0" y1="230" x2="0" y2="342" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffe082"/>
+      <stop offset="100%" stop-color="#e5a50a"/>
+    </linearGradient>
+    <clipPath id="ogScreenClip">
+      <rect x="138" y="194" width="228" height="162" rx="24"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#ogBg)"/>
+  <rect width="1200" height="630" fill="url(#ogBlueGlow)"/>
+  <rect width="1200" height="630" fill="url(#ogGoldGlow)"/>
+
+  <!-- Subtle architectural grid lines -->
+  <path d="M0 540H1200M0 90H1200" stroke="#62a0ea" stroke-opacity="0.08" stroke-width="1"/>
+  <rect x="0" y="618" width="1200" height="12" fill="url(#ogScreen)"/>
+
+  <!-- Left brand emblem -->
+  <ellipse cx="252" cy="450" rx="80" ry="9" fill="#04070d" fill-opacity="0.34"/>
+  <rect x="228" y="388" width="48" height="30" rx="5" fill="#131c2b"/>
+  <rect x="180" y="416" width="144" height="22" rx="11" fill="#2c3e5a" stroke="#62a0ea" stroke-opacity="0.3" stroke-width="2"/>
+  <rect x="118" y="174" width="268" height="202" rx="40" fill="url(#ogBezel)" stroke="#62a0ea" stroke-opacity="0.35" stroke-width="2.5"/>
+  <rect x="134" y="190" width="236" height="170" rx="27" fill="#09111d"/>
+  <g clip-path="url(#ogScreenClip)">
+    <rect x="138" y="194" width="228" height="162" fill="url(#ogScreen)"/>
+    <rect x="138" y="194" width="228" height="162" fill="url(#ogSanctuary)"/>
+    <rect x="156" y="212" width="140" height="98" rx="14" fill="#ffffff" fill-opacity="0.11" stroke="#ffffff" stroke-opacity="0.2" stroke-width="2"/>
+    <rect x="286" y="236" width="64" height="98" rx="12" fill="#0c2040" fill-opacity="0.32" stroke="#62a0ea" stroke-opacity="0.35" stroke-width="2"/>
+    <rect x="196" y="230" width="17" height="90" rx="8.5" fill="url(#ogGold)"/>
+    <path d="M232 235C232 228.5 239.1 224.5 244.7 227.8L306.6 266.0C312.1 269.4 312.1 277.4 306.6 280.8L244.7 319.0C239.1 322.3 232 318.3 232 311.8Z" fill="#ffffff"/>
+  </g>
+  <circle cx="252" cy="367" r="3.5" fill="#62a0ea"/>
+
+  <!-- Right editorial copy -->
+  <rect x="448" y="176" width="248" height="38" rx="19" fill="#3584e4" fill-opacity="0.16" stroke="#62a0ea" stroke-opacity="0.38" stroke-width="1.5"/>
+  <text x="572" y="201" text-anchor="middle" fill="#89bcff" font-family="Segoe UI, Inter, Cantarell, Adwaita Sans, system-ui, sans-serif" font-size="15.5" font-weight="600" letter-spacing="0.8">OPEN SOURCE · GPL-3.0</text>
+
+  <text x="448" y="280" fill="#f7f9fc" font-family="Segoe UI, Inter, Cantarell, Adwaita Sans, system-ui, sans-serif" font-size="66" font-weight="700" letter-spacing="-2">EMS Media System</text>
+  <text x="448" y="338" fill="#b4c5de" font-family="Segoe UI, Inter, Cantarell, Adwaita Sans, system-ui, sans-serif" font-size="29" font-weight="400">Worship &amp; church presentation software</text>
+  <text x="448" y="378" fill="#b4c5de" font-family="Segoe UI, Inter, Cantarell, Adwaita Sans, system-ui, sans-serif" font-size="29" font-weight="400">built for live services on Windows &amp; Linux.</text>
+
+  <!-- Feature pills -->
+  <rect x="448" y="422" width="160" height="40" rx="10" fill="#172338" stroke="#62a0ea" stroke-opacity="0.25" stroke-width="1.5"/>
+  <text x="528" y="448" text-anchor="middle" fill="#dce7f7" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="17" font-weight="600">Songs &amp; CCLI</text>
+
+  <rect x="622" y="422" width="174" height="40" rx="10" fill="#172338" stroke="#62a0ea" stroke-opacity="0.25" stroke-width="1.5"/>
+  <text x="709" y="448" text-anchor="middle" fill="#dce7f7" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="17" font-weight="600">Bibles &amp; PPTX</text>
+
+  <rect x="810" y="422" width="194" height="40" rx="10" fill="#172338" stroke="#62a0ea" stroke-opacity="0.25" stroke-width="1.5"/>
+  <text x="907" y="448" text-anchor="middle" fill="#dce7f7" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="17" font-weight="600">Mobile Remote</text>
+
+  <!-- URL -->
+  <rect x="448" y="498" width="44" height="4" rx="2" fill="#f6c453"/>
+  <text x="506" y="509" fill="#f6c453" font-family="Segoe UI, Inter, system-ui, sans-serif" font-size="24" font-weight="700" letter-spacing="0.4">ems.church</text>
+</svg>

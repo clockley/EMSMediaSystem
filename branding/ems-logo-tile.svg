@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <!-- Fluent crisp dark slate bezel -->
+    <linearGradient id="tileBezel" x1="64" y1="14" x2="64" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2c3b55"/>
+      <stop offset="100%" stop-color="#151e2e"/>
+    </linearGradient>
+    <linearGradient id="tileStand" x1="38" y1="104" x2="90" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1c273a"/>
+      <stop offset="50%" stop-color="#31425d"/>
+      <stop offset="100%" stop-color="#182233"/>
+    </linearGradient>
+    <linearGradient id="tileScreen" x1="17" y1="21" x2="111" y2="87" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#11326b"/>
+      <stop offset="48%" stop-color="#1c71d8"/>
+      <stop offset="100%" stop-color="#3b8eee"/>
+    </linearGradient>
+    <radialGradient id="tileGlow" cx="64" cy="92" r="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f6c453" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#62a0ea" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0f1520" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tileGold" x1="0" y1="36" x2="0" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffe082"/>
+      <stop offset="55%" stop-color="#f6c453"/>
+      <stop offset="100%" stop-color="#e5a50a"/>
+    </linearGradient>
+    <linearGradient id="tilePrism" x1="56" y1="34" x2="90" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#eaf2fd"/>
+    </linearGradient>
+    <clipPath id="tileScreenClip">
+      <rect x="17" y="21" width="94" height="66" rx="10"/>
+    </clipPath>
+  </defs>
+
+  <!-- Stand (clean flat-bevel for Windows 11 taskbar/Start) -->
+  <rect x="55" y="95" width="18" height="10" fill="#182233"/>
+  <rect x="38" y="104" width="52" height="8" rx="4" fill="url(#tileStand)" stroke="#4c6080" stroke-opacity="0.35" stroke-width="1"/>
+
+  <!-- Projection frame -->
+  <rect x="10" y="14" width="108" height="82" rx="16" fill="url(#tileBezel)" stroke="#62a0ea" stroke-opacity="0.32" stroke-width="1.5"/>
+
+  <!-- Screen recess -->
+  <rect x="16" y="20" width="96" height="68" rx="11" fill="#0b1322"/>
+
+  <!-- Screen content -->
+  <g clip-path="url(#tileScreenClip)">
+    <rect x="17" y="21" width="94" height="66" fill="url(#tileScreen)"/>
+    <rect x="17" y="21" width="94" height="66" fill="url(#tileGlow)"/>
+
+    <!-- Output plane geometry -->
+    <rect x="24" y="29" width="58" height="40" rx="6" fill="#ffffff" fill-opacity="0.11" stroke="#ffffff" stroke-opacity="0.20" stroke-width="1"/>
+    <rect x="78" y="39" width="26" height="40" rx="5" fill="#0c2040" fill-opacity="0.32" stroke="#62a0ea" stroke-opacity="0.35" stroke-width="1"/>
+
+    <!-- Gold beacon bar -->
+    <rect x="41.5" y="35.5" width="7" height="37" rx="3.5" fill="url(#tileGold)"/>
+
+    <!-- White projection play prism -->
+    <path d="M56.5 38.0 C56.5 35.3 59.4 33.7 61.7 35.0 L87.5 50.8 C89.7 52.1 89.7 55.4 87.5 56.7 L61.7 72.5 C59.4 73.8 56.5 72.2 56.5 69.5 Z" fill="url(#tilePrism)"/>
+
+    <rect x="17.5" y="21.5" width="93" height="65" rx="9.5" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1"/>
+  </g>
+
+  <circle cx="64" cy="91" r="1.4" fill="#62a0ea" fill-opacity="0.9"/>
+</svg>
