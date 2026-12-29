@@ -2859,6 +2859,8 @@ body.is-pptx-sidebar-resizing .pptx-sidebar-resize-handle::before {
     width: 20px;
     height: 20px;
     fill: currentColor;
+    /* Focus can replace the icon between pointer down and up. */
+    pointer-events: none;
 }
 
 .timeline-slider {

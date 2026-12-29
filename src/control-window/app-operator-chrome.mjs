@@ -168,6 +168,7 @@ import {
   openProjectByPath,
   openProjectDialog,
   openStageControls,
+  paintCountdownFor,
   paintTransportTimeDisplay,
   pathToMediaUrl,
   pauseLocalMedia,
@@ -837,6 +838,11 @@ function setupCustomMediaControls() {
       return;
     }
     paintTransportControlsTime(currentTimeDisplay, currentTime);
+    // The live countdown loop sleeps during preview and paused seeks.
+    if ((mediaEl === video && audioOnlyFile && !isPlaying && !isActiveMediaWindow()) ||
+        (mediaEl === liveAudio && mediaEl.paused)) {
+      paintCountdownFor(mediaEl);
+    }
 
     if (!isDragging && duration > 0) {
       timeline.value = (currentTime / duration) * 100;

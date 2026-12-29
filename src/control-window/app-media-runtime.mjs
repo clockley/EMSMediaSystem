@@ -506,6 +506,11 @@ async function toggleLocalAudioOnlyPlaybackFromControls() {
   // selected so pressing Present again starts that item instead of item 1.
   if (currentQueueIndex < 0 || currentQueueIndex >= mediaQueue.length) {
     setSharedRendererState({ currentQueueIndex: -1 });
+  } else if (previewCueIndex < 0 && video.src) {
+    // The temporary start was used up by the take. Show where a replay
+    // will start, leaving any separately cued track at its own position.
+    const savedStart = queueItemCueStartTime(mediaQueue[currentQueueIndex]);
+    if (video.currentTime !== savedStart) void seekMediaElementSuppressed(video, savedStart);
   }
   renderQueue();
   send("localMediaState", 0, "stop");
@@ -516,6 +521,7 @@ async function toggleLocalAudioOnlyPlaybackFromControls() {
   // now that no presentation owns preview audio.
   syncPreviewMediaAfterPresentationStateChange();
   updateDynUI();
+  refreshPreviewControlsForCurrentMedia();
 
   return true;
 }

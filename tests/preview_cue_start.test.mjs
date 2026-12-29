@@ -307,6 +307,82 @@ test("live audio seeks and normal preview playback do not set the next start", a
   assert.equal(state.presentationStartTimeForQueueItem(0), 9);
 });
 
+test("Stop restores the saved audio position in the preview for the next take", async () => {
+  const { state, item, main, liveAudio, elements } = harness({ audio: true });
+  item.cueStartTime = 6;
+  elements.get("timeline").value = 25;
+  elements.get("timeline").emit("input");
+  await state.playMedia();
+  assert.equal(liveAudio.playedAt, 30);
+  main.currentTime = liveAudio.playedAt;
+  let refreshedAt;
+  state.refreshPreviewControlsForCurrentMedia = () => { refreshedAt = main.currentTime; };
+  state.seekMediaElementSuppressed = (media, time) => { media.currentTime = time; };
+  vm.runInContext([
+    "toggleLocalAudioOnlyPlaybackFromControls", "stopLiveAudioPresentation",
+  ].map(productionFunction).join("\n"), state);
+  await state.toggleLocalAudioOnlyPlaybackFromControls();
+  assert.equal(refreshedAt, 6);
+  await state.playMedia();
+  assert.equal(liveAudio.playedAt, 6);
+});
+
+test("scrubbing a second audio track leaves the first playing until Play Live", async () => {
+  const { state, item, liveAudio, elements } = harness({ audio: true });
+  const next = { ...item, path: "/next.wav", cueStartTime: 7 };
+  state.mediaQueue.push(next);
+  installPreviewTrackSync(state);
+  Object.assign(state, {
+    isLocalAppWindowPresentationActive: () => state.playingMediaAudioOnly,
+    isAudioOnlyQueuePresentationActive: () => state.playingMediaAudioOnly,
+    isBiblePresentationActive: () => false, isQueueItemDeck: () => false,
+    queueIndexIsCurrentLivePresentation: index => index === state.currentQueueIndex,
+    stagedMediaUrlForItem: async entry => `file://${entry.path}`,
+    refreshStageNotesForLiveItem: async () => {}, loopEnabledForQueueItem: () => false,
+    selectNavigationForQueueItem() {}, commitActiveCueVolume() {}, syncGtkSliderToCueState() {},
+    clearVideoPreviewCueOverlay() {}, setMediaCountdownOverlayVisible() {}, setMediaCountdownText() {},
+    restoreNonPptxPreviewSurface() {}, refreshPreviewControlsForCurrentMedia() {},
+  });
+  for (const id of ["bibleWorkspace", "songsWorkspace", "slidesWorkspace"]) {
+    state.document.getElementById(id).hidden = true;
+  }
+  vm.runInContext([
+    "loadQueueItemIntoPreviewCue", "loadAudioQueueItemIntoPreviewCue", "previewCueIndexForItem",
+    "isCurrentPreviewLoad", "syncPreviewAudioCueAudibility", "stopLiveAudioPresentation",
+  ].map(productionFunction).join("\n"), state);
+  await state.playMedia();
+  liveAudio.currentTime = 15;
+  await state.loadQueueItemIntoPreviewCue(1);
+  elements.get("timeline").value = 50;
+  elements.get("timeline").emit("input");
+  assert.equal(state.previewAudio.currentTime, 60);
+  assert.equal(state.previewAudio.muted, true);
+  assert.equal(liveAudio.currentTime, 15);
+  assert.equal(liveAudio.paused, false);
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(liveAudio.src, "file:///next.wav");
+  assert.equal(liveAudio.playedAt, 60);
+  assert.equal(next.cueStartTime, 7);
+});
+
+test("the countdown follows the audio slider during preview and paused live playback", async () => {
+  const { state, main, liveAudio, elements } = harness({ audio: true });
+  elements.get("customControls").style.display = "";
+  elements.get("customControls").dataset.audio = "true";
+  state.paintCountdownFor = media => { state.remaining = media.duration - media.currentTime; };
+  elements.get("timeline").value = 25;
+  elements.get("timeline").emit("input");
+  main.emit("timeupdate");
+  assert.equal(state.remaining, 90);
+  state.document.getElementById("autoPlayCtl").checked = false;
+  await state.playMedia();
+  elements.get("timeline").value = 75;
+  elements.get("timeline").emit("input");
+  main.emit("timeupdate");
+  liveAudio.emit("timeupdate");
+  assert.equal(state.remaining, 30);
+});
+
 test("paused audio cue scrub only changes the saved cue after Set Start", async () => {
   const { state, item, controlMedia, elements } = harness({ audio: true, cue: true, paused: true });
   elements.get("timeline").value = 25;

@@ -693,7 +693,8 @@ async function loadAudioQueueItemIntoPreviewCue(index, item, startTime, loadToke
   const audio = ensurePreviewAudioElement();
   setSharedRendererState({ previewAudioCueIndex: index });
 
-  if (!isBiblePresentationActive()) {
+  // The dedicated cue can be scrubbed silently while liveAudio keeps playing.
+  if (!isBiblePresentationActive() && !isLocalAppWindowPresentationActive()) {
     stopLiveAudioPresentation();
   }
 
@@ -824,15 +825,6 @@ async function loadQueueItemIntoPreviewCue(index) {
     document.getElementById("slidesWorkspace")?.hidden === false;
   if (slidesWorkspaceVisible && !isQueueItemDeck(item)) {
     hideSlidesWorkspace();
-  }
-
-  if (isLocalAppWindowPresentationActive() && isQueueItemAudio(item)) {
-    restoreNonPptxPreviewSurface();
-    setCueStartTime(index, cueStart);
-    syncMediaLoopState({ notify: false });
-    updatePreviewCueUI();
-    renderQueue();
-    return;
   }
 
   if (isQueueItemPptx(item)) {
