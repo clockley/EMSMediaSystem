@@ -30,6 +30,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -189,9 +190,18 @@ var cachedBookDetails map[int]BookMetadata
 var cachedBookOrder []BookMetadata
 var cachedAliases map[string]string
 var cachedAliasKeys []string
+var cachedBookMetadataMu sync.RWMutex
 var cachedBookMetadataByVersion map[string]BookMetadataResponse
 
 const sqliteDriverName = "sqlite"
+
+func rpcConcurrency() int {
+	return min(max(runtime.GOMAXPROCS(0), 4), 8)
+}
+
+func isExclusiveRPC(method string) bool {
+	return method == "bible.loadInstalledEasyWorship"
+}
 
 func initBibleDatabase(dbPath string) error {
 	if strings.TrimSpace(dbPath) == "" {
@@ -202,6 +212,9 @@ func initBibleDatabase(dbPath string) error {
 	if err != nil {
 		return err
 	}
+	poolSize := rpcConcurrency()
+	db.SetMaxOpenConns(poolSize)
+	db.SetMaxIdleConns(poolSize)
 
 	if err := requireOptimizedBibleDatabase(db); err != nil {
 		return err
@@ -228,7 +241,9 @@ func initBibleDatabase(dbPath string) error {
 	if err != nil {
 		return fmt.Errorf("failed to cache book aliases: %w", err)
 	}
+	cachedBookMetadataMu.Lock()
 	cachedBookMetadataByVersion = make(map[string]BookMetadataResponse)
+	cachedBookMetadataMu.Unlock()
 	return nil
 }
 
@@ -1340,7 +1355,10 @@ func getBookMetadataResult(version string) BookMetadataResponse {
 	if err != nil {
 		return BookMetadataResponse{Version: defaultVersion(version), Error: err.Error()}
 	}
-	if cached, ok := cachedBookMetadataByVersion[versionInfo.Abbreviation]; ok {
+	cachedBookMetadataMu.RLock()
+	cached, ok := cachedBookMetadataByVersion[versionInfo.Abbreviation]
+	cachedBookMetadataMu.RUnlock()
+	if ok {
 		return cached
 	}
 	verseCountsByBook, err := versionVerseCounts(versionInfo)
@@ -1387,7 +1405,12 @@ func getBookMetadataResult(version string) BookMetadataResponse {
 		Attribution: versionInfo.Attribution,
 		Books:       books,
 	}
+	cachedBookMetadataMu.Lock()
+	if cachedBookMetadataByVersion == nil {
+		cachedBookMetadataByVersion = make(map[string]BookMetadataResponse)
+	}
 	cachedBookMetadataByVersion[versionInfo.Abbreviation] = response
+	cachedBookMetadataMu.Unlock()
 	return response
 }
 
@@ -2319,51 +2342,122 @@ func handleRPC(method string, params []stdjson.RawMessage) (interface{}, *rpcErr
 }
 
 func serveJSONRPC(input io.Reader, output io.Writer) error {
+	return serveJSONRPCWithHandler(input, output, handleRPC)
+}
+
+func serveJSONRPCWithHandler(input io.Reader, output io.Writer, handler func(string, []stdjson.RawMessage) (interface{}, *rpcError)) error {
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	writer := bufio.NewWriter(output)
-	defer writer.Flush()
+
+	sem := make(chan struct{}, rpcConcurrency())
+	var wg sync.WaitGroup
+	var writeMu sync.Mutex
+	var writeErr error
+
+	getWriteErr := func() error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeErr
+	}
+
+	writeResponse := func(response rpcResponse) error {
+		payload, err := stdjson.Marshal(response)
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		if writeErr != nil {
+			return writeErr
+		}
+		if err != nil {
+			writeErr = err
+			return writeErr
+		}
+		if _, err := writer.Write(payload); err != nil {
+			writeErr = err
+			return writeErr
+		}
+		if err := writer.WriteByte('\n'); err != nil {
+			writeErr = err
+			return writeErr
+		}
+		if err := writer.Flush(); err != nil {
+			writeErr = err
+			return writeErr
+		}
+		return nil
+	}
 
 	for scanner.Scan() {
+		if getWriteErr() != nil {
+			break
+		}
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
 
 		var request rpcRequest
-		response := rpcResponse{JSONRPC: "2.0"}
 		if err := stdjson.Unmarshal([]byte(line), &request); err != nil {
-			response.Error = &rpcError{Code: -32700, Message: err.Error()}
-		} else {
-			response.ID = request.ID
-			params, err := decodeParamArray(request.Params)
-			if err != nil {
-				response.Error = &rpcError{Code: -32602, Message: err.Error()}
-			} else {
-				result, rpcErr := handleRPC(request.Method, params)
-				if rpcErr != nil {
-					response.Error = rpcErr
-				} else {
-					response.Result = result
-				}
+			if err := writeResponse(rpcResponse{
+				JSONRPC: "2.0",
+				Error:   &rpcError{Code: -32700, Message: err.Error()},
+			}); err != nil {
+				break
 			}
+			continue
+		}
+		params, err := decodeParamArray(request.Params)
+		if err != nil {
+			if err := writeResponse(rpcResponse{
+				JSONRPC: "2.0",
+				ID:      request.ID,
+				Error:   &rpcError{Code: -32602, Message: err.Error()},
+			}); err != nil {
+				break
+			}
+			continue
+		}
+		if isExclusiveRPC(request.Method) {
+			wg.Wait()
+			if getWriteErr() != nil {
+				break
+			}
+			response := rpcResponse{JSONRPC: "2.0", ID: request.ID}
+			result, rpcErr := handler(request.Method, params)
+			if rpcErr != nil {
+				response.Error = rpcErr
+			} else {
+				response.Result = result
+			}
+			if err := writeResponse(response); err != nil {
+				break
+			}
+			continue
 		}
 
-		payload, err := stdjson.Marshal(response)
-		if err != nil {
-			return err
-		}
-		if _, err := writer.Write(payload); err != nil {
-			return err
-		}
-		if err := writer.WriteByte('\n'); err != nil {
-			return err
-		}
-		if err := writer.Flush(); err != nil {
-			return err
-		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(req rpcRequest, reqParams []stdjson.RawMessage) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			response := rpcResponse{JSONRPC: "2.0", ID: req.ID}
+			result, rpcErr := handler(req.Method, reqParams)
+			if rpcErr != nil {
+				response.Error = rpcErr
+			} else {
+				response.Result = result
+			}
+			_ = writeResponse(response)
+		}(request, params)
 	}
-	return scanner.Err()
+	wg.Wait()
+	if err := getWriteErr(); err != nil {
+		return err
+	}
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	return writer.Flush()
 }
 
 func main() {

@@ -421,7 +421,9 @@ func loadEWBBibles(directories ...string) {
 		log.Printf("loaded EasyWorship Bible %s as %s (%d books, direct file access)", filepath.Base(path), key, len(source.Books))
 	}
 	if len(loaded) > previousCount {
+		cachedBookMetadataMu.Lock()
 		clear(cachedBookMetadataByVersion)
+		cachedBookMetadataMu.Unlock()
 		registerEWBBookAliases(loaded)
 	}
 }
