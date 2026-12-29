@@ -28,16 +28,14 @@ function bookForPassage(books, name, source) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-async function checkBiblePassageVersion(api, metadata, passage, source, isCurrent, onTarget) {
+async function checkPassageWithCatalog(api, catalog, metadata, passage, source, isCurrent, onTarget) {
   const { book, chapter, selectedVerses, verseSelector } = passage;
   if (!isCurrent()) return null;
   const version = metadata.abbreviation;
   const web = isWebBibleVersion(version);
   if (web && selectedVerses.length > MAX_WEB_BIBLE_SELECTED_VERSES) return null;
+  if (catalog?.error || catalog?.version !== version || !catalog.books?.length) return null;
   try {
-    const catalog = await api.getBookMetadata(version);
-    if (!isCurrent()) return null;
-    if (catalog?.error || catalog?.version !== version || !catalog.books?.length) return null;
     const target = bookForPassage(catalog.books, book, source);
     onTarget?.(target);
     if (!target || !bibleChapterNumbers(target).includes(chapter)) return { target, match: null };
@@ -67,6 +65,21 @@ async function checkBiblePassageVersion(api, metadata, passage, source, isCurren
         },
       },
     };
+  } catch {
+    // A failed chapter read cannot establish coverage for this edition.
+    return null;
+  }
+}
+
+async function checkBiblePassageVersion(api, metadata, passage, source, isCurrent, onTarget) {
+  if (!isCurrent()) return null;
+  const version = metadata.abbreviation;
+  const web = isWebBibleVersion(version);
+  if (web && passage.selectedVerses.length > MAX_WEB_BIBLE_SELECTED_VERSES) return null;
+  try {
+    const catalog = await api.getBookMetadata(version);
+    if (!isCurrent()) return null;
+    return await checkPassageWithCatalog(api, catalog, metadata, passage, source, isCurrent, onTarget);
   } catch {
     // A failed catalog or chapter read cannot establish coverage for this edition.
     return null;
@@ -107,7 +120,14 @@ function versionLabels(versions) {
   return labels;
 }
 
-export function chooseBiblePassageVersion(api, initialVersions, passage, { concurrency = 4, pendingCatalog = null } = {}) {
+export function chooseBiblePassageVersion(api, initialVersions, passageOrPassages, { concurrency = 4, pendingCatalog = null, label = "" } = {}) {
+  const isMulti = Array.isArray(passageOrPassages);
+  const targetPassages = isMulti ? passageOrPassages : [passageOrPassages];
+  const commonVersion = targetPassages.length > 0 &&
+    targetPassages.every(p => p.version === targetPassages[0].version)
+    ? targetPassages[0].version
+    : null;
+
   const dialog = document.createElement("dialog");
   dialog.id = "biblePassageVersionDialog";
   dialog.className = "adw-dialog bible-passage-versions";
@@ -128,7 +148,8 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
   const list = dialog.querySelector('[role="radiogroup"]');
   const status = dialog.querySelector('[role="status"]');
   const change = dialog.querySelector('[type="submit"]');
-  dialog.querySelector("strong").textContent = passage.reference;
+  dialog.querySelector("strong").textContent = label ||
+    (isMulti ? `${targetPassages.length} readings` : targetPassages[0].reference);
   dialog.querySelector('[type="button"]').onclick = () => dialog.close();
 
   let catalog = [...initialVersions];
@@ -138,40 +159,60 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
   const rowVersion = new WeakMap();
   const checked = new Set();
   const pendingQueue = [];
-  let source;
+  const catalogCache = new Map();
+  const sourceBooks = new Map();
+  const sourceKey = p => `${p.version}\u0000${p.book}`;
   let sourcePromise = null;
   let sourcePending = false;
+  let sourcesPreloaded = false;
   let activeWorkers = 0;
   let catalogLoading = Boolean(pendingCatalog);
   const workerLimit = Math.max(1, Number(concurrency) || 1);
 
+  const getCatalog = version => {
+    if (!catalogCache.has(version)) {
+      catalogCache.set(
+        version,
+        Promise.resolve().then(() => api.getBookMetadata(version)).catch(() => null),
+      );
+    }
+    return catalogCache.get(version);
+  };
+
   const selected = () => entries.get(list.querySelector(":checked")?.value);
   const syncSubmit = () => {
-    change.disabled = !selected() || selected().version === passage.version;
+    const hit = selected();
+    change.disabled = !hit || (commonVersion !== null && hit.version === commonVersion);
   };
   list.onchange = syncSubmit;
 
   const syncStatus = () => {
     if (!dialog.open) return;
-    const hasAlternative = [...entries.keys()].some(key => key !== passage.version);
+    const hasAlternative = commonVersion !== null
+      ? [...entries.keys()].some(key => key !== commonVersion)
+      : entries.size > 0;
     const busy = sourcePending || activeWorkers > 0 || pendingQueue.length > 0 || catalogLoading;
     if (busy) {
       status.textContent = hasAlternative ? "Checking more versions…" : "Checking versions…";
     } else {
-      status.textContent = hasAlternative ? "" : "No other versions are available for this passage.";
+      status.textContent = hasAlternative
+        ? ""
+        : isMulti
+          ? "No shared versions are available for all selected readings."
+          : "No other versions are available for this passage.";
     }
   };
 
   const versionRank = version => {
-    if (version === passage.version) return -1;
+    if (commonVersion !== null && version === commonVersion) return -1;
     const index = catalog.findIndex(m => m.abbreviation === version);
     return index === -1 ? Number.MAX_SAFE_INTEGER : index;
   };
 
   const setRowText = (nameEl, metadata) => {
-    const label = labels.get(metadata) ?? metadata.abbreviation;
-    nameEl.textContent = label;
-    if (metadata.version && metadata.version !== label) {
+    const labelText = labels.get(metadata) ?? metadata.abbreviation;
+    nameEl.textContent = labelText;
+    if (metadata.version && metadata.version !== labelText) {
       const description = document.createElement("small");
       description.textContent = metadata.version;
       nameEl.append(description);
@@ -180,8 +221,8 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
 
   const sortPendingQueue = () => {
     pendingQueue.sort((left, right) => {
-      const leftCurrent = left.abbreviation === passage.version;
-      const rightCurrent = right.abbreviation === passage.version;
+      const leftCurrent = commonVersion !== null && left.abbreviation === commonVersion;
+      const rightCurrent = commonVersion !== null && right.abbreviation === commonVersion;
       if (leftCurrent !== rightCurrent) return leftCurrent ? -1 : 1;
       const leftWeb = isWebBibleVersion(left.abbreviation);
       const rightWeb = isWebBibleVersion(right.abbreviation);
@@ -190,11 +231,11 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
     });
   };
 
-  const upsertRow = (version, entry) => {
+  const upsertRow = (version, value) => {
     if (!dialog.open) return;
     const metadata = catalog.find(m => m.abbreviation === version);
     if (!metadata) return;
-    entries.set(version, entry);
+    entries.set(version, value);
     const existing = rows.get(version);
     if (existing) {
       existing.metadata = metadata;
@@ -209,7 +250,7 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
     radio.type = "radio";
     radio.name = "version";
     radio.value = version;
-    radio.checked = version === passage.version;
+    radio.checked = commonVersion !== null && version === commonVersion;
     const name = document.createElement("span");
     setRowText(name, metadata);
     row.append(radio, name);
@@ -225,16 +266,47 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
   const probeVersion = async metadata => {
     const version = metadata.abbreviation;
     const isCurrent = () => dialog.open && catalog.some(m => m.abbreviation === version);
-    const result = await checkBiblePassageVersion(
-      api,
-      metadata,
-      passage,
-      source,
-      isCurrent,
-      version === passage.version ? target => { source = target; } : undefined,
-    );
-    if (!dialog.open || !result?.match || !catalog.some(m => m.abbreviation === version)) return;
-    upsertRow(version, result.match.entry);
+    if (!isCurrent()) return;
+    if (targetPassages.some(p => isWebBibleVersion(version) && p.selectedVerses.length > MAX_WEB_BIBLE_SELECTED_VERSES)) {
+      return;
+    }
+    const bookCatalog = await getCatalog(version);
+    if (!isCurrent() || bookCatalog?.error || bookCatalog?.version !== version || !bookCatalog.books?.length) {
+      return;
+    }
+    const resolvedEntries = [];
+    for (const p of targetPassages) {
+      if (!isCurrent()) return;
+      const key = sourceKey(p);
+      const result = await checkPassageWithCatalog(
+        api,
+        bookCatalog,
+        metadata,
+        p,
+        sourceBooks.get(key),
+        isCurrent,
+        p.version === version ? target => { if (target) sourceBooks.set(key, target); } : undefined,
+      );
+      if (!isCurrent() || !result?.match) return;
+      resolvedEntries.push(result.match.entry);
+    }
+    if (!dialog.open || !catalog.some(m => m.abbreviation === version)) return;
+    upsertRow(version, { version, entries: resolvedEntries });
+  };
+
+  const preloadOtherSourceBooks = async skipVersion => {
+    const distinctVersions = [...new Set(targetPassages.map(p => p.version))]
+      .filter(version => version && version !== skipVersion);
+    if (!distinctVersions.length) return;
+    await Promise.allSettled(distinctVersions.map(async version => {
+      const bookCatalog = await getCatalog(version);
+      if (bookCatalog?.error || bookCatalog?.version !== version || !bookCatalog.books?.length) return;
+      for (const p of targetPassages) {
+        if (p.version !== version) continue;
+        const target = bookForPassage(bookCatalog.books, p.book, sourceBooks.get(sourceKey(p)));
+        if (target) sourceBooks.set(sourceKey(p), target);
+      }
+    }));
   };
 
   const enqueueVersions = items => {
@@ -268,11 +340,29 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
       syncStatus();
       return;
     }
-    const currentIndex = pendingQueue.findIndex(m => m.abbreviation === passage.version);
-    if (currentIndex >= 0 && !source) {
+    const currentIndex = commonVersion !== null
+      ? pendingQueue.findIndex(m => m.abbreviation === commonVersion)
+      : -1;
+    if (currentIndex >= 0 && !sourcesPreloaded) {
       const [currentMeta] = pendingQueue.splice(currentIndex, 1);
       sourcePending = true;
-      sourcePromise = probeVersion(currentMeta).finally(() => {
+      sourcePromise = Promise.allSettled([
+        probeVersion(currentMeta),
+        preloadOtherSourceBooks(currentMeta.abbreviation),
+      ]).finally(() => {
+        sourcesPreloaded = true;
+        sourcePending = false;
+        sourcePromise = null;
+        if (!dialog.open) return;
+        startWorkers();
+      });
+      syncStatus();
+      return;
+    }
+    if (!sourcesPreloaded && targetPassages.some(p => p.version)) {
+      sourcePending = true;
+      sourcePromise = preloadOtherSourceBooks(null).finally(() => {
+        sourcesPreloaded = true;
         sourcePending = false;
         sourcePromise = null;
         if (!dialog.open) return;
@@ -310,8 +400,8 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
         }
       }
     }
-    if (removedChecked) {
-      const currentRow = rows.get(passage.version);
+    if (removedChecked && commonVersion !== null) {
+      const currentRow = rows.get(commonVersion);
       if (currentRow) currentRow.radio.checked = true;
     }
     const ordered = [...rows.entries()].sort(([left], [right]) => versionRank(left) - versionRank(right));
@@ -328,7 +418,12 @@ export function chooseBiblePassageVersion(api, initialVersions, passage, { concu
   const result = new Promise(resolve => {
     dialog.onclose = () => {
       dialog.remove();
-      resolve(dialog.returnValue === "change" ? selected() : null);
+      const hit = selected();
+      resolve(
+        dialog.returnValue === "change" && hit
+          ? (isMulti ? hit.entries : hit.entries[0])
+          : null,
+      );
     };
   });
   dialog.showModal();

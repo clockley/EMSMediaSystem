@@ -445,6 +445,10 @@ function setScheduleItemNoteOnStage(index, onStage) {
 function attachScheduleMenuItems(menu, index) {
   if (!menu || menu.hidden || !queueIndexInRange(index)) return;
   const item = mediaQueue[index];
+  const multiBible =
+    menu.id === "scheduleBibleContextMenu" &&
+    selectedQueueItems.size > 1 &&
+    selectedQueueItems.has(item);
   if (!isQueueItemSection(item)) {
     let take = menu.querySelector("[data-schedule-take-live]");
     if (!take) {
@@ -455,7 +459,9 @@ function attachScheduleMenuItems(menu, index) {
       take.textContent = "Take Live";
       menu.prepend(take);
     }
-    take.disabled = !isScheduleItemCurrentlyPlayable(item);
+    take.hidden = multiBible;
+    take.style.display = multiBible ? "none" : "";
+    take.disabled = multiBible || !isScheduleItemCurrentlyPlayable(item);
     take.onclick = () => {
       menu.hidden = true;
       // Schedule edits can move or remove the row while the menu is open.
@@ -490,25 +496,29 @@ function attachScheduleMenuItems(menu, index) {
       }
     });
   }
+  menu.querySelectorAll("[data-schedule-note-menu]").forEach((el) => {
+    el.hidden = multiBible;
+    el.style.display = multiBible ? "none" : "";
+  });
   const hasNote = scheduleItemHasNote(item);
   const editButton = menu.querySelector('[data-schedule-note-action="edit"]');
   const stageButton = menu.querySelector('[data-schedule-note-action="stage"]');
   const removeButton = menu.querySelector('[data-schedule-note-action="remove"]');
-  if (editButton) {
+  if (editButton && !multiBible) {
     editButton.textContent = hasNote
       ? "Edit Note"
       : isQueueItemSection(item)
         ? "Add Group Note"
         : "Add Note";
   }
-  if (stageButton) {
+  if (stageButton && !multiBible) {
     const onStage = item.notesOnStage === true;
     stageButton.hidden = !hasNote;
     stageButton.style.display = hasNote ? "" : "none";
     stageButton.setAttribute("aria-checked", onStage ? "true" : "false");
     stageButton.textContent = onStage ? "\u2713 Show Note on Stage" : "Show Note on Stage";
   }
-  if (removeButton) {
+  if (removeButton && !multiBible) {
     removeButton.hidden = !hasNote;
     removeButton.style.display = hasNote ? "" : "none";
   }
@@ -1360,7 +1370,17 @@ function resolveQueueInsertionPoint(point) {
   return point.atStart ? 0 : mediaQueue.length;
 }
 
-function extendQueueSelectionTo(index) {
+function visibleQueueIndices(list = document.getElementById("mediaQueueList")) {
+  const rows = list?.querySelectorAll?.(".queue-item[data-queue-index]");
+  if (rows?.length) {
+    return [...rows]
+      .map((row) => Number.parseInt(row.getAttribute("data-queue-index"), 10))
+      .filter((index) => queueIndexInRange(index));
+  }
+  return mediaQueue.map((_, index) => index);
+}
+
+function extendQueueSelectionTo(index, { additive = false } = {}) {
   if (!queueIndexInRange(index)) return;
   setSharedRendererState({ queueInsertionSelectionExplicit: true });
   const anchor = queueIndexInRange(queueSelectionRangeAnchorIndex)
@@ -1368,12 +1388,49 @@ function extendQueueSelectionTo(index) {
     : queueIndexInRange(selectedQueueAnchorIndex)
       ? selectedQueueAnchorIndex
       : index;
-  selectedQueueItems.clear();
-  for (let i = Math.min(anchor, index); i <= Math.max(anchor, index); i += 1) {
-    selectedQueueItems.add(mediaQueue[i]);
+  if (!additive) selectedQueueItems.clear();
+  const rangeStart = Math.min(anchor, index);
+  const rangeEnd = Math.max(anchor, index);
+  for (const i of visibleQueueIndices()) {
+    if (i >= rangeStart && i <= rangeEnd) {
+      selectedQueueItems.add(mediaQueue[i]);
+    }
   }
   setSharedRendererState({ queueSelectionRangeAnchorIndex: anchor });
   setSharedRendererState({ selectedQueueAnchorIndex: index });
+}
+
+function toggleQueueSelectionAt(index) {
+  if (!queueIndexInRange(index)) return;
+  const item = mediaQueue[index];
+  setSharedRendererState({ queueInsertionSelectionExplicit: true });
+  setSharedRendererState({ queueSelectionRangeAnchorIndex: index });
+  if (selectedQueueItems.has(item)) {
+    selectedQueueItems.delete(item);
+    if (selectedQueueItems.size === 0) {
+      setSharedRendererState({ selectedQueueAnchorIndex: -1 });
+    } else if (selectedQueueAnchorIndex === index) {
+      const firstSelected = mediaQueue.findIndex((entry) => selectedQueueItems.has(entry));
+      setSharedRendererState({ selectedQueueAnchorIndex: firstSelected });
+    }
+  } else {
+    selectedQueueItems.add(item);
+    setSharedRendererState({ selectedQueueAnchorIndex: index });
+  }
+}
+
+function selectAllVisibleQueueItems() {
+  const indices = visibleQueueIndices();
+  if (!indices.length) return;
+  selectedQueueItems.clear();
+  for (const i of indices) {
+    selectedQueueItems.add(mediaQueue[i]);
+  }
+  setSharedRendererState({
+    queueInsertionSelectionExplicit: true,
+    queueSelectionRangeAnchorIndex: indices[0],
+    selectedQueueAnchorIndex: indices.at(-1),
+  });
 }
 
 function revealNewQueueEntries(entries) {
@@ -2341,8 +2398,10 @@ function installMediaQueueListDelegation() {
     if (!queueIndexInRange(index)) return;
     cancelPendingQueueItemActivation();
     lastQueueItemClick = null;
-    setSelectedQueueAnchor(index, { explicit: true });
-    updateQueueSelectionVisual();
+    if (!selectedQueueItems.has(mediaQueue[index])) {
+      setSelectedQueueAnchor(index, { explicit: true });
+      updateQueueSelectionVisual();
+    }
     if (isQueueItemBible(mediaQueue[index])) {
       showScheduleBibleContextMenu(event, index);
       attachScheduleMenuItems(document.getElementById("scheduleBibleContextMenu"), index);
@@ -2430,26 +2489,33 @@ function installMediaQueueListDelegation() {
     const idx = Number.parseInt(row.getAttribute("data-queue-index"), 10);
     if (Number.isNaN(idx)) return;
     const item = mediaQueue[idx];
+    const toggleSelection = e.ctrlKey || e.metaKey;
+    const extendSelection = e.shiftKey;
     const clickTime = performance.now();
     const isRepeatedItemClick = Boolean(
-      document.getElementById("doubleClickLive")?.checked && !e.shiftKey &&
+      document.getElementById("doubleClickLive")?.checked &&
+        !extendSelection &&
+        !toggleSelection &&
         !isQueueItemSection(item) &&
         lastQueueItemClick?.item === item &&
         clickTime - lastQueueItemClick.time <= SCHEDULE_DOUBLE_CLICK_WINDOW_MS,
     );
-    if (e.shiftKey) {
-      extendQueueSelectionTo(idx);
+    if (extendSelection) {
+      extendQueueSelectionTo(idx, { additive: toggleSelection });
+    } else if (toggleSelection) {
+      toggleQueueSelectionAt(idx);
     } else {
       setSelectedQueueAnchor(idx, { explicit: true });
     }
     updateQueueSelectionVisual();
-    if (isQueueItemSection(item)) {
+    if (extendSelection || toggleSelection) {
       e.preventDefault();
       cancelPendingQueueItemActivation();
       lastQueueItemClick = null;
+      row.focus?.({ preventScroll: true });
       return;
     }
-    if (e.shiftKey) {
+    if (isQueueItemSection(item)) {
       e.preventDefault();
       cancelPendingQueueItemActivation();
       lastQueueItemClick = null;
@@ -2492,8 +2558,30 @@ function installMediaQueueListDelegation() {
     const index = Number.parseInt(row.getAttribute("data-queue-index"), 10);
     if (!queueIndexInRange(index)) return;
     const isSection = isQueueItemSection(mediaQueue[index]);
+    const mod = event.ctrlKey || event.metaKey;
+    if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      cancelPendingQueueItemActivation();
+      lastQueueItemClick = null;
+      selectAllVisibleQueueItems();
+      updateQueueSelectionVisual();
+      return;
+    }
+    if (mod && !event.altKey && event.key === " ") {
+      event.preventDefault();
+      cancelPendingQueueItemActivation();
+      lastQueueItemClick = null;
+      toggleQueueSelectionAt(index);
+      updateQueueSelectionVisual();
+      return;
+    }
     const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
-    if (direction || (!isSection && ["Enter", " "].includes(event.key))) {
+    const isBoundaryKey = event.key === "Home" || event.key === "End";
+    if (
+      direction ||
+      (isBoundaryKey && !event.altKey) ||
+      (!isSection && !mod && !event.shiftKey && ["Enter", " "].includes(event.key))
+    ) {
       event.preventDefault();
       cancelPendingQueueItemActivation();
       lastQueueItemClick = null;
@@ -2547,14 +2635,33 @@ function installMediaQueueListDelegation() {
         return;
       }
       const rows = [...list.querySelectorAll(".queue-item[data-queue-index]")];
-      const next = rows[rows.indexOf(row) + direction];
+      const currentPos = rows.indexOf(row);
+      const targetPos = event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? rows.length - 1
+          : currentPos + direction;
+      const next = rows[targetPos];
       if (!next) return;
       const idx = Number(next.dataset.queueIndex);
+      if (event.shiftKey) {
+        if (!queueIndexInRange(queueSelectionRangeAnchorIndex)) {
+          setSharedRendererState({ queueSelectionRangeAnchorIndex: index });
+        }
+        extendQueueSelectionTo(idx, { additive: mod });
+        updateQueueSelectionVisual();
+        next.focus();
+        return;
+      }
+      if (mod) {
+        next.focus();
+        return;
+      }
       setSelectedQueueAnchor(idx, { explicit: true });
       updateQueueSelectionVisual();
       next.focus();
       if (!isQueueItemSection(mediaQueue[idx])) {
-        void onQueueItemActivate(idx, { quietDisabled: Boolean(direction) }).catch(console.error);
+        void onQueueItemActivate(idx, { quietDisabled: Boolean(direction || isBoundaryKey) }).catch(console.error);
       }
       return;
     }

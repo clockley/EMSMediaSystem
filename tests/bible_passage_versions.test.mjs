@@ -298,3 +298,95 @@ test("setBibleVersionMetadata updates the dialog instead of closing it, while pu
     "purgeApiBibleWorkspace must still close the version dialog",
   );
 });
+
+test("multi-passage chooser keeps only versions covering every reading, caches catalogs, and returns aligned entries", async () => {
+  const prevDocument = globalThis.document;
+  const doc = createFakeDOM();
+  globalThis.document = doc;
+  try {
+    const metadataCalls = [];
+    const passages = [
+      { version: "KJV", book: "Acts", chapter: 8, reference: "Acts 8:36", verseSelector: "36", selectedVerses: [36] },
+      { version: "KJV", book: "Acts", chapter: 8, reference: "Acts 8:37", verseSelector: "37", selectedVerses: [37] },
+    ];
+    const api = {
+      async getBookMetadata(version) {
+        metadataCalls.push(version);
+        return { version, books: [book] };
+      },
+      async getPassage(version, reference) {
+        // BSB omits Acts 8:37, so it must not appear for the multi-reading selection.
+        if (version === "BSB" && reference.endsWith(":37")) {
+          return { version, book: "Acts", chapter: 8, reference, selectedVerses: [], verses: [], text: "" };
+        }
+        const verse = reference.endsWith(":37") ? 37 : 36;
+        return {
+          version, book: "Acts", chapter: 8, reference,
+          verse, verseEnd: 0, verseSelector: String(verse), selectedVerses: [verse],
+          verses: [{ verse, text: `${version} ${verse}` }], text: `${version} ${verse}`,
+        };
+      },
+      async resolveReference() { throw new Error("unexpected web call"); },
+    };
+
+    const choicePromise = chooseBiblePassageVersion(
+      api,
+      versions("KJV", "BSB", "YLT"),
+      passages,
+      { label: "2 readings" },
+    );
+    const dialog = doc.body.children[0];
+    const list = dialog.querySelector('[role="radiogroup"]');
+    const status = dialog.querySelector('[role="status"]');
+    const submit = dialog.querySelector('[type="submit"]');
+    await flush();
+    await flush();
+
+    assert.equal(dialog.querySelector("strong").textContent, "2 readings");
+    assert.deepEqual(list.children.map(row => row.children[0].value), ["KJV", "YLT"]);
+    assert.equal(list.children[0].children[0].checked, true);
+    assert.equal(submit.disabled, true);
+    assert.equal(status.textContent, "");
+    // Catalog fetched once per candidate version even though two passages were checked.
+    assert.deepEqual([...metadataCalls].sort(), ["BSB", "KJV", "YLT"]);
+
+    // Live update adding WEB reveals it in catalog order.
+    dialog.updateVersions(versions("KJV", "BSB", "YLT", "WEB"));
+    await flush();
+    await flush();
+    assert.deepEqual(list.children.map(row => row.children[0].value), ["KJV", "YLT", "WEB"]);
+
+    list.children[0].children[0].checked = false;
+    list.children[2].children[0].checked = true;
+    list.onchange();
+    assert.equal(submit.disabled, false);
+    dialog.close("change");
+    const chosen = await choicePromise;
+    assert.deepEqual(chosen.map(entry => [entry.version, entry.reference]), [
+      ["WEB", "Acts 8:36"],
+      ["WEB", "Acts 8:37"],
+    ]);
+
+    // Mixed starting versions: no single radio is pre-checked, and every matching version is eligible.
+    const mixedPromise = chooseBiblePassageVersion(
+      api,
+      versions("KJV", "BSB", "YLT"),
+      [passages[0], { ...passages[1], version: "YLT" }],
+    );
+    const mixedDialog = doc.body.children[0];
+    const mixedList = mixedDialog.querySelector('[role="radiogroup"]');
+    await flush();
+    await flush();
+    assert.equal(mixedDialog.querySelector("strong").textContent, "2 readings");
+    assert.deepEqual(mixedList.children.map(row => row.children[0].value), ["KJV", "YLT"]);
+    assert.equal(mixedList.children.some(row => row.children[0].checked), false);
+    mixedList.children[0].children[0].checked = true;
+    mixedList.onchange();
+    assert.equal(mixedDialog.querySelector('[type="submit"]').disabled, false);
+    mixedDialog.close("change");
+    const mixedChosen = await mixedPromise;
+    assert.deepEqual(mixedChosen.map(entry => entry.version), ["KJV", "KJV"]);
+  } finally {
+    globalThis.document = prevDocument;
+  }
+});

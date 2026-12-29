@@ -501,3 +501,117 @@ test("preview hold ignores missing media and cancels when switching to a workspa
   c.setPreviewStackSurface("songs");
   assert.equal(appended[0].removed, true, "preview hold must be cancelled when switching to a workspace");
 });
+
+test("mediaQueueList supports GNOME Shift/Ctrl pointer and keyboard multi-selection and preserves contextmenu selection", async () => {
+  const sec = { type: "section", id: "g1", collapsed: true };
+  const hidden = { type: "bible", id: "h1", groupId: "g1" };
+  const r1 = { type: "bible", id: "r1" };
+  const r2 = { type: "bible", id: "r2" };
+  const r3 = { type: "bible", id: "r3" };
+  const r4 = { type: "bible", id: "r4" };
+  const mediaQueue = [r1, sec, hidden, r2, r3, r4];
+  const visibleIdx = [0, 1, 3, 4, 5]; // index 2 (hidden) is inside collapsed group g1
+  const selectedQueueItems = new Set([r1]);
+  const listeners = new Map();
+  const focused = [];
+  const contextCalls = [];
+  const rowByIdx = new Map();
+  const makeRow = idx => {
+    if (!rowByIdx.has(idx)) {
+      const row = {
+        dataset: { queueIndex: String(idx) },
+        getAttribute: name => name === "data-queue-index" ? String(idx) : null,
+        closest: selector => selector.includes("data-queue-index") ? row : null,
+        focus() { focused.push(idx); },
+      };
+      rowByIdx.set(idx, row);
+    }
+    return rowByIdx.get(idx);
+  };
+  const list = {
+    dataset: {},
+    contains: () => true,
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    querySelector: () => null,
+    querySelectorAll: () => visibleIdx.map(makeRow),
+    closest: () => null,
+  };
+  const source = await readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8");
+  const selCode = source.slice(
+    source.indexOf("function visibleQueueIndices("),
+    source.indexOf("function revealNewQueueEntries("),
+  );
+  const delCode = source.slice(
+    source.indexOf("function installMediaQueueListDelegation("),
+    source.indexOf("function installQueueStartControls("),
+  );
+  const c = vm.createContext({
+    document: { getElementById: id => id === "mediaQueueList" ? list : null },
+    mediaQueue,
+    selectedQueueItems,
+    selectedQueueAnchorIndex: 0,
+    queueSelectionRangeAnchorIndex: 0,
+    queueInsertionSelectionExplicit: false,
+    queueIndexInRange: i => i >= 0 && i < mediaQueue.length,
+    isQueueItemSection: entry => entry?.type === "section",
+    isQueueItemBible: entry => entry?.type === "bible",
+    isScheduleItemCurrentlyPlayable: () => true,
+    setSharedRendererState(patch) { Object.assign(c, patch); },
+    setSelectedQueueAnchor(idx) {
+      c.selectedQueueAnchorIndex = idx;
+      c.queueSelectionRangeAnchorIndex = idx;
+      selectedQueueItems.clear();
+      if (idx >= 0) selectedQueueItems.add(mediaQueue[idx]);
+    },
+    updateQueueSelectionVisual() {},
+    cancelPendingQueueItemActivation() {},
+    lastQueueItemClick: null,
+    performance: { now: () => 1000 },
+    SCHEDULE_DOUBLE_CLICK_WINDOW_MS: 650,
+    onQueueItemActivate: async () => {},
+    showScheduleBibleContextMenu: (_e, idx) => contextCalls.push(idx),
+    attachScheduleMenuItems() {},
+    showScheduleSectionContextMenu() {},
+    showScheduleSongContextMenu() {},
+    showScheduleItemContextMenu() {},
+    ignoreNextQueueItemClick: false,
+    ignoreQueueItemClicksUntil: 0,
+    window: { setTimeout: () => 0 },
+  });
+  vm.runInContext(`${selCode}\n${delCode}`, c);
+  c.installMediaQueueListDelegation();
+
+  const click = listeners.get("click");
+  const keydown = listeners.get("keydown");
+  const contextmenu = listeners.get("contextmenu");
+  const selectedIds = () => mediaQueue.filter(i => selectedQueueItems.has(i)).map(i => i.id);
+  const rowEvt = (idx, extra = {}) => ({ target: makeRow(idx), preventDefault() {}, ...extra });
+
+  // Shift+click from r1 (0) to r3 (4) includes visible section g1 and skips hidden index 2.
+  click(rowEvt(4, { shiftKey: true }));
+  assert.deepEqual(selectedIds(), ["r1", "g1", "r2", "r3"]);
+  assert.ok(!selectedQueueItems.has(hidden));
+
+  // Ctrl+click r2 (3) toggles it off.
+  click(rowEvt(3, { ctrlKey: true }));
+  assert.deepEqual(selectedIds(), ["r1", "g1", "r3"]);
+
+  // contextmenu on selected r3 keeps multi-selection intact.
+  contextmenu(rowEvt(4));
+  assert.deepEqual(selectedIds(), ["r1", "g1", "r3"]);
+  assert.deepEqual(contextCalls, [4]);
+
+  // Ctrl+ArrowDown moves focus only without changing selection.
+  keydown(rowEvt(4, { key: "ArrowDown", ctrlKey: true }));
+  assert.deepEqual(selectedIds(), ["r1", "g1", "r3"]);
+  assert.equal(focused.at(-1), 5);
+
+  // Ctrl+Space toggles r4 (5) on.
+  keydown(rowEvt(5, { key: " ", ctrlKey: true }));
+  assert.deepEqual(selectedIds(), ["r1", "g1", "r3", "r4"]);
+
+  // Ctrl+A selects all visible rows, excluding hidden collapsed child.
+  keydown(rowEvt(5, { key: "a", ctrlKey: true }));
+  assert.equal(selectedQueueItems.has(hidden), false);
+  assert.equal(selectedQueueItems.size, visibleIdx.length);
+});

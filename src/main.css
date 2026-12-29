@@ -8760,6 +8760,12 @@ body.is-song-sidebar-resizing {
     background: transparent;
     color: inherit;
     text-align: left;
+    user-select: none;
+}
+
+.bible-verse-row:focus-visible {
+    outline: 2px solid var(--accent-bg-color);
+    outline-offset: -2px;
 }
 
 .bible-verse-row[draggable="true"] {
@@ -10277,6 +10283,7 @@ body.is-song-sidebar-resizing {
     padding: 12px 16px;
     border-bottom: 1px solid var(--border-color);
     transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+    user-select: none;
 }
 
 .queue-item:last-child {

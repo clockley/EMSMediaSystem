@@ -416,6 +416,98 @@ test("Shift-click skips missing rows and late replies cannot restore a previous 
   assert.deepEqual(views.map(view => [view.viewId, view.displayKind, view.reference]), [["fifth", "browse", "John 5"]]);
 });
 
+test("bibleVerseList supports GNOME Shift/Ctrl pointer and keyboard selection and preserves contextmenu selection", async () => {
+  const version = "KJV";
+  const { context: c, api } = harness();
+  Object.assign(c.state, { version, book: "John", chapter: 3 });
+  const list = new Element();
+  list.hidden = false;
+  const handlers = new Map();
+  const focused = [];
+  list.addEventListener = (event, handler) => handlers.set(event, handler);
+  list.querySelectorAll = () => list.children;
+  list.replaceChildren = () => { list.children = []; };
+  c.document.getElementById = id => id === "bibleVerseList" ? list : null;
+  Object.assign(c, {
+    biblePurgeGeneration: 0, bibleVerseListRequestId: 0, MAX_WEB_BIBLE_SELECTED_VERSES: 100,
+    bibleSearchState: { active: false }, isBibleWorkspaceVisible: () => false,
+    reportWebBibleUsage() {},
+    cancelBibleVersePreviewSync() {}, syncBibleVerseListSelection() {}, scheduleSelectedBibleVersePreview() {},
+    applySelectedBibleVersePreview: async () => {},
+    showBibleTextContextMenu() {},
+    referenceForSelectedBibleVerses: verses => `John 3:${verses.join(",")}`,
+    escapeHtml: text => text,
+    showGnomeToast() {},
+  });
+  vm.runInContext([
+    section("let renderedBibleBrowseView", "// A normal \"clear text\""),
+    section("function selectedBibleVerseNumbers()", "function syncBibleVerseListSelection()"),
+    section("async function renderBibleVerseList(", "async function refreshBibleBrowser("),
+  ].join("\n"), c);
+  api.getText = async () => ({
+    version,
+    chapter: "3",
+    verseRows: [1, 2, 3, 4, 5].map(verseNumber => ({ verseNumber, text: `V${verseNumber}` })),
+  });
+  await c.renderBibleVerseList();
+  for (const row of list.children) {
+    row.focus = () => focused.push(Number(row.dataset.verse));
+  }
+  const click = handlers.get("click");
+  const keydown = handlers.get("keydown");
+  const contextmenu = handlers.get("contextmenu");
+  const evt = (row, extra = {}) => ({
+    target: { closest: () => row },
+    preventDefault() {},
+    ...extra,
+  });
+
+  const selected = () => [...c.selectedBibleVerseNumbers()];
+
+  // Select verse 1, Ctrl+click sole verse keeps it selected.
+  click(evt(list.children[0]));
+  assert.deepEqual([...c.bibleVerseSelection.verses], [1]);
+  click(evt(list.children[0], { ctrlKey: true }));
+  assert.deepEqual([...c.bibleVerseSelection.verses], [1]);
+
+  // Ctrl+click verse 3 toggles it on and moves anchor to 3.
+  click(evt(list.children[2], { ctrlKey: true }));
+  assert.deepEqual(selected(), [1, 3]);
+  assert.equal(c.bibleVerseSelection.anchor, 3);
+
+  // Ctrl+Shift+click verse 5 additively adds 3..5 while preserving 1.
+  click(evt(list.children[4], { ctrlKey: true, shiftKey: true }));
+  assert.deepEqual(selected(), [1, 3, 4, 5]);
+
+  // contextmenu on an already-selected verse keeps full selection and anchor.
+  contextmenu(evt(list.children[0]));
+  assert.deepEqual(selected(), [1, 3, 4, 5]);
+  assert.equal(c.bibleVerseSelection.anchor, 3);
+
+  // Ctrl+ArrowDown moves focus only without changing selection.
+  keydown(evt(list.children[0], { key: "ArrowDown", ctrlKey: true }));
+  assert.deepEqual(selected(), [1, 3, 4, 5]);
+  assert.equal(focused.at(-1), 2);
+
+  // Ctrl+Space toggles focused verse 2 on.
+  keydown(evt(list.children[1], { key: " ", ctrlKey: true }));
+  assert.deepEqual(selected(), [1, 2, 3, 4, 5]);
+  assert.equal(c.bibleVerseSelection.anchor, 2);
+
+  // Plain ArrowDown selects single verse 3.
+  keydown(evt(list.children[1], { key: "ArrowDown" }));
+  assert.deepEqual(selected(), [3]);
+  assert.equal(c.bibleVerseSelection.anchor, 3);
+
+  // Shift+ArrowDown extends range to [3, 4].
+  keydown(evt(list.children[2], { key: "ArrowDown", shiftKey: true }));
+  assert.deepEqual(selected(), [3, 4]);
+
+  // Ctrl+A selects all visible verses.
+  keydown(evt(list.children[3], { key: "a", ctrlKey: true }));
+  assert.deepEqual(selected(), [1, 2, 3, 4, 5]);
+});
+
 test("typing a new reference supersedes a verse click even if the original row is still selected", async () => {
   const { context: c, input } = harness();
   const old = deferred();

@@ -658,3 +658,67 @@ test("changeScheduledBibleVersion avoids reopening a hidden workspace and keeps 
   assert.ok(!idleFirst.calls.some((call) => call[0] === "control"));
   assert.ok(idleFirst.calls.some((call) => call[0] === "stage"));
 });
+
+test("changeScheduledBibleVersions updates eligible readings in one batch and skips blocked or changed items", async () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "async function changeScheduledBibleVersions(",
+    "async function changeBiblePassageVersion(",
+  );
+  const p1 = bibleQueuePath("Acts 8:36", "KJV");
+  const p2 = bibleQueuePath("Acts 8:37", "KJV");
+  const p3 = bibleQueuePath("Acts 8:38", "KJV");
+  const item1 = { type: "bible", path: p1, name: "Acts 8:36 KJV", bible: { version: "KJV", text: "Old 36", color: "#111" } };
+  const item2 = { type: "bible", path: p2, name: "Acts 8:37 KJV", bible: { version: "KJV", text: "Old 37", color: "#222" } };
+  const item3 = { type: "bible", path: p3, name: "Acts 8:38 KJV", bible: { version: "KJV", text: "Old 38", color: "#333" } };
+  let renders = 0;
+  let autosaves = 0;
+  const toasts = [];
+  const stageCalls = [];
+  const cueLoads = [];
+  const context = vm.createContext({
+    mediaQueue: [item1, item2, item3],
+    previewCueIndex: 0,
+    currentQueueIndex: -1,
+    mediaFile: p1,
+    mediaPlayerInputState: { filePaths: [p1] },
+    scheduledVersionChangeBlocked: (item) => item === item2,
+    showGnomeToast: (msg) => toasts.push(msg),
+    invalidateQueueUndoToastAfterMutation() {},
+    bibleQueuePath,
+    projectBibleQueueName: (chosen) => `${chosen.reference} ${chosen.version}`,
+    renderQueue() { renders++; },
+    scheduleAutosaveProjectState() { autosaves++; },
+    isBibleWorkspaceVisible: () => true,
+    nextPreviewLoadToken: () => 99,
+    loadQueueItemIntoPreviewCue: async (idx) => cueLoads.push(idx),
+    loadQueueItemIntoControlWindow: async () => {},
+    setSharedRendererState() {},
+    updateQueueFileLabel() {},
+    refreshStageNotesForLiveItem: async () => stageCalls.push(1),
+  });
+  vm.runInContext(`${source}; globalThis.batch = changeScheduledBibleVersions;`, context);
+  await context.batch(
+    [
+      { item: item1, path: p1 },
+      { item: item2, path: p2 },
+      { item: item3, path: p3 },
+    ],
+    [
+      { version: "YLT", reference: "Acts 8:36" },
+      { version: "YLT", reference: "Acts 8:37" },
+      { version: "YLT", reference: "Acts 8:38" },
+    ],
+  );
+  assert.equal(item1.bible.version, "YLT");
+  assert.equal(item1.bible.text, undefined);
+  assert.equal(item1.bible.color, "#111");
+  assert.equal(item2.bible.version, "KJV"); // blocked item skipped
+  assert.equal(item3.bible.version, "YLT");
+  assert.equal(item3.bible.color, "#333");
+  assert.equal(renders, 1);
+  assert.equal(autosaves, 1);
+  assert.deepEqual(cueLoads, [0]);
+  assert.equal(stageCalls.length, 1);
+  assert.deepEqual(toasts, ["Changed 2 readings; 1 could not be edited"]);
+});
