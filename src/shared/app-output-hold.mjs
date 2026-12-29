@@ -276,35 +276,5 @@ export function updateLogoHoldButtonState() {
 export function updateOutputHoldButtonStates() {
   updateBlackScreenButtonState();
   updateLogoHoldButtonState();
-}
-
-function isTypingInEditableTarget(event) {
-  const target = event.target;
-  if (!target || typeof target !== "object") return false;
-  const tag = String(target.tagName || "").toLowerCase();
-  if (tag === "input" || tag === "textarea" || tag === "select") return true;
-  if (target.isContentEditable) return true;
-  return Boolean(
-    target.closest?.(".song-editor-textarea, .slide-editor-textarea, [contenteditable='true']"),
-  );
-}
-
-export function handleOutputHoldShortcut(event) {
-  if (!event || event.defaultPrevented) return false;
-  if (event.ctrlKey || event.metaKey || event.altKey) return false;
-  if (isTypingInEditableTarget(event)) return false;
-  const key = String(event.key || "").toLowerCase();
-  if (key === "b") {
-    if (!canUseAudienceHold()) return false;
-    event.preventDefault();
-    toggleBlackScreen();
-    return true;
-  }
-  if (key === "l") {
-    if (!hasConfiguredOutputHoldLogo()) return false;
-    event.preventDefault();
-    void toggleLogoHold().catch(console.error);
-    return true;
-  }
-  return false;
+  outputHoldDeps.onStatusChange?.();
 }

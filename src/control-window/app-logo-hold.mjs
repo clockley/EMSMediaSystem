@@ -24,9 +24,9 @@ import {
   bibleLowerThirdOutputActive,
   classifyQueueMediaType,
   configureOutputHold,
-  confirmLiveSwitchAccepted,
   currentDeck,
   currentLiveQueueItem,
+  updatePreviewCueUI,
   currentMode,
   currentWorkspaceSong,
   ensurePendingMediaUpdateApproved,
@@ -90,6 +90,7 @@ function configureOutputHoldBridge() {
     showGnomeToast: (...args) => showGnomeToast(...args),
     pathToMediaUrl: (...args) => pathToMediaUrl(...args),
     startLogoHoldPresentation: () => startLogoHoldOnlyPresentation(),
+    onStatusChange: updatePreviewCueUI,
     onLogoHoldDeactivated: () => handleLogoHoldDeactivated(),
   });
 }
@@ -206,7 +207,7 @@ async function handleLogoHoldDeactivated() {
 }
 
 async function resumeStagedPresentationAfterLogoHold() {
-  if (activeMediaWindowContentType === "video") {
+  if (activeMediaWindowContentType === "video" && document.getElementById("autoPlayCtl")?.checked !== false) {
     await send("play-ctl", "play");
     await playLivePreviewMirrorSafely("logo hold release");
   }
@@ -337,12 +338,6 @@ async function releaseOutputHoldsAndGoLiveQueueIndex(index, startTime = 0) {
     showGnomeToast("The selected schedule item is no longer available");
     return false;
   }
-  const isCurrentLiveItem =
-    queueIndexIsCurrentLivePresentation(index) ||
-    queueIndexMatchesCurrentLiveOutput(index);
-  if (!isCurrentLiveItem && !(await confirmLiveSwitchAccepted(item))) return;
-  if (!ownsRequest()) return;
-
   const syncDeferredHoldRelease = isAnyAudienceHoldActive() || logoHoldStagedPlayback;
   const releaseBackground = backgroundOnlyReleaseForTake();
   await releaseOutputHoldsForRecovery({ deferAudienceHoldSend: true });

@@ -392,11 +392,11 @@ test("playing a cue while idle starts the selected schedule item", async () => {
     new URL("../src/control-window/app-renderer.mjs", import.meta.url),
     "utf8",
   );
-  const start = source.indexOf("async function switchQueueItemLiveWithConfirmation(");
+  const start = source.indexOf("async function switchQueueItemLive(");
   const end = source.indexOf("\nasync function onQueueItemActivate", start);
   const switchLive = source.slice(start, end);
-  assert.match(switchLive, /if \(!presentationActive\) \{\s*return takeQueueItemLive\(index, itemStart\)/);
-  assert.doesNotMatch(switchLive, /if \(!presentationActive[\s\S]*onQueueItemActivate/);
+  assert.match(switchLive, /return takeQueueItemLive\(index, itemStart\)/);
+  assert.doesNotMatch(switchLive, /onQueueItemActivate|showRendererConfirm|confirmLiveSwitch/);
 });
 
 test("native decks keep the PowerPoint-like slides workspace", async () => {

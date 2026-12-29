@@ -11,11 +11,16 @@ the Free Software Foundation, either version 3 of the License, or
  * Operator chrome: custom transport controls, volume, IPC, shortcuts, and operating-mode UI.
  */
 
+import { installOperatorSettings, shortcuts } from "./operator-settings.mjs";
 import { installCcliReport } from "./app-ccli-report.mjs";
 import { installMobileRemote } from "./app-remote-bridge.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import {
   LIVE_COMMANDS,
+  newProject,
+  installProjectStatus,
+  populateStageDisplaySelect,
+  remotePptxStepSlide,
   MEDIAPLAYER,
   STREAMPLAYER,
   TEXTPLAYER,
@@ -39,6 +44,7 @@ import {
   bibleLowerThirdOutputActive,
   bibleUiEnabled,
   bindTransportTimeDisplay,
+  captureQueueInsertionPointAfterSelection,
   claimMediaWindowEnd,
   releaseMediaWindowEnd,
   cleanRefs,
@@ -58,6 +64,7 @@ import {
   cueVolumeDirty,
   currentMode,
   currentPreviewCue,
+  liveTakeTarget,
   currentPreviewSourcePath,
   currentQueueIndex,
   currentQueuePreviewItem,
@@ -78,14 +85,16 @@ import {
   extractAndFilterDroppedMediaPaths,
   firstDroppedProjectPath,
   flushAutosaveOnClose,
-  focusableControls,
   getLivePreviewDisplayVolume,
   getPreviewControlMediaElement,
   getPreviewCueDisplayVolume,
   handleMediaPreviewRtcSignal,
   handleMediaWindowClosed,
   hideMediaLibraryWorkspace,
-  handleOutputHoldShortcut,
+  isQueueItemPptx,
+  isScheduleItemCurrentlyPlayable,
+  queueItemCueStartTime,
+  releaseOutputHoldsAndGoLiveQueueIndex,
   handlePlayPause,
   handlePlaybackState,
   handleSongsDatabaseCleared,
@@ -215,7 +224,6 @@ import {
   send,
   sendStageLayer,
   setActiveCueVolume,
-  setCueStartTime,
   setItemThemeRole,
   setMediaCountdownText,
   setNetworkPreviewTransportPaused,
@@ -230,7 +238,6 @@ import {
   startTime,
   stopLowerThirdRendererPreviewCapture,
   streamVolume,
-  switchQueueItemLiveWithConfirmation,
   syncActiveScheduledBiblePresentation,
   syncBiblePreviewOutputScale,
   syncBibleOperatorPreviewState,
@@ -244,7 +251,6 @@ import {
   syncSongOperatorPreviewState,
   syncPreviewStackSurface,
   syncStreamRendererPreviewCapture,
-  syncTrackedPreviewStartTime,
   takeQueueItemLive,
   targetTime,
   timeRemaining,
@@ -299,15 +305,26 @@ function updateHeaderAddMediaButtonVisibility() {
 async function openMediaFilesDialog() {
   if (currentMode !== MEDIAPLAYER) return;
   try {
+    await projectLauncherReady;
+    const schedule = mediaQueue;
+    const insertionPoint = captureQueueInsertionPointAfterSelection();
     const res = await invoke("show-media-files-dialog");
-    if (!res || res.canceled || !res.filePaths?.length) return;
-    enqueuePathsFromFilePicker(res.filePaths);
-    saveMediaFile();
+    if (res?.canceled) return;
+    if (schedule !== mediaQueue || currentMode !== MEDIAPLAYER) {
+      showGnomeToast("The schedule changed. Choose Add Media again to add your files here.");
+      return;
+    }
+    if (!Array.isArray(res?.filePaths) || !res.filePaths.length ||
+        !res.filePaths.every(path => typeof path === "string" && path.length)) {
+      throw new Error("No files were returned. Try choosing the files again.");
+    }
+    enqueuePathsFromFilePicker(res.filePaths, { insertionPoint });
     void recordScheduledMediaPaths(res.filePaths).catch((err) => {
       console.error("Failed to record scheduled media in Recent:", err);
     });
   } catch (err) {
-    console.error(err);
+    console.error("Add Media failed", err);
+    showGnomeToast("Could not add media · " + (err?.message || "Try choosing the files again."));
   }
 }
 
@@ -325,7 +342,37 @@ function installBrowseMediaLibraryButton() {
   });
 }
 
+function reportDisplayConflicts() {
+  const assigned = new Map();
+  for (const [id, role] of [["dspSelct", "Audience"], ["lowerThirdDspSelct", "Lower Third"], ["settingsStageDisplay", "Stage"]]) {
+    if (id === "lowerThirdDspSelct" && !isBibleLowerThirdFeatureEnabled()) continue;
+    const value = document.getElementById(id)?.value;
+    if (value) assigned.set(value, [...(assigned.get(value) || []), role]);
+  }
+  document.getElementById("displayConflicts").textContent = [...assigned.values()]
+    .filter(roles => roles.length > 1).map(roles => roles.join(" and ") + " share a display. Outputs may overlap.").join(" ");
+}
+
 function openSettingsControls() {
+  const stage = document.getElementById("stageDisplaySelect");
+  const mirror = document.getElementById("settingsStageDisplay");
+  void Promise.all([populateDisplaySelect(), populateStageDisplaySelect()]).then(() => {
+    mirror.replaceChildren(...[...stage.options].map(option => option.cloneNode(true)));
+    mirror.value = stage.value;
+    reportDisplayConflicts();
+  }).catch(error => showGnomeToast("Display detection failed · " + error.message));
+  mirror.onchange = () => {
+    stage.value = mirror.value;
+    stage.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  document.getElementById("settingsControls").onchange = reportDisplayConflicts;
+  document.getElementById("identifyDisplays").onclick = async () => {
+    if (isPlaying && !await invoke("show-renderer-message-box", {
+      message: "Display numbers will be visible to the audience for four seconds.",
+      buttons: ["Cancel", "Identify Displays"], defaultId: 0, cancelId: 0,
+    }).then(result => result.response === 1)) return;
+    await invoke("identify-displays");
+  };
   if (!document.getElementById("stageControlsBackdrop")?.hidden) {
     closeStageControls();
   }
@@ -391,27 +438,6 @@ function selectNavigationForQueueItem(item) {
     // contextual PPT/PPTX viewer inside Media, not the native Slides editor.
     navigationState.transition(NAVIGATION_STATES.MEDIA);
   }
-}
-
-function getFocusableControls() {
-  if (!focusableControls) {
-    setSharedRendererState({ focusableControls: controlsOverlay.querySelectorAll(
-      'button, input[type="range"]',
-    ) });
-  }
-  return focusableControls;
-}
-
-function disableTabFocus() {
-  getFocusableControls().forEach((el) => {
-    el.setAttribute("tabindex", "-1");
-  });
-}
-
-function enableTabFocus() {
-  getFocusableControls().forEach((el) => {
-    el.setAttribute("tabindex", "0");
-  });
 }
 
 function modeChangeFixups(error) {
@@ -522,7 +548,7 @@ function setupCustomMediaControls() {
     if (isDragging) {
       return true;
     }
-    return Boolean(videoWrapper?.matches(":hover"));
+    return overlay.dataset.audio === "true" || Boolean(videoWrapper?.matches(":hover, :focus-within"));
   };
 
   const paintTransportControlsTime = (displayEl, seconds) => {
@@ -685,6 +711,27 @@ function setupCustomMediaControls() {
   };
   const paintControlPlayPauseIcon = (mediaEl) => {
     if (!playPauseIcon) return;
+    const localAudio = mediaEl === liveAudio || mediaEl === previewAudio ||
+      (mediaEl === video && audioOnlyFile && !isActiveMediaWindow());
+    const live = mediaEl === liveAudio || previewMediaControlsLiveProjection(mediaEl);
+    const destination = document.getElementById("audioDestination");
+    if (destination) {
+      destination.hidden = !localAudio;
+      destination.textContent = live ? "Live · system audio" :
+        mediaEl.muted ? "Preview · muted" : "Preview Audio · system audio";
+    }
+    const audioInfo = document.getElementById("audioPreviewInfo");
+    if (audioInfo) {
+      audioInfo.hidden = !localAudio || !mediaEl?.src;
+      if (overlay) overlay.dataset.audio = String(!audioInfo.hidden);
+      if (!audioInfo.hidden) {
+        audioInfo.querySelector("strong").textContent =
+          (live ? mediaQueue[currentQueueIndex] : currentPreviewCue()?.item || currentQueuePreviewItem())?.name || "Audio";
+        audioInfo.querySelector("span").textContent = destination.textContent;
+      }
+    }
+    playPauseBtn.title = (controlMediaPaused(mediaEl) ? (live ? "Play Live" : localAudio ? "Preview Audio" : "Play preview") : "Pause");
+    playPauseBtn.setAttribute("aria-label", playPauseBtn.title);
     playPauseIcon.innerHTML = controlMediaPaused(mediaEl)
       ? `<path d="M8 5v14l11-7z"/>`
       : `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
@@ -779,46 +826,17 @@ function setupCustomMediaControls() {
   };
 
   if (videoWrapper && controlsOverlay) {
-    // 1. Initial State: Controls are hidden, so remove them from the tab sequence.
-    disableTabFocus();
-
-    // 2. Event Handlers: Use mouseenter/mouseleave to control the tabindex.
-    // These MUST use `signal` so view rebuilds (which call setup again) do not
-    // stack duplicate handlers and eventually make the UI feel sluggish.
-    videoWrapper.addEventListener(
-      "mouseenter",
-      () => {
-        if (setupCustomMediaControls.mouseLeaveFocusTimer != null) {
-          window.clearTimeout(setupCustomMediaControls.mouseLeaveFocusTimer);
-          setupCustomMediaControls.mouseLeaveFocusTimer = null;
-        }
-        enableTabFocus();
-        const mediaEl = currentControlMedia();
-        if (
-          mediaEl &&
-          (controlMediaDuration(mediaEl) > 0 ||
-            controlMediaHidesTimeline(mediaEl) ||
-            mediaIsNetworkTransport(mediaEl) ||
-            mediaIsNetworkCue(mediaEl))
-        ) {
-          updateControlsForMetadata(mediaEl);
-          updateControlsForTime(mediaEl);
-        }
-      },
-      sig,
-    );
-
-    videoWrapper.addEventListener(
-      "mouseleave",
-      () => {
-        setupCustomMediaControls.mouseLeaveFocusTimer = window.setTimeout(() => {
-          setupCustomMediaControls.mouseLeaveFocusTimer = null;
-          disableTabFocus();
-          closeVolumePopup();
-        }, 300);
-      },
-      sig,
-    );
+    const revealControls = () => {
+      const mediaEl = currentControlMedia();
+      if (!mediaEl) return;
+      updateControlsForMetadata(mediaEl);
+      updateControlsForTime(mediaEl);
+    };
+    videoWrapper.addEventListener("mouseenter", revealControls, sig);
+    videoWrapper.addEventListener("focusin", revealControls, sig);
+    videoWrapper.addEventListener("mouseleave", () => {
+      if (!videoWrapper.matches(":focus-within")) closeVolumePopup();
+    }, sig);
   }
 
   // --- PLAY / PAUSE ---
@@ -834,40 +852,12 @@ function setupCustomMediaControls() {
           await playControlMedia(mediaEl, "custom controls network toggle");
           return;
         }
-        // Audio-only files do not have a separate preview mode: the silent
-        // previewAudio element is just a scrub/cue surface. Pressing Play
-        // here means "present this audio from the queue".
-        if (mediaEl === previewAudio) {
-          const cue = currentPreviewCue();
-          if (cue) {
-            void switchQueueItemLiveWithConfirmation(cue.index, cue.startTime);
-            return;
-          }
-        }
-        // When the current control element is the preview <video> with an
-        // audio-only file and no live presentation is running, treat the play
-        // button as the headerbar "Present" action. Route audio through
-        // liveAudio (the dedicated live output element) rather than playing
-        // the preview video directly — identical to clicking Present.
-        if (
-          mediaEl === video &&
-          !isLocalAppWindowPresentationActive() &&
-          (audioOnlyFile ||
-            isLikelyAudioItem(currentPreviewSourcePath()) ||
-            mediaElementLoadedAudioOnly(
-              video,
-              mediaFile || removeFileProtocol(video.src),
-            ))
-        ) {
-          void playMedia();
-          return;
-        }
         if (previewMediaControlsLiveProjection(mediaEl)) {
           setSharedRendererState({ masterPauseState: false });
           await unPauseMedia({ target: mediaEl });
           await playLivePreviewMirrorSafely("custom controls toggle");
         } else {
-          await playVideoSafely(mediaEl, "custom controls toggle");
+          await playControlMedia(mediaEl, "custom controls toggle");
         }
       } else {
         if (mediaIsNetworkTransport(mediaEl)) {
@@ -1072,13 +1062,6 @@ function setupCustomMediaControls() {
         ) return;
         currentTimeDisplay && paintTransportTimeDisplay(currentTimeDisplay, actualTime);
         updateCueLiveReadout();
-        // A paused audio cue has no playing timeupdate to save its position.
-        // Persist all operator-owned previews, including before first Present.
-        if (!mediaIsNetworkTransport(mediaEl)) {
-          syncTrackedPreviewStartTime(mediaEl, { force: true });
-        } else if (isPreparingSeparateCue()) {
-          setCueStartTime(previewCueIndex, actualTime);
-        }
       });
     },
     sig,
@@ -1115,9 +1098,6 @@ function setupCustomMediaControls() {
       updateControlsForTime(event.target);
       updateCueLiveReadout();
       if (mediaIsNetworkTransport(event.target)) return;
-      if (!event.target.paused) {
-        syncTrackedPreviewStartTime(event.target);
-      }
     },
     sig,
   );
@@ -1126,9 +1106,6 @@ function setupCustomMediaControls() {
     (event) => {
       updateControlsForTime(event.target);
       updateCueLiveReadout();
-      if (!event.target.paused) {
-        syncTrackedPreviewStartTime(event.target);
-      }
     },
     sig,
   );
@@ -1146,9 +1123,6 @@ function setupCustomMediaControls() {
       (event) => {
         updateControlsForTime(event.target);
         updateCueLiveReadout();
-        if (!event.target.paused) {
-          syncTrackedPreviewStartTime(event.target);
-        }
       },
       sig,
     );
@@ -1233,6 +1207,8 @@ function setupCustomMediaControls() {
     clickTarget.addEventListener(
       "click",
       (event) => {
+        // Toolbar clicks must never also toggle the underlying transport.
+        if (event.target.closest("#previewHeading")) return;
         if (isPreviewWorkspaceOverlayVisible()) {
           event.stopPropagation();
           return;
@@ -1246,16 +1222,6 @@ function setupCustomMediaControls() {
             if (mediaIsNetworkTransport(mediaEl)) {
               void playControlMedia(mediaEl, "network preview click toggle");
               event.stopPropagation();
-              return;
-            }
-            if (
-              mediaEl === video &&
-              !isLocalAppWindowPresentationActive() &&
-              (audioOnlyFile ||
-                isLikelyAudioItem(currentPreviewSourcePath()) ||
-                mediaElementLoadedAudioOnly(video, mediaFile || video.src))
-            ) {
-              void playMedia();
               return;
             }
             if (previewMediaControlsLiveProjection(mediaEl)) {
@@ -1763,6 +1729,7 @@ function installIPCHandler() {
     }
   });
   on("window-maximized", handleWindowMax);
+  on("open-operator-settings", () => document.getElementById("openSettingsBtn")?.click());
 
 }
 
@@ -1773,6 +1740,7 @@ function updateDynUI() {
     // The button now wraps an icon + label; write only into the label span
     // so the SVG glyphs survive each state change. The `data-playing`
     // attribute drives which icon (▶ vs ■) is visible via CSS.
+    playButton.title = isPlaying ? "Stop the presentation" : "Take the selected item live";
     playButton.dataset.playing = isPlaying ? "true" : "false";
     playButton.disabled = presentationStartInProgress;
     playButton.setAttribute(
@@ -1781,9 +1749,9 @@ function updateDynUI() {
     );
     const label = document.getElementById("mediaWindowPlayButtonLabel");
     if (label) {
-      label.textContent = isPlaying ? "Stop" : "Present";
+      label.textContent = isPlaying ? "Stop" : audioOnlyFile ? "Play Live" : "Take Live";
     } else {
-      playButton.textContent = isPlaying ? "Stop" : "Present";
+      playButton.textContent = isPlaying ? "Stop" : "Take Live";
     }
   }
   updateClearLiveTextButtonState();
@@ -1794,15 +1762,6 @@ function updateDynUI() {
   document.querySelectorAll("#dspSelct, #dspSelctStreams").forEach((sel) => {
     sel.disabled = isPlaying && audioOnlyFile;
   });
-  if (document.getElementById("autoPlayCtl")) {
-    const iM = isImg(mediaFile);
-    if ((isPlaying && audioOnlyFile) || iM) {
-      document.getElementById("autoPlayCtl").checked = true;
-    }
-    document.getElementById("autoPlayCtl").disabled =
-      (isPlaying && audioOnlyFile) || iM;
-  }
-
   // Presentation status and queue badges (Live / Cued) mirror `isPlaying`
   // and related flags. Keep them in sync at one choke point so callers
   // don't have to remember to refresh the sidebar after flipping playback
@@ -2153,83 +2112,98 @@ function setSBFormMediaPlayer() {
   );
 }
 
+function contextualHelpSection() {
+  if (document.getElementById("networkItemDialog")?.open) return "network-items";
+  if (document.getElementById("settingsControlsBackdrop")?.hidden === false) return "themes-preferences";
+  if (document.getElementById("stageControlsBackdrop")?.hidden === false) return "outputs-alerts-stage";
+  if (document.getElementById("mobileRemote")?.open) return "mobile-remote";
+  if (document.getElementById("ccliReport")?.open) return "songs-workspace";
+  if (document.getElementById("liveLayersBackdrop")?.hidden === false ||
+      document.getElementById("audienceOutputDialog")?.open) return "outputs-alerts-stage";
+  if (document.activeElement?.closest("#mediaQueueList, #queueStartControls")) return "media-queue";
+  return ({ songs: "songs-workspace", bible: "bible-workspace", slides: "slides-powerpoint",
+    stage: "outputs-alerts-stage", settings: "themes-preferences" })[navigationState.state] ||
+    (isPlaying ? "presentation-workflow" : "media-queue");
+}
+
 function shortcutHandler(event) {
   if (event.defaultPrevented || event.isComposing) return;
   const target = event.target;
-  if (["Enter", "Escape"].includes(event.key) && target?.closest?.("#slidesWorkspace")) return;
-  const editing = target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-  const liveCommand = editing || event.key === "F8" ? null : commandForShortcut(event);
-  if (liveCommand) {
-    event.preventDefault();
-    void executeLiveCommand(liveCommand).catch((error) => {
-      console.error("Failed to execute live command:", error);
-      showGnomeToast(error?.message || "The live command failed");
-    });
+  const editing = target?.isContentEditable || target?.closest?.('input, textarea, select, [role="textbox"]');
+  const interactive = editing || target?.closest?.('button, a, summary, [role="button"], [role="tab"], [role="listbox"], [data-queue-index]');
+  const menu = [...document.querySelectorAll('#gtkDropdownMenu:not(.hidden), [role="menu"]')]
+    .find(el => el.getClientRects().length);
+  if (menu) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (menu.matches(":popover-open")) menu.hidePopover();
+      else if (menu.id === "gtkDropdownMenu") menu.classList.add("hidden");
+      else menu.hidden = true;
+    }
     return;
   }
-  if (handleOutputHoldShortcut(event)) return;
-  if (event.key === "F1" || event.code === "F1") {
-    invoke("open-help-window");
+  const modalOpen = [...document.querySelectorAll('[role="dialog"], dialog[open], #songFolderPrompt')]
+    .some(el => el.getClientRects().length);
+  const songEditor = isSongsWorkspaceVisible() && document.getElementById("songEditorDrawer")?.hidden === false;
+  const slideEditor = navigationState.state === NAVIGATION_STATES.SLIDES;
+  const command = commandForShortcut(event, shortcuts);
+  const alertCommand = command?.startsWith("alert.") || command?.startsWith("stageMessage.");
+  if (alertCommand && !(interactive && event.key === "Enter") && (!modalOpen || target?.closest?.("#liveLayersControls, #stageControls")) &&
+      (!editing || /^F\d+$/.test(event.key))) {
+    event.preventDefault();
+    void executeLiveCommand(command).catch(error => showGnomeToast(error.message));
+    return;
   }
-  if (
-    (event.key === "F5" || event.code === "F5") &&
-    !isActiveMediaWindow() &&
-    !playingMediaAudioOnly
-  ) {
-    playMedia();
-  }
-  const modalOpen =
-    document.getElementById("settingsControlsBackdrop")?.hidden === false ||
-    document.getElementById("stageControlsBackdrop")?.hidden === false ||
-    document.getElementById("liveLayersBackdrop")?.hidden === false ||
-    document.getElementById("songFolderPrompt")?.hidden === false ||
-    Boolean(document.querySelector("dialog[open]"));
-  if (
-    !modalOpen &&
-    (event.key === "Escape" || event.code === "Escape") &&
-    closeSongSlidesOverview({ restoreFocus: true })
-  ) {
+  if (event.key === "Escape" && !event.repeat && !document.querySelector("dialog[open]") &&
+      document.getElementById("songSlidesOverviewOverlay")?.hidden === false &&
+      closeSongSlidesOverview({ restoreFocus: true })) {
     event.preventDefault();
     return;
   }
-  if (
-    !editing &&
-    !event.repeat &&
-    !modalOpen &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    !event.altKey &&
-    (event.key === "g" || event.key === "G") &&
-    isSongsWorkspaceVisible() &&
-    document.getElementById("songEditorDrawer")?.hidden !== false
-  ) {
+  if (modalOpen) return;
+  if (event.key === "Escape") {
+    if (event.repeat) return;
+    if (songEditor) {
+      event.preventDefault();
+      document.getElementById("songEditorCancelBtn")?.click();
+    } else if (editing || slideEditor) target.blur?.();
+    else if (isActiveMediaWindow() || playingMediaAudioOnly) {
+      event.preventDefault();
+      void playMedia();
+    }
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    const key = event.key.toLowerCase();
+    if (event.repeat) return;
+    if (key === "s") {
+      event.preventDefault();
+      if (event.shiftKey) void saveProjectAsDialog();
+      else if (songEditor) document.getElementById("songEditorSaveBtn")?.click();
+      else if (navigationState.state === NAVIGATION_STATES.SLIDES) document.getElementById("slidesSaveDeckBtn")?.click();
+      else void saveProject();
+      return;
+    }
+    if (key === "o") { event.preventDefault(); void openProjectDialog(); return; }
+    if (key === "n") { event.preventDefault(); document.getElementById("menuNewProject")?.click(); return; }
+    if (key === "q") { close(); return; }
+    if (!editing && !songEditor && !slideEditor && ["z", "y"].includes(key)) {
+      event.preventDefault();
+      document.getElementById(key === "y" || event.shiftKey ? "redoSchedule" : "undoSchedule")?.click();
+      return;
+    }
+  }
+  if (editing || songEditor || slideEditor || event.repeat || (interactive && event.key === "Enter")) return;
+  if (command) {
+    event.preventDefault();
+    void executeLiveCommand(command).catch(error => showGnomeToast(error?.message || "The live command failed"));
+  } else if (event.key === "F5") {
+    event.preventDefault();
+    if (!isActiveMediaWindow() && !playingMediaAudioOnly) void playMedia();
+  } else if (!modalOpen && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      event.key.toLowerCase() === "g" && isSongsWorkspaceVisible()) {
     event.preventDefault();
     void toggleSongSlidesOverview().catch(console.error);
-    return;
-  }
-  if (
-    (event.key === "Escape" || event.code == "Escape") &&
-    (isActiveMediaWindow() || audioOnlyFile)
-  ) {
-    playMedia();
-  }
-  if (event.ctrlKey || event.metaKey) {
-    if (event.key === "o" || event.key === "O") {
-      void openProjectDialog();
-    }
-
-    if (event.key === "s" || event.key === "S") {
-      event.preventDefault();
-      if (event.shiftKey) {
-        void saveProjectAsDialog();
-      } else {
-        void saveProject();
-      }
-    }
-
-    if (event.key === "q" || event.key === "Q") {
-      close();
-    }
   }
 }
 
@@ -2250,12 +2224,20 @@ async function executeLiveCommand(command) {
   if (command === LIVE_COMMANDS.BLACK) return toggleBlackScreen();
   if (command === LIVE_COMMANDS.LOGO) return toggleLogoHold();
   if (command === LIVE_COMMANDS.GO_LIVE) {
-    const cue = currentPreviewCue();
-    if (cue && queueIndexInRange(cue.index)) return takeQueueItemLive(cue.index, cue.startTime || 0);
-    return playMedia();
+    const cue = liveTakeTarget();
+    if (cue && isScheduleItemCurrentlyPlayable(cue.item)) {
+      return releaseOutputHoldsAndGoLiveQueueIndex(cue.index, cue.startTime);
+    }
+    if (!isPlaying) return playMedia();
+    return;
   }
   const direction = command === LIVE_COMMANDS.NEXT ? 1 : command === LIVE_COMMANDS.PREVIOUS ? -1 : 0;
   if (!direction) return;
+  const item = mediaQueue[currentQueueIndex];
+  if (isActiveMediaWindow() && isQueueItemPptx(item) && activeMediaWindowContentType === "pptx") {
+    const step = await remotePptxStepSlide(item, currentQueueIndex, direction);
+    if (step.code !== "no_more" || mediaQueue[currentQueueIndex] !== item || !isActiveMediaWindow()) return;
+  }
   const textButton = activeMediaWindowContentType === "song"
     ? document.getElementById(direction > 0 ? "songNextSecBtn" : "songPrevSecBtn")
     : activeMediaWindowContentType === "bible"
@@ -2268,7 +2250,7 @@ async function executeLiveCommand(command) {
   const index = direction > 0
     ? nextPlayableQueueIndexAfter(currentQueueIndex)
     : previousPlayableQueueIndexBefore(currentQueueIndex);
-  if (index >= 0) return takeQueueItemLive(index, 0);
+  if (index >= 0) return takeQueueItemLive(index, queueItemCueStartTime(mediaQueue[index]));
 }
 
 function modeSwitchHandler(event) {
@@ -2298,6 +2280,13 @@ function installEvents() {
     { passive: true },
   );
 
+  document.addEventListener("keydown", event => {
+    if (event.key === "F1") {
+      event.preventDefault();
+      if (!event.repeat) void invoke("open-help-window", contextualHelpSection());
+    }
+    if (event.repeat && ["Enter", " "].includes(event.key) && event.target.closest?.("button")) event.preventDefault();
+  }, true);
   document.addEventListener("keydown", shortcutHandler);
   document
     .querySelector("form")
@@ -2348,33 +2337,6 @@ function installPreviewEventHandlers() {
   }) });
 }
 
-function installAdaptiveHeaderTitleSpacing() {
-  const header = document.querySelector(".headerbar");
-  const end = header?.querySelector(":scope > .headerbar-end");
-  const title = header?.querySelector(":scope > #WindowTitle");
-  if (!header || !end || !title || header.dataset.titleSpacingBound === "1") {
-    return;
-  }
-  header.dataset.titleSpacingBound = "1";
-  let frame = null;
-  const updateInset = () => {
-    frame = null;
-    const headerRect = header.getBoundingClientRect();
-    const endRect = end.getBoundingClientRect();
-    const rightInset = Math.max(0, headerRect.right - endRect.left);
-    const safeInset = Math.ceil(rightInset + 12);
-    header.style.setProperty("--headerbar-title-end-inset", `${safeInset}px`);
-  };
-  const scheduleUpdate = () => {
-    if (frame !== null) return;
-    frame = requestAnimationFrame(updateInset);
-  };
-  const resizeObserver = new ResizeObserver(scheduleUpdate);
-  resizeObserver.observe(header);
-  resizeObserver.observe(end);
-  scheduleUpdate();
-}
-
 let projectLauncherReady;
 
 function initializeProjectLauncher() {
@@ -2409,8 +2371,7 @@ function initializeProjectLauncher() {
 async function loadOpMode(mode) {
   const execute = async () => {
     try {
-      installAdaptiveHeaderTitleSpacing();
-      // Show loading indicator
+          // Show loading indicator
       const loadingDiv = document.createElement("div");
       loadingDiv.id = "loading-indicator";
       loadingDiv.style.cssText = `
@@ -2459,6 +2420,14 @@ async function loadOpMode(mode) {
       // Remove loading indicator
       loadingDiv.remove();
 
+      installOperatorSettings();
+      document.getElementById("menuNewProject").onclick = newProject;
+      installProjectStatus();
+      // The media form is rebuilt when switching modes.
+      document.addEventListener("click", event => {
+        if (!event.target.closest?.("#takeLiveCue")) return;
+        executeLiveCommand(LIVE_COMMANDS.GO_LIVE).catch(error => showGnomeToast(error.message));
+      });
       // Hamburger menu setup
       const hamburgerButton = document.getElementById("hamburgerMenuButton");
       const dropdownMenu = document.getElementById("gtkDropdownMenu");
@@ -2695,16 +2664,12 @@ export {
   closeSettingsControls,
   closeVolumePopup,
   consumePendingCueVolume,
-  disableTabFocus,
-  enableTabFocus,
   executeLiveCommand,
   getAudioDevices,
   getCachedPlatformOS,
-  getFocusableControls,
   gtkUpdateVolIcon,
   handleVolumeChange,
   handleWindowMax,
-  installAdaptiveHeaderTitleSpacing,
   installEvents,
   installIPCHandler,
   installMediaOpenButton,

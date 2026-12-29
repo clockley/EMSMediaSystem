@@ -136,6 +136,7 @@ function audioHarness({ fileBacked, resolvePath, play }) {
     play,
   };
   const context = {
+    document: { getElementById: () => null },
     audioOnlyFile: false,
     currentQueueIndex: 0,
     liveStartToken: 0,
@@ -257,7 +258,7 @@ test("preview clicks during startup leave the live item alone and cue only the l
       isLocalAppWindowPresentationActive: () => false, isQueuePresentationActive: () => started,
       isAudienceLogoHoldActive: () => false, isAnyAudienceHoldActive: () => false,
       setSelectedQueueAnchor() {}, hideMediaLibraryWorkspaceForSchedulePreview() {},
-      syncPreviewStackSurface() {},
+      syncPreviewStackSurface() {}, beginSchedulePreviewChange() {},
       loadQueueItemIntoPreviewCue: async index => cues.push(queue[index]),
       loadQueueItemIntoControlWindow: assert.fail,
     });

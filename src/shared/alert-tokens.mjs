@@ -20,7 +20,7 @@ function formatDuration(milliseconds, allowOverrun = false) {
 
 export function normalizeAlertTemplate(input = {}) {
   const name = String(input.name || "").trim().slice(0, 100);
-  const message = String(input.message || "").trim().slice(0, 1000);
+  const message = String(input.message || "").trim().slice(0, 500);
   if (!name || !message) throw new TypeError("Alert templates require a name and message");
   return {
     schema: ALERT_TEMPLATE_SCHEMA,

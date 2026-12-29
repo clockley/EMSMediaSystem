@@ -179,6 +179,11 @@ window.runSlideWorkspaceTests = async (slides, shortcutHandler, generateMediaFor
   await run("multi-digit inspector edits keep focus and rotated text saves its original frame", async () => {
     await slides.createNewDeck();
     document.execCommand("insertText", false, "Slide text");
+    // The inspector belongs to Advanced mode. The harness mounts just the editor.
+    const workspace = document.getElementById("slidesWorkspace");
+    assert(workspace.dataset.mode === "basic", "expected the simple editor on startup");
+    document.getElementById("slideEditorMode").value = "advanced";
+    workspace.dataset.mode = "advanced";
     const padding = input("slidesInspPadding", "1");
     document.execCommand("insertText", false, "0");
     assert(document.activeElement === padding && text().style.padding === 10, "padding input lost focus");

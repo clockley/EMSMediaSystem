@@ -33,13 +33,14 @@ const embeddedDeck = {
   missing: true,
 };
 
-test("disabled Bible UI hides Bible items and leaves other items visible", () => {
+test("disabled Bible UI keeps Scripture visible but excludes it from playback", () => {
   assert.equal(isScheduleItemVisible(bible, { bibleUiEnabled: true }), true);
-  assert.equal(isScheduleItemVisible(bible, { bibleUiEnabled: false }), false);
+  assert.equal(isScheduleItemVisible(bible, { bibleUiEnabled: false }), true);
+  assert.equal(isScheduleItemPlayable(bible, { bibleUiEnabled: false }), false);
   assert.equal(isScheduleItemVisible(song, { bibleUiEnabled: false }), true);
 });
 
-test("schedule advance skips hidden Bible items and missing media", () => {
+test("schedule advance skips disabled Bible items and missing media", () => {
   const items = [song, section, bible, missing, video];
   assert.equal(isScheduleSectionItem(section), true);
   assert.equal(isScheduleItemVisible(section), true);

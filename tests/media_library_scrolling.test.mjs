@@ -336,13 +336,13 @@ test("taking a schedule item live leaves Media browse and shows the presenting p
   assert.match(live, /syncPreviewStackSurface\(\)/);
 });
 
-test("Schedule selection pulses grey while Media library is open", async () => {
+test("Schedule selection stays visible without pulsing while Media library is open", async () => {
   const workspace = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const css = await readFile(new URL("../src/main.css", import.meta.url), "utf8");
   assert.match(workspace, /function syncScheduleSelectionForLibraryMode\(/);
   assert.match(workspace, /is-media-library-open/);
   assert.match(css, /\.queue-section\.is-media-library-open \.queue-item\.is-selected/);
-  assert.match(css, /@keyframes queue-selection-library-pulse/);
+  assert.doesNotMatch(css, /animation: queue-selection-library-pulse/);
 });
 
 test("Browse Media button in the headerbar toggles the media library", async () => {

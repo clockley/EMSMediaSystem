@@ -78,9 +78,8 @@ import {
   createMediaWindow,
   createScripturePresentationMachine,
   currentBibleBackgroundVideoSync,
-  currentLivePresentationLabel,
   currentLiveQueueItem,
-  currentLiveQueueItemForSwitchPrompt,
+  matchingLiveQueueItem,
   currentMode,
   currentPreviewCue,
   currentQueueIndex,
@@ -183,7 +182,7 @@ import {
   songLowerThirdState,
   stopLowerThirdRendererPreviewCapture,
   stopStreamRendererPreviewCapture,
-  switchQueueItemLiveWithConfirmation,
+  switchQueueItemLive,
   syncBiblePreviewOutputScale,
   syncConfidenceMonitorCarousel,
   syncLowerThirdFeatureAvailability,
@@ -1221,7 +1220,7 @@ function isScripturePresentationLive() {
   if (isBiblePresentationActive()) return true;
   if (bibleShowNowModeActive) return true;
   if (isBibleLowerThirdFeatureEnabled() && bibleLowerThirdOutputActive) return true;
-  const liveItem = currentLiveQueueItemForSwitchPrompt();
+  const liveItem = matchingLiveQueueItem();
   return Boolean(liveItem && isQueueItemBible(liveItem));
 }
 
@@ -1691,7 +1690,7 @@ function liveBibleAudienceVerseNumbers() {
 function syncBibleShowNowButton(live) {
   const button = document.getElementById("bibleShowNowBtn");
   if (!button) return;
-  button.textContent = live ? "Live" : "Show Now";
+  button.textContent = live ? "Live" : "Take Live";
   button.disabled = live;
   button.classList.toggle("is-live-status", live);
   button.title = live
@@ -2433,7 +2432,7 @@ async function advanceToNextScheduledBibleText() {
   });
   renderQueue();
   saveMediaFile();
-  await switchQueueItemLiveWithConfirmation(currentNextIndex);
+  await switchQueueItemLive(currentNextIndex);
   return true;
 }
 
@@ -2626,7 +2625,7 @@ function ensureRecentScriptureContextMenu() {
   menu.setAttribute("role", "menu");
   menu.hidden = true;
   menu.innerHTML = `
-    <button type="button" role="menuitem" data-recent-scripture-action="show">Show Now</button>
+    <button type="button" role="menuitem" data-recent-scripture-action="show">Take Live</button>
     <button type="button" role="menuitem" data-recent-scripture-action="schedule">Add to Schedule</button>
   `;
   menu.addEventListener("pointerdown", (event) => event.stopPropagation());
@@ -2942,45 +2941,9 @@ async function presentBibleSelectionFromDoubleClick(verseNumber, fallbackText) {
     });
   if (!previewApplied) return;
 
-  const presentationActive =
-    isQueuePresentationActive() ||
-    isActiveMediaWindow() ||
-    isLocalAppWindowPresentationActive() ||
-    Boolean(isPlaying);
-  if (!presentationActive) {
-    await showBibleTextNow();
-    return;
-  }
-  // The live output already mirrors this selection (show-now mode, or editing the
-  // live queue scripture in place); setBiblePreviewText() handled the update.
   if (biblePreviewMirrorsLiveOutput()) return;
-
-  // A scripture is live but it isn't this selection (e.g. an unrelated live queue
-  // verse): take the new selection live in place. No prompt for scripture swaps.
-  if (isScripturePresentationLive()) {
-    await showBibleTextNow();
-    return;
-  }
-
-  // Something other than a scripture is live: confirm before interrupting it.
-  const liveLabel = currentLivePresentationLabel();
-  const accepted = await showRendererConfirm(
-    liveLabel
-      ? `Switch the live presentation from "${liveLabel}" to "${reference}"?`
-      : `Switch the current presentation to "${reference}"?`,
-    {
-      title: "Switch live presentation?",
-      confirmLabel: "Switch",
-    },
-  );
-  if (!accepted) return;
-  // The confirmation is about this exact preview. Do not let a newer Bible
-  // selection inherit an earlier confirmation and unexpectedly take over the
-  // live output.
-  if (
-    !bibleVerseSelectionRequestMatchesCurrent(selectionRequest) ||
-    bibleDesignerState.reference !== reference
-  ) return;
+  if (!bibleVerseSelectionRequestMatchesCurrent(selectionRequest) ||
+      bibleDesignerState.reference !== reference) return;
   await showBibleTextNow();
 }
 
@@ -5041,7 +5004,7 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
         audienceStarted = true;
         setSharedRendererState({ isPlaying: true });
         setSharedRendererState({ isQueuePlaying: false });
-        setSharedRendererState({ bibleShowNowModeActive: true });
+        setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
         clearSongShowNowPresentation();
         updateDynUI();
         renderQueue();
@@ -5081,7 +5044,7 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
     setSharedRendererState({ activeMediaWindowContentType: audienceStarted ? "bible" : null });
     setSharedRendererState({ isPlaying: true });
     setSharedRendererState({ isQueuePlaying: false });
-    setSharedRendererState({ bibleShowNowModeActive: true });
+    setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
     clearSongShowNowPresentation();
     setSharedRendererState({ isActiveMediaWindowCache: audienceStarted });
     updateDynUI();
@@ -5357,7 +5320,7 @@ function ensureBibleTextContextMenu() {
   menu.hidden = true;
   menu.innerHTML = `
     <button type="button" role="menuitem" data-bible-text-action="browse">Browse Chapter</button>
-    <button type="button" role="menuitem" data-bible-text-action="show">Show Now</button>
+    <button type="button" role="menuitem" data-bible-text-action="show">Take Live</button>
     <button type="button" role="menuitem" data-bible-text-action="add">Add to Schedule</button>
     <button type="button" role="menuitem" data-bible-text-action="add-selected">Add Selected Verses to Schedule</button>
     <button type="button" role="menuitem" data-bible-text-action="add-each">Add Each Verse Separately</button>
@@ -6734,12 +6697,12 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
     });
     if (missingVersion) {
       const approved = await invoke("get-setting", "useInstalledEasyWorshipBibles") === true;
-      if (approved || await bibleAPI.hasEasyWorshipInstallation()) {
-        if (!approved && !interactive) return false;
-        // Join an in-flight opt-in even if its preference has already been saved.
+      if (approved || (interactive && await bibleAPI.hasEasyWorshipInstallation())) {
+        // An installation declined by the operator still leaves the reading unavailable.
         await invoke("request-installed-easyworship-bibles");
-        if (await invoke("get-setting", "useInstalledEasyWorshipBibles") !== true) return false;
-        availableVersions = await readVersions();
+        if (await invoke("get-setting", "useInstalledEasyWorshipBibles") === true) {
+          availableVersions = await readVersions();
+        }
       }
     }
   } catch (err) {
@@ -6747,13 +6710,25 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
     return false;
   }
 
-  const unavailableVersions = new Set();
+  const unavailableVersions = new Set(bibleItems
+    .filter(item => mediaQueue.includes(item))
+    .map(item => projectBibleReferenceEntryForQueueItem(item))
+    .filter(entry => entry.reference)
+    .map(entry => normalizedProjectBibleVersion(entry.version))
+    .filter(version => version && !availableVersions.has(version)));
+  const replace = unavailableVersions.size && availableVersions.has("KJV") && await showRendererConfirm(
+    "Replace unavailable translations with KJV in this project?", {
+      title: "Unavailable Bible translations",
+      detail: [...unavailableVersions].join(", ") + ". Keep the requested translations to leave these readings disabled until the Bibles are available.",
+      cancelLabel: "Keep requested", confirmLabel: "Use KJV",
+    });
   let changed = false;
   bibleItems.forEach((item) => {
     if (!mediaQueue.includes(item)) return;
     const entry = projectBibleReferenceEntryForQueueItem(item);
     if (!entry.reference) return;
     const version = normalizedProjectBibleVersion(entry.version);
+    delete item.unavailableTranslation;
     if (availableVersions.has(version)) {
       item.path = bibleQueuePath(entry.reference, version);
       item.name = projectBibleQueueName(entry);
@@ -6763,8 +6738,10 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
       return;
     }
 
-    if (!availableVersions.has("KJV")) return;
-    unavailableVersions.add(version);
+    if (!replace || !unavailableVersions.has(version)) {
+      item.unavailableTranslation = true;
+      return;
+    }
     const fallbackEntry = projectBibleReferenceOnlyEntry({
       ...entry,
       version: "KJV",
@@ -6796,7 +6773,8 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
     }
   }
   if (shouldWarn) {
-    showGnomeToast("Some Bible translations are not available. Falling back to KJV.", 5000);
+    renderQueue();
+    showGnomeToast(changed ? "Selected readings changed to KJV" : "Translation unavailable · requested readings kept and disabled", 5000);
   }
   return shouldWarn;
 }

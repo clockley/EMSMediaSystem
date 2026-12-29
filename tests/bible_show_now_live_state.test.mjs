@@ -20,6 +20,7 @@ test("double-clicking a verse while idle starts Show Now with the selected text"
       Object.assign(state, { reference, text });
       return true;
     },
+    biblePreviewMirrorsLiveOutput: () => false,
     isQueuePresentationActive: () => false,
     isActiveMediaWindow: () => false,
     isLocalAppWindowPresentationActive: () => false,

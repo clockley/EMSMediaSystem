@@ -70,7 +70,7 @@ import {
   remoteSongOrDeckStepSlide,
   setSelectedQueueAnchor,
   showGnomeToast,
-  switchQueueItemLiveWithConfirmation,
+  switchQueueItemLive,
 } from "./app-renderer.mjs";
 import {
   selectedQueueIndexForDisplay,
@@ -381,7 +381,7 @@ export function installMobileRemote({ invoke, on, send }) {
         if (!isRemoteDisplayable(item)) return reply({ ok: false, code: "not_displayable" });
         if (!queueIndexIsLiveForDisplay(index)) return reply({ ok: false, code: "not_live" });
         // The header button reads "Stop" exactly while isPlaying; pressing it
-        // when it reads "Present" would start something instead.
+        // when idle would start a presentation.
         if (!isPlaying) return reply({ ok: false, code: "unavailable" });
         await playMedia(); // the operator's own Stop path
         const ended = await waitForPresentation(() => {
@@ -392,8 +392,8 @@ export function installMobileRemote({ invoke, on, send }) {
       }
       if (payload.action === "display") {
         if (!isRemoteDisplayable(item)) return reply({ ok: false, code: "not_displayable" });
-        // The phone already asked before sending this, so the desktop does not ask again.
-        await switchQueueItemLiveWithConfirmation(index, 0, { skipSwitchConfirm: true });
+        // The phone controls confirmation for Show Next.
+        await switchQueueItemLive(index);
         const nowIndex = mediaQueue.indexOf(item);
         const live = nowIndex >= 0 && queueIndexIsLiveForDisplay(nowIndex);
         return reply(live ? { ok: true } : { ok: false, code: "unavailable" });
@@ -553,7 +553,7 @@ export function installMobileRemote({ invoke, on, send }) {
         if (!prep.ok) return prep;
         const preparedIndex = mediaQueue.indexOf(item);
         if (preparedIndex < 0) return { ok: false, code: "not_found" };
-        await switchQueueItemLiveWithConfirmation(preparedIndex, 0, { skipSwitchConfirm: true });
+        await switchQueueItemLive(preparedIndex);
         const nowIndex = mediaQueue.indexOf(item);
         const live = nowIndex >= 0 && queueIndexIsLiveForDisplay(nowIndex);
         return live ? { ok: true } : { ok: false, code: "unavailable" };
@@ -694,6 +694,8 @@ export function installMobileRemote({ invoke, on, send }) {
 
   function showRemoteDialog() {
     if (!dialog.open) dialog.showModal();
+    const requests = document.getElementById("remoteRequests");
+    if (requests) requests.hidden = true;
     renderPairing();
   }
 
@@ -730,10 +732,19 @@ export function installMobileRemote({ invoke, on, send }) {
     const pending = next.devices.filter((d) => d.status === "pending");
     const fresh = pending.filter((d) => !announcedPending.has(d.deviceId));
     announcedPending = new Set(pending.map((d) => d.deviceId));
-    if (fresh.length > 0 && !dialog.open) {
-      showGnomeToast(`${fresh[0].name} wants to connect`);
-      showRemoteDialog();
+    const requests = document.getElementById("remoteRequests");
+    if (requests) {
+      requests.hidden = !pending.length || dialog.open;
+      requests.replaceChildren();
+      for (const device of pending) {
+        const row = document.createElement("div");
+        row.append(text("span", device.name + " requests remote control", "mobile-remote__name"),
+          actionButton("Decline", () => invoke("remote:reject", device.deviceId)),
+          actionButton("Approve", () => invoke("remote:approve", device.deviceId), "suggested-action"));
+        requests.append(row);
+      }
     }
+    if (fresh.length > 0 && !dialog.open && !isPlaying) showRemoteDialog();
   }
 
   toggle.addEventListener("click", async () => {
@@ -779,6 +790,8 @@ export function installMobileRemote({ invoke, on, send }) {
   linkInput.addEventListener("focus", () => linkInput.select());
   dialog.addEventListener("close", () => {
     if (!dialog.open) clearTimeout(pairingTimer);
+    const requests = document.getElementById("remoteRequests");
+    if (requests) requests.hidden = dialog.open || !requests.childElementCount;
   });
   window.addEventListener("focus", checkPairing);
   document.addEventListener("visibilitychange", checkPairing);

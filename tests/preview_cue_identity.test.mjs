@@ -285,7 +285,7 @@ test("pending media refresh follows the item and reloads the surface that owns i
 
   const switchLive = functionSource(
     renderer,
-    "async function switchQueueItemLiveWithConfirmation(",
+    "async function switchQueueItemLive(",
     "async function onQueueItemActivate(",
   );
   assert.match(switchLive, /ensurePendingMediaUpdateApproved\(index, item\)/);
@@ -362,7 +362,7 @@ test("next scheduled Scripture resolves and takes the same item after reordering
   const currentLookup = advance.indexOf("mediaQueue.indexOf(nextItem)", lookup);
   assert.ok(lookup >= 0 && currentLookup > lookup);
   assert.match(advance, /Object\.assign\(nextItem/);
-  assert.match(advance, /switchQueueItemLiveWithConfirmation\(currentNextIndex\)/);
+  assert.match(advance, /switchQueueItemLive\(currentNextIndex\)/);
   assert.doesNotMatch(advance, /mediaQueue\[nextIndex\] =/);
 });
 
@@ -734,7 +734,7 @@ test("live detection distinguishes YouTube videos and duplicate PowerPoint cues"
   vm.runInContext([
     functionSource(renderer, "function normalizeMediaPathForCompare(", "function mediaPathMatchesCurrentLiveMedia("),
     functionSource(renderer, "function mediaSourcesMatch(", "function setMediaLoopEnabled("),
-    functionSource(renderer, "function queueIndexMatchesCurrentLiveOutput(", "function currentLiveQueueItemForSwitchPrompt("),
+    functionSource(renderer, "function queueIndexMatchesCurrentLiveOutput(", "function matchingLiveQueueItem("),
   ].join("\n"), context);
   assert.equal(context.queueIndexMatchesCurrentLiveOutput(1), false);
   context.normalizeLiveEdgeQueueItemsForSources(mediaQueue[0].path);

@@ -52,7 +52,6 @@ import {
   closeSongFolderPrompt,
   closeSongSlidesOverview,
   closeStageControls,
-  commandForShortcut,
   commitBibleDesignerRenderState,
   createNewDeck,
   currentDeck,
@@ -72,7 +71,6 @@ import {
   ensureSongFolder,
   ensureSongsBrowserLoaded,
   ensureStageOutput,
-  executeLiveCommand,
   getBibleDesignerStyle,
   getPathForFile,
   handleLiveLayersTabKeydown,
@@ -215,6 +213,7 @@ import {
   updateCurrentSlideTransitionFromControls,
   updateScheduleSongsWithUpdatedSong,
   updateStageStatusUi,
+  updateAlertsSnapshot,
   useQuickAlertMessage,
   video,
 } from "./app-renderer.mjs";
@@ -585,7 +584,7 @@ function showSongsWorkspace(options = {}) {
 
 function hideSongsWorkspace() {
   // Cancel pending opens even when the drawer has not become visible yet.
-  closeSongEditor();
+  closeSongEditor({ preserveDraft: true });
   closeSongSlidesOverview({ restoreFocus: false });
   const workspace = document.getElementById("songsWorkspace");
   if (workspace) workspace.hidden = true;
@@ -602,6 +601,13 @@ function showSlidesWorkspace() {
   hideBibleWorkspace();
   hideSongsWorkspace();
   workspace.hidden = false;
+  if (workspace.dataset && !workspace.dataset.libraryInitialized) {
+    workspace.dataset.libraryInitialized = "true";
+    if (workspace.clientWidth > 0 && workspace.clientWidth < 960) {
+      workspace.classList.add("is-library-collapsed");
+      document.getElementById("slidesToggleLibraryBtn")?.setAttribute("aria-pressed", "false");
+    }
+  }
   navigationState.transition(NAVIGATION_STATES.SLIDES);
   document.getElementById("previewEmptyState")?.setAttribute("hidden", "");
   document.getElementById("customControls")?.style.setProperty("visibility", "hidden");
@@ -808,10 +814,16 @@ function installBibleMediaControls() {
     tab.addEventListener("click", () => selectLiveLayersPage(tab.dataset.liveLayerTab, { focus: true }));
     tab.addEventListener("keydown", handleLiveLayersTabKeydown);
   }
-  document.getElementById("showAudienceAlertBtn")?.addEventListener("click", () => void showAudienceAlert());
+  for (const [id, action] of [["showAudienceAlertBtn", "immediate"], ["updateAudienceAlertBtn", "update"], ["queueAudienceAlertBtn", "queue"]]) {
+    document.getElementById(id)?.addEventListener("click", () => void showAudienceAlert(action));
+  }
+  document.getElementById("liveLayersMessagePage")?.addEventListener("input", updateAlertComposerActions);
+  window.setInterval(() => {
+    if (document.getElementById("liveLayersBackdrop")?.hidden === false &&
+        document.getElementById("alertMessageText")?.value.includes("{{")) updateAlertComposerActions();
+  }, 1000);
   document.getElementById("clearAudienceAlertBtn")?.addEventListener("click", () => void clearAudienceAlert());
   document.getElementById("addNurseryAlertBtn")?.addEventListener("click", () => void addNurseryAlertFromDraft());
-  document.getElementById("alertMessageText")?.addEventListener("input", updateAlertComposerActions);
   document.getElementById("quickAlertMessageSelect")?.addEventListener("change", useQuickAlertMessage);
   document.getElementById("insertAlertClockTokenBtn")?.addEventListener("click", () => insertAlertToken("{{clock}}"));
   document.getElementById("insertAlertCountdownTokenBtn")?.addEventListener("click", () => {
@@ -852,8 +864,14 @@ function installBibleMediaControls() {
   });
   document.getElementById("showStageMessageBtn")?.addEventListener("click", () => void showPrivateStageMessage());
   document.getElementById("clearStageMessageBtn")?.addEventListener("click", () => void clearPrivateStageMessage());
-  on("output-status", (_event, status) => updateStageStatusUi(status));
+  on("output-status", (_event, status) => {
+    updateStageStatusUi(status);
+    if (document.getElementById("liveLayersBackdrop")?.hidden === false) {
+      void invoke("alerts:get").then(updateAlertsSnapshot).catch(console.error);
+    }
+  });
   document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
     if (
       event.key === "Escape" &&
       !document.getElementById("settingsControlsBackdrop")?.hidden
@@ -872,11 +890,6 @@ function installBibleMediaControls() {
       closeLiveLayers();
       return;
     }
-    if (event.key !== "F8") return;
-    const command = commandForShortcut(event);
-    if (!command) return;
-    event.preventDefault();
-    void executeLiveCommand(command);
   });
   void invoke("get-output-status").then(updateStageStatusUi).catch(() => {});
   renderGlobalNavigationState(navigationState.state);
@@ -899,6 +912,17 @@ function installBibleMediaControls() {
       showGnomeToast(`Failed to create folder: ${err.message || err}`);
     }
   });
+  const mode = document.getElementById("slideEditorMode");
+  if (mode) {
+    const applyMode = () => {
+      document.getElementById("slidesWorkspace").dataset.mode = mode.value;
+      localStorage.setItem("ems.slideEditorMode", mode.value);
+      window.dispatchEvent(new Event("resize"));
+    };
+    mode.value = localStorage.getItem("ems.slideEditorMode") === "advanced" ? "advanced" : "basic";
+    mode.addEventListener("change", applyMode);
+    applyMode();
+  }
   document.getElementById("slidesSaveDeckBtn")?.addEventListener("click", () => {
     void saveCurrentDeck().catch(console.error);
   });
@@ -1424,8 +1448,12 @@ function installBibleMediaControls() {
     markSongEditorChanged();
   }, { capture: true });
   
+  document.getElementById("songApplyLive")?.addEventListener("click", async () => {
+    const applied = await syncActiveScheduledSongPresentation({ applyDraft: true });
+    showGnomeToast(applied ? "Lyrics applied to the live song" : "This song is not live");
+  });
   document.getElementById("songEditorCancelBtn")?.addEventListener("click", () => {
-    closeSongEditor();
+    closeSongEditor({ preserveDraft: true });
   });
 
   document.getElementById("songEditorSaveBtn")?.addEventListener("click", () => {

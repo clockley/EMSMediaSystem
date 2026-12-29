@@ -671,8 +671,8 @@ function rememberScheduled() {
   // Nothing on screen, or the detour itself: keep what was remembered.
   if (!view.liveId || liveSlides?.source === "bible") return;
   const item = liveItem();
-  lastScheduled = item && SLIDE_KINDS.has(item.kind)
-    ? { itemId: item.id, index: liveSlides?.itemId === item.id ? liveSlides.index : -1 }
+  lastScheduled = item && item.displayable
+    ? { itemId: item.id, index: SLIDE_KINDS.has(item.kind) && liveSlides?.itemId === item.id ? liveSlides.index : -1 }
     : null;
 }
 
@@ -691,7 +691,10 @@ function renderNow() {
   const back = returnTarget();
   el.nowReturn.hidden = !back;
   el.nowReturn.disabled = busy;
-  if (back) el.nowReturnText.textContent = `Return to ${back.item.name || "the service order"}`;
+  if (back) {
+    const verb = ["audio", "video"].includes(back.item.kind) ? "Restart from cue · " : "Return to ";
+    el.nowReturnText.textContent = verb + (back.item.name || "the service order");
+  }
 
   const stoppable = liveSlides?.source === "bible"
     ? capabilities.has("bible")
@@ -833,7 +836,7 @@ function renderDock() {
     const name = next.name || "(untitled)";
     el.upNextName.textContent = name;
     const verb = next.kind === "audio" || next.kind === "video" ? "Play" : "Show";
-    el.upNext.setAttribute("aria-label", `Up next. ${verb} ${name}`);
+    el.upNext.setAttribute("aria-label", `Show Next. ${verb} ${name}`);
   }
 }
 
@@ -842,9 +845,14 @@ function upNext() {
   return helloed ? nextShowable(view.items, anchorId) : null;
 }
 
+const confirmNext = $("confirm-next");
+confirmNext.checked = localStorage.getItem("ems.confirmNext") === "true";
+confirmNext.onchange = () => localStorage.setItem("ems.confirmNext", String(confirmNext.checked));
+
 function showUpNext() {
   const item = upNext();
   if (!item || isBusy() || armedTarget()) return;
+  if (confirmNext.checked && !window.confirm("Take " + (item.name || "the next item") + " live?")) return;
   request("presentation.display", item.id, {
     done: (ok) => {
       if (!ok || pickedId) return;

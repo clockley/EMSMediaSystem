@@ -89,7 +89,7 @@ function mediaLibraryWorkspaceMarkup() {
             <span>Browse</span>
           </button>
           <span class="media-library__inspect-actions">
-            <button id="mediaLibraryShowNowBtn" type="button" class="pill-button suggested-action">Show Now</button>
+            <button id="mediaLibraryShowNowBtn" type="button" class="pill-button suggested-action">Take Live</button>
             <button id="mediaLibraryAddScheduleBtn" type="button" class="pill-button secondary">Add to Schedule</button>
           </span>
           <button id="mediaLibraryCloseDetails" class="media-library__icon-button" type="button" aria-label="Close preview">×</button>
@@ -176,11 +176,21 @@ export function generateMediaFormHTML() {
         <div class="list-header">
           <span class="queue-section-title">Schedule</span>
           <span class="queue-section-actions">
+            <button type="button" class="queue-header-button" id="undoSchedule" title="Undo schedule change (Ctrl+Z)" aria-label="Undo schedule change" disabled>↶</button>
+            <button type="button" class="queue-header-button" id="redoSchedule" title="Redo schedule change (Ctrl+Y)" aria-label="Redo schedule change" disabled>↷</button>
             <button type="button" id="addQueueSectionBtn" class="queue-header-button" title="Add a group to the schedule" aria-label="Add schedule group">
               <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7.25 2.5h1.5v4.75h4.75v1.5H8.75v4.75h-1.5V8.75H2.5v-1.5h4.75V2.5z"/></svg>
               <span>Group</span>
             </button>
           </span>
+        </div>
+        <div id="projectStatus">
+          <div id="recoveryBanner" role="status" hidden>
+            <span>Unsaved changes were recovered</span>
+            <button type="button" id="recoverySave">Save As…</button>
+          </div>
+          <span id="autosaveStatus" role="alert" hidden>Autosave failed</span>
+          <button type="button" id="retryAutosave" hidden>Retry</button>
         </div>
         <div id="mediaQueueList" class="boxed-list" role="list" aria-label="Schedule">
           <div class="list-placeholder">
@@ -192,9 +202,14 @@ export function generateMediaFormHTML() {
           <div id="queueStartModeGroup" class="queue-start-controls__start">
             <span class="queue-start-controls__title">Start this item</span>
             <div class="queue-start-mode" role="group" aria-label="Start this item">
-              <button type="button" class="queue-start-mode__button" data-queue-start-mode="manual" aria-pressed="true" title="Wait until Present is pressed">Press Present</button>
+              <button type="button" class="queue-start-mode__button" data-queue-start-mode="manual" aria-pressed="true" title="Wait for Take Live">Manual</button>
               <button type="button" class="queue-start-mode__button" data-queue-start-mode="auto" aria-pressed="false" title="Start when the previous item finishes">After previous</button>
             </div>
+          </div>
+          <div id="startTimeControls" hidden>
+            <label>Start (seconds) <input id="startSeconds" type="number" min="0" step="any" placeholder="Playhead"></label>
+            <button type="button" id="setStart">Set Start</button>
+            <button type="button" id="resetStart">Reset Start</button>
           </div>
           <div id="queueNoteEditor" class="queue-note-editor" data-expanded="false">
             <button type="button" id="queueNoteAddBtn" class="queue-note-editor__add" aria-keyshortcuts="N" title="Add a note for this item (N)">
@@ -221,6 +236,9 @@ export function generateMediaFormHTML() {
         </div>
       </div>
 
+      <div class="live-heading" id="liveHeading" role="status">
+        <strong>Live</strong><span id="nowPlayingLabel">Nothing live</span>
+      </div>
       <div id="confidenceMonitor" class="confidence-monitor" aria-label="Confidence monitor">
         <div class="confidence-monitor__viewport">
           <section id="confidenceMonitorIdle" class="confidence-monitor__page confidence-monitor__idle" aria-label="No active outputs">
@@ -229,7 +247,7 @@ export function generateMediaFormHTML() {
               <path d="M11 26h10M16 22.5V26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
               <path d="m11.5 12.5 9 4.5m0-4.5-9 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
             </svg>
-            <span>No active outputs</span>
+            <span id="confidenceIdleText">No active outputs</span>
           </section>
           <section id="confidenceAudiencePage" class="confidence-monitor__page" aria-label="Audience output" hidden>
             <video id="confidenceMonitorPreview" class="confidence-monitor__video" autoplay muted playsinline></video>
@@ -260,6 +278,13 @@ export function generateMediaFormHTML() {
     </form>
 
     <div class="video-wrapper">
+      <div class="preview-heading" id="previewHeading" hidden>
+        <strong id="previewCaption">Preview</strong>
+        <span id="upNextLabel" aria-live="polite">Select a schedule item</span>
+        <button id="takeLiveCue" type="button" class="pill-button suggested-action" disabled>
+          <span id="takeLiveCueLabel">Take Live</span>
+        </button>
+      </div>
       <div id="previewStack" class="preview-stack" data-active-surface="live">
         ${mediaLibraryWorkspaceMarkup()}
         <video id="preview" disablePictureInPicture></video>
@@ -278,6 +303,12 @@ export function generateMediaFormHTML() {
           operator never sees two scrubbers — the custom controls bar and the
           browser's stock <video> chrome — stacked on top of each other.
         -->
+        <div id="audioPreviewInfo" hidden>
+          <svg viewBox="0 0 24 24" width="64" height="64" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 18V5l12-2v13M9 9l12-2"/><ellipse cx="6" cy="18" rx="3" ry="2.5"/><ellipse cx="18" cy="16" rx="3" ry="2.5"/>
+          </svg>
+          <strong></strong><span></span>
+        </div>
         <video id="previewCue" class="preview-cue-overlay" disablePictureInPicture muted hidden></video>
         <div id="networkPreviewStatusOverlay" class="preview-stream-status" data-state="loading" role="status" aria-live="polite" hidden>
           <div class="preview-stream-status__spinner" aria-hidden="true"></div>
@@ -291,6 +322,7 @@ export function generateMediaFormHTML() {
         
         <div id="songsWorkspace" class="songs-workspace" hidden>
           <aside class="songs-workspace__navigator" aria-label="Songs navigator">
+            <div id="songDrafts" hidden></div>
             <div class="songs-workspace__browser-tools">
               <div class="songs-workspace__nav-header">
                 <span class="songs-workspace__heading">Songs</span>
@@ -317,7 +349,7 @@ export function generateMediaFormHTML() {
                   <option value="__unfiled__">Default</option>
                 </select>
                 <button type="button" id="songsBulkMoveBtn" class="pill-button">Move</button>
-                <button type="button" id="songsBulkScheduleBtn" class="pill-button">Schedule</button>
+                <button type="button" id="songsBulkScheduleBtn" class="pill-button">Add to Schedule</button>
                 <button type="button" id="songsBulkDeleteBtn" class="pill-button">Delete</button>
                 <button type="button" id="songsBulkClearBtn" class="pill-button">Clear</button>
               </div>
@@ -359,7 +391,7 @@ export function generateMediaFormHTML() {
                  <div class="songs-workspace__btn-group">
                    <button type="button" id="songsShowNowBtn" class="songs-action-btn songs-action-btn--suggested" disabled title="Present this song on the audience display">
                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M1 3h14v9H1z" stroke="currentColor" stroke-width="1.4"/><path d="M5 14h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M6.5 6l4 2.5-4 2.5z" fill="currentColor"/></svg>
-                     <span>Show Now</span>
+                     <span>Take Live</span>
                    </button>
                     <button type="button" id="songsAddScheduleBtn" class="songs-action-btn" disabled title="Add to the presentation schedule (or drag a song from the list)">
                       <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -432,8 +464,9 @@ export function generateMediaFormHTML() {
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                   </button>
                   <span class="song-editor-drawer__title" id="songEditorHeaderTitle">Edit Song</span>
-                  <button type="button" id="songEditorSaveScheduleBtn" class="songs-action-btn songs-action-btn--compact">Save to Schedule</button>
-                  <button type="button" id="songEditorSaveBtn" class="songs-action-btn songs-action-btn--suggested songs-action-btn--compact">Save to Library</button>
+                  <button type="button" id="songApplyLive" class="songs-action-btn songs-action-btn--compact" title="Update the matching live song with this draft">Apply Live</button>
+                  <button type="button" id="songEditorSaveScheduleBtn" class="songs-action-btn songs-action-btn--compact">Save to Schedule<small>Only this cue or a new cue</small></button>
+                  <button type="button" id="songEditorSaveBtn" class="songs-action-btn songs-action-btn--suggested songs-action-btn--compact">Save to Library<small>Library copy only · Ctrl+S</small></button>
                 </div>
                 <div class="song-lyrics-editor__body">
                   <div class="song-lyrics-editor__identity">
@@ -629,7 +662,7 @@ export function generateMediaFormHTML() {
            </section>
          </div>
 
-        <div id="slidesWorkspace" class="slides-workspace" hidden>
+        <div id="slidesWorkspace" class="slides-workspace" data-mode="basic" hidden>
           <aside class="slides-workspace__navigator" aria-label="Slide deck navigator">
             <div class="slides-workspace__nav-header">
               <span class="slides-workspace__heading">Slides</span>
@@ -665,6 +698,7 @@ export function generateMediaFormHTML() {
                 <button type="button" id="slidesToggleLibraryBtn" class="songs-icon-btn slides-sidebar-toggle" aria-pressed="true" title="Toggle deck library" aria-label="Toggle deck library">
                   <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M6 2.5v11" stroke="currentColor" stroke-width="1.4"/></svg>
                 </button>
+                <select id="slideEditorMode" aria-label="Slide editing mode"><option value="basic">Basic</option><option value="advanced">Advanced</option></select>
                 <button type="button" id="slidesWorkspaceTitleButton" class="songs-workspace__title slides-workspace__title-button" disabled title="Rename deck">
                   <span id="slidesWorkspaceTitle">Select or Create a Deck</span>
                 </button>
@@ -685,11 +719,11 @@ export function generateMediaFormHTML() {
                   </button>
                   <button type="button" id="slidesAddScheduleBtn" class="songs-action-btn" disabled title="Add deck to schedule">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-                    <span>Schedule</span>
+                    <span>Add to Schedule</span>
                   </button>
                   <button type="button" id="slidesShowNowBtn" class="songs-action-btn songs-action-btn--suggested" disabled title="Present current page on audience display">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M1 3h14v9H1z" stroke="currentColor" stroke-width="1.4"/><path d="M5 14h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M6.5 6l4 2.5-4 2.5z" fill="currentColor"/></svg>
-                    <span>Show Now</span>
+                    <span>Take Live</span>
                   </button>
                 </div>
                 <div class="songs-workspace__btn-group songs-workspace__btn-group--secondary">
@@ -879,6 +913,7 @@ export function generateMediaFormHTML() {
                     </div>
                   </div>
                 </div>
+                <div id="slideReadability" role="status" hidden></div>
                 <div class="slides-canvas-statusbar" aria-label="Canvas status">
                   <span id="slidesStatusPage">No slide</span>
                   <span id="slidesStatusSelection"></span>
@@ -1318,7 +1353,7 @@ export function generateMediaFormHTML() {
             <div id="bibleSearchStatus" class="bible-search-status" role="status"></div>
           </div>
           <div class="bible-action-row bible-navigator-actions" aria-label="Bible text actions">
-            <button type="button" id="bibleShowNowBtn" class="pill-button suggested-action">Show Now</button>
+            <button type="button" id="bibleShowNowBtn" class="pill-button suggested-action">Take Live</button>
             <button type="button" id="bibleInsertQueueBtn" class="pill-button secondary">Add to Schedule</button>
           </div>
           <div id="bibleVerseNavigation" class="bible-verse-navigation" role="group" aria-label="Verse navigation">
@@ -1568,6 +1603,7 @@ export function generateMediaFormHTML() {
             <svg viewBox="0 0 24 24" id="playPauseIcon"><path d="M8 5v14l11-7z"/></svg>
         </button>
 
+        <span id="audioDestination" hidden></span>
         <span class="time-display" id="currentTime">0:00</span>
         <span id="transportTimelineShell" class="transport-timeline-shell" data-mode="live">
           <input type="range" min="0" max="100" value="0" step="0.1" class="timeline-slider" id="timeline" aria-label="Seek media">

@@ -55,7 +55,7 @@ test("production autosaves retain saved working pins through removal, quit, and 
   const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
   const handlers = main.slice(main.indexOf("async function handleWriteProjectFile("), main.indexOf("async function handleSetActiveProjectPath("));
   const context = {
-    console, normalizeProjectGuid, activeProjectPath: "", activeProjectGuid: guid,
+    console, normalizeProjectGuid, projectFileVersion: async path => (await stat(path)).mtimeMs, activeAutosaveId: "", activeProjectPath: "", activeProjectGuid: guid,
     mainWorker: client, mediaStagingDir: () => stagingDir, autosaveProjectFilePath: () => autosavePath,
     projectWriterAppInfo: () => ({ name: "EMS", version: "test" }),
     saveEmprojSnapshotOffThread: payload => client.call("saveEmprojSnapshot", payload),

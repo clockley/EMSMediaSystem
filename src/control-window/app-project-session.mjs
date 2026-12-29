@@ -122,7 +122,7 @@ let committedAutosaveRevision = -1;
 
 let currentProjectPath = "";
 
-// A recovery copy needs its own save destination.
+// Unnamed projects and unverified copies need an explicit save destination.
 let currentProjectNeedsSaveAs = false;
 
 let currentProjectStorageMode = "working";
@@ -328,6 +328,8 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
     if (typeof result?.projectCreated === "string" && result.projectCreated.length > 0) {
       currentProjectCreated = result.projectCreated;
     }
+    savedContent = projectSwitchContentFingerprint(snapshot);
+    updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
     if (!quiet) showGnomeToast("Project saved");
@@ -469,7 +471,7 @@ function buildProjectQueueItemSnapshot(item, deferNormalization = false) {
     deckSnapshot: songEntry?.deckSnapshot && !deferNormalization ? normalizeSlideDeck(songEntry.deckSnapshot) : songEntry?.deckSnapshot || undefined,
     sequence: songEntry?.sequence,
     render: songEntry?.render,
-    itemTheme: deferNormalization ? item.itemTheme || bibleEntry?.itemTheme : normalizeItemTheme(item.itemTheme || bibleEntry?.itemTheme),
+    itemTheme: deferNormalization ? item.itemTheme || bibleEntry?.itemTheme || null : normalizeItemTheme(item.itemTheme || bibleEntry?.itemTheme),
   };
 }
 
@@ -525,24 +527,73 @@ function buildProjectStateSnapshot(opts = {}) {
   };
 }
 
-function projectSessionIsActive() {
-  return Boolean(currentProjectPath || projectBackgroundAudio) || mediaQueue.length > 0;
+let savedContent = null;
+let projectModified = false;
+let recoveredProject = false;
+let autosaveFailed = false;
+function paintProjectStatus(failed = autosaveFailed) {
+  autosaveFailed = failed;
+  const label = document.getElementById("autosaveStatus");
+  if (!label) return;
+  label.hidden = !failed;
+  document.getElementById("retryAutosave").hidden = !failed;
+  document.getElementById("recoveryBanner").hidden = !recoveredProject;
 }
 
-function projectSwitchContentFingerprint() {
-  const snapshot = buildProjectStateSnapshot();
-  // Navigation and asynchronous baseline refreshes are not operator edits.
-  return JSON.stringify({
+export function installProjectStatus() {
+  if (!projectSessionIsActive()) savedContent = projectSwitchContentFingerprint();
+  document.addEventListener("click", event => {
+    if (event.target.id === "retryAutosave") void scheduleAutosaveProjectState();
+    if (event.target.id === "recoverySave") void requestProjectSaveAs();
+  });
+  updateProjectWindowTitle();
+}
+
+function projectSessionIsActive() {
+  return Boolean(currentProjectPath || projectBackgroundAudio || projectModified) || mediaQueue.length > 0 ||
+    (savedContent !== null && savedContent !== projectSwitchContentFingerprint());
+}
+
+function projectContent(snapshot) {
+  // Playback position, navigation and disk checks are independent of edits.
+  function* items() {
+    for (const item of snapshot.mediaQueue) {
+      const { fileHash, fileHashAlg, sizeBytes, modifiedTime, liveSource, missing, ...content } = item;
+      yield content;
+    }
+  }
+  return {
     backgroundAudio: snapshot.backgroundAudio,
     projectScriptureText: snapshot.projectScriptureText,
     projectThemes: snapshot.projectThemes,
     projectOutputHold: snapshot.projectOutputHold,
     projectOutputs: snapshot.projectOutputs,
-    mediaQueue: snapshot.mediaQueue.map((item) => {
-      const { fileHash, fileHashAlg, sizeBytes, modifiedTime, liveSource, ...content } = item;
-      return content;
-    }),
-  });
+    mediaQueue: items(),
+  };
+}
+
+function projectSwitchContentFingerprint(snapshot = buildProjectStateSnapshot()) {
+  const content = projectContent(snapshot);
+  return JSON.stringify({ ...content, mediaQueue: [...content.mediaQueue] });
+}
+
+// Compare in chunks, stopping at the first edit. Avoid building a second
+// project-sized string or normalizing an entire schedule on the UI thread.
+async function projectHasChanges(snapshot, checkpoint) {
+  const baseline = savedContent;
+  if (baseline === null) return true;
+  let offset = 0;
+  const changed = new Error("Content changed");
+  try {
+    await writeAutosaveChunks(projectContent(snapshot), chunk => {
+      if (!baseline.startsWith(chunk, offset)) throw changed;
+      offset += chunk.length;
+    }, checkpoint);
+    return offset !== baseline.length;
+  } catch (error) {
+    if (error !== changed) throw error;
+    return true;
+  }
 }
 
 function assertProjectSwitchContentUnchanged(fingerprint) {
@@ -567,13 +618,17 @@ function assertProjectSwitchIsIdle() {
   throw error;
 }
 
-function updateProjectWindowTitle() {
-  const title = currentProjectPath && !currentProjectNeedsSaveAs
-    ? `${queueBasename(currentProjectPath)} - EMS Media System`
-    : "EMS Media System";
-  document.title = title;
+function updateProjectWindowTitle(modified = projectModified) {
+  projectModified = modified;
+  const name = currentProjectPath ? queueBasename(currentProjectPath) : "Untitled Project";
+  const title = (modified ? "• " : "") + name;
+  if (document.title !== title) document.title = title;
   const header = document.getElementById("WindowTitle");
-  if (header) header.textContent = title;
+  if (header) {
+    header.textContent = title;
+    header.title = title;
+  }
+  paintProjectStatus();
 }
 
 async function syncActiveProjectPathToMain(projectPath) {
@@ -589,13 +644,16 @@ async function syncActiveProjectPathToMain(projectPath) {
 
 async function preserveCurrentProjectBeforeSwitch() {
   if (!projectSessionIsActive()) return;
-  // The shared recovery autosave is replaced by the incoming project. Commit
-  // this one to its own file before allowing that replacement.
-  const saved = currentProjectPath && !currentProjectNeedsSaveAs
-    ? await saveCurrentProjectInStorageMode({ quiet: true })
-    : await saveProjectAsDialog();
-  if (!saved) {
-    const error = new Error("Save the current project before opening another one.");
+  if (!recoveredProject && savedContent === projectSwitchContentFingerprint()) return;
+  const choice = await invoke("show-renderer-message-box", {
+    type: "question", title: "Switch project",
+    message: "Save changes to the current project?",
+    detail: "Discard replaces the current recovery copy. The last saved project file will stay unchanged.",
+    buttons: ["Cancel", "Discard", "Save"], defaultId: 0, cancelId: 0,
+  });
+  if (choice?.response === 1) return;
+  if (choice?.response !== 2 || !(await saveProject())) {
+    const error = new Error("Project switch cancelled");
     error.code = "EMS_PROJECT_SWITCH_BLOCKED";
     throw error;
   }
@@ -814,8 +872,9 @@ function applyProjectStateSnapshot(state, opts = {}) {
     }
     projectSessionRevision++;
     currentProjectPath = nextProjectPath;
-    currentProjectNeedsSaveAs = !opts.commitOpen;
-    updateProjectWindowTitle();
+    recoveredProject = opts.session?.recovered === true;
+    currentProjectNeedsSaveAs = opts.session ? opts.session.needsSaveAs !== false : !opts.commitOpen;
+    updateProjectWindowTitle(opts.session?.modified === true);
     currentProjectGuid = nextProjectGuid;
     currentProjectCreated =
       typeof state.projectCreated === "string" && state.projectCreated.length > 0
@@ -926,6 +985,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
     updatePreviewCueUI();
     updateDynUI();
     syncBibleStyleControlsFromState();
+    savedContent = projectModified ? null : projectSwitchContentFingerprint();
     if (currentMode === MEDIAPLAYER) {
       try {
         if (previewCueIndex >= 0) {
@@ -977,6 +1037,11 @@ async function persistAutosave() {
         for (const item of mediaQueue) yield buildProjectQueueItemSnapshot(item, true);
       }
       const snapshot = buildProjectStateSnapshot({ queue: queueItems() });
+      snapshot.modified = await projectHasChanges(snapshot, checkpoint);
+      checkpoint();
+      snapshot.mediaQueue = queueItems();
+      snapshot.needsSaveAs = currentProjectNeedsSaveAs;
+      if (snapshot.modified !== projectModified) updateProjectWindowTitle(snapshot.modified);
       upload = await invoke("begin-autosave-upload");
       checkpoint();
       await writeAutosaveChunks(snapshot, chunk => invoke("append-autosave-chunk", upload, chunk), checkpoint);
@@ -1023,6 +1088,7 @@ function scheduleAutosaveProjectState() {
     autosaveWriteTimer = null;
     const waiters = autosaveWriteWaiters;
     autosaveWriteWaiters = [];
+    const session = projectSessionRevision;
     let saved = true;
     try {
       await commitLatestAutosave();
@@ -1030,6 +1096,7 @@ function scheduleAutosaveProjectState() {
       saved = false;
       console.error("autosave failed:", err);
     }
+    if (session === projectSessionRevision) paintProjectStatus(!saved);
     for (const resolve of waiters) resolve(saved);
   }, AUTOSAVE_WRITE_DEBOUNCE_MS);
   return completion;
@@ -1125,10 +1192,10 @@ function acknowledgePreflightWarningForItem(item) {
   return changed;
 }
 
-async function relinkMissingFilesDialog() {
+async function relinkMissingFilesDialog(locateItem = null) {
   const missingItems = mediaQueue
     .map((item, index) => ({ item, index }))
-    .filter(({ item }) => item?.missing === true);
+    .filter(({ item }) => item?.missing === true && (!locateItem || locateItem === item));
   const missingItemTargets = new Map(
     missingItems.map(({ item, index }) => [index, item]),
   );
@@ -1138,9 +1205,12 @@ async function relinkMissingFilesDialog() {
   }
 
   try {
-    const folder = await invoke("show-relink-folder-dialog");
+    const selection = locateItem ? await invoke("show-media-files-dialog", { locate: true }) : null;
+    const folder = locateItem ? { filePath: selection?.filePaths?.[0] } : await invoke("show-relink-folder-dialog");
     if (!folder || folder.canceled || !folder.filePath) return false;
-    const result = await invoke("relink-missing-media", {
+    const result = locateItem ?
+      { matches: [{ index: missingItems[0].index, path: folder.filePath }] } :
+      await invoke("relink-missing-media", {
       searchRoot: folder.filePath,
       missingItems: missingItems.map(({ item, index }) => ({
         index,
@@ -1172,6 +1242,9 @@ async function relinkMissingFilesDialog() {
       item.originalPath = match.path;
       item.originalName = queueBasename(match.path);
       delete item.liveSource;
+      if (locateItem) {
+        for (const key of ["fileHash", "fileHashAlg", "sizeBytes", "modifiedTime", "duration"]) delete item[key];
+      }
       if (Number.isFinite(match.sizeBytes)) item.sizeBytes = match.sizeBytes;
       if (typeof match.fileHash === "string") item.fileHash = match.fileHash;
       if (typeof match.fileHashAlg === "string") item.fileHashAlg = match.fileHashAlg;
@@ -1208,7 +1281,7 @@ async function relinkMissingFilesDialog() {
       await refreshMissingFlagsAndWarn({ warn: false });
       scheduleAutosaveProjectState();
     }
-    await invoke("show-relink-summary-dialog", {
+    if (!locateItem) await invoke("show-relink-summary-dialog", {
       searchedFolder: folder.filePath,
       matchedCount: relinkedItems.length,
       totalCount: missingItems.length,
@@ -1227,6 +1300,21 @@ async function relinkMissingFilesDialog() {
   }
 }
 
+export function newProject() {
+  return projectOpenQueue.run(async () => {
+    assertProjectSwitchIsIdle();
+    const outgoingFingerprint = projectSwitchContentFingerprint();
+    await preserveCurrentProjectBeforeSwitch();
+    assertProjectSwitchContentUnchanged(outgoingFingerprint);
+    const empty = { projectPath: "", projectGuid: generateProjectGuid(), mediaQueue: [],
+      currentMode: MEDIAPLAYER, projectOutputs: buildProjectOutputsSnapshot() };
+    if (!await applyProjectStateSnapshot(empty, { outgoingProjectPreserved: true, outgoingFingerprint })) return;
+    document.getElementById("openMediaWorkspaceBtn")?.click();
+    await scheduleAutosaveProjectState();
+    showGnomeToast("New project created");
+  }).catch(error => showGnomeToast(error.message));
+}
+
 async function openProjectDialog() {
   try {
     const res = await invoke("show-open-project-dialog");
@@ -1243,7 +1331,7 @@ async function openProjectByPath(filePath) {
   return projectOpenQueue.run(() => openProjectByPathSerialized(filePath));
 }
 
-async function openProjectByPathSerialized(filePath) {
+async function openProjectByPathSerialized(filePath, { startup = false } = {}) {
   assertProjectSwitchIsIdle();
   const outgoingFingerprint = projectSwitchContentFingerprint();
   if (projectSessionIsActive()) await preserveCurrentProjectBeforeSwitch();
@@ -1274,10 +1362,10 @@ async function openProjectByPathSerialized(filePath) {
       );
     }
   }
-  const bibleTranslationWarningShown = await fallbackUnavailableBibleTranslationsOnLoad({ interactive: true });
+  const bibleTranslationWarningShown = await fallbackUnavailableBibleTranslationsOnLoad({ interactive: !startup });
   await refreshMissingFlagsAndWarn();
   scheduleAutosaveProjectState();
-  if (!bibleTranslationWarningShown) {
+  if (!startup && !bibleTranslationWarningShown) {
     showGnomeToast("Project opened");
   }
   return true;
@@ -1305,7 +1393,9 @@ async function saveProjectAsDialog() {
     currentProjectGuid = normalizeProjectGuid(result?.projectGuid) || snapshot.projectGuid;
     currentProjectCreated = result?.projectCreated || snapshot.projectCreated;
     currentProjectNeedsSaveAs = false;
-    updateProjectWindowTitle();
+    recoveredProject = false;
+    savedContent = projectSwitchContentFingerprint(snapshot);
+    updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
     showGnomeToast("Project saved");
@@ -1340,17 +1430,32 @@ async function exportPortableProjectDialog() {
       projectGuid: generateProjectGuid(),
       projectCreated: new Date().toISOString(),
     });
-    await invoke("write-project-file", {
+    const result = await invoke("write-project-file", {
       filePath: res.filePath,
       snapshot,
       mode: "packed",
       activateProject: false,
     });
-    showGnomeToast("Portable project exported");
+    const summary = document.getElementById("exportContents");
+    if (summary && result?.summary) {
+      summary.replaceChildren();
+      for (const [key, title] of [["packaged", "Packaged files"], ["missing", "Missing files"], ["online", "Requires internet"]]) {
+        const items = result.summary[key];
+        const heading = document.createElement("h3");
+        heading.textContent = title + " (" + items.length + ")";
+        summary.append(heading);
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.textContent = item;
+          summary.append(row);
+        }
+      }
+      document.getElementById("exportSummary").showModal();
+    } else showGnomeToast("Portable project exported");
     return true;
   } catch (err) {
     console.error("Failed to export portable project:", err);
-    showGnomeToast("Failed to export project");
+    showGnomeToast("Failed to export project · " + (err?.message || "Check media files and destination"));
     return false;
   }
 }
@@ -1370,7 +1475,14 @@ async function restoreAutosavedProjectState() {
   try {
     const state = await invoke("load-autosave-project-state");
     if (!state) return;
-    if (await applyProjectStateSnapshot(state, { skipStagingCleanup: true })) {
+    if (state.reopenPath) {
+      await openProjectByPathSerialized(state.reopenPath, { startup: true });
+      return;
+    }
+    const session = state.session || {
+      projectPath: "", modified: Boolean(state.mediaQueue?.length || state.backgroundAudio?.path), needsSaveAs: true,
+    };
+    if (await applyProjectStateSnapshot({ ...state, projectPath: session.projectPath }, { skipStagingCleanup: true, session })) {
       await fallbackUnavailableBibleTranslationsOnLoad();
       // The restored schedule must not leave the Bible editor on another
       // translation than the one the operator last chose.

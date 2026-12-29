@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("windowControls", {
   minimize: () => ipcRenderer.send("minimize-window"),
   maximize: () => ipcRenderer.send("maximize-window"),
   onMaximizeChange: (callback) => ipcRenderer.on("maximize-change", callback),
+  onHelpSection: (callback) => ipcRenderer.on("help-section", (_event, id) => callback(id)),
   getSessionID: () => ipcRenderer.invoke("get-session-id"),
 });
 

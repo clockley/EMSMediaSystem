@@ -1324,7 +1324,7 @@ function showDetails(item, { focus = false, inspect = false } = {}) {
   const isLive = Boolean(item.localPath && bridge.isPathLive?.(item.localPath));
   showButton.hidden = Boolean(pickerRequest);
   showButton.disabled = item.availability !== MEDIA_AVAILABILITY.available || isLive;
-  showButton.textContent = isLive ? "Live" : "Show Now";
+  showButton.textContent = isLive ? "Live" : "Take Live";
   showButton.classList.toggle("is-live-status", isLive);
   showButton.dataset.mediaItemId = item.id;
   const addButton = element("mediaLibraryAddScheduleBtn");
@@ -1380,7 +1380,7 @@ export function syncMediaLibraryOperationalMetadata() {
   if (!item || !button) return;
   const isLive = Boolean(item.localPath && bridge?.isPathLive?.(item.localPath));
   button.disabled = item.availability !== MEDIA_AVAILABILITY.available || isLive;
-  button.textContent = isLive ? "Live" : "Show Now";
+  button.textContent = isLive ? "Live" : "Take Live";
   button.classList.toggle("is-live-status", isLive);
 }
 

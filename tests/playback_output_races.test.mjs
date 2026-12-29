@@ -259,8 +259,7 @@ test("a take during lower-third font loading still supersedes the resolved Scrip
   assert.deepEqual(messages, []);
 });
 
-test("a take during close-dialog dismissal prevents obsolete close recovery", async () => {
-  const pending = deferred();
+test("a take during close dispatch prevents obsolete close recovery", async () => {
   const coordinator = new PlaybackTransitionCoordinator();
   const s = {
     audiencePlaybackCoordinator: coordinator,
@@ -269,7 +268,7 @@ test("a take during close-dialog dismissal prevents obsolete close recovery", as
     loopEnabledForLiveMedia: () => false, playbackStateSyncGeneration: 0,
     resolveQueuePresentationVideo() {}, video: null, finishProjectionPlaybackStartupSync() {},
     restoreLivePreviewMirrorMuteState() {}, stopNetworkPreviewRtcCapture() {}, stopStreamRendererPreviewCapture() {},
-    resetAudienceOutputHold() {}, clearSongShowNowPresentation() {}, invoke: () => pending.promise,
+    resetAudienceOutputHold() {}, clearSongShowNowPresentation() {},
     setSharedRendererState: (patch) => Object.assign(s, patch),
   };
   vm.createContext(s);
@@ -278,7 +277,6 @@ test("a take during close-dialog dismissal prevents obsolete close recovery", as
   const replacement = coordinator.begin({ path: "/new.mp4" });
   coordinator.activatePlayback("replacement");
   s.activeMediaWindowContentType = "video";
-  pending.resolve();
   await closing;
   assert.equal(coordinator.owns(replacement), true);
   assert.equal(coordinator.activePlaybackId(), "replacement");

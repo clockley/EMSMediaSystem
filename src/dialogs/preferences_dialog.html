@@ -809,6 +809,10 @@
         <section class="preferences-group" aria-labelledby="preferences-presentation-ui-title">
           <h2 class="preferences-group__title" id="preferences-presentation-ui-title">Presentation UI</h2>
           <div class="preferences-list">
+          <div class="preferences-row">
+            <span class="preferences-row__label">Displays, playback and shortcuts</span>
+            <button class="pill-button" id="operatorSettings" type="button">Open Settings…</button>
+          </div>
 
           <div class="preferences-row">
             <label class="preferences-row__label" for="preferencesBibleUiEnabled">Bible UI</label>
@@ -816,7 +820,7 @@
               <input type="checkbox" checked id="preferencesBibleUiEnabled">
               <span class="switch-track"></span><span class="switch-thumb"></span>
             </label>
-            <p class="preferences-row__hint">Show the Bible workspace and its launcher in the operator window.</p>
+            <p class="preferences-row__hint">Turning this off disables Scripture playback. Scheduled readings stay visible and will be skipped.</p>
           </div>
 
           <div class="preferences-row">

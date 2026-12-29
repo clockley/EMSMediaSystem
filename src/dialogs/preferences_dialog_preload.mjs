@@ -913,10 +913,10 @@ async function copyWebBibleDeviceId() {
   }
 }
 
-async function closeDialog() {
+async function closeDialog(openSettings = false) {
   const rows = [...document.querySelectorAll(".switcher-connection-row")];
   for (const row of rows) await updateSwitcherConnection(row);
-  ipcRenderer.send(PREFERENCES_DIALOG_CLOSE_CHANNEL);
+  ipcRenderer.send(PREFERENCES_DIALOG_CLOSE_CHANNEL, openSettings);
 }
 
 async function savePreferences() {
@@ -1234,6 +1234,9 @@ function initPreferencesDialog() {
   wirePreferencesDialog();
   const params = new URLSearchParams(window.location.search);
   const requestedSection = params.get("section") || "";
+  document.getElementById("operatorSettings")?.addEventListener("click", () => {
+    void closeDialog(true).catch(console.error);
+  });
   const requestedPage = params.get("page") || (requestedSection ? "bibles" : "general");
   switchPreferencesPage(requestedPage, { section: requestedSection });
   void loadPreferences().catch(console.error);

@@ -54,6 +54,8 @@ import {
   currentImplicitNextItem,
   currentImplicitPreviousItem,
   currentLiveQueueItem,
+  liveTakeTarget,
+  currentLivePresentationLabel,
   currentMode,
   currentQueueIndex,
   currentTimeDisplay,
@@ -297,29 +299,40 @@ function previewCueIndexForItem(item, loadToken) {
 
 function updatePreviewCueUI() {
   const liveItem = isQueuePresentationActive() ? currentLiveQueueItem() : null;
-  const explicitCue = currentPreviewCue();
+  const explicitCue = liveTakeTarget();
   const implicitPrev = currentImplicitPreviousItem();
   const implicitNext = currentImplicitNextItem();
-  const selectedItem =
-    !liveItem && currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
-      ? { index: currentQueueIndex, item: mediaQueue[currentQueueIndex] }
-      : null;
+  const startLabel = document.getElementById("mediaWindowPlayButtonLabel");
+  if (startLabel && !isPlaying) startLabel.textContent =
+    isQueueItemAudio((explicitCue || implicitNext)?.item) ? "Play Live" : "Take Live";
+  const caption = document.getElementById("previewCaption");
   const prevUp = implicitPrev;
-  const nextUp = explicitCue ?? implicitNext ?? selectedItem;
+  const nextUp = explicitCue && isScheduleItemCurrentlyPlayable(explicitCue.item) ? explicitCue : implicitNext;
+  const heading = document.getElementById("previewHeading");
+  if (heading) heading.hidden = !nextUp && !isPlaying;
+  if (caption) caption.textContent = isPlaying && !explicitCue ? "Up Next" : "Preview";
+  const take = document.getElementById("takeLiveCue");
+  if (take) {
+    const target = isPlaying ? explicitCue : nextUp;
+    take.disabled = !target || !isScheduleItemCurrentlyPlayable(target.item);
+    take.title = take.disabled ? "Select a schedule item to preview" : "Take live and release holds · " + target.item.name;
+    document.getElementById("takeLiveCueLabel").textContent = isQueueItemAudio(target?.item) ? "Play Live" : "Take Live";
+  }
   const nowPlaying = document.getElementById("nowPlayingLabel");
   const upPrev = document.getElementById("upPrevLabel");
   const upNext = document.getElementById("upNextLabel");
   const audioCuePanel = document.getElementById("audioCuePanel");
 
   if (nowPlaying) {
-    nowPlaying.textContent = liveItem
-      ? liveItem.name
-      : selectedItem
-        ? selectedItem.item.name
-        : isPlaying
-        ? getHostnameOrBasename(mediaFile || "Presentation active")
-        : "No file selected";
+    const hold = document.getElementById("blackScreenButton")?.getAttribute("aria-pressed") === "true" ? "Black" :
+      isAudienceLogoHoldActive() ? "Logo" : "";
+    nowPlaying.textContent = hold || liveItem?.name ||
+      (isPlaying ? currentLivePresentationLabel() || "Presentation active" : "Nothing live");
     nowPlaying.title = nowPlaying.textContent;
+    const liveHeading = document.getElementById("liveHeading");
+    if (liveHeading) liveHeading.dataset.active = String(Boolean(isPlaying || hold));
+    const idle = document.getElementById("confidenceIdleText");
+    if (idle) idle.textContent = playingMediaAudioOnly ? "Audio only · system audio" : "No active outputs";
   }
 
   if (upPrev) {
@@ -573,19 +586,6 @@ async function loadVideoQueueItemIntoPreviewCueOverlay(index, item, startTime, l
 }
 
 function installPreviewCueVideoHandlers(el) {
-  const persistCueStartFromScrub = (event) => {
-    if (
-      previewCueIndex < 0 ||
-      previewCueIndex !== previewCueVideoIndex ||
-      currentMode !== MEDIAPLAYER
-    ) {
-      return;
-    }
-    setCueStartTime(previewCueIndex, event.target.currentTime);
-  };
-  el.addEventListener("seeking", persistCueStartFromScrub);
-  el.addEventListener("seeked", persistCueStartFromScrub);
-
   const paintIfActive = () => {
     if (isVideoPreviewCueActive()) paintCountdownFor(el);
   };
@@ -1034,12 +1034,6 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
     startTime: safeStart,
     onTaken: opts.onTaken,
   });
-  if (queueItemSupportsCueStartTime(item)) {
-    item.cueStartTime = normalizedQueueItemCueStartTime(item, safeStart);
-  } else {
-    clearUnsupportedQueueItemCueStartTime(item);
-  }
-
   if (isAudioOnlyQueuePresentationActive()) {
     stopLiveAudioPresentation();
     if (video && audioOnlyFile) {
@@ -2069,6 +2063,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
         : null;
     const pptxStart = isPptxFile && await pptxPositionForItem(nextItem);
     if (isPptxFile && (!pptxStart || !audiencePlaybackCoordinator.owns(transitionToken))) return false;
+    const autoplay = !underLogoHold && document.getElementById("autoPlayCtl")?.checked !== false;
     const slipstreamData = isBibleItem
       ? {
           isText: true,
@@ -2095,6 +2090,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
           pptxStartClicks: pptxStart?.clickCount ?? 0,
           pptxTriggers: pptxStart?.triggers,
           transition: slipstreamTransition,
+          autoplay,
           loopFile: loopEnabledForQueueItem(nextItem),
           startVolume: video ? video.volume : 1,
           startTime: requestedStart,
@@ -2102,7 +2098,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
           clearOutputHold,
         };
 
-    if (!isBibleItem && !isSongItem && !isImgFile && !isPptxFile && !underLogoHold) {
+    if (!isBibleItem && !isSongItem && !isImgFile && !isPptxFile && autoplay) {
       beginProjectionPlaybackStartupSync();
       startupSyncStarted = true;
     }
@@ -2274,7 +2270,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     // Mirror the media window: start the local preview so the operator sees
     // what's projecting. In the non-slipstream path createMediaWindow's
     // "media-window autoplay" call does this; we must do it ourselves here.
-    if (video && !isImgFile && !isPptxFile && !opts.underLogoHold) {
+    if (video && !isImgFile && !isPptxFile && autoplay) {
       await playLivePreviewMirrorSafely("slipstream preview play");
     }
 
@@ -2396,12 +2392,10 @@ async function handleMediaWindowClosed(event, id) {
   setSharedRendererState({ bibleShowNowModeActive: false });
   clearSongShowNowPresentation();
 
+  // Finish dispatching close listeners before recovering the previous preview.
+  // A replacement take requested in this turn owns the new output.
   const closeRequestRevision = audiencePlaybackCoordinator.requestRevision;
-  try {
-    await invoke("dismiss-queue-switch-dialog");
-  } catch (err) {
-    console.error(err);
-  }
+  await Promise.resolve();
   if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 
   if (pendingQueueClearPostClose) {

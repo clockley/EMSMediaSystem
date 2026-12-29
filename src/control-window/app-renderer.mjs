@@ -191,7 +191,6 @@ import {
   applyOutputHoldPreferences,
   configureOutputHold,
   getOutputHoldLogoSettings,
-  handleOutputHoldShortcut,
   isAudienceLogoHoldActive,
   isAnyAudienceHoldActive,
   normalizeOutputHoldPreferences,
@@ -652,6 +651,8 @@ import {
   queueItemPreflightCheckPayload,
   relinkMissingFilesDialog,
   restoreAutosavedProjectState,
+  installProjectStatus,
+  newProject,
   saveCurrentProjectInStorageMode,
   saveProject,
   saveProjectAsDialog,
@@ -734,6 +735,7 @@ import {
   clearTextFromPresentationMessage,
   closeLiveLayers,
   closeStageControls,
+  populateStageDisplaySelect,
   currentAlertsSnapshot,
   ensureStageOutput,
   handleLiveLayersTabKeydown,
@@ -807,6 +809,7 @@ import {
 } from "./app-media-loop.mjs";
 import {
   applyVideoPoster,
+  beginSchedulePreviewChange,
   clearVideoPoster,
   currentPreviewSourcePath,
   currentQueuePreviewItem,
@@ -1255,6 +1258,7 @@ let liveTextClearActive = false;
 let bibleShowNowModeActive = false;
 let songShowNowModeActive = false;
 let songShowNowSourceId = null;
+let liveTextTitle = "";
 let bibleLowerThirdOutputActive = false;
 let activeLowerThirdContentType = null;
 let lowerThirdOutputUpdateToken = 0;
@@ -1922,50 +1926,8 @@ function validMediaStartTime(value) {
   return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-function currentPreviewStartTimeForQueueItem(index, item, fallback = null) {
-  if (!queueItemSupportsCueStartTime(item)) return null;
-
-  if (index === previewCueIndex) {
-    const cueMedia = isAudioPreviewCueActive()
-      ? previewAudio
-      : isVideoPreviewCueActive()
-        ? previewCueVideo
-        : null;
-    if (Number.isFinite(cueMedia?.currentTime)) {
-      return validMediaStartTime(cueMedia.currentTime);
-    }
-  }
-
-  if (index === currentQueueIndex || previewShowsSameClipAsPath(item.path)) {
-    const livePosition = validMediaStartTime(video?.currentTime);
-    if (livePosition > 0) {
-      return livePosition;
-    }
-    // Reloading the preview resets the element to zero, and taking an item live
-    // can do exactly that between the operator's scrub and this read. A finite
-    // zero is therefore not evidence that the playhead is at the start, so the
-    // caller's snapshot of where it left the scrub wins over it.
-    if (Number.isFinite(fallback)) {
-      return validMediaStartTime(fallback);
-    }
-    if (Number.isFinite(video?.currentTime)) {
-      return livePosition;
-    }
-  }
-
-  return null;
-}
-
-function presentationStartTimeForQueueItem(index, fallback = null) {
-  const item = index >= 0 && index < mediaQueue.length ? mediaQueue[index] : null;
-  if (!item) return 0;
-
-  const previewStart = currentPreviewStartTimeForQueueItem(index, item, fallback);
-  if (previewStart !== null && previewStart > 0) {
-    return previewStart;
-  }
-
-  return queueItemCueStartTime(item);
+function presentationStartTimeForQueueItem(index) {
+  return queueItemCueStartTime(mediaQueue[index]);
 }
 
 function isLikelyVideoItem(filePath) {
@@ -2114,7 +2076,7 @@ function queueIndexMatchesCurrentLiveOutput(index) {
   );
 }
 
-function currentLiveQueueItemForSwitchPrompt() {
+function matchingLiveQueueItem() {
   return queueIndexMatchesCurrentLiveOutput(currentQueueIndex)
     ? currentLiveQueueItem()
     : null;
@@ -2125,8 +2087,11 @@ function currentLiveQueueItemForSwitchPrompt() {
 // the live media/stream. Returns "" when nothing identifiable is live so callers
 // can fall back to a generic phrase rather than a quoted placeholder.
 function currentLivePresentationLabel() {
-  const liveItem = currentLiveQueueItemForSwitchPrompt();
+  const liveItem = matchingLiveQueueItem();
   if (liveItem?.name) return liveItem.name;
+  if (!isQueuePlaying && (songShowNowModeActive || bibleShowNowModeActive) && liveTextTitle) {
+    return liveTextTitle;
+  }
   if (mediaFile) return getHostnameOrBasename(mediaFile);
   return "";
 }
@@ -2199,7 +2164,17 @@ function queueStartIndexForPresent() {
     if (afterCurrent >= 0) return afterCurrent;
   }
   const firstPlayable = firstPlayableQueueIndex();
-  return firstPlayable >= 0 ? firstPlayable : 0;
+  return firstPlayable;
+}
+
+function liveTakeTarget() {
+  if (isAnyAudienceHoldActive() && isActiveMediaWindow()) {
+    const index = selectedQueueIndexForDisplay();
+    const item = mediaQueue[index];
+    if (isScheduleItemCurrentlyPlayable(item)) return { item, index, startTime: queueItemCueStartTime(item) };
+  }
+  const cue = currentPreviewCue();
+  return cue && isScheduleItemCurrentlyPlayable(cue.item) ? cue : null;
 }
 
 function currentCueEditableQueueIndex() {
@@ -2236,9 +2211,7 @@ function currentCueEditableQueueIndex() {
  * Rules:
  *   - If something is actively playing, the implicit next is the item
  *     directly after `currentQueueIndex`.
- *   - If nothing is playing yet, the implicit next is the head of the
- *     queue (so adding the first file immediately shows "Next: that file"
- *     and the operator can see what Present will start with).
+ *   - If nothing is playing yet, the implicit next is the Take Live selection.
  *   - Returns null at the end of the queue or when empty.
  *
  * Returned shape mirrors {@link currentPreviewCue} so callers can treat
@@ -2247,7 +2220,8 @@ function currentCueEditableQueueIndex() {
 function currentImplicitNextItem() {
   if (mediaQueue.length === 0) return null;
   let nextIdx = -1;
-  if (currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length) {
+  if (!isQueuePresentationActive()) nextIdx = queueStartIndexForPresent();
+  else if (currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length) {
     nextIdx = nextPlayableQueueIndexAfter(currentQueueIndex);
   } else if (currentQueueIndex < 0) {
     nextIdx = firstPlayableQueueIndex();
@@ -2415,58 +2389,6 @@ function setCueStartTime(index, start, opts = {}) {
   return true;
 }
 
-function trackedPreviewQueueIndexForMedia(mediaEl) {
-  if (!mediaEl || currentMode !== MEDIAPLAYER) return -1;
-
-  if (mediaEl === previewAudio) {
-    return isAudioPreviewCueActive() ? previewCueIndex : -1;
-  }
-
-  if (previewCueVideo && mediaEl === previewCueVideo) {
-    return isVideoPreviewCueActive() ? previewCueIndex : -1;
-  }
-
-  if (mediaEl === video) {
-    if (
-      isPreviewWorkspaceOverlayVisible() &&
-      !isQueuePresentationActive() &&
-      !isActiveMediaWindow() &&
-      !isLocalAppWindowPresentationActive()
-    ) {
-      return -1;
-    }
-    if (isQueuePresentationActive() || isLocalAppWindowPresentationActive()) {
-      return -1;
-    }
-    if (currentQueueIndex < 0 || currentQueueIndex >= mediaQueue.length) {
-      return -1;
-    }
-    return currentQueueIndex;
-  }
-
-  return -1;
-}
-
-function syncTrackedPreviewStartTime(mediaEl, opts = {}) {
-  const index = trackedPreviewQueueIndexForMedia(mediaEl);
-  if (index < 0) return;
-  if (!queueItemSupportsCueStartTime(mediaQueue[index])) return;
-  const duration =
-    Number.isFinite(mediaEl?.duration) && mediaEl.duration > 0
-      ? mediaEl.duration
-      : Number.isFinite(mediaQueue[index]?.duration) && mediaQueue[index].duration > 0
-        ? mediaQueue[index].duration
-        : 0;
-  const rawNextTime =
-    Number.isFinite(mediaEl?.currentTime) && mediaEl.currentTime > 0 ? mediaEl.currentTime : 0;
-  const nextTime = clampQueueStartTime(rawNextTime, duration);
-  const prevTime = queueItemCueStartTime(mediaQueue[index]);
-  if (!opts.force && Math.abs(prevTime - nextTime) < 0.2) {
-    return;
-  }
-  setCueStartTime(index, nextTime, { render: opts.render === true });
-}
-
 function setActiveCueVolume(vol) {
   pendingCueVolume = vol;
   cueVolumeDirty = true;
@@ -2569,24 +2491,6 @@ async function waitForCueVideoMetadata(el, itemIsNetworkVideo) {
     throw err;
   }
 }
-
-/**
- * Load a queued video item into the dedicated cue overlay, seek it to the
- * cue start, and reveal it on top of the live mirror. The main #preview
- * element is never touched, so the live mirror keeps playing the whole
- * time the operator scrubs the cued item.
- */
-
-/**
- * Per-element handlers for the cue overlay. The custom controls in
- * setupCustomMediaControls already route through currentControlMedia(),
- * which will return previewCueVideo when a video cue is active. The only
- * extra wiring this element needs is to persist the operator's scrub
- * position as the cue start, mirroring how `seekingLocalMedia` does it
- * for the main #preview while in cue mode, plus drive the countdown
- * overlay from the cue's currentTime so the displayed "time remaining"
- * tracks the scrub instead of the live media.
- */
 
 function syncScheduleAfterBibleFeatureChange() {
   if (!bibleUiEnabled) {
@@ -2749,7 +2653,7 @@ function alertQueueRow(alert, live = false, nursery = false) {
   if (!nursery && !live) {
     const priority = document.createElement("button");
     priority.type = "button";
-    priority.textContent = "Show Now";
+    priority.textContent = "Show Immediately";
     priority.addEventListener("click", async () => updateAlertsSnapshot(await invoke("alerts:prioritize", alert.id)));
     row.appendChild(priority);
   }
@@ -3215,19 +3119,6 @@ function resolveThemedQueueItemIndex(payload) {
     : -1;
 }
 
-function installCueButtonHandlers() {
-  const cueBtn = document.getElementById("cueCurrentPositionBtn");
-  const playNowBtn = document.getElementById("playCueNowBtn");
-  if (!cueBtn || cueBtn.dataset.handlersBound === "1") {
-    return;
-  }
-  cueBtn.dataset.handlersBound = "1";
-  cueBtn.addEventListener("click", cueFromCurrentPosition);
-  playNowBtn?.addEventListener("click", () => {
-    void playCueNow().catch((err) => console.error(err));
-  });
-}
-
 const GLOBAL_SLIDE_TRANSITION_STORAGE_KEY = "ems.slideTransition.global";
 
 function readSlideTransitionControls(effectId, durationId, { allowInherit = false } = {}) {
@@ -3332,98 +3223,7 @@ function installGlobalSlideTransitionControls() {
   durationEl.addEventListener("change", handleChange);
 }
 
-/**
- * Make the preview empty-state placard click/Enter/Space-activatable. The
- * card itself is in the dynamically-rendered media form, so handlers are
- * (re)installed each time setSBFormMediaPlayer rebuilds `#dyneForm`. The
- * card is purely a fallback affordance — drops anywhere on the document
- * still work, and the headerbar Add Media button does the same thing.
- */
-
-/**
- * Tear down any loaded cue source on the overlay and hide it. The main
- * #preview element is left untouched so the live mirror keeps playing.
- */
-
-function cueFromCurrentPosition() {
-  const index = currentCueEditableQueueIndex();
-  const controlMedia = getPreviewControlMediaElement();
-
-  if (index < 0 || !controlMedia) {
-    const selectedIndex = selectedQueueIndexForDisplay();
-    const selectedItem =
-      selectedIndex >= 0 && selectedIndex < mediaQueue.length ? mediaQueue[selectedIndex] : null;
-    if (queueItemIsLiveEdgeStream(selectedItem)) {
-      showGnomeToast("Live streams start at the live position");
-    }
-    return;
-  }
-
-  const start =
-    Number.isFinite(controlMedia.currentTime) && controlMedia.currentTime > 0
-      ? controlMedia.currentTime
-      : 0;
-
-  if (setCueStartTime(index, start)) {
-    showGnomeToast(`Cued start: ${formatCueTime(queueItemCueStartTime(mediaQueue[index]))}`);
-  } else if (queueItemIsLiveEdgeStream(mediaQueue[index])) {
-    showGnomeToast("Live streams start at the live position");
-  }
-}
-
-async function playCueNow() {
-  const cue = currentPreviewCue();
-  if (!cue) return;
-  await switchQueueItemLiveWithConfirmation(
-    cue.index,
-    presentationStartTimeForQueueItem(cue.index, cue.startTime),
-  );
-}
-
-function shouldConfirmLiveSwitch(targetItem) {
-  const presentationActive =
-    isQueuePresentationActive() ||
-    isActiveMediaWindow() ||
-    isLocalAppWindowPresentationActive() ||
-    Boolean(isPlaying);
-  if (!presentationActive) return false;
-
-  const liveItem =
-    currentLiveQueueItemForSwitchPrompt();
-  if (!liveItem || !targetItem) return presentationActive;
-
-  // Scripture-to-scripture and song-to-song changes update in place without confirmation.
-  if (isQueueItemBible(liveItem) && isQueueItemBible(targetItem)) {
-    return false;
-  }
-  if (isQueueItemSong(liveItem) && isQueueItemSong(targetItem)) {
-    return false;
-  }
-
-  return true;
-}
-
-async function confirmLiveSwitchAccepted(targetItem) {
-  if (!shouldConfirmLiveSwitch(targetItem)) return true;
-
-  const liveItem = currentLiveQueueItemForSwitchPrompt();
-  const liveLabel = liveItem
-    ? liveItem.name
-    : activeLiveStream || isLiveStream(mediaFile)
-      ? "the current live stream"
-      : "the current presentation";
-  const targetLabel = targetItem?.name || "the selected item";
-  const message = `Switch the live presentation from "${liveLabel}" to "${targetLabel}"?`;
-
-  return showRendererConfirm(message, {
-    title: "Switch live presentation?",
-    confirmLabel: "Switch",
-  });
-}
-
-// `skipSwitchConfirm` is for requests the operator already approved elsewhere,
-// such as the mobile remote, whose Show button asks on the phone.
-async function switchQueueItemLiveWithConfirmation(index, startTime = 0, opts = {}) {
+async function switchQueueItemLive(index, startTime = 0) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
   const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
@@ -3438,7 +3238,7 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0, opts = 
       showGnomeToast("No playable items in the schedule");
       return;
     }
-    return switchQueueItemLiveWithConfirmation(next, startTime, opts);
+    return switchQueueItemLive(next, startTime);
   }
   if (!(await ensurePendingMediaUpdateApproved(index, item))) return;
   if (!ownsRequest()) return;
@@ -3452,36 +3252,20 @@ async function switchQueueItemLiveWithConfirmation(index, startTime = 0, opts = 
     return;
   }
 
-  // If something is already presenting (either the dedicated media window or
-  // an audio-only file in the app window), confirm with the operator before
-  // interrupting it. The same modal is reused that the media-window driven
-  // queue switch uses, so the interaction is consistent across paths.
-  const presentationActive =
-    isQueuePresentationActive() ||
-    isActiveMediaWindow() ||
-    isLocalAppWindowPresentationActive() ||
-    Boolean(isPlaying);
   const itemStart =
     queueItemSupportsCueStartTime(item) && Number.isFinite(startTime) && startTime > 0
       ? startTime
       : queueItemCueStartTime(item);
-  if (!presentationActive) {
-    return takeQueueItemLive(index, itemStart);
-  }
-  if (!opts.skipSwitchConfirm && !(await confirmLiveSwitchAccepted(item))) return;
-  if (!ownsRequest()) return;
-
-  index = mediaQueue.indexOf(item);
-  if (index < 0) {
-    showGnomeToast("The selected schedule item is no longer available");
-    return;
-  }
-  await takeQueueItemLive(index, itemStart);
+  return takeQueueItemLive(index, itemStart);
 }
 
 async function onQueueItemActivate(index) {
   if (index < 0 || index >= mediaQueue.length) return;
   const selectedItem = mediaQueue[index];
+  if (selectedItem.unavailableTranslation || (selectedItem.type === "bible" && !bibleUiEnabled)) {
+    showGnomeToast(selectedItem.unavailableTranslation ? "Translation unavailable · check Bible preferences" : "Bible disabled in Preferences");
+    return;
+  }
   // Even before the audience window exists, Present owns the main preview.
   // Starting a new preview load now would abort an opening PowerPoint deck
   // or change the current item while text and display selection resolve.
@@ -3509,11 +3293,21 @@ async function onQueueItemActivate(index) {
   }
   setSelectedQueueAnchor(index);
 
-  // Audio-only items play locally without a media window, but they're still
-  // an active presentation: prompt before swapping them out.
-  const isLocalPresentation = isLocalAppWindowPresentationActive();
+  // Local audio also owns the live transport while another item is previewed.
+  const idle = !isActiveMediaWindow() && !isLocalAppWindowPresentationActive() && !isQueuePresentationActive();
+  const change = beginSchedulePreviewChange(selectedItem, idle);
+  if (change?.alreadyVisible) return;
+  try {
+    await previewSelectedQueueItem(index, idle);
+    change?.reveal();
+  } catch (error) {
+    change?.cancel();
+    throw error;
+  }
+}
 
-  if (!isActiveMediaWindow() && !isLocalPresentation && !isQueuePresentationActive()) {
+async function previewSelectedQueueItem(index, idle) {
+  if (idle) {
     const activateIndex = index;
     const item = mediaQueue[activateIndex];
     hideMediaLibraryWorkspaceForSchedulePreview();
@@ -3541,7 +3335,11 @@ async function onQueueItemActivate(index) {
       return;
     }
     renderQueue();
-    saveMediaFile();
+    // The loader already installed the staged source and sought to the cue.
+    // Persisting selection through saveMediaFile would reload it a second time.
+    prePathname = item.path;
+    scheduleAutosaveProjectState();
+    scheduleMediaWatchSync();
     return;
   }
 
@@ -3813,9 +3611,7 @@ function themeAudienceMessageIfApplied(message, contentKind) {
  *      preview was already on, or any case where `loadedmetadata` fired
  *      before the listener was attached), `canplaythrough` will not fire
  *      again — the once-listener just sits there and the promise never
- *      settles, freezing `loadQueueItemIntoControlWindow` and the entire
- *      queue-switch confirmation chain. Externally this looks like the
- *      "Switch" / "Cancel" buttons in the dialog do nothing.
+ *      settles, blocking the preview and any pending take.
  *   2. `canplaythrough` is also a strictly later milestone than we need:
  *      track inspection only requires `HAVE_METADATA`, so waiting for
  *      `HAVE_ENOUGH_DATA` adds latency for no benefit on slow I/O.
@@ -3963,6 +3759,7 @@ function setSharedRendererState(patch) {
   if (Object.hasOwn(patch, "lastLowerThirdBibleTextMessage")) lastLowerThirdBibleTextMessage = patch.lastLowerThirdBibleTextMessage;
   if (Object.hasOwn(patch, "liveTextClearActive")) liveTextClearActive = patch.liveTextClearActive;
   if (Object.hasOwn(patch, "bibleShowNowModeActive")) bibleShowNowModeActive = patch.bibleShowNowModeActive;
+  if (Object.hasOwn(patch, "liveTextTitle")) liveTextTitle = patch.liveTextTitle;
   if (Object.hasOwn(patch, "bibleReferenceSuggestionIndex")) bibleReferenceSuggestionIndex = patch.bibleReferenceSuggestionIndex;
   if (Object.hasOwn(patch, "activeLowerThirdContentType")) {
     activeLowerThirdContentType = patch.activeLowerThirdContentType;
@@ -4177,7 +3974,6 @@ export {
   ensureStreamsPanelBuilt,
   focusableControls,
   getPreviewControlMediaElement,
-  handleOutputHoldShortcut,
   handlePlayPause,
   handlePlaybackState,
   handleSongsDatabaseCleared,
@@ -4210,7 +4006,8 @@ export {
   seekingLocalMedia,
   setActiveCueVolume,
   syncSongLowerThirdForSection,
-  syncTrackedPreviewStartTime,
+  currentCueEditableQueueIndex,
+  liveTakeTarget,
   timeRemaining,
   timelineSync,
   toggleBlackScreen,
@@ -4253,7 +4050,6 @@ export {
   configureOutputHoldBridge,
   loadOutputHoldPreferencesFromSettings,
   configureOutputHold,
-  confirmLiveSwitchAccepted,
   currentDeck,
   isAnyAudienceHoldActive,
   outputHoldRecoveryGeneration,
@@ -4276,6 +4072,7 @@ export {
   clearPrivateStageMessage,
   closeLiveLayers,
   closeStageControls,
+  populateStageDisplaySelect,
   ensureStageOutput,
   handleLiveLayersTabKeydown,
   insertAlertToken,
@@ -4504,6 +4301,8 @@ export {
   queueItemPreflightCheckPayload,
   relinkMissingFilesDialog,
   restoreAutosavedProjectState,
+  installProjectStatus,
+  newProject,
   saveProject,
   saveProjectAsDialog,
   stampBaselineForQueueItems,
@@ -4779,7 +4578,7 @@ export {
   createScripturePresentationMachine,
   currentBibleBackgroundVideoSync,
   currentLivePresentationLabel,
-  currentLiveQueueItemForSwitchPrompt,
+  matchingLiveQueueItem,
   dataTransferHasType,
   getBibleDesignerStyle,
   hasLiveLowerThirdText,
@@ -4818,7 +4617,7 @@ export {
   shouldApplyLiveTextClearState,
   showBibleWorkspace,
   stopLowerThirdRendererPreviewCapture,
-  switchQueueItemLiveWithConfirmation,
+  switchQueueItemLive,
   syncBiblePreviewOutputScale,
   syncBuiltInLowerThirdFeatureAvailability,
   syncConfidenceMonitorCarousel,

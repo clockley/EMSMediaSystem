@@ -5,8 +5,13 @@ export const AUTOSAVE_CHUNK_LENGTH = 64 * 1024;
 
 function* quoted(value) {
   yield '"';
-  for (let start = 0; start < value.length; start += 4096) {
-    yield JSON.stringify(value.slice(start, start + 4096)).slice(1, -1);
+  for (let start = 0; start < value.length;) {
+    let end = start + 4096;
+    // Keep surrogate pairs together so the stream matches JSON.stringify.
+    const last = value.charCodeAt(end - 1);
+    if (end < value.length && last >= 0xd800 && last <= 0xdbff) end--;
+    yield JSON.stringify(value.slice(start, end)).slice(1, -1);
+    start = end;
   }
   yield '"';
 }

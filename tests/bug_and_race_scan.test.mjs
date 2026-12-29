@@ -202,7 +202,7 @@ test("Theme Manager item operations follow the item object across schedule reord
   const openFn = functionSource(
     rendererSource,
     "async function openThemeManagerForQueueItem(",
-    "function installCueButtonHandlers(",
+    "const GLOBAL_SLIDE_TRANSITION_STORAGE_KEY",
   );
   const ipcHandlers = functionSource(
     operatorChromeSource,

@@ -153,10 +153,10 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
   vm.createContext(state);
   const names = [
     "queueItemSupportsCueStartTime", "queueItemCueStartTime", "normalizedQueueItemCueStartTime",
-    "validMediaStartTime", "currentPreviewStartTimeForQueueItem", "presentationStartTimeForQueueItem",
+    "validMediaStartTime", "presentationStartTimeForQueueItem",
     "currentPreviewCue", "isAudioPreviewCueActive", "isVideoPreviewCueActive",
     "getPreviewControlMediaElement", "queueStartIndexForPresent", "isQueuePresentationActive",
-    "isPreparingSeparateCue", "trackedPreviewQueueIndexForMedia", "syncTrackedPreviewStartTime",
+    "isPreparingSeparateCue",
     "setCueStartTime", "seekMedia", "previewMediaControlsLiveProjection",
     "setupCustomMediaControls", "runPresentationStart",
     "playMedia", "playCurrentQueueItem", "playAudioOnlyLocally",
@@ -227,24 +227,27 @@ test("a failed direct media start restores preview audio", async () => {
 for (const audio of [false, true]) {
   for (const cue of [false, true]) {
     for (const paused of [false, true]) {
-      test(`${audio ? "audio" : "video"} ${cue ? "dedicated cue" : "main preview"}, ${paused ? "paused" : "playing"}: Present preserves scrub through preview reload`, async () => {
-        const { state, liveAudio, elements } = harness({ audio, cue, paused });
+      test(`${audio ? "audio" : "video"} ${cue ? "dedicated cue" : "main preview"}, ${paused ? "paused" : "playing"}: Take Live uses saved start even after preview scrub`, async () => {
+        const { state, liveAudio, elements, item } = harness({ audio, cue, paused });
+        item.cueStartTime = 8;
         elements.get("timeline").value = 31.25;
         elements.get("timeline").emit("input");
         await new Promise((resolve) => setImmediate(resolve));
         await state.playMedia();
-        assert.equal(audio ? liveAudio.playedAt : state.outputStartTime, 37.5);
+        assert.equal(audio ? liveAudio.playedAt : state.outputStartTime, 8);
       });
     }
   }
 }
 
-test("paused audio cue timeline scrub saves the cue before a presentation is active", async () => {
+test("paused audio cue scrub only changes the saved cue after Set Start", async () => {
   const { state, item, controlMedia, elements } = harness({ audio: true, cue: true, paused: true });
   elements.get("timeline").value = 25;
   elements.get("timeline").emit("input");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(controlMedia.currentTime, 30);
+  assert.equal(item.cueStartTime, 0);
+  state.setCueStartTime(0, controlMedia.currentTime);
   assert.equal(item.cueStartTime, 30);
   await state.playMedia();
   assert.equal(state.liveAudio.playedAt, 30);

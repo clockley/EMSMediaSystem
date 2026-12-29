@@ -83,7 +83,40 @@ export function invalidateQueueUndoToastAfterMutation() {
  * @param {string} message
  * @param {number | { onUndo?: () => void; onUndoExpire?: () => void; duration?: number; undoLabel?: string; undoStyle?: "pill-accent" }} [durationOrOptions]
  */
+function rememberNotification(message, options) {
+  const list = document.getElementById("noticeHistory");
+  if (!list) return;
+  const error = options?.error ?? (!/missing files relinked|no missing files/i.test(message) &&
+    /failed|error|unavailable|could not|couldn.t|cannot|missing|not found|disconnected/i.test(message));
+  const count = document.getElementById("noticeCount");
+  const refresh = () => {
+    const total = list.querySelectorAll("[data-unresolved]").length;
+    count.hidden = total === 0;
+    count.textContent = String(total);
+    count.parentElement.title = total ? total + " errors to review" : "Notification history";
+    document.getElementById("noNotices").hidden = Boolean(list.childElementCount);
+  };
+  const entry = document.createElement("li");
+  entry.textContent = new Date().toLocaleTimeString() + " · " + message;
+  if (error) {
+    entry.dataset.unresolved = "true";
+    const acknowledge = document.createElement("button");
+    acknowledge.type = "button";
+    acknowledge.textContent = "Acknowledge";
+    acknowledge.onclick = () => {
+      delete entry.dataset.unresolved;
+      acknowledge.remove();
+      refresh();
+    };
+    entry.append(acknowledge);
+  }
+  list.prepend(entry);
+  for (const old of [...list.querySelectorAll("li:not([data-unresolved])")].slice(60)) old.remove();
+  refresh();
+}
+
 export function showGnomeToast(message, durationOrOptions = 3000) {
+  rememberNotification(message, durationOrOptions);
   const renderGeneration = ++toastRenderGeneration;
   const FADE_OUT_DURATION = 300;
   let duration = 3000;
@@ -323,7 +356,7 @@ export function showPreviewWarningToast() {
 
   // 5. Set Text (GNOME HID Compliant Message)
   toast.textContent =
-    'Press "Present" to show on the selected display.';
+    'Press "Take Live" to show on the selected display.';
 
   // 6. Manage Animation and Timer
   // Force a reflow to ensure the transition triggers if element was just added

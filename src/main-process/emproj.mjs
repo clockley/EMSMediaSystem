@@ -1803,6 +1803,12 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
       ? { path: backgroundAudioPath, name: audioAsset.originalName || basenameAny(backgroundAudioPath) }
       : null,
     currentMode: Number.isInteger(queueJson.autosave?.currentMode) ? queueJson.autosave.currentMode : 0,
+    session: typeof queueJson.autosave?.id === "string" ? {
+      id: queueJson.autosave.id,
+      projectPath: typeof queueJson.autosave.projectPath === "string" ? queueJson.autosave.projectPath : "",
+      modified: queueJson.autosave.modified !== false,
+      needsSaveAs: queueJson.autosave.needsSaveAs !== false,
+    } : undefined,
     currentQueueIndex: mediaQueue.findIndex(item => item.id === queueJson.autosave?.currentCueId),
     previewCueIndex: mediaQueue.findIndex(item => item.id === queueJson.autosave?.previewCueId),
     projectStorageMode: manifestJson?.storage?.mode === "packed" ? "packed" : "working",
@@ -1875,6 +1881,7 @@ async function saveEmprojSnapshotUnlocked(
   const fileIndex = new Map();
   const queueSequence = [];
   const assets = [];
+  const online = new Set();
   const fileEntries = [];
   let itemCounter = 0;
 
@@ -2275,6 +2282,7 @@ async function saveEmprojSnapshotUnlocked(
     const isFileUrl = /^file:\/\//i.test(sourcePath);
     const normalizedPath = isFileUrl ? fileUrlToPath(sourcePath) : sourcePath;
     const isExternalUrl = isRemoteMediaPath(sourcePath);
+    if (isExternalUrl) online.add(item.name || sourcePath);
     const asset = await registerAssetForPath(sourcePath, item, { cue: true });
     const assetId = asset?.assetId;
     const bundledPath = asset?.bundledPath || normalizedPath;
@@ -2350,6 +2358,10 @@ async function saveEmprojSnapshotUnlocked(
   const queueJson = {
     // Only recovery snapshots retain navigation. Cue IDs survive filtered entries.
     autosave: opts.autosave === true ? {
+      id: opts.autosaveId,
+      projectPath: snapshot.projectPath || "",
+      modified: snapshot.modified,
+      needsSaveAs: snapshot.needsSaveAs,
       currentMode: snapshot.currentMode,
       currentCueId: queue[snapshot.currentQueueIndex]?.id,
       previewCueId: queue[snapshot.previewCueIndex]?.id,
@@ -2560,6 +2572,11 @@ async function saveEmprojSnapshotUnlocked(
     filePath: projectPath,
     projectGuid: projectMetadata.guid,
     projectCreated: projectMetadata.created,
+    ...(packMedia ? { summary: {
+      packaged: assets.filter(asset => asset.compatibilityWarnings.length === 0).map(asset => asset.originalName),
+      missing: assets.filter(asset => asset.compatibilityWarnings.includes("missing")).map(asset => asset.originalPath),
+      online: [...online],
+    } } : {}),
   };
 }
 

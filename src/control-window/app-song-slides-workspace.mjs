@@ -60,6 +60,7 @@ let songEditorLibrarySaveInFlight = false;
 let songEditorInitialFolderId = null;
 
 function markSongEditorChanged() {
+  if (songLyricsEditor) songLyricsEditor.dirty = true;
   songEditorRevision += 1;
   songEditorSaveGate.invalidate();
 }
@@ -1389,7 +1390,7 @@ function syncSongShowNowButton(live) {
   const button = document.getElementById("songsShowNowBtn");
   if (!button) return;
   const label = button.querySelector("span");
-  if (label) label.textContent = live ? "Live" : "Show Now";
+  if (label) label.textContent = live ? "Live" : "Take Live";
   button.disabled = !currentWorkspaceSong || live;
   button.classList.toggle("is-live-status", live);
   button.title = live
@@ -2310,7 +2311,51 @@ function handleSongEditorMoveSectionDown() {
   selectSongEditorSlide(idx + 1);
 }
 
-function closeSongEditor() {
+// Each suspended editor owns a detached song and the exact text, including
+// unfinished arrangement syntax that cannot yet be written to the library.
+function preserveSongDraft() {
+  const panel = document.getElementById("songDrafts");
+  if (!panel || !currentWorkspaceSong) return;
+  const song = structuredClone(currentWorkspaceSong);
+  const target = songLyricsEditorQueueItem;
+  const values = new Map(["songEditorNumber", "songEditorFolder", "songLyricsDocument", "songArrangementOrder"]
+    .map(id => [id, document.getElementById(id)?.value]));
+  const row = document.createElement("div");
+  const remove = () => {
+    row.remove();
+    panel.hidden = !panel.childElementCount;
+  };
+  const discard = document.createElement("button");
+  discard.type = "button";
+  discard.textContent = "Discard";
+  discard.onclick = async () => {
+    if (await showRendererConfirm("Discard this song draft?", {
+      title: "Unsaved lyrics", detail: song.title, confirmLabel: "Discard",
+    })) remove();
+  };
+  const resume = document.createElement("button");
+  resume.type = "button";
+  resume.textContent = "Resume draft · " + (song.title || "Untitled Song");
+  resume.onclick = async () => {
+    if (!await openSongEditor(song, { resumeDraft: true })) return;
+    songLyricsEditorQueueItem = mediaQueue.includes(target) ? target : null;
+    for (const [id, value] of values) {
+      const input = document.getElementById(id);
+      if (input && value !== undefined && input.value !== value) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    songLyricsEditor.dirty = true;
+    remove();
+  };
+  row.append(resume, discard);
+  panel.append(row);
+  panel.hidden = false;
+}
+
+function closeSongEditor({ preserveDraft = false } = {}) {
+  if (preserveDraft && songLyricsEditor?.dirty) preserveSongDraft();
   songLyricsEditor?.dispose();
   songLyricsEditor = null;
   if (songLyricsEditorOriginal) {
@@ -2710,6 +2755,7 @@ function songPresentationSourceId(item) {
 
 function markSongShowNowPresentation(item) {
   const sourceId = songPresentationSourceId(item);
+  setSharedRendererState({ liveTextTitle: item?.name || item?.deckSnapshot?.title || item?.songSnapshot?.title || "" });
   setSharedRendererState({ songShowNowModeActive: Boolean(sourceId) });
   setSharedRendererState({ songShowNowSourceId: sourceId });
   syncSlidesShowNowButton();
@@ -3066,6 +3112,7 @@ async function loadSongIntoWorkspace(song, opts = {}) {
   // Commit the workspace as one transaction. Nothing above this point mutates
   // the active song, so a cancelled preview load cannot leave half of its
   // identity or render state behind when a video or newer item takes over.
+  if (songLyricsEditor?.dirty) preserveSongDraft();
   songLyricsEditor?.dispose();
   songLyricsEditor = null;
   songLyricsEditorOriginal = null;
@@ -3990,7 +4037,9 @@ async function restoreLiveSongText({ quiet = false } = {}) {
   return false;
 }
 
-async function syncActiveScheduledSongPresentation() {
+async function syncActiveScheduledSongPresentation({ applyDraft = false } = {}) {
+  if (songLyricsEditor && applyDraft && !songLyricsEditor.flush()) return false;
+  if (songLyricsEditor && !applyDraft && !document.getElementById("immediateLyrics")?.checked) return false;
   const revision = ++scheduledSongOutputRevision;
   const latest = () => scheduledSongOutputRevision === revision;
   if (!hasLiveAudienceTextPresentation("song")) return false;
@@ -3999,6 +4048,7 @@ async function syncActiveScheduledSongPresentation() {
     const editorRevision = songEditorRevision;
     const liveItem = mediaQueue[currentQueueIndex];
     const shownNow = isCurrentWorkspaceSongShownNow();
+    if (!shownNow && songLyricsEditorQueueItem && liveItem !== songLyricsEditorQueueItem) return false;
     if (!shownNow && (!isQueueItemSong(liveItem) ||
         songPresentationSourceId(liveItem) !== owner?.id)) return false;
     const draftItem = currentSongPresentationItem();
@@ -4441,7 +4491,7 @@ function syncSlidesShowNowButton() {
       currentDeck.id === songShowNowSourceId,
   );
   const label = button.querySelector("span");
-  if (label) label.textContent = live ? "Live" : "Show Now";
+  if (label) label.textContent = live ? "Live" : "Take Live";
   button.disabled = !currentDeck || live;
   button.classList.toggle("is-live-status", live);
   button.title = live
@@ -5085,7 +5135,7 @@ async function saveCurrentDeck() {
       setDeckDirty(false);
     }
     await refreshSlidesList(document.getElementById("slidesSearchInput")?.value || "");
-    if (ownsEditor) showGnomeToast(`Saved ${deckToSave.title || "deck"}`);
+    if (ownsEditor) showGnomeToast(`Saved “${deckToSave.title || "Untitled"}” to the slide library and matching schedule entries`);
     return true;
   } catch (err) {
     console.error("Failed to save deck:", err);
@@ -6546,7 +6596,54 @@ function selectedSlideTextRange(objectId) {
   return null;
 }
 
+let readabilityFrame = 0;
+function scheduleSlideReadabilityCheck() {
+  if (readabilityFrame) return;
+  readabilityFrame = requestAnimationFrame(() => {
+    readabilityFrame = 0;
+    const notice = document.getElementById("slideReadability");
+    const canvas = document.getElementById("slidesCanvas");
+    if (!notice || !canvas) return;
+    const scale = canvas.getBoundingClientRect().width / (currentDeck?.canvas?.width || 1920);
+    const warnings = new Set();
+    const page = currentPage();
+    if (scale > 0 && page) for (const object of orderedSlideObjects(page)) {
+      if (object.kind !== "text" || object.hidden) continue;
+      const editor = slideTextInputForObject(object.id);
+      if (!editor?.textContent.trim()) continue;
+      const box = editor.parentElement;
+      if (editor.scrollHeight > box.clientHeight + 1 || editor.scrollWidth > box.clientWidth + 1 ||
+          box.scrollHeight > box.clientHeight + 1) warnings.add("Text may overflow");
+      const style = getComputedStyle(editor);
+      if (parseFloat(style.fontSize) / scale < 32) warnings.add("Text below 32 px");
+      const bg = object.background?.type === "color" ? object.background : page.background;
+      if (bg?.type === "image" || bg?.type === "video") warnings.add("Check contrast over media");
+      else if (lowSlideContrast(style.color, bg?.color || currentDeck.theme?.backgroundColor || "#000")) {
+        warnings.add("Low text contrast");
+      }
+    }
+    notice.textContent = [...warnings].join(" · ");
+    notice.hidden = !warnings.size;
+  });
+}
+
+function lowSlideContrast(text, background) {
+  const luminance = value => {
+    const rgb = value.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+    const hex = value.replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3").match(/^#(..)(..)(..)$/);
+    if (!rgb && !hex) return NaN;
+    const [r, g, b] = (rgb || hex).slice(1).map(component => {
+      const v = parseInt(component, rgb ? 10 : 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const a = luminance(text), b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 4.5;
+}
+
 function fitSlideTextEditorElement(el, object, scale) {
+  scheduleSlideReadabilityCheck();
   const editor = el?.querySelector(".slides-canvas-text-input");
   if (!el || !editor || object?.kind !== "text") return;
   const style = object.style && typeof object.style === "object" ? object.style : {};
@@ -7133,6 +7230,7 @@ function layoutSlideCanvasFrame() {
 }
 
 function renderSlideCanvas() {
+  scheduleSlideReadabilityCheck();
   const canvas = document.getElementById("slidesCanvas");
   const bgEl = document.getElementById("slidesCanvasBackground");
   const textLayer = document.getElementById("slidesTextLayer");
@@ -8221,6 +8319,8 @@ function renderSlideInspector() {
   const imageGroup = document.getElementById("slidesInspectorImageGroup");
   const shapeGroup = document.getElementById("slidesInspectorShapeGroup");
   const transformGroup = document.getElementById("slidesInspectorTransformGroup");
+  const workspace = document.getElementById("slidesWorkspace");
+  if (workspace) workspace.dataset.selection = obj?.kind || "";
 
   if (empty) empty.hidden = Boolean(obj);
   if (textGroup) textGroup.hidden = obj?.kind !== "text";
@@ -9239,6 +9339,7 @@ function scheduleCurrentDeck() {
 async function openSongEditor(song, opts = {}) {
   const drawer = document.getElementById("songEditorDrawer");
   if (!drawer) return false;
+  if (songLyricsEditor?.dirty) closeSongEditor({ preserveDraft: true });
   const originalWorkspace = songLyricsEditorOriginal || {
     song: currentWorkspaceSong,
     deck: currentWorkspaceSongDeck,
@@ -9277,7 +9378,7 @@ async function openSongEditor(song, opts = {}) {
     songToEdit?.id &&
     scheduledSongId === songToEdit.id,
   );
-  if (songToEdit?.id) {
+  if (songToEdit?.id && !opts.resumeDraft) {
     const exists = await checkIfSongInLibrary(songToEdit.id);
     if (!stillOwnsOpen()) return false;
     if (exists && !editingScheduledSnapshot) {
@@ -9471,7 +9572,10 @@ async function openSongEditor(song, opts = {}) {
       textarea.value = document.getElementById("songLyricsDocument").value;
       markSongEditorChanged();
       syncCurrentWorkspaceSongDefaultRender();
-      if (songLyricsEditor) void syncActiveScheduledSongPresentation().catch(console.error);
+      if (songLyricsEditor) {
+        songLyricsEditor.dirty = true;
+        if (document.getElementById("immediateLyrics")?.checked) void syncActiveScheduledSongPresentation().catch(console.error);
+      }
     },
   });
   return true;
@@ -9650,6 +9754,7 @@ async function saveSongEditor() {
     if (!stillOwnsEditor()) return true;
     closeSongEditor();
     await loadSongIntoWorkspace(savedDocument, { render: renderSnapshot, isSaveReload: true });
+    showGnomeToast(`Saved “${title}” to the song library`);
     return true;
   } catch (err) {
     console.error("Failed to save song:", err);
@@ -9776,7 +9881,7 @@ async function saveSongToSchedule() {
 
   renderQueue();
   saveMediaFile();
-  await syncActiveScheduledSongPresentation();
+  if (document.getElementById("immediateLyrics")?.checked) await syncActiveScheduledSongPresentation();
   return true;
 }
 
@@ -9937,7 +10042,7 @@ function buildSongContextMenuMarkup() {
   return `
     <button type="button" role="menuitem" data-song-action="edit">Open Editor</button>
     <button type="button" role="menuitem" data-song-action="schedule">Add to Schedule</button>
-    <button type="button" role="menuitem" data-song-action="show">Show Now</button>
+    <button type="button" role="menuitem" data-song-action="show">Take Live</button>
     <div class="song-context-menu__separator" role="separator"></div>
     <div class="song-context-menu__submenu-host">
       <button type="button" class="song-context-menu__submenu-trigger" aria-haspopup="true" aria-expanded="false">Move to Folder…</button>
@@ -10064,8 +10169,22 @@ function syncSelectedSongListItem() {
   });
 }
 
+function songLibraryFailure(list, unavailable = false) {
+  if (!list) return;
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "Retry";
+  retry.onclick = () => void ensureSongsBrowserLoaded({ force: true });
+  list.innerHTML = unavailable ? "Song library unavailable. " : "Could not load songs. ";
+  list.appendChild(retry);
+  loadedSongBrowserLists.delete(list);
+}
+
 async function ensureSongsBrowserLoaded({ force = false } = {}) {
-  if (!songsAPI) return false;
+  if (!songsAPI) {
+    songLibraryFailure(document.getElementById("songsList"), true);
+    return false;
+  }
   if (!force && songsBrowserIsLoaded()) {
     syncSelectedSongListItem();
     return true;
@@ -10102,7 +10221,7 @@ async function ensureSongsBrowserLoaded({ force = false } = {}) {
         list &&
         !list.querySelector?.(".songs-list-item")
       ) {
-        list.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
+        songLibraryFailure(list);
       }
       return Boolean(foldersLoaded && browserLoaded);
     } catch (err) {
@@ -10114,7 +10233,7 @@ async function ensureSongsBrowserLoaded({ force = false } = {}) {
         currentList &&
         !currentList.querySelector?.(".songs-list-item")
       ) {
-        currentList.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
+        songLibraryFailure(currentList, true);
       }
       return false;
     } finally {
@@ -10399,9 +10518,7 @@ async function refreshSongsBrowser(query = "", prefetchedResults = null, phase =
   } catch (err) {
     if (!songLibraryQueryGate.isCurrent(request)) return false;
     const list = document.getElementById("songsList");
-    if (list && !loadedSongBrowserLists.has(list) && !list.querySelector?.(".songs-list-item")) {
-      list.innerHTML = '<span class="list-placeholder-title">No songs found</span>';
-    }
+    if (phase !== "refine") songLibraryFailure(list);
     console.error("Failed to refresh songs browser:", err);
     return false;
   }

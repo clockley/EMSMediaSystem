@@ -68,8 +68,8 @@ test("schedule section options are discoverable without a context click", async 
   assert.match(source, /data-schedule-section-action="move-down"/);
   assert.match(source, /data-schedule-section-action="remove"/);
   assert.match(source, /event\.key === "F2"/);
-  assert.match(source, /event\.altKey && event\.key === "ArrowUp"/);
-  assert.match(source, /event\.altKey && event\.key === "ArrowDown"/);
+  assert.match(source, /event\.altKey && direction/);
+  assert.match(source, /moveScheduleSection\(index, direction < 0 \? "up" : "down"\)/);
   assert.match(source, /title: "Add Group"/);
   assert.match(source, /title: "Rename Group"/);
   assert.match(source, />Remove Group<\/button>/);

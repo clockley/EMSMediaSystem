@@ -109,6 +109,11 @@ import {
   queueIndexIsLiveForDisplay,
   queueInsertionSelectionExplicit,
   queueItemCanKeepOldMediaVersion,
+  currentCueEditableQueueIndex,
+  getPreviewControlMediaElement,
+  queueStartIndexForPresent,
+  setCueStartTime,
+  queueItemSupportsCueStartTime,
   queueItemCueStartTime,
   queueItemStageLabel,
   queueSelectionRangeAnchorIndex,
@@ -123,6 +128,7 @@ import {
   restoreCountdownForLiveMedia,
   saveMediaFile,
   scheduleAutosaveProjectState,
+  scheduleMediaWatchSync,
   schedulePptxThumbnailRefresh,
   selectedQueueAnchorIndex,
   setSBFormMediaPlayer,
@@ -655,7 +661,7 @@ function cancelPendingQueueItemActivation() {
 function requestQueueItemLiveFromDoubleClick(index) {
   if (!queueIndexInRange(index)) return;
   const item = mediaQueue[index];
-  if (!item || isQueueItemSection(item)) return;
+  if (!document.getElementById("doubleClickLive")?.checked || !isScheduleItemCurrentlyPlayable(item)) return;
   const requestTime = performance.now();
   if (
     queueItemLiveTakeInFlight ||
@@ -782,9 +788,80 @@ function updateScheduleRows(container, rows) {
   }
 }
 
+// Store references so undo cannot overwrite later edits to notes, lyrics or media.
+const undoRows = [];
+const redoRows = [];
+let lastOrder;
+function scheduleOrder() {
+  return {
+    queue: mediaQueue,
+    rows: mediaQueue.map(item => ({ item, groupId: item.groupId, name: isQueueItemSection(item) ? item.name : null })),
+  };
+}
+
+function trackScheduleOrder() {
+  if (lastOrder?.queue !== mediaQueue) {
+    undoRows.length = redoRows.length = 0;
+    lastOrder = scheduleOrder();
+  } else if (lastOrder.rows.length !== mediaQueue.length || lastOrder.rows.some(({ item, groupId, name }, i) =>
+    item !== mediaQueue[i] || item.groupId !== groupId || (name !== null && name !== item.name))) {
+    undoRows.push(lastOrder);
+    if (undoRows.length > 40) undoRows.shift();
+    redoRows.length = 0;
+    lastOrder = scheduleOrder();
+  }
+  for (const [id, stack] of [["undoSchedule", undoRows], ["redoSchedule", redoRows]]) {
+    const button = document.getElementById(id);
+    if (button) button.disabled = stack.length === 0;
+  }
+}
+
+function restoreScheduleOrder(from, to) {
+  trackScheduleOrder();
+  const target = from.at(-1);
+  if (!target) return;
+  const items = target.rows.map(row => row.item);
+  const positions = { currentQueueIndex, previewCueIndex, previewAudioCueIndex, previewCueVideoIndex,
+    liveAudioQueueIndex, manualBoundaryPauseIndex, selectedQueueAnchorIndex, queueSelectionRangeAnchorIndex };
+  const removed = mediaQueue.filter(item => !items.includes(item));
+  if (pendingQueueSwitchIndex !== null || removed.some(item =>
+    audiencePlaybackCoordinator.isTransitioningItem(item) ||
+    (queueClearBlockedByLivePresentation() && (item === mediaQueue[currentQueueIndex] || item === mediaQueue[liveAudioQueueIndex])))) {
+    showGnomeToast("Stop playback before undoing this change");
+    return;
+  }
+  flushScheduleNoteEdit();
+  cancelPendingQueueItemActivation();
+  invalidateQueueUndoToastAfterMutation();
+  const patch = {};
+  for (const [key, index] of Object.entries(positions)) patch[key] = items.indexOf(mediaQueue[index]);
+  if (previewCueIndex >= 0 && patch.previewCueIndex < 0) {
+    stopPreviewAudioCue();
+    clearVideoPreviewCueOverlay();
+  }
+  const needsPreview = patch.currentQueueIndex < 0 && !queueClearBlockedByLivePresentation();
+  for (const { item, groupId, name } of target.rows) {
+    item.groupId = groupId;
+    if (name !== null) item.name = name;
+  }
+  to.push(lastOrder);
+  lastOrder = from.pop();
+  mediaQueue.splice(0, mediaQueue.length, ...items);
+  if (needsPreview) patch.currentQueueIndex = mediaQueue.findIndex(isScheduleItemCurrentlyPlayable);
+  setSharedRendererState(patch);
+  if (needsPreview) {
+    const previewLoadToken = nextPreviewLoadToken();
+    if (currentQueueIndex < 0) resetPreviewSurfaceToEmptyState();
+    else void loadQueueItemIntoControlWindow(mediaQueue[currentQueueIndex], { previewLoadToken }).catch(console.error);
+  }
+  renderQueue();
+  saveMediaFile();
+}
+
 function renderQueue() {
   const listContainer = document.getElementById("mediaQueueList");
   if (!listContainer) return;
+  trackScheduleOrder();
   // Lets the mobile remote publish promptly without importing this module.
   queueMicrotask(() => window.dispatchEvent(new Event("ems-schedule-rendered")));
 
@@ -798,18 +875,17 @@ function renderQueue() {
     selectedQueueItems.add(mediaQueue[selectedQueueAnchorIndex]);
   }
 
-  const bibleHint = bibleUiEnabled ? ", or Bible text" : "";
   const separatePreviewCue = isPreparingSeparateCue();
   const selectedQueueIndex = selectedQueueIndexForDisplay();
   const hasLiveItem =
     queueIndexInRange(currentQueueIndex) &&
     queueIndexIsLiveForDisplay(currentQueueIndex);
   const upNextIndex =
-    separatePreviewCue && queueIndexInRange(previewCueIndex)
+    separatePreviewCue && isScheduleItemCurrentlyPlayable(mediaQueue[previewCueIndex])
       ? previewCueIndex
       : hasLiveItem
         ? nextPlayableQueueIndexAfter(currentQueueIndex)
-        : mediaQueue.findIndex((entry) => isScheduleItemCurrentlyPlayable(entry));
+        : queueStartIndexForPresent();
   const visibleQueueItems = [];
   const sectionIndexes = scheduleSectionIndexesForItems(mediaQueue);
   const visibleSectionItemCounts = new Map();
@@ -861,8 +937,12 @@ function renderQueue() {
     listContainer.innerHTML =
       '<div class="list-placeholder">' +
       '<span class="list-placeholder-title">No items scheduled</span>' +
-      `<span class="list-placeholder-hint">Add media, network items${bibleHint}</span>` +
-      "</div>";
+      '<span class="list-placeholder-hint">Start with a file or workspace</span>' +
+      '<div class="schedule-starters"><button type="button" data-start="headerAddMediaButton">Add Media</button>' +
+      '<button type="button" data-start="openSongsWorkspaceBtn">Songs</button>' +
+      (bibleUiEnabled ? '<button type="button" data-start="openBibleWorkspaceBtn">Scripture</button>' : "") +
+      '<button type="button" data-start="openSlidesWorkspaceBtn">Slides</button>' +
+      '<button type="button" data-start="menuOpenProject">Open Project…</button></div></div>';
   } else {
     // Queue order is the primary source of truth. Badges show live/cued
     // state, plus an optional start-offset label for non-zero cue starts.
@@ -939,6 +1019,10 @@ function renderQueue() {
           ? `<span class="item-cue-start">Start @ ${formatCueTime(cueStartTime)}</span>`
           : "";
         const badges = [];
+        if (isQueueItemBible(item) && (!bibleUiEnabled || item.unavailableTranslation)) {
+          badges.push('<span class="state-badge state-badge--missing">' +
+            (!bibleUiEnabled ? "Bible disabled" : "Translation unavailable") + '</span>');
+        }
         if (isLive) {
           badges.push('<span class="state-badge state-badge--live">Live</span>');
         }
@@ -1003,7 +1087,7 @@ function renderQueue() {
         const { label, title } = isQueueItemBible(item)
           ? bibleQueueItemDisplayNames(item)
           : { label: item.name, title: item.name };
-        return `<div class="${classes}" role="listitem" data-queue-index="${index}" draggable="true" ${isSelected ? 'data-selected="true"' : ""} ${isLive ? 'data-live="true"' : ""} ${isCued ? 'data-cued="true"' : ""}>
+        return `<div class="${classes}" role="listitem" tabindex="0" data-queue-index="${index}" draggable="true" ${isSelected ? 'data-selected="true"' : ""} ${isLive ? 'data-live="true"' : ""} ${isCued ? 'data-cued="true"' : ""}>
       <span class="item-icon">${queueTypeIconMarkup(item)}</span>
       <span class="item-text">
         <span class="item-label" title="${escapeHtml(title)}">${escapeHtml(label)}</span>
@@ -1020,7 +1104,11 @@ function renderQueue() {
       ${liveProgressMarkup}
     </div>`;
       });
+    const focused = document.activeElement?.matches?.("[data-queue-index]") ? document.activeElement : null;
     updateScheduleRows(listContainer, rows);
+    if (focused && !focused.isConnected) {
+      listContainer.querySelector('[data-queue-index="' + focused.dataset.queueIndex + '"]')?.focus({ preventScroll: true });
+    }
   }
   updateClearQueueButtonState();
   updateQueueStartControls();
@@ -1105,6 +1193,14 @@ function updateQueueStartControls() {
     button.setAttribute("aria-pressed", active ? "true" : "false");
     button.disabled = !hasPlayableSelection;
   });
+  const timeControls = document.getElementById("startTimeControls");
+  if (timeControls) {
+    timeControls.hidden = !hasPlayableSelection || !queueItemSupportsCueStartTime(item);
+    const seconds = document.getElementById("startSeconds");
+    if (seconds.dataset.index !== String(index)) seconds.value = "";
+    seconds.dataset.index = String(index);
+    seconds.placeholder = index === currentCueEditableQueueIndex() ? "Playhead" : "Seconds";
+  }
   syncScheduleNoteEditor(noteTarget);
 }
 
@@ -1243,7 +1339,14 @@ function extendQueueSelectionTo(index) {
 function revealNewQueueEntries(entries) {
   const addedEntries = Array.isArray(entries) ? entries.filter(Boolean) : [];
   if (!addedEntries.length) return;
+  // Loading the first preview narrows the selection. Keep the whole batch visible.
+  const groupId = addedEntries[0].groupId;
+  if (groupId) {
+    const group = mediaQueue.find(item => isQueueItemSection(item) && item.id === groupId);
+    if (group?.collapsed) group.collapsed = false;
+  }
   selectedQueueItems.clear();
+  recentlyAddedQueueItems.clear();
   addedEntries.forEach((item) => {
     selectedQueueItems.add(item);
     recentlyAddedQueueItems.add(item);
@@ -1262,7 +1365,7 @@ function revealNewQueueEntries(entries) {
       ?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   });
   recentlyAddedQueueItemsTimer = window.setTimeout(() => {
-    addedEntries.forEach((item) => recentlyAddedQueueItems.delete(item));
+    recentlyAddedQueueItems.clear();
     document.querySelectorAll(".queue-item.is-newly-added").forEach((row) => {
       row.classList.remove("is-newly-added");
     });
@@ -1272,6 +1375,7 @@ function revealNewQueueEntries(entries) {
 
 function updateQueueSelectionVisual() {
   window.dispatchEvent(new Event("ems-schedule-selection-changed"));
+  updatePreviewCueUI();
   const selectedIndex = selectedQueueIndexForDisplay();
   document.querySelectorAll(".queue-item[data-queue-index]").forEach((row) => {
     const index = Number.parseInt(row.getAttribute("data-queue-index"), 10);
@@ -1581,11 +1685,13 @@ function reorderQueueEntriesAtInsertIndex(fromIndex, rawInsertIndex, options = {
   setSharedRendererState({ queueSelectionRangeAnchorIndex: mediaQueue.indexOf(rangeAnchorItem) });
   setSharedRendererState({ selectedQueueAnchorIndex: mediaQueue.indexOf(focusItem) });
 
-  ignoreNextQueueItemClick = true;
-  ignoreQueueItemClicksUntil = performance.now() + 1500;
-  window.setTimeout(() => {
-    ignoreNextQueueItemClick = false;
-  }, 400);
+  if (!options.keyboard) {
+    ignoreNextQueueItemClick = true;
+    ignoreQueueItemClicksUntil = performance.now() + 1500;
+    window.setTimeout(() => {
+      ignoreNextQueueItemClick = false;
+    }, 400);
+  }
   invalidateQueueUndoToastAfterMutation();
   renderQueue();
   // Reordering can change which item follows the live item (and where the
@@ -1648,19 +1754,17 @@ function reorderSelectedMediaQueue(fromIndex, toIndex) {
 function enqueuePathsFromFilePicker(paths, options = {}) {
   if (currentMode !== MEDIAPLAYER || !paths.length) return;
   invalidateQueueUndoToastAfterMutation();
-  const biblePresentationLive =
-    isActiveMediaWindow() && activeMediaWindowContentType === "bible";
-  const newEntries = paths.map(createQueueEntry);
+  // Native slides and songs share the song output. Stage the new file on the
+  // independent preview surface while that output continues displaying text.
+  const liveText = isActiveMediaWindow() &&
+    (activeMediaWindowContentType === "bible" || activeMediaWindowContentType === "song");
+  const newEntries = paths.map(path => createQueueEntry(path));
   const requestedInsertIndex = Number.isInteger(options.insertIndex)
     ? Math.max(0, Math.min(options.insertIndex, mediaQueue.length))
     : null;
-  const insertionAnchorIndex =
-    requestedInsertIndex === null ? selectedQueueIndexForInsertion() : requestedInsertIndex - 1;
-  const insertionAnchorName =
-    insertionAnchorIndex >= 0 ? mediaQueue[insertionAnchorIndex]?.name : "";
   const firstNewIndex =
     requestedInsertIndex === null
-      ? insertQueueEntriesAfterSelection(newEntries)
+      ? insertQueueEntriesAfterSelection(newEntries, options.insertionPoint)
       : insertQueueEntriesAt(newEntries, requestedInsertIndex, {
           destinationGroupId: Object.prototype.hasOwnProperty.call(
             options,
@@ -1672,6 +1776,10 @@ function enqueuePathsFromFilePicker(paths, options = {}) {
               ),
         });
   if (firstNewIndex < 0) return;
+  const insertionAnchorName = mediaQueue[firstNewIndex - 1]?.name;
+  // Persist the schedule without reloading the active media or resetting its timer.
+  scheduleAutosaveProjectState();
+  scheduleMediaWatchSync();
   renderQueue();
   const addedLabel = `${newEntries.length} media item${newEntries.length === 1 ? "" : "s"}`;
   showGnomeToast(
@@ -1681,18 +1789,19 @@ function enqueuePathsFromFilePicker(paths, options = {}) {
   );
   void (async () => {
     try {
-        if (
-          !options.preserveWorkspace &&
-          ((!isActiveMediaWindow() &&
-            !isLocalAppWindowPresentationActive()) ||
-            biblePresentationLive) &&
-          mediaQueue[firstNewIndex]
-        ) {
+      if (
+        !options.preserveWorkspace &&
+        (liveText || (!isActiveMediaWindow() && !isLocalAppWindowPresentationActive())) &&
+        mediaQueue[firstNewIndex] === newEntries[0]
+      ) {
         // The newly-added row is already painted as selected. Load it before
         // the slower integrity-baseline work so selection and preview cannot
         // visibly disagree while a large video is being inspected.
         await onQueueItemActivate(firstNewIndex);
       }
+    } catch (error) {
+      console.error("Failed to preview added media", error);
+      showGnomeToast("Media added, but the preview could not load. Select the item to retry.");
     } finally {
       await stampBaselineForQueueItems(newEntries);
     }
@@ -1721,7 +1830,6 @@ function applyDroppedMediaPaths(paths, options = {}) {
   if (currentMode !== MEDIAPLAYER) setSBFormMediaPlayer();
   if (!options.preserveWorkspace) showMediaWorkspace();
   enqueuePathsFromFilePicker(paths, options);
-  saveMediaFile();
   invoke("remember-media-folder", paths).catch((err) => {
     console.error("remember-media-folder failed:", err);
   });
@@ -2176,6 +2284,12 @@ function installMediaQueueListDelegation() {
   const list = document.getElementById("mediaQueueList");
   if (!list || list.dataset.queueDelegation === "1") return;
   list.dataset.queueDelegation = "1";
+  document.getElementById("undoSchedule")?.addEventListener("click", () => restoreScheduleOrder(undoRows, redoRows));
+  document.getElementById("redoSchedule")?.addEventListener("click", () => restoreScheduleOrder(redoRows, undoRows));
+  list.addEventListener("click", event => {
+    const starter = event.target.closest("[data-start]");
+    if (starter) document.getElementById(starter.dataset.start)?.click();
+  });
   const scheduleDropRoot = list.closest(".queue-section") || list;
   const queueRowActionSelector =
     "[data-queue-remove], [data-queue-ungroup], [data-queue-reload-update], [data-queue-keep-update], [data-queue-apply-update], [data-queue-section-toggle], [data-queue-section-menu], [data-queue-note-edit]";
@@ -2276,7 +2390,7 @@ function installMediaQueueListDelegation() {
     const item = mediaQueue[idx];
     const clickTime = performance.now();
     const isRepeatedItemClick = Boolean(
-      !e.shiftKey &&
+      document.getElementById("doubleClickLive")?.checked && !e.shiftKey &&
         !isQueueItemSection(item) &&
         lastQueueItemClick?.item === item &&
         clickTime - lastQueueItemClick.time <= SCHEDULE_DOUBLE_CLICK_WINDOW_MS,
@@ -2307,13 +2421,13 @@ function installMediaQueueListDelegation() {
       return;
     }
     lastQueueItemClick = { item, time: clickTime };
-    if (e.detail > 1) {
+    if (e.detail > 1 && document.getElementById("doubleClickLive")?.checked) {
       cancelPendingQueueItemActivation();
       return;
     }
     cancelPendingQueueItemActivation();
     const activationItem = item;
-    queueItemClickTimer = window.setTimeout(() => {
+    const previewSelection = () => {
       queueItemClickTimer = null;
       const activationIndex = mediaQueue.indexOf(activationItem);
       if (activationIndex < 0) return;
@@ -2321,22 +2435,52 @@ function installMediaQueueListDelegation() {
         console.error("Failed to load the selected schedule item:", error);
         showGnomeToast(error?.message || "Could not load the selected schedule item");
       });
-    }, 220);
+    };
+    if (document.getElementById("doubleClickLive")?.checked) {
+      queueItemClickTimer = window.setTimeout(previewSelection, 220);
+    } else {
+      previewSelection();
+    }
   });
 
   list.addEventListener("keydown", (event) => {
     if (event.target.closest("button")) return;
-    const row = event.target.closest(".queue-item--section[data-queue-index]");
+    const row = event.target.closest(".queue-item[data-queue-index]");
     if (!row || !list.contains(row)) return;
     const index = Number.parseInt(row.getAttribute("data-queue-index"), 10);
-    if (!queueIndexInRange(index) || !isQueueItemSection(mediaQueue[index])) return;
-    if (event.altKey && event.key === "ArrowUp") {
+    if (!queueIndexInRange(index)) return;
+    const isSection = isQueueItemSection(mediaQueue[index]);
+    const direction = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    if (direction || (!isSection && ["Enter", " "].includes(event.key))) {
       event.preventDefault();
-      moveScheduleSection(index, "up");
-    } else if (event.altKey && event.key === "ArrowDown") {
-      event.preventDefault();
-      moveScheduleSection(index, "down");
-    } else if (event.key === "F2") {
+      cancelPendingQueueItemActivation();
+      lastQueueItemClick = null;
+      if (event.altKey && direction) {
+        const item = mediaQueue[index];
+        if (isSection) moveScheduleSection(index, direction < 0 ? "up" : "down");
+        else if (queueIndexInRange(index + direction)) {
+          const adjacent = mediaQueue[index + direction];
+          reorderQueueEntriesAtInsertIndex(index, direction < 0 ? index - 1 : index + 2, {
+            forceSingle: true, keyboard: true,
+            destinationGroupId: isQueueItemSection(adjacent)
+              ? (direction > 0 ? adjacent.id : null) : adjacent.groupId,
+          });
+        }
+        list.querySelector('[data-queue-index="' + mediaQueue.indexOf(item) + '"]')?.focus();
+        return;
+      }
+      const rows = [...list.querySelectorAll(".queue-item[data-queue-index]")];
+      const next = rows[rows.indexOf(row) + direction];
+      if (!next) return;
+      const idx = Number(next.dataset.queueIndex);
+      setSelectedQueueAnchor(idx, { explicit: true });
+      updateQueueSelectionVisual();
+      next.focus();
+      if (isScheduleItemCurrentlyPlayable(mediaQueue[idx])) void onQueueItemActivate(idx).catch(console.error);
+      return;
+    }
+    if (!isSection) return;
+    if (event.key === "F2") {
       event.preventDefault();
       void renameScheduleSection(index);
     } else if ((event.key === "Enter" || event.key === " ") && sectionItemCount(index) > 0) {
@@ -2365,6 +2509,7 @@ function installMediaQueueListDelegation() {
     }
     e.preventDefault();
     e.stopPropagation();
+    if (!document.getElementById("doubleClickLive")?.checked && !e.target.closest(".queue-item--section")) return;
     cancelPendingQueueItemActivation();
     const row = e.target.closest(".queue-item[data-queue-index]");
     if (!row || !list.contains(row)) return;
@@ -2646,6 +2791,23 @@ function installQueueStartControls() {
   const controls = document.getElementById("queueStartControls");
   if (!controls || controls.dataset.queueStartBound === "1") return;
   controls.dataset.queueStartBound = "1";
+  const seconds = document.getElementById("startSeconds");
+  function applyStart(reset) {
+    const index = Number.parseInt(controls.dataset.queueIndex, 10);
+    if (!queueIndexInRange(index) || !queueItemSupportsCueStartTime(mediaQueue[index])) return;
+    if (!reset && !seconds.reportValidity()) return;
+    const start = reset ? 0 : seconds.value !== "" ? seconds.valueAsNumber :
+      index === currentCueEditableQueueIndex() ? getPreviewControlMediaElement()?.currentTime : NaN;
+    if (!Number.isFinite(start)) return showGnomeToast("Enter a start time in seconds");
+    setCueStartTime(index, start);
+    seconds.value = "";
+    showGnomeToast("Start set to " + formatCueTime(queueItemCueStartTime(mediaQueue[index])));
+  }
+  document.getElementById("setStart")?.addEventListener("click", () => applyStart(false));
+  document.getElementById("resetStart")?.addEventListener("click", () => applyStart(true));
+  seconds?.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); applyStart(false); }
+  });
   controls.addEventListener("click", (event) => {
     const button = event.target.closest("[data-queue-start-mode]");
     if (!button || !controls.contains(button)) return;

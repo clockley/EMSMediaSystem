@@ -143,6 +143,34 @@ test("Retry Save waits for the new request and ignores a late old reply", async 
   assert.equal(harness.window.destroyed, true);
 });
 
+function switchContext(context, response = 2) {
+  const invoke = context.invoke;
+  return {
+    ...context, recoveredProject: context.currentProjectNeedsSaveAs, savedContent: "previous",
+    projectSwitchContentFingerprint: () => "edited",
+    async invoke(channel, payload) {
+      if (channel === "show-renderer-message-box") {
+        assert.deepEqual(Array.from(payload.buttons), ["Cancel", "Discard", "Save"]);
+        return { response };
+      }
+      return invoke(channel, payload);
+    },
+    saveProject: context.currentProjectPath && !context.currentProjectNeedsSaveAs
+      ? context.saveCurrentProjectInStorageMode : context.saveProjectAsDialog,
+  };
+}
+
+test("discard and cancel never write a project", async () => {
+  const code = functionSlice(projectSource, "async function preserveCurrentProjectBeforeSwitch(", "function applyProjectStateSnapshot(");
+  for (const response of [0, 1]) {
+    const context = switchContext({ projectSessionIsActive: () => true,
+      saveProjectAsDialog: () => assert.fail("unexpected write") }, response);
+    const preserve = vm.runInNewContext(`${code}\npreserveCurrentProjectBeforeSwitch`, context);
+    if (response === 0) await assert.rejects(preserve(), { code: "EMS_PROJECT_SWITCH_BLOCKED" });
+    else await preserve();
+  }
+});
+
 test("a failed autosave prevents project cleanup and replacement", async () => {
   let cleanupCalled = false;
   const code = functionSlice(projectSource, "async function preserveCurrentProjectBeforeSwitch(", "function applyProjectStateSnapshot(");
@@ -156,7 +184,7 @@ test("a failed autosave prevents project cleanup and replacement", async () => {
     invoke: async () => { cleanupCalled = true; },
     console,
   };
-  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
+  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, switchContext(context));
   await assert.rejects(cleanup(), (error) => error.code === "EMS_AUTOSAVE_FAILED" && error.cause?.message === "disk full");
   assert.equal(cleanupCalled, false);
 });
@@ -176,7 +204,7 @@ test("project switching commits the outgoing named project before replacing its 
     invoke: async (channel) => { calls.push(channel); },
     console,
   };
-  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
+  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, switchContext(context));
   await cleanup();
   assert.deepEqual(calls, ["save-project", "flush-autosave", "cleanup-project-staging"]);
   const openStart = projectSource.indexOf("async function openProjectByPathSerialized(");
@@ -197,7 +225,7 @@ test("cancelling Save As leaves an untitled project in place", async () => {
     flushAutosaveOnClose: async () => { flushCalled = true; },
     assertProjectSwitchIsIdle: () => {},
   };
-  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
+  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, switchContext(context));
   await assert.rejects(cleanup(), (error) => error.code === "EMS_PROJECT_SWITCH_BLOCKED");
   assert.equal(flushCalled, false);
 });
@@ -218,7 +246,7 @@ test("a recovered autosave must be saved under a new project path before switchi
     invoke: async (channel) => { calls.push(channel); },
     console,
   };
-  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
+  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, switchContext(context));
   await cleanup();
   assert.deepEqual(calls, ["save-as", "flush-autosave", "cleanup-project-staging"]);
 });
@@ -234,7 +262,7 @@ test("a project file save failure cancels the switch before autosave replacement
     flushAutosaveOnClose: async () => { flushCalled = true; },
     assertProjectSwitchIsIdle: () => {},
   };
-  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
+  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, switchContext(context));
   await assert.rejects(cleanup(), (error) => error.code === "EMS_PROJECT_SWITCH_BLOCKED");
   assert.equal(flushCalled, false);
 });
@@ -272,7 +300,7 @@ test("a presentation started during project saving blocks staging cleanup", asyn
     },
     invoke: async () => { cleanupCalled = true; },
   };
-  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, context);
+  const cleanup = vm.runInNewContext(`${code}\ncleanupStagingForCurrentProjectBeforeSwitch`, switchContext(context));
   await assert.rejects(cleanup(), (error) => error.code === "EMS_PROJECT_SWITCH_BLOCKED");
   assert.equal(cleanupCalled, false);
 });
@@ -476,6 +504,7 @@ test("packed Save As publishes a self-contained copy before changing the session
       if (simulateFailure) throw new Error("disk unavailable");
       return saveEmprojSnapshot(copy, payload.snapshot, {}, { packMedia: payload.mode === "packed" });
     },
+    projectSwitchContentFingerprint: JSON.stringify,
     scheduleAutosaveProjectState() {}, refreshBaselinesAfterSave() {}, showGnomeToast() {},
     console: { error() {} },
   });

@@ -629,7 +629,7 @@ function updatePptxNavigatorSelection() {
   if (!thumbnailList) return;
   const controls = document.querySelector("#pptxPreviewContainer .pptx-slide-controls");
   if (controls && pptxPlayback?.viewer) {
-    controls.querySelector("[data-step=previous]").disabled = pptxCurrentSlide === 0 && pptxPlayback.clickCount !== -1;
+    controls.querySelector("[data-step=previous]").disabled = pptxCurrentSlide === 0 && pptxPlayback.clickCount === 0;
     controls.querySelector("[data-step=next]").disabled = pptxCurrentSlide === pptxSlideCount - 1 &&
       pptxPlayback.viewer.renderer.presentationPlayback.isComplete();
     controls.querySelector("#pptxSlidePosition").textContent = `Slide ${pptxCurrentSlide + 1} of ${pptxSlideCount}`;
@@ -1322,7 +1322,7 @@ function isLivePptxPreviewLoaded(item) {
 function pptxCanStep(direction) {
   if (!pptxPlayback?.viewer || pptxSlideCount <= 0) return false;
   if (direction < 0) {
-    return !(pptxCurrentSlide === 0 && pptxPlayback.clickCount !== -1);
+    return !(pptxCurrentSlide === 0 && pptxPlayback.clickCount === 0);
   }
   return !(
     pptxCurrentSlide >= pptxSlideCount - 1 &&

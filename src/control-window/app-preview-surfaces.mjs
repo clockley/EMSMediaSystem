@@ -43,11 +43,13 @@ import {
   isImagePreviewCueActive,
   isNetworkStreamSource,
   isPptxPreviewVisible,
+  isPreviewWorkspaceOverlayVisible,
   isQueueItemBible,
   isQueueItemDeck,
   isQueueItemImage,
   isQueueItemPptx,
   isQueueItemSong,
+  isQueueItemVideo,
   isSavedPptxSlideIndex,
   isVideoPreviewCueActive,
   liveAudio,
@@ -152,7 +154,88 @@ function syncPreviewStackSurface() {
   }
 }
 
+// The persistent videos own transport and audio. Keep only the last visible
+// frame over them while a schedule selection replaces their source.
+let pendingPreviewChange = null;
+
+function visiblePreviewMedia(stack) {
+  return stack.querySelector("#previewCue:not([hidden])") ||
+    stack.querySelector("img#preview") || stack.querySelector("video#preview");
+}
+
+function capturePreviewFrame(stack, media) {
+  if (!media || isPreviewWorkspaceOverlayVisible()) return null;
+  if (media.tagName === "IMG" || (!media.videoWidth && media.poster)) {
+    const still = new Image();
+    still.src = media.currentSrc || media.poster || media.src;
+    return still;
+  }
+  if (!media.videoWidth || media.readyState < 2) return null;
+  const frame = document.createElement("canvas");
+  const scale = Math.min(1, stack.clientWidth / media.videoWidth, stack.clientHeight / media.videoHeight);
+  frame.width = Math.round(media.videoWidth * scale);
+  frame.height = Math.round(media.videoHeight * scale);
+  try {
+    frame.getContext("2d").drawImage(media, 0, 0, frame.width, frame.height);
+    return frame;
+  } catch {
+    return null;
+  }
+}
+
+function beginSchedulePreviewChange(item, idle) {
+  const stack = previewStackElement();
+  const previous = pendingPreviewChange?.frame;
+  pendingPreviewChange?.cancel();
+  if (!stack || !isFileBackedMediaPath(item.path) || (!isQueueItemVideo(item) && !isQueueItemImage(item))) return null;
+  const current = visiblePreviewMedia(stack);
+  if (!previous && idle && previewCueIndex < 0 && mediaQueue[currentQueueIndex] === item &&
+      !item.missing && !item.pendingMediaUpdate && mediaFile === item.path && activePreviewResolvedMediaFile &&
+      !isPreviewWorkspaceOverlayVisible() && current && !current.error &&
+      (current.naturalWidth || current.readyState >= 2) &&
+      current.src === pathToMediaUrl(activePreviewResolvedMediaFile, queueItemMediaCacheBust(item))) {
+    return { alreadyVisible: true };
+  }
+  const frame = previous || capturePreviewFrame(stack, current);
+  if (!frame) return null;
+  frame.className = "preview-hold";
+  frame.setAttribute("aria-hidden", "true");
+  stack.appendChild(frame);
+
+  // A slow or failed file must never leave another cue on screen indefinitely.
+  const timeout = setTimeout(cancel, 800);
+  function cancel() {
+    if (pendingPreviewChange !== change) return;
+    pendingPreviewChange = null;
+    clearTimeout(timeout);
+    frame.remove();
+  }
+  function reveal() {
+    if (pendingPreviewChange !== change) return;
+    const next = visiblePreviewMedia(stack);
+    if (!next || next.error) return cancel();
+    if (next.tagName === "IMG" || (!next.src && next.poster)) {
+      const image = next.tagName === "IMG" ? next : new Image();
+      if (image !== next) image.src = next.poster;
+      image.decode().then(() => requestAnimationFrame(cancel), cancel);
+      return;
+    }
+    // Metadata can arrive before the first decoded frame or the cue seek.
+    const checkFrame = () => {
+      if (pendingPreviewChange !== change) return;
+      if (next.error || !next.isConnected) return cancel();
+      if (next.readyState >= 2 && !next.seeking) requestAnimationFrame(cancel);
+      else requestAnimationFrame(checkFrame);
+    };
+    requestAnimationFrame(checkFrame);
+  }
+  const change = { frame, cancel, reveal };
+  pendingPreviewChange = change;
+  return change;
+}
+
 function resetPreviewSurfaceToEmptyState() {
+  pendingPreviewChange?.cancel();
   stopNetworkPreviewRtcCapture();
   resetNetworkPreviewStatus();
   setSharedRendererState({ networkPreviewMirrorSource: "" });
@@ -608,6 +691,7 @@ async function restorePreviewToLiveOutput(index) {
 
 export {
   applyVideoPoster,
+  beginSchedulePreviewChange,
   clearVideoPoster,
   currentPreviewSourcePath,
   currentQueuePreviewItem,

@@ -196,7 +196,6 @@ import {
   syncQueuePreviewMediaElements,
   syncStageContentFromQueueItem,
   syncStreamRendererPreviewCapture,
-  syncTrackedPreviewStartTime,
   targetTime,
   timeline,
   tracePlayback,
@@ -443,8 +442,7 @@ function isAudioOnlyQueuePresentationActive() {
   const localAudioPlaying =
     isPlaying ||
     playingMediaAudioOnly ||
-    liveAudio?.paused === false ||
-    (audioOnlyFile && video?.paused === false);
+    liveAudio?.paused === false;
 
   return localAudioOnlyFile && localAudioPlaying;
 }
@@ -454,8 +452,7 @@ function isLocalAppWindowPresentationActive() {
   const localPlaying = Boolean(
     isPlaying ||
       playingMediaAudioOnly ||
-      liveAudio?.paused === false ||
-      (audioOnlyFile && video?.paused === false),
+      liveAudio?.paused === false,
   );
   if (!localPlaying) return false;
 
@@ -990,11 +987,7 @@ function waitForMetadata(mediaEl = video) {
 async function playMedia(e) {
   if (presentationStartInProgress) return;
 
-  // Where the operator left the playhead when they pressed Present. This has to
-  // be a local: saveMediaFile() below resets the shared startTime to 0 and
-  // assigns that 0 straight onto the preview element whenever the media file
-  // differs from prePathname, so by the time the take reads a position both the
-  // shared value and the element have lost the scrub.
+  // Unscheduled sources can follow the playhead. Schedule items use Set Start.
   const requestedPreviewStartTime = validMediaStartTime(video?.currentTime);
   if (video) {
     setSharedRendererState({ itc: performance.now() * 0.001 });
@@ -1602,28 +1595,8 @@ function playLocalMedia(event) {
     updatePreviewCueUI();
     return;
   }
-  if (audioOnlyFile) {
-    if (!isQueuePlaying && currentMode === MEDIAPLAYER) {
-      const queueIndex = currentAudioPreviewQueueIndex();
-      if (queueIndex >= 0) {
-        setSharedRendererState({ currentQueueIndex: queueIndex });
-        setSharedRendererState({ isQueuePlaying: true });
-      } else if (mediaFile && mediaQueue.length === 0) {
-        invalidateQueueUndoToastAfterMutation();
-        setSharedRendererState({ mediaQueue: [createQueueEntry(mediaFile)] });
-        setSharedRendererState({ currentQueueIndex: 0 });
-        setSharedRendererState({ isQueuePlaying: true });
-      }
-    }
-    send("localMediaState", 0, "play");
-    setSharedRendererState({ isPlaying: true });
-    setSharedRendererState({ playingMediaAudioOnly: true });
-    setSharedRendererState({ isActiveMediaWindowCache: false });
-    syncPreviewAudioTrackState();
-    updateDynUI();
-    renderQueue();
-    updateTimestamp();
-  }
+  // Only the dedicated liveAudio element owns an audio presentation.
+  if (audioOnlyFile && !isActiveMediaWindow()) return;
   if (isActiveMediaWindow()) {
     unPauseMedia(event);
     return;
@@ -1631,19 +1604,6 @@ function playLocalMedia(event) {
     if (!audioOnlyFile) showPreviewWarningToast();
   }
 
-  let mediaScrnPlyBtn = document.getElementById("mediaWindowPlayButton");
-  if (mediaScrnPlyBtn && audioOnlyFile) {
-    if (isPlaying) {
-      setSharedRendererState({ fileEnded: false });
-      setSharedRendererState({ audioOnlyFile: true });
-      if (document.getElementById("volumeControl")) {
-        document.getElementById("customControls").style.visibility = "";
-      }
-      setSharedRendererState({ playingMediaAudioOnly: true });
-      updateTimestamp();
-      return;
-    }
-  }
   if (isImg(video.src)) {
     setSharedRendererState({ audioOnlyFile: false });
     setSharedRendererState({ playingMediaAudioOnly: false });
@@ -1719,19 +1679,6 @@ function seekLocalMedia(e) {
     e.preventDefault();
     return;
   }
-  // Recording where the operator left the playhead is independent of whether we
-  // are allowed to drive the projection: suppression exists to keep preview
-  // churn off the audience output, not to discard the scrub. Persisting before
-  // the suppression check is what makes "scrub, then Present" start at the
-  // scrubbed position. syncTrackedPreviewStartTime only writes a cue for an item
-  // that actually owns the preview, so a projection→preview sync cannot forge one.
-  syncTrackedPreviewStartTime(e.target, { force: true });
-  // The old architecture re-used #preview as the cue scrub element, so a
-  // seek here could mean "operator is dragging the cue scrubber" and was
-  // forwarded to setCueStartTime. The new architecture keeps cue scrubs on
-  // a dedicated overlay (previewCueVideo) with its own seek handler, so
-  // any seek that lands here is either projection→preview sync or an
-  // explicit user scrub of the live mirror — never a cue write.
   const mediaElementSuppressed = shouldSuppressMediaElementForwarding(
     e.target,
     e.type,
@@ -1776,9 +1723,6 @@ function seekingLocalMedia(e) {
     e.preventDefault();
     return;
   }
-  // See seekLocalMedia: the cue write is deliberately outside the suppression
-  // gate so an in-progress scrub is still recorded.
-  syncTrackedPreviewStartTime(e.target, { force: true });
   if (
     shouldSuppressMediaElementForwarding(e.target, e.type) ||
     shouldSuppressPreviewForwarding()
@@ -1797,6 +1741,7 @@ function seekingLocalMedia(e) {
 }
 
 function endLocalMedia(event) {
+  if (event?.target === video && !isActiveMediaWindow() && !isPlaying) return;
   if (event?.target === video && networkPreviewUsesRendererCapture()) {
     return;
   }
@@ -2108,16 +2053,7 @@ async function playAudioOnlyLocally(startOverride = null) {
   }
   if (!stillOwnsStart()) return false;
 
-  // The playback start position for an audio-only queue item is the explicit
-  // cue start time on the queue entry (set by "Cue from Current Position").
-  // Do NOT silently fall back to the preview <video> element's currentTime —
-  // that value is only a *preview* scrub position. Using it as the playback
-  // start causes the audio to start at, or one frame before, the file's end
-  // whenever the operator has scrubbed near the end of the preview, which in
-  // turn fires "ended" on liveAudio immediately and advances the queue. The
-  // operator's mental model is: clicking Start plays the file from the start
-  // (or from the cue point I explicitly set), not from wherever I last
-  // scrubbed the preview to.
+  // Live audio starts at the saved cue, independently of the preview playhead.
   const audioUrl = pathToMediaUrl(source, queueItemMediaCacheBust(queueItem));
   const queueCueStart = queueItem ? queueItemCueStartTime(queueItem) : 0;
   const requestedStart =
@@ -2135,7 +2071,9 @@ async function playAudioOnlyLocally(startOverride = null) {
     );
   }
   syncMediaLoopState({ notify: false });
-  send("localMediaState", 0, "play");
+  const autoplay = document.getElementById("autoPlayCtl")?.checked !== false;
+  localVideo.pause();
+  send("localMediaState", 0, autoplay ? "play" : "pause");
   syncPreviewAudioTrackState();
   updateDynUI();
   try {
@@ -2156,7 +2094,8 @@ async function playAudioOnlyLocally(startOverride = null) {
     audio.volume = localVideo.volume;
     audio.muted = false;
     audio.loop = loopTargetEnabled(liveLoopTarget(source));
-    await audio.play();
+    if (autoplay) await audio.play();
+    else audio.pause();
     if (!stillOwnsStart()) return false;
     localVideo.pause();
     // Immediately sync the custom controls to liveAudio's state so the user sees
@@ -2332,9 +2271,9 @@ async function createMediaWindow(options) {
   const deferPlaybackForOutputHold = options?.underLogoHold === true;
   const autoPlayEnabled =
     !deferPlaybackForOutputHold &&
-    (isQueuePlaybackContext || !!autoPlayCtl?.checked);
+    autoPlayCtl?.checked !== false;
   const autoPlayExplicitlyDisabled =
-    !isQueuePlaybackContext && autoPlayCtl && !autoPlayCtl.checked;
+    autoPlayCtl?.checked === false;
   const effectiveLoop = loopEnabledForLiveMedia(mediaFile);
   syncMediaLoopState({ notify: false });
 

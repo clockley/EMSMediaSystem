@@ -245,10 +245,6 @@ let wasDisplayDisconnected = false;
 let aboutWindow = null;
 let helpWindow = null;
 let pptxThumbnailService = null;
-let queueSwitchDialogWindow = null;
-/** IPC channel for queue-switch modal responses. */
-const QUEUE_SWITCH_DIALOG_IPC_CHANNEL = "queue-switch-dialog-response";
-let queueSwitchDialogResponseListener = null;
 let preflightDialogWindow = null;
 const PREFLIGHT_DIALOG_IPC_CHANNEL = "preflight-dialog-response";
 let preflightDialogResponseListener = null;
@@ -536,6 +532,14 @@ async function broadcastThemeApplied(theme) {
 const chromiumFeatures = new Set(app.commandLine.getSwitchValue("enable-features").split(",").filter(Boolean));
 chromiumFeatures.add("CustomizableSelectElement");
 app.commandLine.appendSwitch("enable-features", [...chromiumFeatures].join(","));
+
+// On GNOME's v3 portal a successful selection can fail to reach Electron
+// while the fullscreen audience window is open. v4 also supports defaultPath.
+// Leave sandboxed packages and explicit launcher choices alone.
+if (process.platform === "linux" && !process.env.FLATPAK_ID && !process.env.SNAP &&
+    !app.commandLine.hasSwitch("xdg-portal-required-version")) {
+  app.commandLine.appendSwitch("xdg-portal-required-version", "4");
+}
 
 // Force IPv4 for all outbound connections. YouTube signs HLS/DASH segment
 // URLs against the *exact* client IP that requested the manifest (the URL
@@ -959,6 +963,11 @@ function createWindow() {
   wireMainWindowCloseAutosave(win);
 
   win.on("closed", () => {
+    // Only a confirmed close acknowledges the last committed session. The
+    // before-quit cleanup flushes settings before terminating the process.
+    if (allowMainWindowClose && activeAutosaveId) {
+      settings.setSync("lastClosedAutosaveId", activeAutosaveId);
+    }
     win = null;
     pptxThumbnailService?.destroy();
     app.quit();
@@ -1911,7 +1920,7 @@ function applyMediaWindowPresentationMode(targetWindow) {
 }
 
 function hasActiveAlerts() {
-  return Boolean(alertState.live || nurseryAlertsState.alerts.length);
+  return Boolean(alertState.live?.routes.audience || alertState.queue.some(item => item.routes.audience) || nurseryAlertsState.alerts.length);
 }
 
 function setAudienceWindowTransparent(transparent) {
@@ -2519,16 +2528,20 @@ function handleCancelYouTubeResolution(event, input = {}) {
 
 async function handleShowAlert(event, input) {
   assertControlSender(event);
+  if (input?.routes?.stage && (!stageWindow || stageWindow.isDestroyed())) {
+    throw new Error("Choose a Stage display before showing this message");
+  }
+  if (input?.kind === "nursery" || input?.routes?.audience !== false) await ensureAlertOverlayWindow();
   const nextAlertState = input?.kind === "nursery"
     ? null
     : showAlert(alertState, input, Date.now());
   const nextNurseryState = input?.kind === "nursery"
     ? addNurseryAlert(nurseryAlertsState, input, Date.now())
     : null;
-  await ensureAlertOverlayWindow();
   if (nextNurseryState) nurseryAlertsState = nextNurseryState;
   else alertState = nextAlertState;
   routeLiveAlert();
+  closeUnusedAlertOverlayWindow();
   return { alert: alertState.live, queue: alertState.queue, nurseryAlerts: nurseryAlertsState.alerts, status: currentOutputStatus() };
 }
 
@@ -3658,7 +3671,7 @@ async function handleGetAllDisplays() {
 
     return {
       value: displayValueForDisplay(display, index),
-      label: `${name} ${display.bounds.width}x${display.bounds.height}`,
+      label: `${index + 1} · ${name} ${display.bounds.width}x${display.bounds.height}`,
       isSecondary: display.bounds.x !== 0 || display.bounds.y !== 0,
       x: display.bounds.x,
       y: display.bounds.y,
@@ -3724,11 +3737,21 @@ async function getSystemTIme() {
   };
 }
 
-function createHelpWindow() {
+function bindDialogHelp(dialog, section) {
+  dialog.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.key !== "F1" || input.isAutoRepeat) return;
+    event.preventDefault();
+    createHelpWindow(section);
+  });
+}
+
+function createHelpWindow(section = "") {
+  const hash = typeof section === "string" && /^[a-z-]+$/.test(section) ? section : "";
   if (helpWindow != null && !helpWindow?.isDestroyed()) {
     if (helpWindow.isMinimized()) {
       helpWindow.restore();
     }
+    if (hash) helpWindow.webContents.send("help-section", hash);
     helpWindow.focus();
     return;
   }
@@ -3774,7 +3797,7 @@ function createHelpWindow() {
     },
   });
 
-  helpWindow.loadFile("derived/src/dialogs/help.prod.html");
+  helpWindow.loadFile("derived/src/dialogs/help.prod.html", { hash });
 
   helpWindow.on("move", checkHelpWindowState);
   helpWindow.on("resize", checkHelpWindowState);
@@ -3909,6 +3932,7 @@ function createCopyrightWindow(parentWindow, options = {}) {
     event.preventDefault();
   });
 
+  bindDialogHelp(copyrightWindow, "bible-workspace");
   copyrightWindow.loadFile(
     "derived/src/dialogs/copyright.prod.html",
     focusVersion ? { query: { version: focusVersion } } : undefined,
@@ -3993,7 +4017,10 @@ function createPreferencesWindow(parentWindow, options = {}) {
   preferencesWindow.on("move", savePreferencesWindowBounds);
   preferencesWindow.on("resize", savePreferencesWindowBounds);
 
-  ipcMain.once(PREFERENCES_DIALOG_CLOSE_CHANNEL, () => {
+  ipcMain.once(PREFERENCES_DIALOG_CLOSE_CHANNEL, (event, openSettings) => {
+    if (openSettings === true && event.sender === preferencesWindow?.webContents && !parentWindow.isDestroyed()) {
+      parentWindow.webContents.send("open-operator-settings");
+    }
     if (preferencesWindow && !preferencesWindow.isDestroyed()) {
       preferencesWindow.close();
     }
@@ -4003,6 +4030,7 @@ function createPreferencesWindow(parentWindow, options = {}) {
     ...(page ? { page } : {}),
     ...(section ? { section } : {}),
   };
+  bindDialogHelp(preferencesWindow, "themes-preferences");
   preferencesWindow.loadFile(
     "derived/src/dialogs/preferences_dialog.prod.html",
     Object.keys(query).length ? { query } : undefined,
@@ -4089,6 +4117,7 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
   ipcMain.once(THEME_MANAGER_CLOSE_CHANNEL, () => {
     if (themeManagerWindow && !themeManagerWindow.isDestroyed()) themeManagerWindow.close();
   });
+  bindDialogHelp(themeManagerWindow, "themes-preferences");
   themeManagerWindow.loadFile("derived/src/dialogs/theme_manager.prod.html", {
     query: {
       contentKind: context.contentKind,
@@ -4105,166 +4134,6 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
     themeManagerWindow.focus();
   });
   return themeManagerWindow;
-}
-
-function createQueueSwitchDialogWindow(parentWindow, message) {
-  return new Promise((resolve) => {
-    if (queueSwitchDialogWindow && !queueSwitchDialogWindow.isDestroyed()) {
-      if (!queueSwitchDialogWindow.webContents.isDestroyed()) {
-        queueSwitchDialogWindow.focus();
-        queueSwitchDialogWindow.webContents.focus();
-        resolve(false);
-        return;
-      }
-      queueSwitchDialogWindow = null;
-    }
-
-    let resolved = false;
-    const finish = (accepted) => {
-      if (resolved) return;
-      resolved = true;
-      try {
-        ipcMain.removeHandler(QUEUE_SWITCH_DIALOG_IPC_CHANNEL);
-      } catch {
-        /* no handler registered */
-      }
-      if (queueSwitchDialogResponseListener) {
-        ipcMain.removeListener(
-          QUEUE_SWITCH_DIALOG_IPC_CHANNEL,
-          queueSwitchDialogResponseListener,
-        );
-        queueSwitchDialogResponseListener = null;
-      }
-      resolve(accepted === true);
-    };
-
-    const onResponse = (_event, accepted) => {
-      if (resolved) {
-        return true;
-      }
-      const dlg = queueSwitchDialogWindow;
-      if (!dlg || dlg.isDestroyed()) {
-        return false;
-      }
-      // Do not compare event.sender to webContents — on some platforms that
-      // identity check fails sporadically, so finish() never runs and the main
-      // process invoke("show_queue_switch_dialog") hangs with dead buttons.
-      finish(accepted === true);
-      if (!queueSwitchDialogWindow.isDestroyed()) {
-        queueSwitchDialogWindow.close();
-      }
-      return true;
-    };
-
-    try {
-      ipcMain.removeHandler(QUEUE_SWITCH_DIALOG_IPC_CHANNEL);
-    } catch {
-      /* channel had no handler */
-    }
-    if (queueSwitchDialogResponseListener) {
-      ipcMain.removeListener(
-        QUEUE_SWITCH_DIALOG_IPC_CHANNEL,
-        queueSwitchDialogResponseListener,
-      );
-    }
-    queueSwitchDialogResponseListener = onResponse;
-    ipcMain.on(QUEUE_SWITCH_DIALOG_IPC_CHANNEL, onResponse);
-    ipcMain.handle(QUEUE_SWITCH_DIALOG_IPC_CHANNEL, onResponse);
-
-    queueSwitchDialogWindow = new BrowserWindow({
-      parent: parentWindow,
-      modal: true,
-      width: 440,
-      height: 260,
-      resizable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      frame: false,
-      transparent: true,
-      acceptFirstMouse: true,
-      show: false,
-      skipTaskbar: true,
-      title: "Switch presentation",
-      backgroundColor: "#00000000",
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        sandbox: false,
-        webviewTag: false,
-        navigateOnDragDrop: false,
-        spellcheck: false,
-        devTools: isDevMode,
-        preload: path.join(
-          derivedSrcDir,
-          "dialogs",
-          "queue_switch_dialog_preload.min.mjs",
-        ),
-      },
-    });
-
-    queueSwitchDialogWindow.once("closed", () => {
-      try {
-        ipcMain.removeHandler(QUEUE_SWITCH_DIALOG_IPC_CHANNEL);
-      } catch {
-        /* already removed after a button response */
-      }
-      queueSwitchDialogWindow = null;
-      finish(false);
-    });
-
-    queueSwitchDialogWindow.loadFile("derived/src/dialogs/queue_switch_dialog.prod.html");
-
-    queueSwitchDialogWindow.webContents.once("did-finish-load", () => {
-      if (
-        !queueSwitchDialogWindow ||
-        queueSwitchDialogWindow.isDestroyed()
-      ) {
-        return;
-      }
-      const literal = JSON.stringify(message ?? "");
-      queueSwitchDialogWindow.webContents
-        .executeJavaScript(
-          `document.getElementById('queue_switch_dialog_text').textContent = ${literal};`,
-        )
-        .catch(() => {});
-    });
-
-    queueSwitchDialogWindow.once("ready-to-show", () => {
-      if (
-        !queueSwitchDialogWindow ||
-        queueSwitchDialogWindow.isDestroyed()
-      ) {
-        return;
-      }
-      const parentBounds = parentWindow.getBounds();
-      const w = 440;
-      const h = 260;
-      const x = parentBounds.x + (parentBounds.width - w) / 2;
-      const y = parentBounds.y + (parentBounds.height - h) / 2;
-      queueSwitchDialogWindow.setBounds({ x, y, width: w, height: h });
-      queueSwitchDialogWindow.show();
-      queueSwitchDialogWindow.focus();
-      if (!queueSwitchDialogWindow.webContents.isDestroyed()) {
-        queueSwitchDialogWindow.webContents.focus();
-      }
-    });
-
-    queueSwitchDialogWindow.webContents.setWindowOpenHandler(({ url }) => {
-      shell.openExternal(url);
-      return { action: "deny" };
-    });
-  });
-}
-
-/** Close the queue-switch modal if open (e.g. queue auto-advanced while user had not answered). */
-async function handleDismissQueueSwitchDialog() {
-  const w = queueSwitchDialogWindow;
-  if (!w || w.isDestroyed()) return;
-  await new Promise((resolve) => {
-    w.once("closed", resolve);
-    w.close();
-  });
 }
 
 function getPlatform() {
@@ -4631,6 +4500,7 @@ const ALLOWED_MEDIA_EXTENSION_SET = new Set(
 );
 const PROJECT_FILE_EXTENSIONS = ["emproj", "zip"];
 const AUTOSAVE_PROJECT_FILENAME = "autosave.emproj";
+let activeAutosaveId = "";
 const AUTOSAVE_PROJECT_PATH_KEY = "autosaveProjectPath";
 const EMBEDDED_AUTOSAVE_STATE_KEY = "autosaveProjectState";
 const LAST_BIBLE_VERSION_KEY = "lastBibleVersion";
@@ -4822,24 +4692,28 @@ async function getInitialProjectFolder() {
   return getInitialMediaFolder();
 }
 
-async function handleShowMediaFilesDialog(event) {
+async function handleShowMediaFilesDialog(event, options = {}) {
   const mainWindow = BrowserWindow.fromWebContents(event.sender);
   if (!mainWindow || mainWindow.isDestroyed()) {
     return { canceled: true, filePaths: [] };
   }
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: "Open media",
-    defaultPath: await getInitialMediaFolder(),
-    properties: ["openFile", "multiSelections"],
+    title: options?.locate ? "Locate File" : "Open media",
+    defaultPath: await getInitialMediaFolder().catch(() => undefined),
+    properties: options?.locate ? ["openFile"] : ["openFile", "multiSelections"],
     filters: [
       { name: "Media", extensions: ALLOWED_MEDIA_EXTENSIONS },
       { name: "PowerPoint Presentations", extensions: ["pptx", "ppt"] },
     ],
   });
-  if (result.canceled || !result.filePaths?.length) {
+  if (result.canceled) {
     return { canceled: true, filePaths: [] };
   }
-  await rememberMediaFolder(result.filePaths[0]);
+  if (!result.filePaths?.length) throw new Error("The file picker returned no files");
+  // A slow drive or a failed preference write must never hold up the selection.
+  void rememberMediaFolder(result.filePaths[0]).catch((error) => {
+    console.warn("Could not remember the media folder", error);
+  });
   return { canceled: false, filePaths: result.filePaths };
 }
 
@@ -5353,10 +5227,20 @@ function watchPendingProjectLoadSender(webContents) {
   });
 }
 
+async function projectFileVersion(filePath) {
+  try {
+    const info = await stat(filePath, { bigint: true });
+    return info.isFile() ? [info.dev, info.ino, info.size, info.mtimeNs].join(":") : "";
+  } catch {
+    return "";
+  }
+}
+
 async function handleReadProjectFile(event, filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) {
     throw new Error("Invalid project path");
   }
+  const version = await projectFileVersion(filePath);
   const snapshot = await loadEmprojSnapshotOffThread(filePath);
   const sender = event?.sender;
   const senderId = sender?.id;
@@ -5366,6 +5250,7 @@ async function handleReadProjectFile(event, filePath) {
   }
   const pending = {
     openToken: randomUUID(),
+    version,
     filePath,
     snapshot,
   };
@@ -5405,7 +5290,11 @@ async function handleCommitProjectFileOpen(event, payload = {}) {
   } catch (error) {
     console.error("Failed to reconcile staging after opening a project:", error);
   }
-  await writeSettings({ lastOpenedProjectPath: pending.filePath }).catch((error) => {
+  await writeSettings({
+    lastOpenedProjectPath: pending.filePath,
+    lastOpenedProjectVersion: pending.version,
+    lastOpenedProjectGuid: activeProjectGuid,
+  }).catch((error) => {
     console.error("Failed to remember the opened project path:", error);
   });
   return {
@@ -5465,7 +5354,11 @@ async function handleWriteProjectFile(_, payload) {
     } catch (error) {
       console.error("Failed to reconcile staging after saving a project:", error);
     }
-    await writeSettings({ lastOpenedProjectPath: filePath }).catch(error => {
+    await writeSettings({
+      lastOpenedProjectPath: filePath,
+      lastOpenedProjectVersion: await projectFileVersion(filePath),
+      lastOpenedProjectGuid: projectGuid,
+    }).catch(error => {
       console.error("Failed to remember the saved project path:", error);
     });
   }
@@ -5477,6 +5370,7 @@ async function handleWriteProjectFile(_, payload) {
     filePath,
     projectGuid,
     projectCreated: result?.projectCreated,
+    summary: result?.summary,
   };
 }
 
@@ -5485,6 +5379,7 @@ async function handleSaveAutosaveProjectState(token) {
   const result = await mainWorker.call("commitAutosave", {
     token, filePath, stagingDir: mediaStagingDir(), appInfo: projectWriterAppInfo(),
   });
+  activeAutosaveId = token;
   if (typeof result.sourceProjectPath === "string") activeProjectPath = result.sourceProjectPath;
   activeProjectGuid = result.projectGuid;
   if (settings.getSync(AUTOSAVE_PROJECT_PATH_KEY) !== filePath) {
@@ -5502,9 +5397,43 @@ async function handleSetActiveProjectPath(_, payload = {}) {
   return { ok: true };
 }
 
+async function restoredSession(snapshot, prefs) {
+  // A path in a recovery archive is never sufficient authority to overwrite
+  // a file. Match the file the user opened or saved and its on-disk version.
+  const session = snapshot.session;
+  const lastPath = prefs.lastOpenedProjectPath;
+  const guid = projectGuidFromSnapshot(snapshot);
+  let projectPath = "";
+  let unchanged = false;
+  if (guid && typeof lastPath === "string" && lastPath && lastPath !== snapshot.projectPath) {
+    if (session && session.projectPath === lastPath && prefs.lastOpenedProjectGuid === guid) {
+      projectPath = lastPath;
+      unchanged = Boolean(prefs.lastOpenedProjectVersion) &&
+        prefs.lastOpenedProjectVersion === await projectFileVersion(lastPath);
+    } else if (!session && await readEmprojProjectGuid(lastPath).catch(() => "") === guid) {
+      // Older versions did not record clean shutdowns or a source version.
+      projectPath = lastPath;
+    }
+  }
+  const modified = session ? session.modified || Boolean(session.projectPath && !unchanged)
+    : Boolean(projectPath || snapshot.mediaQueue?.length || snapshot.backgroundAudio?.path);
+  const recovered = Boolean(session?.modified && session.id && session.id !== prefs.lastClosedAutosaveId);
+  return { projectPath, modified, recovered, needsSaveAs: recovered || !unchanged || session?.needsSaveAs !== false };
+}
+
 async function handleLoadAutosaveProjectState() {
   const snapshot = await loadAutosaveProjectSnapshotFromSettings();
-  if (!snapshot) return null;
+  const prefs = readSettings();
+  if (!snapshot) {
+    const filePath = prefs.lastOpenedProjectPath;
+    if (pendingProjectOpens.length || typeof filePath !== "string" || !filePath ||
+        filePath === autosaveProjectFilePath() || !await projectFileVersion(filePath)) return null;
+    return { reopenPath: filePath };
+  }
+  const session = await restoredSession(snapshot, prefs);
+  activeAutosaveId = snapshot.session?.id || "";
+  snapshot.projectPath = session.projectPath;
+  snapshot.session = session;
   const previousSnapshot = activeProjectSnapshot;
   activeProjectSnapshot = snapshot;
   if (previousSnapshot) {
@@ -6549,7 +6478,7 @@ function createPreflightDialogWindow(parentWindow, payload) {
         return false;
       }
       const normalizedAction =
-        action === "reload" || action === "keep" || action === "ok"
+        ["reload", "keep", "ok", "relink", "recheck"].includes(action) || /^locate:\d+$/.test(action)
           ? action
           : "dismiss";
       finish(normalizedAction);
@@ -6625,6 +6554,7 @@ function createPreflightDialogWindow(parentWindow, payload) {
       finish();
     });
 
+    bindDialogHelp(preflightDialogWindow, "projects");
     preflightDialogWindow.loadFile("derived/src/dialogs/preflight_dialog.prod.html");
 
     preflightDialogWindow.webContents.once("did-finish-load", () => {
@@ -6835,6 +6765,23 @@ function setIPC() {
   ipcMain.handle("get-setting", getSetting);
   ipcMain.handle("set-setting", setSetting);
   ipcMain.handle("get-all-displays", handleGetAllDisplays);
+  ipcMain.handle("identify-displays", (event) => {
+    assertControlSender(event);
+    screen.getAllDisplays().forEach(({ bounds }, index) => {
+      const badge = new BrowserWindow({
+        x: bounds.x + Math.floor((bounds.width - 220) / 2),
+        y: bounds.y + Math.floor((bounds.height - 160) / 2),
+        width: 220, height: 160, frame: false, focusable: false, alwaysOnTop: true,
+        show: false, skipTaskbar: true, backgroundColor: "#153e75",
+        webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true },
+      });
+      badge.setIgnoreMouseEvents(true);
+      badge.once("ready-to-show", () => { if (!badge.isDestroyed()) badge.showInactive(); });
+      const html = '<body style="margin:0;text-align:center;color:white;font:bold 100px/160px sans-serif">' + (index + 1);
+      void badge.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+      setTimeout(() => { if (!badge.isDestroyed()) badge.destroy(); }, 4000);
+    });
+  });
   ipcMain.handle("show-media-files-dialog", handleShowMediaFilesDialog);
   ipcMain.handle("show-background-audio-dialog", handleShowBackgroundAudioDialog);
   ipcMain.handle("media-library:snapshot", () => mediaLibrary.snapshot());
@@ -7558,18 +7505,8 @@ function setIPC() {
   ipcMain.handle("clear-songs-database", handleClearSongsDatabase);
   ipcMain.handle("show-logo-file-dialog", event => showVisualMediaDialog(event, "Choose Logo Image", "Logo Media"));
   ipcMain.handle("show-song-background-dialog", event => showVisualMediaDialog(event, "Choose Song Background", "Images and Videos"));
-  ipcMain.handle("show_queue_switch_dialog", async (event, opts) => {
-    const mainWindow = BrowserWindow.fromWebContents(event.sender);
-    if (!mainWindow || mainWindow.isDestroyed()) return false;
-    const message =
-      opts && typeof opts.message === "string"
-        ? opts.message
-        : "Switch to another item?";
-    return createQueueSwitchDialogWindow(mainWindow, message);
-  });
-  ipcMain.handle("dismiss-queue-switch-dialog", handleDismissQueueSwitchDialog);
-  ipcMain.handle("open-help-window", (event) => {
-    createHelpWindow();
+  ipcMain.handle("open-help-window", (_event, section) => {
+    createHelpWindow(section);
   });
   ipcMain.handle("get-session-id", () => {
     if (sessionID === 0) {

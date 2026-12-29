@@ -12,10 +12,6 @@
 <body class="grid-container">
   <header class="headerbar">
     <div class="headerbar-start">
-    </div>
-    <div id="WindowTitle">EMS Media System</div>
-
-    <div class="headerbar-end">
       <div class="headerbar-end__presentation">
       <button id="blackScreenButton" class="headerbar-action headerbar-action--black-screen" type="button" aria-label="Black screen (keeps media playing)" title="Black screen (keeps media playing)" aria-pressed="false" hidden>
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -46,7 +42,6 @@
         <span>Show Background</span>
       </button>
       </div>
-      <div class="headerbar-end__chrome">
       <button id="headerBrowseMediaButton" class="headerbar-action" type="button" aria-label="Browse media library" title="Browse media library">
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="2" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -129,27 +124,39 @@
           </div>
         </div>
       </div>
-      <button id="mediaWindowPlayButton" type="button" data-playing="false">
+    </div>
+    <div id="WindowTitle">Untitled Project</div>
+
+    <div class="headerbar-end">
+      <div class="headerbar-end__chrome">
+      <button id="mediaWindowPlayButton" title="Take the selected item live" type="button" data-playing="false">
         <svg class="mediaWindowPlayButton-icon mediaWindowPlayButton-icon--play" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M4 3l9 5-9 5z" fill="currentColor"/>
         </svg>
         <svg class="mediaWindowPlayButton-icon mediaWindowPlayButton-icon--stop" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
           <rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/>
         </svg>
-        <span id="mediaWindowPlayButtonLabel">Present</span>
+        <span id="mediaWindowPlayButtonLabel">Take Live</span>
       </button>
-      <button id="hamburgerMenuButton" class="hamburger-menu" aria-label="Menu">
+      <button id="noticeButton" class="headerbar-action" type="button" aria-label="Notification history" title="Notification history">
+        <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M2 12h12l-2-3V6a4 4 0 0 0-8 0v3zM6 14h4"/></svg><span id="noticeCount" hidden></span>
+      </button>
+      <button id="hamburgerMenuButton" class="hamburger-menu" aria-label="Menu" title="Main Menu">
         <svg width="16" height="16" viewBox="0 0 16 16">
           <path stroke="currentColor" stroke-width="1.5" stroke-linecap="round" 
                 d="M2 5h12M2 8h12M2 11h12"/>
         </svg>
       </button>
       <ul id="gtkDropdownMenu" class="gtk-dropdown hidden">
+        <li class="toolbar-overflow"><button class="menu-item" type="button" data-action="headerBrowseMediaButton">Browse Media / Preview</button></li>
+        <li class="toolbar-overflow"><button class="menu-item" type="button" data-action="headerAddMediaButton">Add Media…</button></li>
+        <li class="network-menu-action"><button class="menu-item" type="button" data-action="addNetworkItemBtn">Add Network Item…</button></li>
         <li><button id="menuCcliReport" class="menu-item" type="button">CCLI Projection Report</button></li>
         <li><button id="menuMobileRemote" class="menu-item" type="button">Mobile Remote…</button></li>
         <li><button id="menuThemeManager" class="menu-item" type="button">Themes</button></li>
         <li><button id="menuPreferences" class="menu-item" type="button">Preferences</button></li>
         <li class="menu-separator" role="separator"></li>
+        <li><button id="menuNewProject" class="menu-item" type="button">New Project…</button></li>
         <li><button id="menuOpenProject" class="menu-item" type="button">Open…</button></li>
         <li><button id="menuSaveProject" class="menu-item" type="button">Save Project</button></li>
         <li><button id="menuSaveProjectAs" class="menu-item" type="button">Save Project As…</button></li>
@@ -212,6 +219,13 @@
     </nav>
     <!-- Persistent media shell: presentation elements stay mounted while the
          schedule UI refreshes, so live playback is not interrupted. -->
+    <dialog id="noticeDialog" class="operator-dialog">
+      <form method="dialog"><button style="float:right">Close</button><h2>Notifications</h2></form>
+      <p id="noNotices">No notifications this session.</p><ol id="noticeHistory"></ol>
+    </dialog>
+    <dialog id="exportSummary" class="operator-dialog">
+      <form method="dialog"><h2>Portable project exported</h2><div id="exportContents"></div><button>Close</button></form>
+    </dialog>
     <div id="dyneForm">
       <div id="tab-panel-media" class="tab-panel tab-panel--media"></div>
     </div>
@@ -248,18 +262,18 @@
           </section>
           <section id="liveLayersMessagePage" class="live-layers-page" role="tabpanel" aria-labelledby="liveLayersMessageTab" data-live-layer-page="message" hidden>
             <div class="stage-message-card" aria-labelledby="alertComposerTitle">
-              <div class="live-layer-heading"><strong id="alertComposerTitle">Show a message</strong><p>The message appears in a banner along the bottom of the audience screen.</p></div>
+              <div class="live-layer-heading"><strong id="alertComposerTitle">Show a message</strong><p>Choose a destination before sending.</p></div>
               <label class="quick-message-picker" for="quickAlertMessageSelect">Start with
                 <select id="quickAlertMessageSelect"><option value="">Choose a common or recent message…</option></select>
               </label>
               <label class="live-layer-primary-field" for="alertMessageText">Message</label>
-              <textarea id="alertMessageText" rows="4" maxlength="1000" placeholder="For example, your car lights are on"></textarea>
+              <textarea id="alertMessageText" rows="3" maxlength="500" placeholder="For example, your car lights are on"></textarea>
               <details class="alert-message-options">
-                <summary>Timing and output</summary>
+                <summary>Timing</summary>
                 <div class="live-layer-fields">
                   <label>Hide after<select id="alertDurationSeconds"><option value="0">I stop it</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option></select></label>
-                  <label>Show on<select id="alertRouteSelect"><option value="audience">Audience</option><option value="both">Audience and Stage</option><option value="stage">Stage only</option></select></label>
-                  <label>Order<select id="alertPrioritySelect"><option value="normal">After current message</option><option value="high">Show immediately</option></select></label>
+
+
                   <label>Repeat<select id="alertRepeatCount"><option value="1">Once</option><option value="2">Twice</option><option value="3">Three times</option></select></label>
                 </div>
               </details>
@@ -276,7 +290,15 @@
                 <summary>Appearance</summary>
                 <div class="alert-color-fields"><label>Background <input id="messageAlertBackgroundColor" type="color" value="#7a1010"></label><label>Text <input id="messageAlertTextColor" type="color" value="#ffffff"></label></div>
               </details>
-              <div class="stage-message-card__actions"><button id="clearAudienceAlertBtn" type="button" disabled>Stop Current</button><button id="showAudienceAlertBtn" class="suggested-action" type="button" disabled>Show Message</button></div>
+              <div class="alert-review"><span id="alertCount">0 / 500</span> · Preview</div>
+              <div id="alertPreview"></div>
+              <div class="stage-message-card__actions alert-actions">
+                <label>Show on<select id="alertRouteSelect"><option value="audience">Audience</option><option value="both">Audience and Stage</option><option value="stage">Stage only</option></select></label>
+                <button id="showAudienceAlertBtn" class="suggested-action" type="button" disabled>Show Immediately</button>
+                <button id="updateAudienceAlertBtn" type="button" disabled>Update Current</button>
+                <button id="queueAudienceAlertBtn" type="button" disabled>Add to Queue</button>
+                <button id="clearAudienceAlertBtn" type="button" disabled>Stop Current</button>
+              </div>
             </div>
             <div class="live-layer-active-group"><strong>Messages</strong><p>The first message is live. Others wait in order.</p><div id="messageAlertQueue" class="alert-queue-list" aria-live="polite"></div></div>
           </section>
@@ -286,43 +308,58 @@
     <div id="settingsControlsBackdrop" class="stage-controls-backdrop" hidden>
       <section id="settingsControls" class="stage-controls settings-controls" role="dialog" aria-modal="true" aria-labelledby="settingsControlsTitle">
         <header class="stage-controls__header">
-          <div><h2 id="settingsControlsTitle">Settings</h2><p>Configure presentation output and playback.</p></div>
+          <div><h2 id="settingsControlsTitle">Settings</h2></div>
           <button id="closeSettingsControlsBtn" class="stage-controls__close" type="button" aria-label="Close settings">×</button>
         </header>
         <div class="stage-controls__body settings-controls__body">
-          <div class="control-group">
-            <span class="control-label">Output Display</span>
-            <div class="display-select-group">
-              <select name="dspSelct" id="dspSelct" class="display-select">
-                <option value="">No Audience Output</option>
-              </select>
+          <section aria-labelledby="displayGroupTitle">
+            <h3 id="displayGroupTitle">Displays</h3>
+            <div class="settings-list">
+              <label for="dspSelct">Audience<select name="dspSelct" id="dspSelct" class="display-select"><option value="">No Audience Output</option></select></label>
+              <label for="lowerThirdDspSelct" data-lower-third-feature hidden>Lower Third<select name="lowerThirdDspSelct" id="lowerThirdDspSelct" class="display-select"><option value="">No Lower Third Output</option></select></label>
+              <label for="settingsStageDisplay">Stage<select id="settingsStageDisplay" class="display-select"></select></label>
+              <button id="identifyDisplays" type="button" title="Show numbers on all displays for four seconds">Identify Displays</button>
             </div>
-          </div>
-          <div class="control-group" data-lower-third-feature hidden>
-            <span class="control-label">Lower Third Display</span>
-            <div class="display-select-group">
-              <select name="lowerThirdDspSelct" id="lowerThirdDspSelct" class="display-select">
-                <option value="">No Lower Third Output</option>
-              </select>
-            </div>
-          </div>
-          <div class="control-group media-toggle-rows">
-            <div class="loop-control">
-              <span class="control-label">Autoplay</span>
-              <label class="switch">
-                <input type="checkbox" checked name="autoPlayCtl" id="autoPlayCtl">
-                <span class="switch-track"></span>
-                <span class="switch-thumb"></span>
+            <div role="status" id="displayConflicts"></div>
+          </section>
+          <section aria-labelledby="playbackGroupTitle">
+            <h3 id="playbackGroupTitle">Playback</h3>
+            <div class="settings-list">
+              <label for="autoPlayCtl"><span>Autoplay<small>Start playback when media goes live</small></span>
+                <span class="switch"><input type="checkbox" role="switch" checked name="autoPlayCtl" id="autoPlayCtl"><span class="switch-track"></span><span class="switch-thumb"></span></span>
               </label>
+              <label for="doubleClickLive"><span>Double-Click to Take Live<small>Also releases Black and Logo on schedule items</small></span>
+                <span class="switch"><input type="checkbox" role="switch" id="doubleClickLive"><span class="switch-track"></span><span class="switch-thumb"></span></span>
+              </label>
+              <label for="immediateLyrics"><span>Update Live Lyrics While Editing<small>Send changes without waiting for Apply Live</small></span>
+                <span class="switch"><input type="checkbox" role="switch" id="immediateLyrics"><span class="switch-track"></span><span class="switch-thumb"></span></span>
+              </label>
+              <label for="compactSchedule"><span>Compact Schedule</span>
+                <span class="switch"><input type="checkbox" role="switch" id="compactSchedule"><span class="switch-track"></span><span class="switch-thumb"></span></span>
+              </label>
+              <div class="settings-transition">
+                <label for="globalSlideTransitionEffect">Slide Transition</label>
+                <select id="globalSlideTransitionEffect" class="display-select" aria-label="Default slide transition"></select>
+                <input id="globalSlideTransitionDuration" class="url-input transition-duration-input" type="number" min="0" max="3000" step="50" value="350" aria-label="Default transition duration in milliseconds"> ms
+              </div>
             </div>
-          </div>
-          <div class="control-group">
-            <span class="control-label">Slide Transition</span>
-            <div class="transition-inline-controls transition-inline-controls--global">
-              <select id="globalSlideTransitionEffect" class="display-select" aria-label="Default slide transition"></select>
-              <input id="globalSlideTransitionDuration" class="url-input transition-duration-input" type="number" min="0" max="3000" step="50" value="350" aria-label="Default transition duration in milliseconds">
+          </section>
+          <details class="shortcut-settings">
+            <summary>Keyboard Shortcuts</summary>
+            <p>Focus a shortcut and press the new keys. To change a binding that is in use, reassign its current action first.</p>
+            <input type="search" id="shortcutSearch" placeholder="Find action or shortcut" aria-label="Search shortcuts">
+            <div role="status" id="shortcutNotice"></div>
+            <div id="shortcutList">
+              <p>F1 · Help for this workspace</p><p>F5 · Start presentation · Escape · Dismiss or stop</p>
+              <p>Ctrl+S · Save editor or project · Ctrl+Shift+S · Save project as</p>
+              <p>Ctrl+O · Open · Ctrl+N · New project · Ctrl+Q · Quit</p>
+              <p>↑ ↓ · Select row · Alt+↑ ↓ · Move row · N · Note · F2 · Rename group</p>
+              <p>Ctrl+Z · Undo schedule change · Ctrl+Y / Ctrl+Shift+Z · Redo</p>
+              <p>G · Song overview · ← → · PowerPoint builds and slides</p>
             </div>
-          </div>
+            <button id="resetShortcuts" type="button">Restore defaults</button>
+          </details>
+          <button id="settingsPreferences" type="button">Open Preferences…</button>
         </div>
       </section>
     </div>
@@ -346,6 +383,7 @@
         </div>
       </div>
     </dialog>
+    <div id="remoteRequests" role="status" hidden></div>
     <dialog id="mobileRemote" class="audience-output-dialog mobile-remote" aria-labelledby="mobileRemoteTitle">
       <div class="audience-output-dialog__content">
         <header>

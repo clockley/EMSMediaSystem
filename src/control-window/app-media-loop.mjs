@@ -52,6 +52,7 @@ import {
   playingMediaAudioOnly,
   pptxRegex,
   preflightWarningFingerprint,
+  relinkMissingFilesDialog,
   previewAudio,
   previewCueIndex,
   previewCueVideo,
@@ -745,6 +746,7 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
     return;
   }
   const missingFiles = [];
+  const missingTargets = [];
   const changedItems = [];
   const changedItemTargets = [];
   const unverifiableItems = [];
@@ -771,6 +773,7 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
     item.missing = status === "missing";
     item.changedSinceSave = status === "changed";
     if (status === "missing") {
+      missingTargets.push(item);
       missingFiles.push({
         name: item.originalName || item.name || item.path,
         path: checkedPath,
@@ -859,6 +862,19 @@ async function refreshMissingFlagsAndWarn(opts = {}) {
         missingItems: missingFiles,
         actionMode,
       });
+      if (action === "relink" || action === "recheck" || action?.startsWith("locate:")) {
+        if (!missingTargets.some(item => mediaQueue.includes(item))) return;
+        if (action !== "recheck") {
+          const target = action === "relink" ? null : missingTargets[Number(action.slice(7))];
+          if (target === undefined) return;
+          await relinkMissingFilesDialog(target);
+        }
+        await refreshMissingFlagsAndWarn();
+        if (missingTargets.every(item => mediaQueue.includes(item) && !item.missing)) {
+          showGnomeToast("All media files located");
+        }
+        return;
+      }
       for (const { changedItem, item, pendingUpdate } of changedItemTargets) {
         const index = mediaQueue.indexOf(item);
         if (!queueIndexInRange(index) || item.pendingMediaUpdate !== pendingUpdate) continue;

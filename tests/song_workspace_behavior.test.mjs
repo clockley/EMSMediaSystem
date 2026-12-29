@@ -174,7 +174,7 @@ test("live draft updates use fresh canonical lyrics and explicit styles, not the
   c.currentSongRenderState = { ...savedRender, color: "#ff0000", colorOverride: true };
   c.resolvedThemeForItem.mock.mockImplementation(() => ({ typography: { color: "#ffffff", fontSize: 48 } }));
   c.currentSongSectionId = "verse";
-  c.songLyricsEditor = {};
+  c.songLyricsEditor = { flush: () => true };
   elements.get("songEditorDrawer").hidden = false;
   c.hasLiveAudienceTextPresentation = () => true;
   c.currentQueueIndex = -1;
@@ -182,7 +182,10 @@ test("live draft updates use fresh canonical lyrics and explicit styles, not the
   c.isQueueItemSong = (item) => item?.type === "song";
   c.sendSongTextToOutput = mock.fn(async () => true);
   c.syncCurrentWorkspaceSongDefaultRender();
-  assert.equal(await c.syncActiveScheduledSongPresentation(), true);
+  assert.equal(await c.syncActiveScheduledSongPresentation(), false, "draft stays local");
+  assert.equal(c.sendSongTextToOutput.mock.callCount(), 0);
+  assert.equal(await c.syncActiveScheduledSongPresentation({ applyDraft: true }), true);
+  elements.set("immediateLyrics", { checked: true });
   const [item, options] = c.sendSongTextToOutput.mock.calls[0].arguments;
   assert.equal(item.songSnapshot.sections[0].blocks[0].primary.segments[0].text, "Updated live lyrics");
   assert.equal(item.render.colorOverride, true);
@@ -258,7 +261,7 @@ test("saving the active scheduled song preserves its identity and resends commit
   assert.equal(await c.saveSongToSchedule(), true);
   assert.equal(target.id, "schedule-entry");
   assert.equal(target.cueStartTime, 7);
-  assert.equal(c.syncActiveScheduledSongPresentation.mock.callCount(), 1);
+  assert.equal(c.syncActiveScheduledSongPresentation.mock.callCount(), 0, "Save to Schedule does not send a draft live");
 });
 
 for (const format of ["AST", "deck"]) {
@@ -618,6 +621,7 @@ function sidebarHarness() {
     "refreshSongFolders",
     "songsBrowserIsLoaded",
     "syncSelectedSongListItem",
+    "songLibraryFailure",
     "ensureSongsBrowserLoaded",
     "refreshSongsBrowser",
   ].map(functionSource).join("\n"), context);
@@ -661,7 +665,8 @@ test("ensureSongsBrowserLoaded recovers after a failed load and retries on the n
   });
 
   assert.equal(await c.ensureSongsBrowserLoaded(), false);
-  assert.match(songsList.innerHTML, /No songs found/);
+  assert.match(songsList.innerHTML, /Song library unavailable/);
+  assert.equal(songsList.children[0].textContent, "Retry");
   assert.equal(c.songsBrowserIsLoaded(), false);
 
   assert.equal(await c.ensureSongsBrowserLoaded(), true);
@@ -727,7 +732,8 @@ test("synchronous throw in waitForReady restores placeholder, clears promise, an
   });
 
   assert.equal(await c.ensureSongsBrowserLoaded(), false);
-  assert.match(songsList.innerHTML, /No songs found/);
+  assert.match(songsList.innerHTML, /Song library unavailable/);
+  assert.equal(songsList.children[0].textContent, "Retry");
   assert.equal(c.songsBrowserIsLoaded(), false);
 
   assert.equal(await c.ensureSongsBrowserLoaded(), true);
@@ -751,7 +757,7 @@ test("forced ensureSongsBrowserLoaded does not overwrite a newer search started 
   assert.equal(c.songsAPI.search.mock.callCount(), 1, "forced load must not overwrite newer search");
 });
 
-test("failed refreshSongsBrowser restores No songs found when list still shows Loading songs", async () => {
+test("failed refreshSongsBrowser distinguishes errors from an empty result when list still shows Loading songs", async () => {
   const { context: c, songsList } = sidebarHarness();
   const foldersGate = deferred();
   c.songsAPI.listFolders.mock.mockImplementationOnce(() => foldersGate.promise);
@@ -765,7 +771,7 @@ test("failed refreshSongsBrowser restores No songs found when list still shows L
 
   const failingSearch = c.refreshSongsBrowser("grace");
   assert.equal(await failingSearch, false);
-  assert.match(songsList.innerHTML, /No songs found/);
+  assert.match(songsList.innerHTML, /Could not load songs/);
 
   foldersGate.resolve([{ id: "hymns", name: "Hymns", songCount: 2 }]);
   await initialLoad;

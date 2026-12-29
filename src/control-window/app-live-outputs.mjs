@@ -11,6 +11,7 @@ the Free Software Foundation, either version 3 of the License, or
  * Live outputs: stage, alerts, live layers, audience text, and lower-third routing.
  */
 
+import { resolveAlertTokens } from "../shared/alert-tokens.mjs";
 import {
   NAVIGATION_STATES,
   SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
@@ -845,7 +846,7 @@ function audienceAlertDraft() {
     backgroundColor: document.getElementById("messageAlertBackgroundColor")?.value || "#7a1010",
     textColor: document.getElementById("messageAlertTextColor")?.value || "#ffffff",
     mode: "scroll-needed",
-    priority: document.getElementById("alertPrioritySelect")?.value || "normal",
+    priority: "normal",
     durationMs: Math.max(0, Number(document.getElementById("alertDurationSeconds")?.value) || 0) * 1000,
     dismissAtCountdownEnd: document.getElementById("alertDismissAtCountdownEnd")?.checked === true,
     repeatCount: Math.max(1, Number(document.getElementById("alertRepeatCount")?.value) || 1),
@@ -903,6 +904,20 @@ function updateAlertComposerActions() {
   const messageButton = document.getElementById("showAudienceAlertBtn");
   const stopButton = document.getElementById("clearAudienceAlertBtn");
   if (nurseryButton) nurseryButton.disabled = !nurseryReady;
+  const draft = audienceAlertDraft();
+  const count = document.getElementById("alertCount");
+  if (count) count.textContent = (document.getElementById("alertMessageText")?.value.length || 0) + " / 500";
+  const preview = document.getElementById("alertPreview");
+  if (preview) {
+    preview.style.color = draft.textColor;
+    preview.style.background = draft.backgroundColor;
+    preview.textContent = resolveAlertTokens(draft.message, draft.tokenDefinitions);
+  }
+  for (const id of ["queueAudienceAlertBtn", "updateAudienceAlertBtn"]) {
+    const action = document.getElementById(id);
+    if (action) action.disabled = !messageReady ||
+      (id === "updateAudienceAlertBtn" && !currentAlertsSnapshot.alert);
+  }
   if (messageButton) messageButton.disabled = !messageReady;
   if (stopButton) stopButton.disabled = !currentAlertsSnapshot.alert;
 }
@@ -928,8 +943,10 @@ async function addNurseryAlertFromDraft() {
   updateAlertComposerActions();
 }
 
-async function showAudienceAlert() {
+async function showAudienceAlert(action = currentAlertsSnapshot.alert ? "update" : "immediate") {
   const alert = audienceAlertDraft();
+  alert.action = action;
+  if (action === "update") alert.id = currentAlertsSnapshot.alert?.id;
   if (!alert.message) {
     showGnomeToast("Enter an alert message");
     document.getElementById("alertMessageText")?.focus();
@@ -956,14 +973,26 @@ async function showAudienceAlert() {
     target?.focus();
     return false;
   }
-  const result = await invoke("alerts:show", alert);
+  if (alert.routes.stage) {
+    await populateStageDisplaySelect();
+    if (!await ensureStageOutput()) return false;
+  }
+  let result;
+  try {
+    result = await invoke("alerts:show", alert);
+  } catch (error) {
+    updateAlertsSnapshot(await invoke("alerts:get").catch(() => null));
+    showGnomeToast("Message failed · " + error.message);
+    return false;
+  }
   updateAlertsSnapshot(result);
   await rememberRecentAlertMessage(
     alert.message,
     alert.tokenDefinitions,
     alert.dismissAtCountdownEnd,
   );
-  showGnomeToast(alert.routes.audience ? "Message alert added" : "Foldback message added");
+  showGnomeToast(action === "update" ? "Current message updated" :
+    action === "queue" && result.alert?.id !== alert.id ? "Message queued" : "Message shown");
   return true;
 }
 
@@ -1006,7 +1035,7 @@ function useQuickAlertMessage() {
   const select = document.getElementById("quickAlertMessageSelect");
   const input = document.getElementById("alertMessageText");
   if (!select?.value || !input) return;
-  input.value = select.value;
+  input.value = select.value.slice(0, input.maxLength);
   try {
     alertTokenDefinitionsDraft = JSON.parse(
       select.selectedOptions[0]?.dataset.tokenDefinitions || "{}",
@@ -1039,6 +1068,10 @@ function insertAlertToken(token) {
   if (!input) return;
   const start = input.selectionStart ?? input.value.length;
   const end = input.selectionEnd ?? start;
+  if (input.value.length + token.length - (end - start) > input.maxLength) {
+    showGnomeToast("The token would exceed 500 characters");
+    return;
+  }
   input.setRangeText(token, start, end, "end");
   updateAlertComposerActions();
   input.focus();

@@ -307,15 +307,13 @@ export function isEmbeddedScheduleItem(item) {
   );
 }
 
-export function isScheduleItemVisible(item, { bibleUiEnabled = true } = {}) {
-  if (!item) return false;
-  if (!bibleUiEnabled && isBibleScheduleItem(item)) return false;
-  return true;
+export function isScheduleItemVisible(item) {
+  return Boolean(item);
 }
 
 export function isScheduleItemPlayable(item, { bibleUiEnabled = true } = {}) {
-  if (!isScheduleItemVisible(item, { bibleUiEnabled })) return false;
-  if (isScheduleSectionItem(item)) return false;
+  if (!isScheduleItemVisible(item) || (!bibleUiEnabled && isBibleScheduleItem(item))) return false;
+  if (isScheduleSectionItem(item) || item.unavailableTranslation) return false;
   if (item.missing === true && !isEmbeddedScheduleItem(item)) return false;
   return true;
 }

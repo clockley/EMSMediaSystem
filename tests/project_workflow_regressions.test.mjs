@@ -18,7 +18,7 @@ function sessionHarness() {
     .match(/^  (\w+),?$/gm).map(name => name.trim().replace(",", ""));
   const context = Object.fromEntries(importedNames.map(name => [name, () => {}]));
   const calls = [];
-  const header = { textContent: "old.emproj - EMS Media System" };
+  const header = { textContent: "old.emproj" };
   Object.assign(context, {
     console: { error() {} }, structuredClone,
     currentProjectPath: "/projects/old.emproj", currentProjectGuid: "old-guid",
@@ -70,7 +70,7 @@ function sessionHarness() {
     slice("function restoredQueueMediaType(", "function liveSourceSnapshotFields("),
     slice("function queueItemFingerprintSnapshotFields(", "function ensureProjectQueueItemId("),
     slice("async function saveCurrentProjectInStorageMode(", "function queueItemHasStoredFileHash("),
-    slice("function projectSessionIsActive(", "async function preserveCurrentProjectBeforeSwitch("),
+    slice("let savedContent =", "async function preserveCurrentProjectBeforeSwitch(").replace("export function", "function"),
     slice("async function cleanupStagingForCurrentProjectBeforeSwitch(", "function scheduleAutosaveProjectState("),
     slice("async function openProjectByPathSerialized(", "function firstDroppedProjectPath("),
   ].join("\n"), context);
@@ -86,13 +86,13 @@ test("the window identifies a project only after the open commits", async () => 
   const invoke = context.invoke;
   context.invoke = async (channel, payload) => {
     if (channel === "commit-project-file-open") {
-      assertTitle("old.emproj - EMS Media System");
+      assertTitle("old.emproj");
       assert.equal(context.document.body.inert, true);
     }
     return invoke(channel, payload);
   };
   await context.openProjectByPathSerialized("C:\\Services\\Live Service.emproj");
-  assertTitle("Live Service.emproj - EMS Media System");
+  assertTitle("Live Service.emproj");
 });
 
 for (const phase of ["apply", "commit"]) {
@@ -108,7 +108,7 @@ for (const phase of ["apply", "commit"]) {
       };
     }
     await assert.rejects(context.openProjectByPathSerialized("/projects/failed.emproj"));
-    assertTitle("old.emproj - EMS Media System");
+    assertTitle("old.emproj");
     assert.ok(calls.includes("discard-project-file-open"));
     assert.equal(context.currentProjectNeedsSaveAs, false);
     assert.equal(context.currentProjectPath, "/projects/old.emproj");
@@ -128,19 +128,95 @@ for (const phase of ["apply", "commit"]) {
   });
 }
 
-test("a recovery copy has no displayed filename until Save As succeeds", async () => {
+test("only edits left by an interrupted session trigger recovery", async () => {
+  const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
+  const restore = vm.runInNewContext(main.slice(main.indexOf("async function restoredSession("),
+    main.indexOf("async function handleLoadAutosaveProjectState(")) + "\nrestoredSession", {
+    projectGuidFromSnapshot: state => state.projectGuid,
+    projectFileVersion: async () => "original",
+    readEmprojProjectGuid: async () => "service",
+  });
+  const projectPath = "/projects/Sunday.emproj";
+  const prefs = {
+    lastOpenedProjectPath: projectPath, lastOpenedProjectGuid: "service",
+    lastOpenedProjectVersion: "original", lastClosedAutosaveId: "closed",
+  };
+  const saved = { id: "closed", projectPath, modified: false, needsSaveAs: false };
+  const load = async (session, settings = prefs) => ({ ...await restore({
+    projectPath: "/data/autosave.emproj", projectGuid: "service", mediaQueue: [{}], session,
+  }, settings) });
+  const normal = { projectPath, modified: false, recovered: false, needsSaveAs: false };
+  assert.deepEqual(await load(saved), normal);
+  assert.deepEqual(await load({ ...saved, id: "interrupted" }), normal);
+  assert.deepEqual(await load({ ...saved, modified: true }), { ...normal, modified: true });
+  assert.deepEqual(await load({ ...saved, id: "interrupted", modified: true }),
+    { projectPath, modified: true, recovered: true, needsSaveAs: true });
+  const protectedCopy = { ...normal, modified: true, needsSaveAs: true };
+  assert.deepEqual(await load(saved, { ...prefs, lastOpenedProjectVersion: "different" }), protectedCopy);
+  assert.deepEqual(await load({ ...saved, projectPath: "/different.emproj" }), { ...protectedCopy, projectPath: "" });
+  assert.deepEqual(await load(undefined), protectedCopy);
+  assert.deepEqual(await load({ ...saved, projectPath: "" }), { ...normal, projectPath: "", needsSaveAs: true });
+});
+
+for (const recovered of [false, true]) {
+  test(`restored edits ${recovered ? "show recovery until Save As succeeds" : "resume silently and save in place"}`, async () => {
+    const { context, assertTitle } = sessionHarness();
+    const banner = { hidden: true };
+    const get = context.document.getElementById;
+    context.document.getElementById = id => id === "recoveryBanner" ? banner :
+      ["autosaveStatus", "retryAutosave"].includes(id) ? {} : get(id);
+    const projectPath = "/projects/Sunday.emproj";
+    const session = { projectPath, modified: true, recovered, needsSaveAs: recovered };
+    context.invoke = async channel => channel === "load-autosave-project-state" ? { session, mediaQueue: [] } : {};
+    await context.restoreAutosavedProjectState();
+    assertTitle("• Sunday.emproj");
+    assert.equal(banner.hidden, !recovered);
+    const destination = recovered ? "/projects/Copy.emproj" : projectPath;
+    if (recovered) {
+      context.invoke = async () => ({ canceled: true });
+      assert.equal(await context.saveProject(), false);
+      assertTitle("• Sunday.emproj");
+      assert.equal(banner.hidden, false);
+    }
+    const calls = [];
+    context.invoke = async (channel, payload) => {
+      calls.push(channel);
+      if (channel === "show-save-project-dialog") return { filePath: destination };
+      assert.equal(payload.filePath, destination);
+      return { ok: true };
+    };
+    assert.equal(await context.saveProject(), true);
+    assert.deepEqual(calls, recovered ? ["show-save-project-dialog", "write-project-file"] : ["write-project-file"]);
+    assertTitle(queueBasename(destination));
+    assert.equal(banner.hidden, true);
+  });
+}
+
+test("startup silently reopens the last file when the autosave is missing", async () => {
+  const { context, calls, assertTitle } = sessionHarness();
+  const invoke = context.invoke;
+  context.invoke = async (channel, payload) => channel === "load-autosave-project-state" ?
+    { reopenPath: "/projects/Sunday.emproj" } : invoke(channel, payload);
+  context.showGnomeToast = assert.fail;
+  await context.restoreAutosavedProjectState();
+  assertTitle("Sunday.emproj");
+  assert.ok(calls.includes("commit-project-file-open"));
+  assert.equal(context.currentProjectNeedsSaveAs, false);
+});
+
+test("legacy autosaves without an original path stay untitled until Save As succeeds", async () => {
   const { context, assertTitle } = sessionHarness();
   context.invoke = async channel => channel === "load-autosave-project-state"
     ? { projectPath: "/userData/autosave.emproj", mediaQueue: [] } : {};
   await context.restoreAutosavedProjectState();
   assert.equal(context.currentProjectNeedsSaveAs, true);
-  assertTitle("EMS Media System");
+  assertTitle("Untitled Project");
   context.invoke = async () => ({ canceled: true });
   assert.equal(await context.saveProject(), false);
-  assertTitle("EMS Media System");
+  assertTitle("Untitled Project");
   context.invoke = async () => ({ filePath: "/projects/Evening.emproj" });
   assert.equal(await context.saveProject(), true);
-  assertTitle("Evening.emproj - EMS Media System");
+  assertTitle("Evening.emproj");
 });
 
 test("Save As keeps the active title while writing and after a failed write", async () => {
@@ -154,10 +230,10 @@ test("Save As keeps the active title while writing and after a failed write", as
   };
   const save = context.saveProjectAsDialog();
   await started.promise;
-  assertTitle("old.emproj - EMS Media System");
+  assertTitle("old.emproj");
   write.reject(new Error("disk full"));
   assert.equal(await save, false);
-  assertTitle("old.emproj - EMS Media System");
+  assertTitle("old.emproj");
 });
 
 for (const phase of ["preservation", "archive read", "pinning", "stage reset"]) {
@@ -180,7 +256,7 @@ for (const phase of ["preservation", "archive read", "pinning", "stage reset"]) 
     await assert.rejects(context.openProjectByPathSerialized("/projects/incoming.emproj"),
       error => error.code === "EMS_PROJECT_SWITCH_BLOCKED");
     assert.equal(context.currentProjectPath, "/projects/old.emproj");
-    assertTitle("old.emproj - EMS Media System");
+    assertTitle("old.emproj");
     assert.equal(context.mediaQueue[0].notes, "edited");
     assert.ok(calls.includes("discard-project-file-open"));
     assert.ok(!calls.includes("commit-project-file-open"));
@@ -256,7 +332,7 @@ test("portable export writes a separate packed copy without activating it", asyn
   assert.equal(write.snapshot.projectGuid, "new-guid");
   assert.equal(context.currentProjectPath, "/projects/old.emproj");
   assert.equal(context.currentProjectGuid, "old-guid");
-  assertTitle("old.emproj - EMS Media System");
+  assertTitle("old.emproj");
 });
 
 test("Save As to the same destination preserves identity and creation time", async () => {

@@ -17,7 +17,7 @@ async function main() {
   const install = bridge.slice(bridge.indexOf("export function installMobileRemote")).replace(/^export /, "");
   const win = new BrowserWindow({ show: false, webPreferences: { partition: "qr-test" } });
   const run = (code) => win.webContents.executeJavaScript(code);
-  await win.loadURL("data:text/html," + encodeURIComponent('<button id="menuMobileRemote"></button>' + dialog));
+  await win.loadURL("data:text/html," + encodeURIComponent('<button id="menuMobileRemote"></button><div id="remoteRequests" hidden></div>' + dialog));
   await run(scanner);
   // Use the real dialog, QR encoder and phone decoder. Stand in for the
   // presentation, IPC, and clock so a full expiry takes no wall time.
@@ -45,7 +45,7 @@ async function main() {
     const setSelectedQueueAnchor = index => { selectedItemId = mediaQueue[index].id; };
     const updateQueueSelectionVisual = () => window.dispatchEvent(new Event("ems-schedule-selection-changed"));
     const isRemoteDisplayable = () => true;
-    const switchQueueItemLiveWithConfirmation = async index => { liveItemId = mediaQueue[index].id; };
+    const switchQueueItemLive = async index => { liveItemId = mediaQueue[index].id; };
     const queueIndexIsLiveForDisplay = index => mediaQueue[index].id === liveItemId;
     const isPlaying = true, PRESENTATION_WAIT_MS = 100;
     const playMedia = async () => { liveItemId = ""; };
@@ -146,6 +146,11 @@ async function main() {
     dialog.addEventListener("close", () => resolve(true), { once: true });
     dialog.close();
   })`);
+  await run('update({...latest, devices:[{name:"Operator phone",deviceId:"remote-1",status:"pending"}]})');
+  assert.equal(await run('document.getElementById("mobileRemote").open'), false, "live pairing stays non-modal");
+  assert.equal(await run('document.querySelectorAll("#remoteRequests:not([hidden]) button").length'), 2);
+  await run('update({...latest, devices:[]})');
+  assert.equal(await run('document.getElementById("remoteRequests").hidden'), true);
   const callsAtClose = await run("calls.length");
   await run('latest = makeStatus("e"); advance(5000)');
   assert.equal(await run("calls.length"), callsAtClose);

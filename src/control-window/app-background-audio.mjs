@@ -351,6 +351,7 @@ function installBackgroundAudioControls() {
   });
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || !backgroundAudioState.popoverOpen) return;
+    event.preventDefault();
     setBackgroundAudioPopoverOpen(false);
     button.focus();
   });

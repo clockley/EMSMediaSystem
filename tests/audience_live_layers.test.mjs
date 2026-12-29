@@ -304,7 +304,7 @@ test("alerts dialog separates its two operator tasks and uses progressive disclo
   for (const page of ["nursery", "message"]) {
     assert.match(html, new RegExp(`data-live-layer-page="${page}"`));
   }
-  assert.match(html, /<summary>Timing and output<\/summary>/);
+  assert.match(html, /<summary>Timing<\/summary>/);
   assert.match(html, /<summary>Appearance<\/summary>/);
   assert.match(html, /<summary>Insert dynamic text<\/summary>/);
   assert.match(html, /id="quickAlertMessageSelect"/);

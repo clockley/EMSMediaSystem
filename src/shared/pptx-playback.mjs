@@ -133,6 +133,14 @@ export class PptxPlayback {
         }
         return previous;
       }
+      if (!forward && this.clickCount > 0) {
+        // Replay just the builds that precede the one being undone.
+        this.clickCount--;
+        this.triggers = this.triggers.filter(trigger => trigger.after <= this.clickCount);
+        viewer.goToSlide(previous);
+        this.frame.contentWindow.settlePptxBuild(viewer, this.clickCount, this.triggers);
+        return previous;
+      }
       const leaving = forward
         ? viewer.renderer.presentationPlayback.isComplete()
         : true;

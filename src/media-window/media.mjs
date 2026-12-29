@@ -1307,7 +1307,7 @@ async function activateVideoTarget(data) {
       await applyVideoStartTime(video, data.startTime);
     } catch {}
   }
-  if (data.underLogoHold) {
+  if (data.underLogoHold || data.autoplay === false) {
     await waitForMediaElementVideoFrame(video, 500);
     if (!isCurrent()) return;
     try {
@@ -1461,6 +1461,13 @@ async function startLiveStreamPlayback(url) {
     () => { if (isCurrent()) selectPreferredNativeAudioTrack(video); },
     { once: true },
   );
+  if (!autoPlay) {
+    video.pause();
+    hideStreamStatus();
+    markPlaybackStateStable();
+    playbackStateUpdate();
+    return;
+  }
   const started = await playVideoWithStartupBuffer("Live stream playback did not start", isCurrent, pauseRevision);
   if (!isCurrent()) return false;
   if (started === false) throw new Error("Live stream playback did not start");
@@ -4497,7 +4504,7 @@ async function loadMedia() {
   const ts = await ipcRenderer.invoke("get-system-time");
   if (!isCurrent()) return false;
   if (strtTm != 0) {
-    let t = seekOnly
+    let t = seekOnly || !autoPlay
       ? strtTm
       : strtTm +
         (Number.isFinite(birth) ? ts.systemTime - birth : 0) +

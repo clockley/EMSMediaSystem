@@ -206,7 +206,7 @@
       <div id="dock" class="dock">
         <!-- One tap shows the item after the one that was on screen last. A choice made in the list takes its place. -->
         <button id="up-next" class="btn up-next" type="button" hidden>
-          <span class="up-next-tag">Up next</span>
+          <span class="up-next-tag">Show Next</span>
           <span id="up-next-name" class="up-next-name"></span>
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M5 5l10 7-10 7z"></path><path d="M19 5v14"></path>
@@ -303,6 +303,8 @@
         <summary>Connection diagnostics</summary>
         <pre id="diag-text" tabindex="0"></pre>
       </details>
+      <label><input type="checkbox" id="confirm-next"> Confirm before Show Next</label>
+      <p>Return restores scheduled slides. Audio and video restart from their saved start. Images reopen.</p>
       <div id="forget-wrap" class="forget-wrap" hidden>
         <button id="forget-trigger" class="btn danger-outline full" type="button">Forget this phone</button>
         <div id="forget-confirm" class="forget-confirm" hidden>

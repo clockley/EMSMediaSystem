@@ -13,7 +13,7 @@ let preflightDefaultAction = "ok";
 
 function dismiss(action = preflightDefaultAction) {
   const normalizedAction =
-    action === "reload" || action === "keep" || action === "ok"
+    ["reload", "keep", "ok", "relink", "recheck"].includes(action) || /^locate:\d+$/.test(action)
       ? action
       : preflightDefaultAction;
   ipcRenderer.send(PREFLIGHT_DIALOG_IPC_CHANNEL, normalizedAction);
@@ -72,13 +72,14 @@ function renderChangedRow(item) {
     </div>`;
 }
 
-function renderMissingRow(item) {
+function renderMissingRow(item, index) {
   return `
     <div class="preflight-row preflight-row--missing" role="listitem">
       <span class="preflight-row__icon" aria-hidden="true">✕</span>
       <span class="preflight-row__text">
         <span class="preflight-row__title" title="${escapeHtml(item.path || item.name || "")}">${escapeHtml(item.name || item.path || "Unknown file")}</span>
         <span class="preflight-row__detail">File could not be found</span>
+        <button type="button" data-repair="locate:${index}">Locate File…</button>
       </span>
     </div>`;
 }
@@ -118,7 +119,11 @@ function renderPreflight(payload) {
   const missingHtml = missingItems.map(renderMissingRow).join("");
   body.innerHTML =
     renderSection("Changed since last saved", changedHtml) +
-    renderSection("Missing files", missingHtml);
+    renderSection("Missing files", missingHtml) +
+    (missingItems.length ? '<button data-repair="relink">Relink Files…</button> <button data-repair="recheck">Check Again</button>' : "");
+  body.querySelectorAll("[data-repair]").forEach(button => {
+    button.onclick = () => dismiss(button.dataset.repair);
+  });
 
   const ok = document.getElementById("preflight_dialog_ok");
   const keep = document.getElementById("preflight_dialog_keep");

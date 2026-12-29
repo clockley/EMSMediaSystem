@@ -54,7 +54,12 @@ export function showAlert(state, input, now = Date.now()) {
   const current = state?.schema === ALERT_STATE_SCHEMA ? state : createAlertState();
   const alert = prepareAlert(input, now);
   const live = current.live;
-  if (live && priorityRank(live) >= priorityRank(alert)) {
+  if (input.action === "update") {
+    if (!live || input.id !== live.id) throw new Error("The current message has changed. Review the queue.");
+    return { ...current, revision: nextRevision(current), live: makeLive(alert, now) };
+  }
+  if (live && input.action !== "immediate" &&
+      (input.action === "queue" || priorityRank(live) >= priorityRank(alert))) {
     return {
       ...current,
       revision: nextRevision(current),

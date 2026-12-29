@@ -276,6 +276,8 @@
                 background-color: #B0B0B0;
             }
         }
+        .help-page-main .guide-shot { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--border-color); box-sizing: border-box; }
+        .help-page-main [hidden] { display: none !important; }
     </style>
 </head>
 
@@ -330,6 +332,8 @@
                 <nav class="toc" aria-label="Table of contents">
                     <h2>Contents</h2>
                     <ul>
+                        <li><a href="#first-service">Run Your First Service</a></li>
+                        <li><a href="#troubleshooting">Troubleshooting</a></li>
                         <li><a href="#getting-started" onclick="saveLastSection('getting-started')">Getting Started &amp; Layout</a></li>
                         <li><a href="#media-queue" onclick="saveLastSection('media-queue')">Schedule &amp; Media Library</a></li>
                         <li><a href="#songs-workspace" onclick="saveLastSection('songs-workspace')">Songs, EasyWorship &amp; CCLI</a></li>
@@ -347,6 +351,50 @@
             </div>
 
             <div id="helpNoResults" class="help-empty" hidden>No help topics match that filter. Press <kbd>Esc</kbd> to clear the search.</div>
+
+            <section id="first-service" class="content-section help-section">
+                <h2>Run Your First Service</h2>
+                <h3>Choose the displays</h3>
+                <img class="guide-shot" width="1360" height="810" src="guide-settings.png" alt="Settings with display assignments and playback switches">
+                <ol>
+                    <li>Create a service with <strong>Menu → New Project</strong>. If another project has changes, save it first or choose Discard to leave its saved file unchanged.</li>
+                    <li>Open <strong>Settings</strong>. Assign the projector to Audience (1). Use <strong>Identify Displays</strong> (2) before the service to show screen numbers for four seconds. Check for conflicts with Stage and Lower Third.</li>
+                    <li>Turn <strong>Autoplay</strong> (3) off to load timed media paused. Keep <strong>Double-Click to Take Live</strong> (4) off while learning. Close Settings.</li>
+                </ol>
+                <h3>Prepare a starting cue</h3>
+                <img class="guide-shot" width="1360" height="810" src="guide-preview.png" alt="Audio preview with the schedule, playback controls and Live monitor marked">
+                <ol>
+                    <li>Use <strong>Add Media</strong> to choose two local files. In a narrow window or during a presentation, look in the main menu. Click a schedule row (1) and check its name above the preview.</li>
+                    <li>For audio, use the preview play button (2) to listen. Check the destination first. System audio can reach the room if the computer feeds the sound system.</li>
+                    <li>Scrub to the opening or enter seconds, then choose <strong>Set Start</strong> (3). <strong>Reset Start</strong> returns to zero. Select Manual for the second item if you want to choose when it appears.</li>
+                    <li>Select the first item again. Choose <strong>Take Live</strong> or <strong>Play Live</strong> (4). With Autoplay off, use the playback controls to start. Check <strong>Live</strong> (5) in the lower left.</li>
+                </ol>
+                <h3>Switch and finish</h3>
+                <img class="guide-shot" width="1360" height="810" src="guide-live.png" alt="The live recording continues while an image is cued in Preview">
+                <ol>
+                    <li>While the first item is live (1), select the next row. Compare the name in <strong>Preview</strong> (2) with the name above the Live monitor. The monitor shows the selected output or an audio-only status.</li>
+                    <li>Choose <strong>Take Live</strong> (3) when ready. This switches directly and releases Black or Logo. With no explicit selection during playback, <strong>Up Next</strong> names the next scheduled item. Select its row to preview it.</li>
+                    <li>Click <strong>Stop</strong> (4) to finish. Use <strong>Menu → Save Project As</strong> to keep a named copy.</li>
+                </ol>
+            </section>
+
+            <section id="troubleshooting" class="content-section help-section">
+                <h2>Troubleshooting</h2>
+                <h3>No picture</h3>
+                <p>Check the Audience assignment in Settings, the projector input and the monitor page. Clear Black or Logo. Identify Displays briefly puts numbers on all screens.</p>
+                <h3>Silent audio</h3>
+                <p>Look for Preview, Live or muted beside the transport. If Autoplay is off, press Play. Check system output, the mixer channel and volume before raising the level.</p>
+                <h3>Frozen video</h3>
+                <p>Check whether the live timer is moving. Press Play if paused and check for a hold. For a stalled stream, check the connection and cue a local backup before switching.</p>
+                <h3>Unavailable Bible</h3>
+                <p>Enable Bible UI in Preferences and check the requested translation or refresh licensed access. Reopen the project when available. Declining a KJV replacement keeps the original reference disabled.</p>
+                <h3>Missing file</h3>
+                <p>In Media Preflight choose Locate File for a single cue or Relink Files to search a folder. Choose Check Again after reconnecting a drive.</p>
+                <h3>Remote cannot connect</h3>
+                <p>Check connectivity on the computer and phone, open Mobile Remote and scan the current pairing code. Approve the request on the computer. During a service it appears without opening a dialog.</p>
+                <h3>Save failed</h3>
+                <p>Check free space and write access, then click Retry. Use Save Project As to keep a separate copy. The bell opens notification history.</p>
+            </section>
 
             <section id="getting-started" class="content-section help-section">
                 <h2>Getting Started &amp; Workspace Layout</h2>
@@ -366,7 +414,7 @@
                     <h3>Headerbar Controls &amp; Menu</h3>
                     <ul>
                         <li><strong>Live output controls</strong> (shown when relevant): <strong>Black</strong>, <strong>Logo</strong>, <strong>Clear Text</strong>, and <strong>Show Background</strong> / <strong>Restore Slide</strong>.</li>
-                        <li><strong>Browse Media</strong>, <strong>Add Media</strong>, <strong>Network</strong>, <strong>Soundtrack</strong> (background audio popover), and <strong>Present</strong> / <strong>Stop</strong>.</li>
+                        <li><strong>Browse Media</strong>, <strong>Add Media</strong>, <strong>Menu → Add Network Item</strong>, <strong>Soundtrack</strong> (background audio popover), and <strong>Take Live</strong> / <strong>Stop</strong>.</li>
                         <li><strong>Menu</strong>: Access <strong>CCLI Projection Report</strong>, <strong>Mobile Remote…</strong>, <strong>Themes</strong>, <strong>Preferences</strong>, project Open/Save/Export/Relink, <strong>Bible Copyrights</strong>, <strong>Help</strong>, and <strong>About EMS</strong>.</li>
                         <li>On GNOME, EMS follows your desktop light or dark appearance preference automatically.</li>
                     </ul>
@@ -375,6 +423,12 @@
 
             <section id="media-queue" class="content-section help-section">
                 <h2>Schedule &amp; Media Library</h2>
+                <h3>Add media during a live presentation</h3>
+                <p>Choose <strong>Add Media</strong> in the header or <strong>Menu → Add Media…</strong>. Select one or more files. EMS puts them after your selected row or at the end of the schedule, and opens the destination group. New items start in Manual mode. With lyrics, Scripture or a text slide live, the first new file opens in Preview while the audience still sees the live text. For other live media, select a new row to preview it. Choose <strong>Take Live</strong> or <strong>Play Live</strong> when ready.</p>
+                <h3>Preview and start items</h3>
+                <p>A single schedule click selects a preview and keeps any hold in place. The default double-click also previews. If enabled in Settings, two clicks on the same playable row within 650 ms take it live immediately and release Black or Logo.</p>
+                <p>Use Up and Down to select rows and Alt with either arrow to move them. Undo and Redo cover removal, reordering and grouping. Choose Compact Schedule in Settings for shorter rows.</p>
+                <p>Scrubbing only moves the playhead. Use <strong>Set Start</strong> to store the playhead or typed seconds. <strong>Reset Start</strong> clears the cue. <strong>Preview Audio</strong> uses system audio. <strong>Play Live</strong> starts a scheduled audio presentation.</p>
                 <div class="feature">
                     <h3>Building &amp; Running a Service Schedule</h3>
                     <ul>
@@ -382,9 +436,7 @@
                         <li>Drag items to reorder them and click <strong>Group</strong> in the schedule header to organize items into service groups. Removing a group via <strong>Remove Group</strong> keeps its items in the schedule.</li>
                         <li>There is no bulk Clear button in the schedule header — remove individual items directly from their rows so an entire service cannot be cleared accidentally.</li>
                         <li>Press <kbd>N</kbd> (or click <strong>Add note</strong>) to add operator-only notes — these save automatically and are never shown to the audience.</li>
-                        <li>Use <strong>Start this item</strong> to choose between <strong>Press Present</strong> (manual) and <strong>After previous</strong> (automatic advancement when the preceding item finishes).</li>
-                        <li>Click an item while nothing is live to preview it; click another item during a live presentation to cue/stage it without interrupting what the audience sees.</li>
-                        <li>For audio and video cues, scrubbing sets a custom start point shown as <strong>Start @</strong>. Audio-only items play locally while acting as the live presentation.</li>
+                        <li>Use <strong>Start this item</strong> to choose between <strong>Manual</strong> (manual) and <strong>After previous</strong> (automatic advancement when the preceding item finishes).</li>
                     </ul>
                 </div>
                 <div class="feature">
@@ -400,6 +452,8 @@
 
             <section id="songs-workspace" class="content-section help-section">
                 <h2>Songs, EasyWorship Import &amp; CCLI</h2>
+                <p>Lyrics stay in a draft until you choose <strong>Apply Live</strong> for the matching song. Settings can enable immediate updates. Switching workspaces keeps unsaved drafts in Songs for this session. Save before quitting.</p>
+                <p><strong>Save to Library</strong> updates the library copy. <strong>Save to Schedule</strong> updates the selected scheduled copy or adds a new cue. Applying a draft live is separate from saving.</p>
                 <div class="feature">
                     <h3>Whole-Song Lyrics Editor &amp; Slide Overview</h3>
                     <ul>
@@ -436,11 +490,12 @@
 
             <section id="bible-workspace" class="content-section help-section">
                 <h2>Bible Workspace &amp; Web Bibles</h2>
+                <p>Turning off Bible UI keeps readings visible and skips them during navigation. If a translation is unavailable, choose <strong>Keep requested</strong> to preserve it or approve <strong>Use KJV</strong> for the affected readings. Double-clicking a Bible result is a separate live action from clicking a schedule row.</p>
                 <div class="feature">
                     <h3>Offline &amp; EasyWorship Bibles</h3>
                     <ul>
                         <li>EMS bundles <strong>8 public-domain translations offline</strong> (BSB, KJV, WEB, YLT, Douay-Rheims 1899, CPDV, JPS Tanakh 1917, and Smith's Literal Translation) with no account required.</li>
-                        <li>Type a reference such as <code>John 3:16</code>, pick verses, preview formatting, and click <strong>Show Now</strong>, double-click a result, or click <strong>Add to Schedule</strong>.</li>
+                        <li>Type a reference such as <code>John 3:16</code>, pick verses, preview formatting, and click <strong>Take Live</strong>, double-click a result, or click <strong>Add to Schedule</strong>.</li>
                         <li>Scripture items store the <em>reference and translation</em> rather than frozen verse text, looking wording up fresh whenever presented.</li>
                         <li>If EasyWorship Bibles are installed, EMS asks for permission before reading them (<strong>Use Bibles</strong> vs <strong>Not Now</strong>). Only enable translations you are licensed to use.</li>
                     </ul>
@@ -458,6 +513,8 @@
 
             <section id="slides-powerpoint" class="content-section help-section">
                 <h2>PowerPoint &amp; Native Slide Decks</h2>
+                <p>During live PowerPoint playback, Page Down advances builds and slides before moving to the next playable item. Page Up goes back through builds or slides before leaving the deck.</p>
+                <p>In the native slide editor, Basic shows tools for the selection. Switch to Advanced for the full inspector. Review warnings about overflowing text, small type and contrast, then test on the projector.</p>
                 <div class="feature">
                     <h3>PowerPoint Playback (.pptx &amp; .ppt)</h3>
                     <ul>
@@ -485,9 +542,9 @@
                 <h2>Presenting, Holds, Transitions &amp; Soundtrack</h2>
                 <ol>
                     <li>Add songs, Scripture, PowerPoint decks, media, or network items to your schedule.</li>
-                    <li>Open <strong>Settings</strong> on the navigation rail and pick your <strong>Output Display</strong> (and optional <strong>Lower Third Display</strong>).</li>
-                    <li>Keep <strong>Autoplay</strong> enabled if cues should start immediately when taken live.</li>
-                    <li>Select a starting cue and click <strong>Present</strong> (or press <kbd>F5</kbd> / <kbd>Enter</kbd>).</li>
+                    <li>Open <strong>Settings</strong> on the navigation rail and pick your <strong>Audience</strong> (and optional <strong>Lower Third</strong>).</li>
+                    <li>After previous controls when a cue is taken live. Autoplay controls whether timed media then plays or waits for Play.</li>
+                    <li>Select a starting cue and click <strong>Take Live</strong> (or press <kbd>F5</kbd> / <kbd>Enter</kbd>).</li>
                     <li>While live, click another item to stage it, then take it live — EMS switches in place without closing the presentation window.</li>
                     <li>Press <kbd>Esc</kbd> or click <strong>Stop</strong> to end the presentation.</li>
                 </ol>
@@ -514,10 +571,11 @@
 
             <section id="outputs-alerts-stage" class="content-section help-section">
                 <h2>Lower Thirds, Alerts &amp; Stage Display</h2>
+                <p>Check the 500-character count, rendered preview and <strong>Show on</strong> destination. Stage only requires a stage display. <strong>Update Current</strong> edits the live message. <strong>Show Immediately</strong> moves the previous message back into the queue. <strong>Add to Queue</strong> waits behind the current message, or starts if the queue is idle.</p>
                 <div class="feature">
                     <h3>Lower Third Output</h3>
                     <ul>
-                        <li>Enable or disable the lower-third UI in <strong>Preferences → General → Presentation UI</strong> and assign its target screen in <strong>Settings → Lower Third Display</strong>.</li>
+                        <li>Enable or disable the lower-third UI in <strong>Preferences → General → Presentation UI</strong> and assign its target screen in <strong>Settings → Lower Third</strong>.</li>
                         <li>Set the solid chroma-key background color in <strong>Preferences → Outputs → Lower Third</strong> to match your ATEM or broadcast keyer.</li>
                     </ul>
                 </div>
@@ -544,6 +602,7 @@
 
             <section id="mobile-remote" class="content-section help-section">
                 <h2>Mobile Remote (<code>remote.ems.church</code>)</h2>
+                <p>Use <strong>Show Next</strong> to present the next item. Open Connection on the phone to enable confirmation. After a Bible detour, <strong>Return</strong> reopens the remembered slide or image. <strong>Restart from cue</strong> loads audio or video at its saved start, losing the interrupted playhead position.</p>
                 <div class="feature">
                     <h3>Pairing a Phone or Tablet</h3>
                     <ul>
@@ -556,7 +615,6 @@
                 <div class="feature">
                     <h3>What Approved Phones Can &amp; Cannot Do</h3>
                     <ul>
-                        <li><strong>Can do</strong>: Browse the service order, show songs/Scripture/audio/video/images/PowerPoint/native slides, tap <strong>Back</strong>, <strong>Next</strong>, <strong>Stop</strong>, and <strong>Up next</strong>, search the live Bible tab (e.g. <code>jn 3 16</code>) without altering the schedule, and press <strong>Return</strong> to go back to an interrupted item.</li>
                         <li><strong>Cannot do</strong>: Edit songs, change themes, rearrange the schedule, or modify EMS settings.</li>
                     </ul>
                 </div>
@@ -582,12 +640,15 @@
 
             <section id="projects" class="content-section help-section">
                 <h2>Projects, Portable Exports &amp; Recovery</h2>
+                <p>EMS reopens your last project. The title shows its filename or <strong>Untitled Project</strong>. A dot (•) before the name means you have unsaved changes.</p>
+                <p>After an unexpected exit, use <strong>Save As</strong> above the schedule to keep recovered edits. EMS also asks where to save if it can’t verify that the original file is unchanged.</p>
+                <p>New Project and Open offer Save, Discard or Cancel when the service has changed. Background saves are silent. If one fails, use <strong>Retry</strong>.</p>
+                <p>Review the portable export summary for packaged files, missing media and content that still needs internet access.</p>
                 <div class="feature">
                     <h3>Working vs. Portable <code>.emproj</code> Projects</h3>
                     <ul>
                         <li><strong>Save Project</strong> / <strong>Save Project As…</strong> writes a working <code>.emproj</code> that references local media at their original paths while embedding song/deck snapshots, theme assets, the hold logo, and the background soundtrack reference.</li>
                         <li><strong>Export Portable Project…</strong> suggests a separate <code>-Portable.emproj</code> filename, refuses to overwrite the currently open project, packs all local media and the background soundtrack inside the archive, and leaves your active project open.</li>
-                        <li>Changes autosave continuously and restore automatically on next launch if valid.</li>
                     </ul>
                 </div>
                 <div class="feature">
@@ -603,7 +664,7 @@
                 <div class="feature">
                     <h3>Playing Live &amp; Remote Media</h3>
                     <ul>
-                        <li>Click <strong>Network</strong> in the headerbar to add YouTube, HLS, DASH, or direct HTTP(S) media URLs.</li>
+                        <li>Choose <strong>Menu → Add Network Item</strong> to add YouTube, HLS, DASH, or direct HTTP(S) media URLs.</li>
                         <li>Network cues are scheduled, cued, reordered, and presented alongside local media on the selected output display.</li>
                         <li>Network cues remain saved as URLs and are not bundled into portable <code>.emproj</code> exports.</li>
                     </ul>
@@ -612,6 +673,7 @@
 
             <section id="keyboard-shortcuts" class="content-section help-section">
                 <h2>Keyboard Shortcuts</h2>
+                <p>Open <strong>Settings → Keyboard Shortcuts</strong> to search shortcuts and reassign live commands. EMS rejects keys already in use. Held keys do not repeat live commands. Use Ctrl+N for New Project and Ctrl+Z or Ctrl+Y for schedule Undo and Redo.</p>
                 <div class="help-table-wrap">
                     <table class="help-table">
                         <thead>
@@ -621,22 +683,22 @@
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td><kbd>F1</kbd></td><td>Open this Help Guide</td></tr>
+                            <tr><td><kbd>F1</kbd></td><td>Open Help for the current workspace or dialog</td></tr>
                             <tr><td><kbd>F5</kbd></td><td>Start presentation (when not already presenting)</td></tr>
-                            <tr><td><kbd>Enter</kbd></td><td>Take the cued/previewed item live (outside text fields)</td></tr>
-                            <tr><td><kbd>Esc</kbd></td><td>Stop the active presentation (or close the active overlay/slide overview)</td></tr>
+                            <tr><td><kbd>Enter</kbd></td><td>Take the preview live when focus is outside controls and editors</td></tr>
+                            <tr><td><kbd>Esc</kbd></td><td>Dismiss the active menu, dialog or editor first. Otherwise stop playback.</td></tr>
                             <tr><td><kbd>Page Up</kbd> / <kbd>Page Down</kbd></td><td>Previous or next live slide, verse, or playable schedule item</td></tr>
                             <tr><td><kbd>C</kbd></td><td>Clear live text while keeping background visible</td></tr>
                             <tr><td><kbd>B</kbd></td><td>Toggle black screen hold (media keeps playing)</td></tr>
                             <tr><td><kbd>L</kbd></td><td>Toggle logo hold (media keeps playing)</td></tr>
                             <tr><td><kbd>G</kbd></td><td>Toggle All Slides overview grid (in Songs workspace, when editor is closed)</td></tr>
                             <tr><td><kbd>N</kbd></td><td>Add or edit an operator note on the selected schedule item</td></tr>
-                            <tr><td><kbd>F8</kbd></td><td>Open Alerts; press again to show/update the prepared audience alert</td></tr>
+                            <tr><td><kbd>F8</kbd></td><td>Open Message, then show the draft or update the current message</td></tr>
                             <tr><td><kbd>Shift</kbd>+<kbd>F8</kbd></td><td>Clear the active audience alert</td></tr>
                             <tr><td><kbd>Ctrl</kbd>+<kbd>F8</kbd></td><td>Open Stage controls; press again to show/update the private stage message</td></tr>
                             <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F8</kbd></td><td>Clear the private stage message</td></tr>
                             <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>O</kbd></td><td>Open project</td></tr>
-                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd></td><td>Save project</td></tr>
+                            <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>S</kbd></td><td>Save the active song to the library, the open deck, or the project</td></tr>
                             <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></td><td>Save project as</td></tr>
                             <tr><td><kbd>Ctrl/Cmd</kbd>+<kbd>Q</kbd></td><td>Close the main window</td></tr>
                         </tbody>
@@ -678,9 +740,9 @@
         windowControls.getSessionID().then((currentSessionID) => {
             const storedSessionID = localStorage.getItem('sessionID');
             if (!storedSessionID || storedSessionID !== currentSessionID) {
-                localStorage.clear();
+                localStorage.removeItem("lastSection");
                 localStorage.setItem('sessionID', currentSessionID);
-            } else {
+            } else if (!location.hash) {
                 scrollToLastSection();
             }
         });
@@ -702,37 +764,16 @@
         const helpSections = Array.from(document.querySelectorAll('.help-section'));
 
         function filterHelpTopics() {
-            const query = (searchInput?.value || '').trim().toLowerCase();
+            const normalize = text => text.toLowerCase().replace(/\s+/g, ' ').trim();
+            const query = normalize(searchInput.value);
             let visibleCount = 0;
-
             for (const section of helpSections) {
-                if (!query) {
-                    section.hidden = false;
-                    section.querySelectorAll('.feature').forEach((card) => { card.hidden = false; });
-                    visibleCount += 1;
-                    continue;
-                }
-
-                const headingText = section.querySelector('h2')?.textContent?.toLowerCase() || '';
-                const sectionMatches = headingText.includes(query);
-                const cards = Array.from(section.querySelectorAll('.feature'));
-                let cardMatched = false;
-
-                if (cards.length > 0 && !sectionMatches) {
-                    for (const card of cards) {
-                        const match = (card.textContent || '').toLowerCase().includes(query);
-                        card.hidden = !match;
-                        if (match) cardMatched = true;
-                    }
-                    section.hidden = !cardMatched;
-                } else {
-                    cards.forEach((card) => { card.hidden = false; });
-                    section.hidden = !(section.textContent || '').toLowerCase().includes(query);
-                }
-
-                if (!section.hidden) visibleCount += 1;
+                section.hidden = !normalize(section.textContent).includes(query);
+                if (!section.hidden) visibleCount++;
             }
-
+            for (const link of document.querySelectorAll('.toc a[href^="#"]')) {
+                link.closest('li').hidden = document.getElementById(link.hash.slice(1))?.hidden === true;
+            }
             if (searchCount) {
                 searchCount.textContent = query ? `${visibleCount} of ${helpSections.length} sections` : '';
             }
@@ -740,6 +781,17 @@
                 noResults.hidden = visibleCount > 0;
             }
         }
+
+        function showHelpSection(id) {
+            const section = helpSections.find(section => section.id === id);
+            if (!section) return;
+            searchInput.value = '';
+            filterHelpTopics();
+            saveLastSection(id);
+            section.scrollIntoView();
+        }
+        windowControls.onHelpSection(showHelpSection);
+        if (location.hash) showHelpSection(location.hash.slice(1));
 
         searchInput?.addEventListener('input', filterHelpTopics);
         searchInput?.addEventListener('keydown', (event) => {

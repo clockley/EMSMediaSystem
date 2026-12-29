@@ -23,13 +23,34 @@ test("autosave splits a large single cue, preserves JSON data and yields to othe
   assert.ok(turns > 0);
   assert.ok(chunks.length > 1);
   assert.ok(chunks.every(chunk => chunk.length <= AUTOSAVE_CHUNK_LENGTH));
-  assert.deepEqual(JSON.parse(chunks.join("")), JSON.parse(JSON.stringify(snapshot)));
+  assert.equal(chunks.join(""), JSON.stringify(snapshot));
 });
 
 const session = await readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
 function section(start, end) {
   return session.slice(session.indexOf(start), session.indexOf(end, session.indexOf(start)));
 }
+
+test("the unsaved marker tracks content edits and undo across streamed chunks", async () => {
+  const context = vm.createContext({ writeAutosaveChunks, savedContent: null });
+  vm.runInContext(section("function projectContent(", "function assertProjectSwitchContentUnchanged("), context);
+  const mediaQueue = [
+    { id: "a", notes: "x".repeat(4095) + "🎵" + "z".repeat(AUTOSAVE_CHUNK_LENGTH) },
+    { id: "b", notes: "Verse 2" },
+  ];
+  context.savedContent = context.projectSwitchContentFingerprint({ mediaQueue });
+  const changed = () => context.projectHasChanges({
+    mediaQueue: mediaQueue.values(), currentQueueIndex: 1, previewCueIndex: 0,
+  }, () => {});
+  Object.assign(mediaQueue[0], { missing: true, fileHash: "updated", liveSource: {}, sizeBytes: 12 });
+  assert.equal(await changed(), false);
+  mediaQueue[1].notes = "Chorus";
+  assert.equal(await changed(), true);
+  mediaQueue[1].notes = "Verse 2";
+  assert.equal(await changed(), false);
+  mediaQueue.pop();
+  assert.equal(await changed(), true);
+});
 
 for (const phase of ["upload", "commit"]) {
   test(`edit and close during autosave ${phase} acknowledge the most recent durable snapshot`, async () => {
@@ -40,8 +61,10 @@ for (const phase of ["upload", "commit"]) {
     const discarded = [];
     let count = 0;
     const context = vm.createContext({
+      paintProjectStatus() {},
       console, performance, setTimeout, clearTimeout, writeAutosaveChunks,
       autosaveRevision: 0, committedAutosaveRevision: -1, autosaveInFlight: null,
+      projectHasChanges: async () => false, projectModified: false, currentProjectNeedsSaveAs: false,
       autosaveWriteWaiters: [], autosaveWriteTimer: null, AUTOSAVE_WRITE_DEBOUNCE_MS: 0,
       projectSessionRevision: 1, mediaQueue: [{ name: "first" }],
       projectQueueIdentitySteps: function* () {}, buildProjectQueueItemSnapshot: item => item,
@@ -91,6 +114,7 @@ test("a new project can flush while the previous project is discarding an upload
   const context = vm.createContext({
     performance, writeAutosaveChunks,
     autosaveRevision: 1, committedAutosaveRevision: -1, autosaveInFlight: null,
+    projectHasChanges: async () => false, projectModified: false, currentProjectNeedsSaveAs: false,
     projectSessionRevision: 1, mediaQueue: [],
     projectQueueIdentitySteps: function* () {},
     buildProjectStateSnapshot: ({ queue }) => ({ mediaQueue: queue }),
