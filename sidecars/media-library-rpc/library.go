@@ -24,9 +24,10 @@ import (
 const (
 	addedFilesSourceID = "added-files"
 	recentSourceID     = "recent"
-	maxFilesPerSource  = 100000
-	maxScanDepth       = 64
-	maxRecentItems     = 500
+	maxFilesPerSource        = 100000
+	maxScanDepth             = 64
+	maxRecentItems           = 500
+	maxConcurrentSourceScans = 4
 )
 
 var localCapabilities = []string{"browse", "search", "read", "thumbnail", "watch"}
@@ -159,9 +160,15 @@ type thumbnailResult struct {
 	Message string `json:"message,omitempty"`
 }
 
+type sourceScanLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 type libraryService struct {
 	mu              sync.Mutex
-	scanMu          sync.Mutex
+	sourceScanLocks map[string]*sourceScanLock
+	scanSem         chan struct{}
 	db              *sql.DB
 	databasePath    string
 	thumbnailPath   string
@@ -182,6 +189,8 @@ type libraryService struct {
 func newLibraryService(notify func(changeRecord)) *libraryService {
 	return &libraryService{
 		notify:          notify,
+		sourceScanLocks: make(map[string]*sourceScanLock),
+		scanSem:         make(chan struct{}, maxConcurrentSourceScans),
 		watchedBySource: make(map[string]map[string]string),
 		ownersByDir:     make(map[string]map[string]struct{}),
 		rescanTimers:    make(map[string]*time.Timer),
@@ -189,6 +198,31 @@ func newLibraryService(notify func(changeRecord)) *libraryService {
 		sourceEventSeq:  make(map[string]uint64),
 		walkDir:         filepath.WalkDir,
 		stop:            make(chan struct{}),
+	}
+}
+
+func (s *libraryService) lockSourceScan(sourceID string) func() {
+	s.mu.Lock()
+	if s.sourceScanLocks == nil {
+		s.sourceScanLocks = make(map[string]*sourceScanLock)
+	}
+	entry := s.sourceScanLocks[sourceID]
+	if entry == nil {
+		entry = &sourceScanLock{}
+		s.sourceScanLocks[sourceID] = entry
+	}
+	entry.refs++
+	s.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && s.sourceScanLocks[sourceID] == entry {
+			delete(s.sourceScanLocks, sourceID)
+		}
+		s.mu.Unlock()
 	}
 }
 
@@ -589,8 +623,21 @@ func (s *libraryService) AddSource(folderPath string) (sourceView, error) {
 }
 
 func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanErr error) {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
+	unlockScan := s.lockSourceScan(sourceID)
+	defer unlockScan()
+	releaseSem := func() {}
+	if s.scanSem != nil {
+		select {
+		case s.scanSem <- struct{}{}:
+			var releaseOnce sync.Once
+			releaseSem = func() {
+				releaseOnce.Do(func() { <-s.scanSem })
+			}
+			defer releaseSem()
+		case <-s.stop:
+			return sourceView{}, fmt.Errorf("media library is not initialized")
+		}
+	}
 	s.mu.Lock()
 	locked := true
 	defer func() {
@@ -628,18 +675,31 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 		return sourceView{}, err
 	}
 	if sourceID == addedFilesSourceID {
-		source, change, err := s.scanAddedFilesLocked()
+		s.mu.Unlock()
+		locked = false
+		source, change, err := s.scanAddedFiles()
 		if err != nil {
 			return sourceView{}, err
 		}
-		s.mu.Unlock()
-		locked = false
 		if change.Revision != 0 {
+			releaseSem()
 			s.notifyChange(change)
 		}
 		return source.sourceView, nil
 	}
-	rootInfo, statErr := os.Stat(source.RootLocator)
+	rootLocator := source.RootLocator
+	s.mu.Unlock()
+	locked = false
+	rootInfo, statErr := os.Stat(rootLocator)
+	s.mu.Lock()
+	locked = true
+	if err := s.ensureReadyLocked(); err != nil {
+		return sourceView{}, err
+	}
+	source, err = s.sourceLocked(sourceID)
+	if err != nil {
+		return sourceView{}, err
+	}
 	if statErr != nil || !rootInfo.IsDir() {
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -666,6 +726,7 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 		offline, _ := s.sourceLocked(sourceID)
 		s.mu.Unlock()
 		locked = false
+		releaseSem()
 		s.notifyChange(change)
 		return offline.sourceView, nil
 	}
@@ -696,6 +757,10 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 		return sourceView{}, err
 	}
 	excludedRoots := append([]string(nil), s.excludedRoots...)
+	walkDir := s.walkDir
+	if walkDir == nil {
+		walkDir = filepath.WalkDir
+	}
 	s.nextScanToken++
 	scanToken := s.nextScanToken
 	s.activeScanToken[sourceID] = scanToken
@@ -755,7 +820,7 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 				scanProblem = fmt.Sprintf("Incomplete scan at %s: %v", localPath, problem)
 			}
 		}
-		err = s.walkDir(source.RootLocator, func(localPath string, entry fs.DirEntry, walkErr error) error {
+		err = walkDir(source.RootLocator, func(localPath string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				recordScanProblem(localPath, walkErr)
 				return nil
@@ -980,19 +1045,21 @@ func (s *libraryService) ScanSource(sourceID string) (scanned sourceView, scanEr
 	updated, err := s.sourceLocked(sourceID)
 	s.mu.Unlock()
 	locked = false
+	releaseSem()
 	s.notifyChange(change)
 	return updated.sourceView, err
 }
 
 // Added Files has no root to walk; refresh only its explicitly registered paths.
-func (s *libraryService) scanAddedFilesLocked() (sourceRecord, changeRecord, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
+func (s *libraryService) scanAddedFiles() (sourceRecord, changeRecord, error) {
+	s.mu.Lock()
+	if err := s.ensureReadyLocked(); err != nil {
+		s.mu.Unlock()
 		return sourceRecord{}, changeRecord{}, err
 	}
-	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT id, local_path, size_bytes, modified_at, content_identity, availability FROM items WHERE source_id=?`, addedFilesSourceID)
+	rows, err := s.db.Query(`SELECT id, local_path, size_bytes, modified_at, content_identity, availability FROM items WHERE source_id=?`, addedFilesSourceID)
 	if err != nil {
+		s.mu.Unlock()
 		return sourceRecord{}, changeRecord{}, err
 	}
 	var items []itemView
@@ -1000,19 +1067,26 @@ func (s *libraryService) scanAddedFilesLocked() (sourceRecord, changeRecord, err
 		var item itemView
 		if err := rows.Scan(&item.ID, &item.LocalPath, &item.Size, &item.ModifiedAt, &item.ContentIdentity, &item.Availability); err != nil {
 			rows.Close()
+			s.mu.Unlock()
 			return sourceRecord{}, changeRecord{}, err
 		}
 		items = append(items, item)
 	}
 	err = rows.Err()
 	closeErr := rows.Close()
+	s.mu.Unlock()
 	if err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return sourceRecord{}, changeRecord{}, err
 	}
-	var ids, thumbnailPaths []string
+
+	type addedFileChange struct {
+		before itemView
+		after  itemView
+	}
+	var pending []addedFileChange
 	for _, item := range items {
 		updated := item
 		info, statErr := os.Stat(item.LocalPath)
@@ -1032,19 +1106,49 @@ func (s *libraryService) scanAddedFilesLocked() (sourceRecord, changeRecord, err
 		if updated == item {
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE items SET size_bytes=?, modified_at=?, content_identity=?, availability=? WHERE id=?`,
-			updated.Size, updated.ModifiedAt, updated.ContentIdentity, updated.Availability, item.ID); err != nil {
+		pending = append(pending, addedFileChange{before: item, after: updated})
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureReadyLocked(); err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return sourceRecord{}, changeRecord{}, err
+	}
+	defer tx.Rollback()
+	var ids, thumbnailPaths []string
+	for _, pair := range pending {
+		result, err := tx.Exec(`UPDATE items SET size_bytes=?, modified_at=?, content_identity=?, availability=?
+			WHERE id=? AND source_id=? AND local_path=? AND size_bytes=? AND modified_at=? AND content_identity=? AND availability=?`,
+			pair.after.Size, pair.after.ModifiedAt, pair.after.ContentIdentity, pair.after.Availability,
+			pair.before.ID, addedFilesSourceID, pair.before.LocalPath, pair.before.Size,
+			pair.before.ModifiedAt, pair.before.ContentIdentity, pair.before.Availability)
+		if err != nil {
 			return sourceRecord{}, changeRecord{}, err
 		}
-		paths, err := deleteThumbnailsTx(tx, `item_id=?`, item.ID)
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return sourceRecord{}, changeRecord{}, err
+		}
+		if affected != 1 {
+			continue
+		}
+		paths, err := deleteThumbnailsTx(tx, `item_id=?`, pair.before.ID)
 		if err != nil {
 			return sourceRecord{}, changeRecord{}, err
 		}
 		thumbnailPaths = append(thumbnailPaths, paths...)
-		ids = append(ids, item.ID)
+		ids = append(ids, pair.before.ID)
+	}
+	var count int64
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM items WHERE source_id=?`, addedFilesSourceID).Scan(&count); err != nil {
+		return sourceRecord{}, changeRecord{}, err
 	}
 	if _, err := tx.Exec(`UPDATE sources SET status='ready', error='', last_sync_at=?, item_count=? WHERE id=?`,
-		time.Now().UTC().Format(time.RFC3339Nano), len(items), addedFilesSourceID); err != nil {
+		time.Now().UTC().Format(time.RFC3339Nano), count, addedFilesSourceID); err != nil {
 		return sourceRecord{}, changeRecord{}, err
 	}
 	var change changeRecord
@@ -1093,11 +1197,34 @@ func (s *libraryService) RefreshAll() (snapshotResult, error) {
 	}
 	// Finish the other sources, but report failures both in their status rows
 	// and to the caller so a partial refresh is not mistaken for success.
-	var scanErrors []error
-	for _, id := range ids {
-		if _, err := s.ScanSource(id); err != nil {
-			scanErrors = append(scanErrors, fmt.Errorf("refresh source %s: %w", id, err))
+	scanErrors := make([]error, len(ids))
+	if len(ids) > 0 {
+		type scanJob struct {
+			index int
+			id    string
 		}
+		jobs := make(chan scanJob, len(ids))
+		for i, id := range ids {
+			jobs <- scanJob{index: i, id: id}
+		}
+		close(jobs)
+		workerCount := len(ids)
+		if workerCount > maxConcurrentSourceScans {
+			workerCount = maxConcurrentSourceScans
+		}
+		var wg sync.WaitGroup
+		wg.Add(workerCount)
+		for range workerCount {
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if _, err := s.ScanSource(job.id); err != nil && !errors.Is(err, sql.ErrNoRows) {
+						scanErrors[job.index] = fmt.Errorf("refresh source %s: %w", job.id, err)
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
 	snapshot, err := s.Snapshot()
 	return snapshot, errors.Join(append(scanErrors, err)...)
@@ -1865,6 +1992,9 @@ func (s *libraryService) scheduleSourceRescanLocked(sourceID string, delay time.
 func (s *libraryService) recoverFromWatcherError() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 	for sourceID := range s.watchedBySource {
 		s.scheduleSourceRescanLocked(sourceID, 0)
 	}

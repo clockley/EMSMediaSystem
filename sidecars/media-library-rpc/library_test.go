@@ -179,19 +179,26 @@ func TestSourceScanDoesNotBlockLibraryQueriesDuringFilesystemWalk(t *testing.T) 
 
 	service := newLibraryService(nil)
 	t.Cleanup(service.Close)
+	originalWalk := service.walkDir
+	var blockWalk atomic.Bool
+	initialWalkDone := make(chan struct{})
+	walkStarted := make(chan struct{})
+	releaseWalk := make(chan struct{})
+	var signalInitialWalkDone, signalWalkStarted sync.Once
+	service.walkDir = func(root string, visit fs.WalkDirFunc) error {
+		if blockWalk.Load() {
+			signalWalkStarted.Do(func() { close(walkStarted) })
+			<-releaseWalk
+		}
+		err := originalWalk(root, visit)
+		signalInitialWalkDone.Do(func() { close(initialWalkDone) })
+		return err
+	}
 	if _, err := service.Ready(readyOptions{
 		DatabasePath:       filepath.Join(root, "state", "library.sqlite"),
 		ThumbnailCachePath: filepath.Join(root, "state", "thumbs"),
 	}); err != nil {
 		t.Fatal(err)
-	}
-	originalWalk := service.walkDir
-	initialWalkDone := make(chan struct{})
-	var signalInitialWalkDone sync.Once
-	service.walkDir = func(root string, visit fs.WalkDirFunc) error {
-		err := originalWalk(root, visit)
-		signalInitialWalkDone.Do(func() { close(initialWalkDone) })
-		return err
 	}
 	source, err := service.AddSource(sourceRoot)
 	if err != nil {
@@ -199,20 +206,13 @@ func TestSourceScanDoesNotBlockLibraryQueriesDuringFilesystemWalk(t *testing.T) 
 	}
 	// AddSource launches its first scan asynchronously. Wait until that goroutine
 	// has entered the injected walker, then a synchronous scan guarantees it has
-	// released scanMu before the test replaces the hook below.
+	// released the per-source scan lock before we arm the walk gate.
 	<-initialWalkDone
 	if _, err := service.ScanSource(source.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	walkStarted := make(chan struct{})
-	releaseWalk := make(chan struct{})
-	var signalWalkStarted sync.Once
-	service.walkDir = func(root string, visit fs.WalkDirFunc) error {
-		signalWalkStarted.Do(func() { close(walkStarted) })
-		<-releaseWalk
-		return originalWalk(root, visit)
-	}
+	blockWalk.Store(true)
 	scanDone := make(chan error, 1)
 	go func() {
 		_, scanErr := service.ScanSource(source.ID)
@@ -1132,5 +1132,349 @@ func TestFTSQuerySkipsPunctuationOnlyTokens(t *testing.T) {
 	}
 	if got := ftsQuery("- & !"); got != "" {
 		t.Fatalf("ftsQuery(punctuation only) = %q, want empty", got)
+	}
+}
+
+func insertTestFolderSource(t *testing.T, service *libraryService, id, name, root string) {
+	t.Helper()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writePNG(t, filepath.Join(root, name+".png"))
+	if _, err := service.db.Exec(`INSERT INTO sources(id,provider_type,display_name,root_locator,root_key,enabled,status,capabilities_json)
+		VALUES(?,'local-folder',?,?,?,1,'ready',?)`, id, name, root, pathKey(root), capabilitiesJSON()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDifferentSourcesScanInParallel(t *testing.T) {
+	service := newRefreshTestService(t)
+	root := t.TempDir()
+	slowRoot := filepath.Join(root, "slow")
+	fastRoot := filepath.Join(root, "fast")
+	insertTestFolderSource(t, service, "slow", "Slow", slowRoot)
+	insertTestFolderSource(t, service, "fast", "Fast", fastRoot)
+
+	slowEntered := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var slowOnce sync.Once
+	originalWalk := service.walkDir
+	service.walkDir = func(walkRoot string, visit fs.WalkDirFunc) error {
+		if walkRoot == slowRoot {
+			slowOnce.Do(func() { close(slowEntered) })
+			<-releaseSlow
+		}
+		return originalWalk(walkRoot, visit)
+	}
+
+	slowDone := make(chan error, 1)
+	go func() {
+		_, err := service.ScanSource("slow")
+		slowDone <- err
+	}()
+	<-slowEntered
+
+	fastDone := make(chan error, 1)
+	go func() {
+		_, err := service.ScanSource("fast")
+		fastDone <- err
+	}()
+
+	select {
+	case err := <-fastDone:
+		if err != nil {
+			close(releaseSlow)
+			<-slowDone
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		close(releaseSlow)
+		<-slowDone
+		t.Fatal("fast source scan was blocked by slow source scan")
+	}
+
+	close(releaseSlow)
+	if err := <-slowDone; err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := service.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int64{}
+	for _, source := range snapshot.Sources {
+		counts[source.ID] = source.ItemCount
+	}
+	if counts["slow"] != 1 || counts["fast"] != 1 {
+		t.Fatalf("expected both sources indexed, got counts=%#v", counts)
+	}
+}
+
+func TestSameSourceScansRemainSerialized(t *testing.T) {
+	service := newRefreshTestService(t)
+	sourceRoot := filepath.Join(t.TempDir(), "single")
+	insertTestFolderSource(t, service, "single", "Single", sourceRoot)
+
+	var active, maxActive atomic.Int64
+	originalWalk := service.walkDir
+	service.walkDir = func(walkRoot string, visit fs.WalkDirFunc) error {
+		current := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if current <= prev || maxActive.CompareAndSwap(prev, current) {
+				break
+			}
+		}
+		defer active.Add(-1)
+		time.Sleep(40 * time.Millisecond)
+		return originalWalk(walkRoot, visit)
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = service.ScanSource("single")
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("scan %d failed: %v", i, err)
+		}
+	}
+	if got := maxActive.Load(); got != 1 {
+		t.Fatalf("concurrent walks for same source = %d, want 1", got)
+	}
+}
+
+func TestRefreshAllBoundsConcurrentSourceScans(t *testing.T) {
+	const totalSources = 6
+	service := newRefreshTestService(t)
+	root := t.TempDir()
+	for i := range totalSources {
+		id := fmt.Sprintf("src-%d", i)
+		insertTestFolderSource(t, service, id, id, filepath.Join(root, id))
+	}
+
+	var (
+		active    atomic.Int64
+		maxActive atomic.Int64
+		seenMu    sync.Mutex
+		seenRoots = make(map[string]bool, totalSources)
+	)
+	entered := make(chan struct{}, totalSources)
+	release := make(chan struct{})
+	originalWalk := service.walkDir
+	service.walkDir = func(walkRoot string, visit fs.WalkDirFunc) error {
+		current := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if current <= prev || maxActive.CompareAndSwap(prev, current) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		seenMu.Lock()
+		first := !seenRoots[walkRoot]
+		seenRoots[walkRoot] = true
+		seenMu.Unlock()
+		if first {
+			entered <- struct{}{}
+			<-release
+		}
+		return originalWalk(walkRoot, visit)
+	}
+
+	type refreshResult struct {
+		snapshot snapshotResult
+		err      error
+	}
+	done := make(chan refreshResult, 1)
+	go func() {
+		snapshot, err := service.RefreshAll()
+		done <- refreshResult{snapshot: snapshot, err: err}
+	}()
+
+	for i := range maxConcurrentSourceScans {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(release)
+			<-done
+			t.Fatalf("expected %d concurrent walks, only observed %d", maxConcurrentSourceScans, i)
+		}
+	}
+	select {
+	case <-entered:
+		close(release)
+		<-done
+		t.Fatalf("more than %d source scans ran concurrently", maxConcurrentSourceScans)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatal(res.err)
+	}
+	if got := maxActive.Load(); got != maxConcurrentSourceScans {
+		t.Fatalf("max concurrent source scans = %d, want %d", got, maxConcurrentSourceScans)
+	}
+	readyFolders := 0
+	for _, source := range res.snapshot.Sources {
+		if source.ID == addedFilesSourceID {
+			continue
+		}
+		if source.Status != "ready" || source.ItemCount != 1 {
+			t.Fatalf("source %s not ready with 1 item: %#v", source.ID, source)
+		}
+		readyFolders++
+	}
+	if readyFolders != totalSources {
+		t.Fatalf("ready folder sources = %d, want %d", readyFolders, totalSources)
+	}
+}
+
+func TestConcurrentScanSourceCallsAreBoundedBySemaphore(t *testing.T) {
+	const totalSources = 6
+	service := newRefreshTestService(t)
+	root := t.TempDir()
+	ids := make([]string, totalSources)
+	for i := range totalSources {
+		id := fmt.Sprintf("sem-%d", i)
+		ids[i] = id
+		insertTestFolderSource(t, service, id, id, filepath.Join(root, id))
+	}
+
+	var (
+		active    atomic.Int64
+		maxActive atomic.Int64
+		seenMu    sync.Mutex
+		seenRoots = make(map[string]bool, totalSources)
+	)
+	entered := make(chan struct{}, totalSources)
+	release := make(chan struct{})
+	originalWalk := service.walkDir
+	service.walkDir = func(walkRoot string, visit fs.WalkDirFunc) error {
+		current := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if current <= prev || maxActive.CompareAndSwap(prev, current) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		seenMu.Lock()
+		first := !seenRoots[walkRoot]
+		seenRoots[walkRoot] = true
+		seenMu.Unlock()
+		if first {
+			entered <- struct{}{}
+			<-release
+		}
+		return originalWalk(walkRoot, visit)
+	}
+
+	errs := make([]error, totalSources)
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(idx int, sourceID string) {
+			defer wg.Done()
+			_, errs[idx] = service.ScanSource(sourceID)
+		}(i, id)
+	}
+
+	for i := range maxConcurrentSourceScans {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			close(release)
+			wg.Wait()
+			t.Fatalf("expected %d concurrent walks, only observed %d", maxConcurrentSourceScans, i)
+		}
+	}
+	select {
+	case <-entered:
+		close(release)
+		wg.Wait()
+		t.Fatalf("more than %d direct ScanSource calls ran concurrently", maxConcurrentSourceScans)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("ScanSource(%s) failed: %v", ids[i], err)
+		}
+	}
+	if got := maxActive.Load(); got != maxConcurrentSourceScans {
+		t.Fatalf("max concurrent ScanSource calls = %d, want %d", got, maxConcurrentSourceScans)
+	}
+}
+
+func TestRefreshAllIgnoresSourceRemovedMidRefresh(t *testing.T) {
+	service := newRefreshTestService(t)
+	root := t.TempDir()
+	keepRoot := filepath.Join(root, "keep")
+	removedRoot := filepath.Join(root, "removed")
+	insertTestFolderSource(t, service, "keep", "Keep", keepRoot)
+	insertTestFolderSource(t, service, "removed", "Removed", removedRoot)
+
+	removedEntered := make(chan struct{})
+	releaseRemoved := make(chan struct{})
+	var enteredOnce sync.Once
+	originalWalk := service.walkDir
+	service.walkDir = func(walkRoot string, visit fs.WalkDirFunc) error {
+		if walkRoot == removedRoot {
+			enteredOnce.Do(func() { close(removedEntered) })
+			<-releaseRemoved
+		}
+		return originalWalk(walkRoot, visit)
+	}
+
+	type refreshResult struct {
+		snapshot snapshotResult
+		err      error
+	}
+	done := make(chan refreshResult, 1)
+	go func() {
+		snapshot, err := service.RefreshAll()
+		done <- refreshResult{snapshot: snapshot, err: err}
+	}()
+
+	<-removedEntered
+	removed, err := service.RemoveSource("removed")
+	if err != nil || !removed {
+		close(releaseRemoved)
+		<-done
+		t.Fatalf("RemoveSource(removed) = (%v, %v)", removed, err)
+	}
+	close(releaseRemoved)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("RefreshAll returned error for source removed mid-refresh: %v", res.err)
+	}
+	var foundKeep bool
+	for _, source := range res.snapshot.Sources {
+		if source.ID == "removed" {
+			t.Fatalf("removed source still present in snapshot: %#v", source)
+		}
+		if source.ID == "keep" {
+			foundKeep = true
+			if source.Status != "ready" || source.ItemCount != 1 {
+				t.Fatalf("kept source not ready with 1 item: %#v", source)
+			}
+		}
+	}
+	if !foundKeep {
+		t.Fatalf("kept source missing from snapshot: %#v", res.snapshot.Sources)
 	}
 }
