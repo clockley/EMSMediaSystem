@@ -569,11 +569,11 @@ test("mediaQueueList supports GNOME Shift/Ctrl pointer and keyboard multi-select
     performance: { now: () => 1000 },
     SCHEDULE_DOUBLE_CLICK_WINDOW_MS: 650,
     onQueueItemActivate: async () => {},
-    showScheduleBibleContextMenu: (_e, idx) => contextCalls.push(idx),
+    showScheduleBibleContextMenu: (_e, idx) => contextCalls.push(["bible", idx]),
     attachScheduleMenuItems() {},
     showScheduleSectionContextMenu() {},
     showScheduleSongContextMenu() {},
-    showScheduleItemContextMenu() {},
+    showScheduleItemContextMenu: (_e, idx, opts) => contextCalls.push(["item", idx, Boolean(opts?.multi)]),
     ignoreNextQueueItemClick: false,
     ignoreQueueItemClicksUntil: 0,
     window: { setTimeout: () => 0 },
@@ -596,10 +596,11 @@ test("mediaQueueList supports GNOME Shift/Ctrl pointer and keyboard multi-select
   click(rowEvt(3, { ctrlKey: true }));
   assert.deepEqual(selectedIds(), ["r1", "g1", "r3"]);
 
-  // contextmenu on selected r3 keeps multi-selection intact.
+  // contextmenu on selected r3 inside mixed selection {r1, g1, r3} keeps multi-selection
+  // intact and opens the selection-level item menu instead of the Bible menu.
   contextmenu(rowEvt(4));
   assert.deepEqual(selectedIds(), ["r1", "g1", "r3"]);
-  assert.deepEqual(contextCalls, [4]);
+  assert.deepEqual(contextCalls, [["item", 4, true]]);
 
   // Ctrl+ArrowDown moves focus only without changing selection.
   keydown(rowEvt(4, { key: "ArrowDown", ctrlKey: true }));
@@ -614,4 +615,116 @@ test("mediaQueueList supports GNOME Shift/Ctrl pointer and keyboard multi-select
   keydown(rowEvt(5, { key: "a", ctrlKey: true }));
   assert.equal(selectedQueueItems.has(hidden), false);
   assert.equal(selectedQueueItems.size, visibleIdx.length);
+});
+
+test("multi-selection context menu shows only actions valid for every selected type", async () => {
+  const b1 = { type: "bible", id: "b1" };
+  const b2 = { type: "bible", id: "b2" };
+  const img = { type: "image", id: "img" };
+  const mediaQueue = [b1, b2, img];
+  const selectedQueueItems = new Set();
+  const listeners = new Map();
+  const calls = [];
+  const rowByIdx = new Map();
+  const makeRow = idx => {
+    if (!rowByIdx.has(idx)) {
+      const row = {
+        dataset: { queueIndex: String(idx) },
+        getAttribute: name => name === "data-queue-index" ? String(idx) : null,
+        closest: selector => selector.includes("data-queue-index") ? row : null,
+        focus() {},
+      };
+      rowByIdx.set(idx, row);
+    }
+    return rowByIdx.get(idx);
+  };
+  const list = {
+    dataset: {},
+    contains: () => true,
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    querySelector: () => null,
+    querySelectorAll: () => [0, 1, 2].map(makeRow),
+    closest: () => null,
+  };
+  const source = await readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8");
+  const delCode = source.slice(
+    source.indexOf("function installMediaQueueListDelegation("),
+    source.indexOf("function installQueueStartControls("),
+  );
+  const c = vm.createContext({
+    document: { getElementById: id => id === "mediaQueueList" ? list : null },
+    mediaQueue,
+    selectedQueueItems,
+    queueIndexInRange: i => i >= 0 && i < mediaQueue.length,
+    isQueueItemSection: entry => entry?.type === "section",
+    isQueueItemBible: entry => entry?.type === "bible",
+    setSelectedQueueAnchor() {},
+    updateQueueSelectionVisual() {},
+    cancelPendingQueueItemActivation() {},
+    lastQueueItemClick: null,
+    showScheduleBibleContextMenu: (_e, idx) => calls.push(["bible", idx]),
+    showScheduleItemContextMenu: (_e, idx, opts) => calls.push(["item", idx, Boolean(opts?.multi), opts?.selectedItems?.map(i => i.id)]),
+    showScheduleSectionContextMenu: (_e, idx) => calls.push(["section", idx]),
+    showScheduleSongContextMenu: (_e, idx) => calls.push(["song", idx]),
+    attachScheduleMenuItems: () => {},
+    ignoreNextQueueItemClick: false,
+    ignoreQueueItemClicksUntil: 0,
+  });
+  vm.runInContext(delCode, c);
+  c.installMediaQueueListDelegation();
+  const contextmenu = listeners.get("contextmenu");
+  const rowEvt = idx => ({ target: makeRow(idx), preventDefault() {} });
+
+  // Mixed selection {b1, img}: right-clicking either row yields the same multi-item menu (no Change Version).
+  selectedQueueItems.clear();
+  selectedQueueItems.add(b1);
+  selectedQueueItems.add(img);
+  contextmenu(rowEvt(0));
+  contextmenu(rowEvt(2));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["item", 0, true, ["b1", "img"]],
+    ["item", 2, true, ["b1", "img"]],
+  ]);
+
+  // All-Bible selection {b1, b2}: right-clicking either row yields the Bible multi-selection menu.
+  calls.length = 0;
+  selectedQueueItems.clear();
+  selectedQueueItems.add(b1);
+  selectedQueueItems.add(b2);
+  contextmenu(rowEvt(0));
+  contextmenu(rowEvt(1));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["bible", 0],
+    ["bible", 1],
+  ]);
+});
+
+test("removeSelectedQueueItems removes non-live items and skips a live item with a toast", async () => {
+  const a = { type: "bible", id: "a" };
+  const live = { type: "image", id: "live" };
+  const b = { type: "bible", id: "b" };
+  const mediaQueue = [a, live, b];
+  const removed = [];
+  const toasts = [];
+  const source = await readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8");
+  const code = source.slice(
+    source.indexOf("function isQueueItemRemovalBlocked("),
+    source.indexOf("function removeFromQueue("),
+  );
+  const c = vm.createContext({
+    mediaQueue,
+    currentQueueIndex: 1,
+    isQueuePresentationActive: () => true,
+    audiencePlaybackCoordinator: { isTransitioningItem: () => false },
+    showGnomeToast: msg => toasts.push(msg),
+    removeFromQueue: idx => {
+      removed.push(mediaQueue[idx].id);
+      mediaQueue.splice(idx, 1);
+    },
+  });
+  vm.runInContext(code, c);
+  c.removeSelectedQueueItems([a, live, b]);
+  assert.deepEqual(removed, ["b", "a"]);
+  assert.deepEqual(mediaQueue.map(i => i.id), ["live"]);
+  assert.deepEqual(toasts, ["Removed 2 items; skipped live item"]);
 });

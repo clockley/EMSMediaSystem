@@ -7253,13 +7253,15 @@ function showScheduleBibleContextMenu(event, index) {
   event.preventDefault();
   event.stopPropagation();
   hideScheduleSongContextMenu();
+  document.getElementById("scheduleItemContextMenu")?.setAttribute("hidden", "");
   const menu = ensureScheduleBibleContextMenu();
   const item = mediaQueue[index] || null;
   const inMultiSelection = Boolean(item && selectedQueueItems.size > 1 && selectedQueueItems.has(item));
   const selectedItems = inMultiSelection
     ? mediaQueue.filter((entry) => selectedQueueItems.has(entry))
     : (item ? [item] : []);
-  const selectedBibleItems = selectedItems.filter((entry) => isQueueItemBible(entry));
+  const allBible = selectedItems.length > 0 && selectedItems.every((entry) => isQueueItemBible(entry));
+  const selectedBibleItems = allBible ? selectedItems : [];
   const hideSingleActions = selectedItems.length > 1;
   for (const selector of ['[data-schedule-bible-action="edit"]', '[data-schedule-bible-action="theme"]']) {
     const button = menu.querySelector(selector);
@@ -7272,6 +7274,12 @@ function showScheduleBibleContextMenu(event, index) {
     const canSplit = !hideSingleActions && scheduledBibleItemHasMultipleVerses(item);
     splitButton.hidden = !canSplit;
     splitButton.style.display = canSplit ? "" : "none";
+  }
+  const changeButton = menu.querySelector("[data-bible-change-version]");
+  const hideChangeVersion = selectedItems.length > 1 && !allBible;
+  if (changeButton) {
+    changeButton.hidden = hideChangeVersion;
+    changeButton.style.display = hideChangeVersion ? "none" : "";
   }
   menu._queueIndex = index;
   menu._queueItem = item;
@@ -7296,6 +7304,10 @@ function showScheduleBibleContextMenu(event, index) {
       hideScheduleBibleContextMenu,
       { item, path: item?.path },
     );
+  }
+  if (hideChangeVersion && changeButton) {
+    changeButton.disabled = true;
+    changeButton.title = "";
   }
 }
 

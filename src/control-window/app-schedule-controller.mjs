@@ -445,10 +445,7 @@ function setScheduleItemNoteOnStage(index, onStage) {
 function attachScheduleMenuItems(menu, index) {
   if (!menu || menu.hidden || !queueIndexInRange(index)) return;
   const item = mediaQueue[index];
-  const multiBible =
-    menu.id === "scheduleBibleContextMenu" &&
-    selectedQueueItems.size > 1 &&
-    selectedQueueItems.has(item);
+  const isMulti = selectedQueueItems.size > 1 && selectedQueueItems.has(item);
   if (!isQueueItemSection(item)) {
     let take = menu.querySelector("[data-schedule-take-live]");
     if (!take) {
@@ -459,9 +456,9 @@ function attachScheduleMenuItems(menu, index) {
       take.textContent = "Take Live";
       menu.prepend(take);
     }
-    take.hidden = multiBible;
-    take.style.display = multiBible ? "none" : "";
-    take.disabled = multiBible || !isScheduleItemCurrentlyPlayable(item);
+    take.hidden = isMulti;
+    take.style.display = isMulti ? "none" : "";
+    take.disabled = isMulti || !isScheduleItemCurrentlyPlayable(item);
     take.onclick = () => {
       menu.hidden = true;
       // Schedule edits can move or remove the row while the menu is open.
@@ -470,7 +467,7 @@ function attachScheduleMenuItems(menu, index) {
   }
   if (!menu.querySelector("[data-schedule-note-menu]")) {
     const destructiveSeparator = menu.querySelector(
-      ".song-context-menu__separator:not([data-schedule-note-menu])",
+      ".song-context-menu__separator:not([data-schedule-note-menu]):not([data-schedule-multi-remove-separator])",
     );
     if (destructiveSeparator) {
       destructiveSeparator.insertAdjacentHTML("beforebegin", scheduleNoteMenuMarkup());
@@ -497,30 +494,64 @@ function attachScheduleMenuItems(menu, index) {
     });
   }
   menu.querySelectorAll("[data-schedule-note-menu]").forEach((el) => {
-    el.hidden = multiBible;
-    el.style.display = multiBible ? "none" : "";
+    el.hidden = isMulti;
+    el.style.display = isMulti ? "none" : "";
   });
   const hasNote = scheduleItemHasNote(item);
   const editButton = menu.querySelector('[data-schedule-note-action="edit"]');
   const stageButton = menu.querySelector('[data-schedule-note-action="stage"]');
   const removeButton = menu.querySelector('[data-schedule-note-action="remove"]');
-  if (editButton && !multiBible) {
+  if (editButton && !isMulti) {
     editButton.textContent = hasNote
       ? "Edit Note"
       : isQueueItemSection(item)
         ? "Add Group Note"
         : "Add Note";
   }
-  if (stageButton && !multiBible) {
+  if (stageButton && !isMulti) {
     const onStage = item.notesOnStage === true;
     stageButton.hidden = !hasNote;
     stageButton.style.display = hasNote ? "" : "none";
     stageButton.setAttribute("aria-checked", onStage ? "true" : "false");
     stageButton.textContent = onStage ? "\u2713 Show Note on Stage" : "Show Note on Stage";
   }
-  if (removeButton && !multiBible) {
+  if (removeButton && !isMulti) {
     removeButton.hidden = !hasNote;
     removeButton.style.display = hasNote ? "" : "none";
+  }
+  if (menu.id === "scheduleBibleContextMenu") {
+    let multiSeparator = menu.querySelector("[data-schedule-multi-remove-separator]");
+    let multiRemove = menu.querySelector("[data-schedule-multi-remove]");
+    if (!multiRemove) {
+      multiSeparator = document.createElement("div");
+      multiSeparator.className = "song-context-menu__separator";
+      multiSeparator.setAttribute("role", "separator");
+      multiSeparator.dataset.scheduleMultiRemoveSeparator = "";
+      multiRemove = document.createElement("button");
+      multiRemove.type = "button";
+      multiRemove.setAttribute("role", "menuitem");
+      multiRemove.className = "song-context-menu__destructive";
+      multiRemove.dataset.scheduleMultiRemove = "";
+      multiRemove.textContent = "Remove from Schedule";
+      menu.append(multiSeparator, multiRemove);
+    }
+    if (multiSeparator) {
+      multiSeparator.hidden = !isMulti;
+      multiSeparator.style.display = isMulti ? "" : "none";
+    }
+    multiRemove.hidden = !isMulti;
+    multiRemove.style.display = isMulti ? "" : "none";
+    if (isMulti) {
+      const selectedItems = mediaQueue.filter((entry) => selectedQueueItems.has(entry));
+      multiRemove.disabled = selectedItems.every(isQueueItemRemovalBlocked);
+      multiRemove.onclick = () => {
+        menu.setAttribute("hidden", "");
+        removeSelectedQueueItems(selectedItems);
+      };
+    } else {
+      multiRemove.disabled = false;
+      multiRemove.onclick = null;
+    }
   }
   const rect = menu.getBoundingClientRect();
   if (rect.bottom > window.innerHeight - 8) {
@@ -554,9 +585,14 @@ function ensureScheduleItemContextMenu() {
     if (!button) return;
     event.stopPropagation();
     const index = menu._queueIndex;
+    const selectedItems = menu._selectedItems;
     hideScheduleItemContextMenu();
     if (button.getAttribute("data-schedule-item-action") === "remove") {
-      removeFromQueue(index);
+      if (Array.isArray(selectedItems) && selectedItems.length > 1) {
+        removeSelectedQueueItems(selectedItems);
+      } else {
+        removeFromQueue(index);
+      }
     }
   });
   document.body.appendChild(menu);
@@ -573,17 +609,66 @@ function ensureScheduleItemContextMenu() {
   return menu;
 }
 
-function showScheduleItemContextMenu(event, index) {
+function showScheduleItemContextMenu(event, index, { multi = false, selectedItems = null } = {}) {
   event.preventDefault();
   event.stopPropagation();
   hideScheduleBibleContextMenu();
   hideScheduleSongContextMenu();
   hideScheduleSectionContextMenu();
   const menu = ensureScheduleItemContextMenu();
+  const target = event.target?.closest?.("button, [data-queue-index], [tabindex]") || document.activeElement;
+  const dismiss = () => {
+    hideScheduleItemContextMenu();
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  };
   menu._queueIndex = index;
+  menu._selectedItems = multi ? selectedItems : null;
+  const leadingSeparator = menu.querySelector(
+    ".song-context-menu__separator:not([data-schedule-note-menu])",
+  );
+  if (leadingSeparator) {
+    leadingSeparator.hidden = multi;
+    leadingSeparator.style.display = multi ? "none" : "";
+  }
+  const removeButton = menu.querySelector('[data-schedule-item-action="remove"]');
+  if (removeButton) {
+    removeButton.disabled = Boolean(
+      multi && Array.isArray(selectedItems) && selectedItems.every(isQueueItemRemovalBlocked),
+    );
+  }
+  const buttons = () => [...menu.querySelectorAll("button:not([hidden]):enabled")];
+  menu.onkeydown = (keyEvent) => {
+    const items = buttons();
+    const focusedIndex = items.indexOf(keyEvent.target);
+    if (keyEvent.key === "Tab") {
+      dismiss();
+      return;
+    }
+    if (keyEvent.key === "Escape") dismiss();
+    else if (keyEvent.key === "ArrowDown") items[(focusedIndex + 1) % items.length]?.focus();
+    else if (keyEvent.key === "ArrowUp") items[(focusedIndex + items.length - 1) % items.length]?.focus();
+    else if (keyEvent.key === "Home") items[0]?.focus();
+    else if (keyEvent.key === "End") items.at(-1)?.focus();
+    else return;
+    keyEvent.preventDefault();
+    keyEvent.stopPropagation();
+  };
   menu.hidden = false;
-  menu.style.left = `${Math.round(Math.max(8, event.clientX))}px`;
-  menu.style.top = `${Math.round(Math.max(8, event.clientY))}px`;
+  menu.style.left = "0px";
+  menu.style.top = "0px";
+  const menuRect = menu.getBoundingClientRect();
+  const targetRect = event.clientX === 0 && event.clientY === 0 && target?.getBoundingClientRect
+    ? target.getBoundingClientRect()
+    : null;
+  const requestedLeft = targetRect
+    ? targetRect.left + Math.min(24, targetRect.width / 2)
+    : event.clientX;
+  const requestedTop = targetRect ? targetRect.bottom : event.clientY;
+  const left = Math.max(8, Math.min(requestedLeft, window.innerWidth - menuRect.width - 8));
+  const top = Math.max(8, Math.min(requestedTop, window.innerHeight - menuRect.height - 8));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  buttons()[0]?.focus({ preventScroll: true });
 }
 
 function installScheduleNoteEditor() {
@@ -1983,6 +2068,40 @@ async function onClearMediaQueueClick() {
   }
 }
 
+function isQueueItemRemovalBlocked(item) {
+  const index = mediaQueue.indexOf(item);
+  if (index < 0) return true;
+  if (audiencePlaybackCoordinator.isTransitioningItem(item)) return true;
+  return index === currentQueueIndex && isQueuePresentationActive();
+}
+
+function removeSelectedQueueItems(items) {
+  const present = (Array.isArray(items) ? items : []).filter((item) => mediaQueue.includes(item));
+  const removable = [];
+  let blocked = 0;
+  for (const item of present) {
+    if (isQueueItemRemovalBlocked(item)) {
+      blocked++;
+    } else {
+      removable.push(item);
+    }
+  }
+  if (removable.length === 0) {
+    showGnomeToast("Stop the presentation to remove the live item");
+    return;
+  }
+  removable.sort((left, right) => mediaQueue.indexOf(right) - mediaQueue.indexOf(left));
+  for (const item of removable) {
+    const idx = mediaQueue.indexOf(item);
+    if (idx >= 0) removeFromQueue(idx);
+  }
+  if (blocked > 0) {
+    showGnomeToast(
+      `Removed ${removable.length} item${removable.length === 1 ? "" : "s"}; skipped live item${blocked === 1 ? "" : "s"}`,
+    );
+  }
+}
+
 function removeFromQueue(index) {
   if (index < 0 || index >= mediaQueue.length) return;
   const removedItem = mediaQueue[index];
@@ -2402,12 +2521,27 @@ function installMediaQueueListDelegation() {
       setSelectedQueueAnchor(index, { explicit: true });
       updateQueueSelectionVisual();
     }
-    if (isQueueItemBible(mediaQueue[index])) {
+    const clickedItem = mediaQueue[index];
+    const selectedItems =
+      selectedQueueItems.size > 1 && selectedQueueItems.has(clickedItem)
+        ? mediaQueue.filter((entry) => selectedQueueItems.has(entry))
+        : [clickedItem];
+    if (selectedItems.length > 1) {
+      if (selectedItems.every((entry) => isQueueItemBible(entry))) {
+        showScheduleBibleContextMenu(event, index);
+        attachScheduleMenuItems(document.getElementById("scheduleBibleContextMenu"), index);
+      } else {
+        showScheduleItemContextMenu(event, index, { multi: true, selectedItems });
+        attachScheduleMenuItems(document.getElementById("scheduleItemContextMenu"), index);
+      }
+      return;
+    }
+    if (isQueueItemBible(clickedItem)) {
       showScheduleBibleContextMenu(event, index);
       attachScheduleMenuItems(document.getElementById("scheduleBibleContextMenu"), index);
-    } else if (isQueueItemSection(mediaQueue[index])) {
+    } else if (isQueueItemSection(clickedItem)) {
       showScheduleSectionContextMenu(event, index);
-    } else if (["song", "deck"].includes(mediaQueue[index]?.type)) {
+    } else if (["song", "deck"].includes(clickedItem?.type)) {
       showScheduleSongContextMenu(event, index);
     } else {
       showScheduleItemContextMenu(event, index);
