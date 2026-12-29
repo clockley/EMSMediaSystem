@@ -141,6 +141,16 @@ export class PptxPlayback {
         this.frame.contentWindow.settlePptxBuild(viewer, this.clickCount, this.triggers);
         return previous;
       }
+      if (!forward && this.clickCount === -1) {
+        const total = this.frame.contentWindow?.countPptxMainClicks?.(viewer);
+        if (Number.isInteger(total) && total > 0) {
+          this.clickCount = total - 1;
+          this.triggers = [];
+          viewer.goToSlide(previous);
+          this.frame.contentWindow.settlePptxBuild(viewer, this.clickCount, this.triggers);
+          return previous;
+        }
+      }
       const leaving = forward
         ? viewer.renderer.presentationPlayback.isComplete()
         : true;
@@ -161,7 +171,10 @@ export class PptxPlayback {
         if (this.viewer !== viewer) return previous;
         // -1 denotes the fully built slide reached by stepping backward.
         this.triggers = [];
-        this.clickCount = forward ? 0 : -1;
+        const hasBuilds = viewer.renderer?.presentationPlayback?.isSeededCompleted
+          ? viewer.renderer.presentationPlayback.isSeededCompleted()
+          : true;
+        this.clickCount = forward ? 0 : (hasBuilds ? -1 : 0);
       } else if (viewer.store.get().endOfShow) {
         viewer.goToSlide(index);
         this.frame.contentWindow.settlePptxBuild(viewer, this.clickCount, this.triggers);

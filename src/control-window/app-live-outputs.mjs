@@ -1151,7 +1151,13 @@ async function populateStageDisplaySelect() {
     option.textContent = display.label;
     select.appendChild(option);
   }
-  select.value = projectStageConfig.display || result.defaultStageDisplayIndex || "";
+  const desired = projectStageConfig.display || result.defaultStageDisplayIndex || "";
+  select.value = [...select.options].some(option => option.value === desired) ? desired : "";
+  const mirror = document.getElementById("settingsStageDisplay");
+  if (mirror) {
+    mirror.replaceChildren(...[...select.options].map(option => option.cloneNode(true)));
+    mirror.value = select.value;
+  }
 }
 
 async function ensureStageOutput() {

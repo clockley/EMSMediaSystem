@@ -913,6 +913,20 @@ function handleMaximizeChangeHelpWindow(isMaximized) {
   helpWindow?.webContents.send("maximize-change", isMaximized);
 }
 
+let identifyDisplayBadges = [];
+let identifyDisplayTimer = null;
+
+function clearIdentifyDisplayBadges() {
+  if (identifyDisplayTimer) {
+    clearTimeout(identifyDisplayTimer);
+    identifyDisplayTimer = null;
+  }
+  for (const badge of identifyDisplayBadges) {
+    if (badge && !badge.isDestroyed()) badge.destroy();
+  }
+  identifyDisplayBadges = [];
+}
+
 function createWindow() {
   if (!gotSingleInstanceLock) return;
   win = measurePerformance(
@@ -968,6 +982,7 @@ function createWindow() {
     if (allowMainWindowClose && activeAutosaveId) {
       settings.setSync("lastClosedAutosaveId", activeAutosaveId);
     }
+    clearIdentifyDisplayBadges();
     win = null;
     pptxThumbnailService?.destroy();
     app.quit();
@@ -6767,7 +6782,8 @@ function setIPC() {
   ipcMain.handle("get-all-displays", handleGetAllDisplays);
   ipcMain.handle("identify-displays", (event) => {
     assertControlSender(event);
-    screen.getAllDisplays().forEach(({ bounds }, index) => {
+    clearIdentifyDisplayBadges();
+    identifyDisplayBadges = screen.getAllDisplays().map(({ bounds }, index) => {
       const badge = new BrowserWindow({
         x: bounds.x + Math.floor((bounds.width - 220) / 2),
         y: bounds.y + Math.floor((bounds.height - 160) / 2),
@@ -6776,11 +6792,18 @@ function setIPC() {
         webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true },
       });
       badge.setIgnoreMouseEvents(true);
+      try {
+        badge.setAlwaysOnTop(true, "screen-saver");
+      } catch {}
+      try {
+        badge.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      } catch {}
       badge.once("ready-to-show", () => { if (!badge.isDestroyed()) badge.showInactive(); });
       const html = '<body style="margin:0;text-align:center;color:white;font:bold 100px/160px sans-serif">' + (index + 1);
       void badge.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
-      setTimeout(() => { if (!badge.isDestroyed()) badge.destroy(); }, 4000);
+      return badge;
     });
+    identifyDisplayTimer = setTimeout(clearIdentifyDisplayBadges, 4000);
   });
   ipcMain.handle("show-media-files-dialog", handleShowMediaFilesDialog);
   ipcMain.handle("show-background-audio-dialog", handleShowBackgroundAudioDialog);

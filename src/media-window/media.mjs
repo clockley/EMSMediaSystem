@@ -4521,6 +4521,14 @@ async function loadMedia() {
     const started = await playVideoWithStartupBuffer("Projection video playback did not start", isCurrent, pauseRevision);
     if (!isCurrent()) return false;
     if (started === false) throw new Error("Projection video playback did not start");
+  } else {
+    await waitForMediaElementVideoFrame(video, 500);
+    if (!isCurrent()) return false;
+    try {
+      video.pause();
+    } catch {}
+    markPlaybackStateStable();
+    playbackStateUpdate();
   }
 }
 

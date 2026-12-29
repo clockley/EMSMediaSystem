@@ -853,6 +853,7 @@ function showUpNext() {
   const item = upNext();
   if (!item || isBusy() || armedTarget()) return;
   if (confirmNext.checked && !window.confirm("Take " + (item.name || "the next item") + " live?")) return;
+  if (isBusy() || armedTarget() || upNext()?.id !== item.id) return;
   request("presentation.display", item.id, {
     done: (ok) => {
       if (!ok || pickedId) return;
@@ -966,7 +967,7 @@ function returnToScheduled() {
   // Back in the service order, with the item open at the slide it was left on.
   const done = (ok) => {
     if (!ok || pickedId) return;
-    pickedId = back.item.id;
+    pickedId = SLIDE_KINDS.has(back.item.kind) ? back.item.id : "";
     pickedSlide = -1;
     showTab("schedule");
   };

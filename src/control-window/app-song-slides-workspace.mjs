@@ -2317,6 +2317,7 @@ function preserveSongDraft() {
   const panel = document.getElementById("songDrafts");
   if (!panel || !currentWorkspaceSong) return;
   const song = structuredClone(currentWorkspaceSong);
+  const render = structuredClone(currentSongRenderState);
   const target = songLyricsEditorQueueItem;
   const values = new Map(["songEditorNumber", "songEditorFolder", "songLyricsDocument", "songArrangementOrder"]
     .map(id => [id, document.getElementById(id)?.value]));
@@ -2333,21 +2334,35 @@ function preserveSongDraft() {
       title: "Unsaved lyrics", detail: song.title, confirmLabel: "Discard",
     })) remove();
   };
+  let resuming = false;
   const resume = document.createElement("button");
   resume.type = "button";
   resume.textContent = "Resume draft · " + (song.title || "Untitled Song");
   resume.onclick = async () => {
-    if (!await openSongEditor(song, { resumeDraft: true })) return;
-    songLyricsEditorQueueItem = mediaQueue.includes(target) ? target : null;
-    for (const [id, value] of values) {
-      const input = document.getElementById(id);
-      if (input && value !== undefined && input.value !== value) {
-        input.value = value;
-        input.dispatchEvent(new Event("input", { bubbles: true }));
+    if (resuming) return;
+    resuming = true;
+    resume.disabled = true;
+    try {
+      const draftQueueItem = mediaQueue.includes(target) ? target : null;
+      if (!await openSongEditor(song, { resumeDraft: true, draftQueueItem, draftRender: render })) return;
+      songLyricsEditorQueueItem = draftQueueItem;
+      for (const [id, value] of values) {
+        const input = document.getElementById(id);
+        if (input && value !== undefined && input.value !== value) {
+          input.value = value;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          if (input.tagName === "SELECT") input.dispatchEvent(new Event("change", { bubbles: true }));
+        }
       }
+      if (songLyricsEditor) {
+        songLyricsEditor.dirty = true;
+        songLyricsEditor.refresh?.();
+      }
+      remove();
+    } finally {
+      resuming = false;
+      resume.disabled = false;
     }
-    songLyricsEditor.dirty = true;
-    remove();
   };
   row.append(resume, discard);
   panel.append(row);
@@ -6616,9 +6631,11 @@ function scheduleSlideReadabilityCheck() {
           box.scrollHeight > box.clientHeight + 1) warnings.add("Text may overflow");
       const style = getComputedStyle(editor);
       if (parseFloat(style.fontSize) / scale < 32) warnings.add("Text below 32 px");
-      const bg = object.background?.type === "color" ? object.background : page.background;
+      const bg = object.background?.type === "color"
+        ? object.background
+        : (object.style?.backgroundColor ? { type: "color", color: object.style.backgroundColor } : page.background);
       if (bg?.type === "image" || bg?.type === "video") warnings.add("Check contrast over media");
-      else if (lowSlideContrast(style.color, bg?.color || currentDeck.theme?.backgroundColor || "#000")) {
+      else if (lowSlideContrast(style.color, bg?.color || currentDeck?.theme?.backgroundColor || "#000")) {
         warnings.add("Low text contrast");
       }
     }
@@ -6628,17 +6645,53 @@ function scheduleSlideReadabilityCheck() {
 }
 
 function lowSlideContrast(text, background) {
-  const luminance = value => {
-    const rgb = value.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
-    const hex = value.replace(/^#(.)(.)(.)$/, "#$1$1$2$2$3$3").match(/^#(..)(..)(..)$/);
-    if (!rgb && !hex) return NaN;
-    const [r, g, b] = (rgb || hex).slice(1).map(component => {
-      const v = parseInt(component, rgb ? 10 : 16) / 255;
-      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  const parseRgba = value => {
+    if (typeof value !== "string") return null;
+    const raw = value.trim();
+    const rgbMatch = raw.match(/^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i);
+    if (rgbMatch) {
+      return [
+        Math.min(255, Math.max(0, Number(rgbMatch[1]))),
+        Math.min(255, Math.max(0, Number(rgbMatch[2]))),
+        Math.min(255, Math.max(0, Number(rgbMatch[3]))),
+        rgbMatch[4] !== undefined ? Math.min(1, Math.max(0, Number(rgbMatch[4]))) : 1,
+      ];
+    }
+    if (/^#[0-9a-f]{3,4}$/i.test(raw)) {
+      const hex = raw.slice(1).split("").map(c => c + c).join("");
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+      ];
+    }
+    if (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(raw)) {
+      const hex = raw.slice(1);
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+        hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+      ];
+    }
+    return null;
   };
-  const a = luminance(text), b = luminance(background);
+  const luminance = ([r, g, b]) => {
+    const channel = c => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  };
+  const fg = parseRgba(text);
+  const bg = parseRgba(background);
+  if (!fg || !bg) return false;
+  const effectiveFg = fg[3] < 1
+    ? [0, 1, 2].map(i => fg[i] * fg[3] + bg[i] * (1 - fg[3]))
+    : fg;
+  const a = luminance(effectiveFg);
+  const b = luminance(bg);
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) < 4.5;
 }
 
@@ -9358,7 +9411,7 @@ async function openSongEditor(song, opts = {}) {
     songLibraryIntentGate.invalidate();
     songWorkspaceLoadGate.invalidate();
   }
-  const scheduledQueueItem = currentSongQueueItem;
+  const scheduledQueueItem = opts.resumeDraft ? (opts.draftQueueItem ?? null) : currentSongQueueItem;
   const openRequest = songEditorOpenGate.begin(song?.id || song || null);
   const stillOwnsOpen = () =>
     songEditorOpenGate.isCurrent(openRequest) &&
@@ -9430,7 +9483,9 @@ async function openSongEditor(song, opts = {}) {
   }
 
   // The selected document owns its styles, never the previously previewed song.
-  const editorRender = songRenderStateFromSongDocument(songToEdit);
+  const editorRender = opts.resumeDraft && opts.draftRender
+    ? structuredClone(opts.draftRender)
+    : songRenderStateFromSongDocument(songToEdit);
   let songDeck = songDeckDocumentFromSongDocument(songToEdit, editorRender);
   if (!songDeck) {
     showGnomeToast("Could not open song editor");

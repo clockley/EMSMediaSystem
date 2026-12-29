@@ -372,3 +372,36 @@ test("autosave restores the separate preview cue while retaining the current sel
   assert.equal(await context.applyProjectStateSnapshot({ mediaQueue: [] }, { skipStagingCleanup: true }), true);
   assert.deepEqual(previews, [2, "empty"]);
 });
+
+test("opening a project syncs PPTX preview slide before capturing outgoing fingerprint", async () => {
+  const { context } = sessionHarness();
+  context.mediaQueue = [{ id: "deck-1", type: "pptx", path: "/deck.pptx", pptxSlideIndex: 0 }];
+  context.syncCurrentPptxSlideForProjectSnapshot = async () => {
+    context.mediaQueue[0].pptxSlideIndex = 3;
+  };
+  assert.equal(await context.openProjectByPathSerialized("/projects/incoming.emproj"), true);
+  assert.equal(context.currentProjectPath, "/projects/incoming.emproj");
+});
+
+test("saveCurrentProjectInStorageMode and buildProjectStateSnapshot use deferred normalization consistently", async () => {
+  const { context } = sessionHarness();
+  const seen = [];
+  Object.assign(context, {
+    PROJECT_SCHEMA_VERSION: 2,
+    projectScriptureTextFromOverrides: () => ({}),
+    buildProjectOutputHoldSnapshot: () => ({}),
+    buildProjectOutputsSnapshot: () => ({}),
+    buildProjectQueueSnapshot: () => context.mediaQueue.map(item => context.buildProjectQueueItemSnapshot(item, false)),
+    buildProjectQueueItemSnapshot: (item, defer) => {
+      seen.push(defer);
+      return defer ? { ...item, raw: true } : { ...item, normalized: true };
+    },
+  });
+  vm.runInContext(slice("function buildProjectStateSnapshot(", "let savedContent ="), context);
+  const snap = context.buildProjectStateSnapshot({ deferNormalization: true });
+  assert.equal(snap.mediaQueue[0].raw, true);
+  assert.equal(seen.at(-1), true);
+  seen.length = 0;
+  await context.saveCurrentProjectInStorageMode({ quiet: true });
+  assert.deepEqual(seen, [false, true], "saved write normalizes while savedContent fingerprint defers normalization to match autosave");
+});

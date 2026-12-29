@@ -847,15 +847,36 @@ function restoreScheduleOrder(from, to) {
   to.push(lastOrder);
   lastOrder = from.pop();
   mediaQueue.splice(0, mediaQueue.length, ...items);
-  if (needsPreview) patch.currentQueueIndex = mediaQueue.findIndex(isScheduleItemCurrentlyPlayable);
+  synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
+  if (needsPreview) {
+    patch.currentQueueIndex = mediaQueue.findIndex(isScheduleItemCurrentlyPlayable);
+    if (patch.selectedQueueAnchorIndex < 0) {
+      patch.selectedQueueAnchorIndex = patch.currentQueueIndex;
+      patch.queueSelectionRangeAnchorIndex = patch.currentQueueIndex;
+    }
+  }
+  for (const item of selectedQueueItems) {
+    if (!mediaQueue.includes(item)) selectedQueueItems.delete(item);
+  }
+  if (selectedQueueItems.size === 0 && queueIndexInRange(patch.selectedQueueAnchorIndex)) {
+    selectedQueueItems.add(mediaQueue[patch.selectedQueueAnchorIndex]);
+  }
   setSharedRendererState(patch);
+  renderQueue();
+  updatePreviewCueUI();
+  void refreshStageNotesForLiveItem().catch(() => {});
   if (needsPreview) {
     const previewLoadToken = nextPreviewLoadToken();
     if (currentQueueIndex < 0) resetPreviewSurfaceToEmptyState();
-    else void loadQueueItemIntoControlWindow(mediaQueue[currentQueueIndex], { previewLoadToken }).catch(console.error);
+    else {
+      setSharedRendererState({ prePathname: mediaQueue[currentQueueIndex].path });
+      void loadQueueItemIntoControlWindow(mediaQueue[currentQueueIndex], { previewLoadToken }).catch(console.error);
+    }
+    scheduleAutosaveProjectState();
+    scheduleMediaWatchSync();
+  } else {
+    saveMediaFile();
   }
-  renderQueue();
-  saveMediaFile();
 }
 
 function renderQueue() {
@@ -2458,13 +2479,48 @@ function installMediaQueueListDelegation() {
       if (event.altKey && direction) {
         const item = mediaQueue[index];
         if (isSection) moveScheduleSection(index, direction < 0 ? "up" : "down");
-        else if (queueIndexInRange(index + direction)) {
-          const adjacent = mediaQueue[index + direction];
-          reorderQueueEntriesAtInsertIndex(index, direction < 0 ? index - 1 : index + 2, {
-            forceSingle: true, keyboard: true,
-            destinationGroupId: isQueueItemSection(adjacent)
-              ? (direction > 0 ? adjacent.id : null) : adjacent.groupId,
-          });
+        else if (direction < 0 && index > 0) {
+          const adjacent = mediaQueue[index - 1];
+          const prevGroupId = isQueueItemSection(adjacent)
+            ? (index >= 2
+              ? (isQueueItemSection(mediaQueue[index - 2]) ? mediaQueue[index - 2].id : mediaQueue[index - 2].groupId || null)
+              : null)
+            : (adjacent.groupId || null);
+          const prevGroup = prevGroupId
+            ? mediaQueue.find(entry => isQueueItemSection(entry) && entry.id === prevGroupId)
+            : null;
+          if (prevGroup?.collapsed) {
+            const groupIdx = mediaQueue.indexOf(prevGroup);
+            const beforeGroup = groupIdx > 0 ? mediaQueue[groupIdx - 1] : null;
+            const beforeGroupSection = beforeGroup && !isQueueItemSection(beforeGroup) && beforeGroup.groupId
+              ? mediaQueue.find(entry => isQueueItemSection(entry) && entry.id === beforeGroup.groupId)
+              : null;
+            const destinationGroupId = !beforeGroup
+              ? null
+              : isQueueItemSection(beforeGroup)
+                ? (beforeGroup.collapsed ? null : beforeGroup.id)
+                : (beforeGroupSection?.collapsed ? null : beforeGroup.groupId || null);
+            reorderQueueEntriesAtInsertIndex(index, groupIdx, {
+              forceSingle: true, keyboard: true, destinationGroupId,
+            });
+          } else {
+            reorderQueueEntriesAtInsertIndex(index, index - 1, {
+              forceSingle: true, keyboard: true, destinationGroupId: prevGroupId,
+            });
+          }
+        } else if (direction > 0 && queueIndexInRange(index + 1)) {
+          const adjacent = mediaQueue[index + 1];
+          if (isQueueItemSection(adjacent) && adjacent.collapsed) {
+            const endIdx = scheduleSectionEndIndex(mediaQueue, index + 1);
+            reorderQueueEntriesAtInsertIndex(index, endIdx + 1, {
+              forceSingle: true, keyboard: true, destinationGroupId: null,
+            });
+          } else {
+            reorderQueueEntriesAtInsertIndex(index, index + 2, {
+              forceSingle: true, keyboard: true,
+              destinationGroupId: isQueueItemSection(adjacent) ? adjacent.id : adjacent.groupId || null,
+            });
+          }
         }
         list.querySelector('[data-queue-index="' + mediaQueue.indexOf(item) + '"]')?.focus();
         return;
@@ -2476,7 +2532,9 @@ function installMediaQueueListDelegation() {
       setSelectedQueueAnchor(idx, { explicit: true });
       updateQueueSelectionVisual();
       next.focus();
-      if (isScheduleItemCurrentlyPlayable(mediaQueue[idx])) void onQueueItemActivate(idx).catch(console.error);
+      if (!isQueueItemSection(mediaQueue[idx])) {
+        void onQueueItemActivate(idx, { quietDisabled: Boolean(direction) }).catch(console.error);
+      }
       return;
     }
     if (!isSection) return;

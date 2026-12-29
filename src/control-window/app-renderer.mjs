@@ -841,6 +841,7 @@ import {
   openSettingsControls,
   populateDisplaySelect,
   renderGlobalNavigationState,
+  reportDisplayConflicts,
   selectNavigationForQueueItem,
   setSBFormMediaPlayer,
   setupCustomMediaControls,
@@ -3259,11 +3260,13 @@ async function switchQueueItemLive(index, startTime = 0) {
   return takeQueueItemLive(index, itemStart);
 }
 
-async function onQueueItemActivate(index) {
+async function onQueueItemActivate(index, opts = {}) {
   if (index < 0 || index >= mediaQueue.length) return;
   const selectedItem = mediaQueue[index];
   if (selectedItem.unavailableTranslation || (selectedItem.type === "bible" && !bibleUiEnabled)) {
-    showGnomeToast(selectedItem.unavailableTranslation ? "Translation unavailable · check Bible preferences" : "Bible disabled in Preferences");
+    if (!opts.quietDisabled) {
+      showGnomeToast(selectedItem.unavailableTranslation ? "Translation unavailable · check Bible preferences" : "Bible disabled in Preferences");
+    }
     return;
   }
   // Even before the audience window exists, Present owns the main preview.
@@ -3955,6 +3958,7 @@ export {
   openPreferencesWindow,
   openSettingsControls,
   renderGlobalNavigationState,
+  reportDisplayConflicts,
   setupGtkVolumeControl,
   LIVE_COMMANDS,
   PIDController,

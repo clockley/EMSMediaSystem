@@ -349,30 +349,48 @@ function reportDisplayConflicts() {
     const value = document.getElementById(id)?.value;
     if (value) assigned.set(value, [...(assigned.get(value) || []), role]);
   }
-  document.getElementById("displayConflicts").textContent = [...assigned.values()]
+  const conflicts = document.getElementById("displayConflicts");
+  if (!conflicts) return;
+  conflicts.textContent = [...assigned.values()]
     .filter(roles => roles.length > 1).map(roles => roles.join(" and ") + " share a display. Outputs may overlap.").join(" ");
 }
+
+let settingsDisplayRefreshId = 0;
 
 function openSettingsControls() {
   const stage = document.getElementById("stageDisplaySelect");
   const mirror = document.getElementById("settingsStageDisplay");
-  void Promise.all([populateDisplaySelect(), populateStageDisplaySelect()]).then(() => {
-    mirror.replaceChildren(...[...stage.options].map(option => option.cloneNode(true)));
-    mirror.value = stage.value;
+  const requestId = ++settingsDisplayRefreshId;
+  void Promise.all([populateDisplaySelect({ force: true }), populateStageDisplaySelect()]).then(() => {
+    if (requestId !== settingsDisplayRefreshId) return;
+    if (stage && mirror) {
+      mirror.replaceChildren(...[...stage.options].map(option => option.cloneNode(true)));
+      mirror.value = stage.value;
+    }
     reportDisplayConflicts();
-  }).catch(error => showGnomeToast("Display detection failed · " + error.message));
-  mirror.onchange = () => {
-    stage.value = mirror.value;
-    stage.dispatchEvent(new Event("change", { bubbles: true }));
-  };
-  document.getElementById("settingsControls").onchange = reportDisplayConflicts;
-  document.getElementById("identifyDisplays").onclick = async () => {
-    if (isPlaying && !await invoke("show-renderer-message-box", {
-      message: "Display numbers will be visible to the audience for four seconds.",
-      buttons: ["Cancel", "Identify Displays"], defaultId: 0, cancelId: 0,
-    }).then(result => result.response === 1)) return;
-    await invoke("identify-displays");
-  };
+  }).catch(error => {
+    if (requestId === settingsDisplayRefreshId) {
+      showGnomeToast("Display detection failed · " + (error?.message || String(error)));
+    }
+  });
+  if (mirror && stage) {
+    mirror.onchange = () => {
+      stage.value = mirror.value;
+      stage.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+  }
+  const settingsPanel = document.getElementById("settingsControls");
+  if (settingsPanel) settingsPanel.onchange = reportDisplayConflicts;
+  const identifyButton = document.getElementById("identifyDisplays");
+  if (identifyButton) {
+    identifyButton.onclick = async () => {
+      if (isPlaying && !await invoke("show-renderer-message-box", {
+        message: "Display numbers will be visible to the audience for four seconds.",
+        buttons: ["Cancel", "Identify Displays"], defaultId: 0, cancelId: 0,
+      }).then(result => result.response === 1)) return;
+      await invoke("identify-displays");
+    };
+  }
   if (!document.getElementById("stageControlsBackdrop")?.hidden) {
     closeStageControls();
   }
@@ -2368,6 +2386,8 @@ function initializeProjectLauncher() {
   return projectLauncherReady;
 }
 
+let takeLiveCueClickBound = false;
+
 async function loadOpMode(mode) {
   const execute = async () => {
     try {
@@ -2424,10 +2444,13 @@ async function loadOpMode(mode) {
       document.getElementById("menuNewProject").onclick = newProject;
       installProjectStatus();
       // The media form is rebuilt when switching modes.
-      document.addEventListener("click", event => {
-        if (!event.target.closest?.("#takeLiveCue")) return;
-        executeLiveCommand(LIVE_COMMANDS.GO_LIVE).catch(error => showGnomeToast(error.message));
-      });
+      if (!takeLiveCueClickBound) {
+        takeLiveCueClickBound = true;
+        document.addEventListener("click", event => {
+          if (!event.target.closest?.("#takeLiveCue")) return;
+          executeLiveCommand(LIVE_COMMANDS.GO_LIVE).catch(error => showGnomeToast(error?.message || "The live command failed"));
+        });
+      }
       // Hamburger menu setup
       const hamburgerButton = document.getElementById("hamburgerMenuButton");
       const dropdownMenu = document.getElementById("gtkDropdownMenu");
@@ -2685,6 +2708,7 @@ export {
   populateDisplaySelect,
   preModeChangeFixups,
   renderGlobalNavigationState,
+  reportDisplayConflicts,
   selectNavigationForQueueItem,
   setSBFormMediaPlayer,
   setSBFormStreamPlayer,

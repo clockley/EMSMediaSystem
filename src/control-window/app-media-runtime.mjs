@@ -1400,6 +1400,11 @@ function saveMediaFile() {
     video.load();
     const overlay = document.getElementById("customControls");
     overlay.style.visibility = "hidden";
+    overlay.dataset.audio = "false";
+    const audioInfo = document.getElementById("audioPreviewInfo");
+    if (audioInfo) audioInfo.hidden = true;
+    const audioDest = document.getElementById("audioDestination");
+    if (audioDest) audioDest.hidden = true;
     img.src = mediaFile;
     img.setAttribute("id", "preview");
     document.getElementById("preview").style.display = "none";

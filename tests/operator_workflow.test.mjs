@@ -250,3 +250,254 @@ test("Linux uses the native picker on older portals and respects launcher and sa
   assert.equal(pickerVersion("linux", { SNAP: "/snap/ems" }), undefined);
   assert.equal(pickerVersion("win32"), undefined);
 });
+
+test("PowerPoint backward step avoids dead keypress on unbuilt slides and rewinds builds step-by-step", async () => {
+  const replayed = [];
+  let slide = 1;
+  let seededCompleted = false;
+  const playback = new PptxPlayback({}, { style: {}, contentWindow: {
+    countPptxMainClicks: () => 2,
+    settlePptxBuild: (_viewer, count, triggers) => replayed.push([count, triggers]),
+  } });
+  playback.viewer = {
+    getCurrentSlide: () => slide,
+    goToSlide: index => { slide = index; },
+    prev: () => { slide = Math.max(0, slide - 1); },
+    renderer: { presentationPlayback: { isSeededCompleted: () => seededCompleted } },
+  };
+  await playback.step(false);
+  assert.equal(slide, 0);
+  assert.equal(playback.clickCount, 0, "unbuilt slide lands at clickCount 0 immediately");
+
+  slide = 1;
+  seededCompleted = true;
+  await playback.step(false);
+  assert.equal(slide, 0);
+  assert.equal(playback.clickCount, -1, "animated slide lands fully built");
+  await playback.step(false);
+  assert.equal(slide, 0);
+  assert.equal(playback.clickCount, 1, "first rewind steps to total - 1");
+  await playback.step(false);
+  assert.equal(playback.clickCount, 0);
+  assert.deepEqual(replayed, [[1, []], [0, []]]);
+});
+
+test("lowSlideContrast composites translucent foreground colors and parses 4/8-digit hex", async () => {
+  const c = await controller("song-slides-workspace", "function lowSlideContrast(", "function fitSlideTextEditorElement(", {});
+  assert.equal(c.lowSlideContrast("#ffffff", "#000000"), false);
+  assert.equal(c.lowSlideContrast("rgba(255, 255, 255, 0.25)", "#000000"), true);
+  assert.equal(c.lowSlideContrast("rgb(255 255 255 / 0.2)", "#000000"), true);
+  assert.equal(c.lowSlideContrast("#fff3", "#000000"), true);
+  assert.equal(c.lowSlideContrast("#ffffff33", "#000000"), true);
+  assert.equal(c.lowSlideContrast("#000000", "#111111"), true);
+});
+
+test("restoreScheduleOrder reloads preview without calling saveMediaFile concurrently", async () => {
+  const a = { id: "a", name: "A" };
+  const b = { id: "b", name: "B" };
+  const mediaQueue = [a];
+  const calls = [];
+  const selectedQueueItems = new Set([a]);
+  const text = await readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8");
+  const start = text.indexOf("const undoRows = [];");
+  const end = text.indexOf("function renderQueue(", start + 1);
+  const c = vm.createContext({
+    mediaQueue,
+    isQueueItemSection: () => false,
+    isScheduleItemCurrentlyPlayable: () => true,
+    pendingQueueSwitchIndex: null,
+    currentQueueIndex: 0,
+    previewCueIndex: -1,
+    previewAudioCueIndex: -1,
+    previewCueVideoIndex: -1,
+    liveAudioQueueIndex: -1,
+    manualBoundaryPauseIndex: -1,
+    selectedQueueAnchorIndex: 0,
+    queueSelectionRangeAnchorIndex: 0,
+    selectedQueueItems,
+    queueIndexInRange: i => i >= 0 && i < mediaQueue.length,
+    audiencePlaybackCoordinator: { isTransitioningItem: () => false },
+    queueClearBlockedByLivePresentation: () => false,
+    synchronizeScheduleGroupMembership() { calls.push("syncGroups"); },
+    flushScheduleNoteEdit() {},
+    cancelPendingQueueItemActivation() {},
+    invalidateQueueUndoToastAfterMutation() {},
+    stopPreviewAudioCue() {},
+    clearVideoPreviewCueOverlay() {},
+    setSharedRendererState(patch) { Object.assign(c, patch); },
+    nextPreviewLoadToken: () => 42,
+    resetPreviewSurfaceToEmptyState() { calls.push("reset"); },
+    loadQueueItemIntoControlWindow: async (item) => { calls.push("load:" + item.id); },
+    renderQueue() { calls.push("render"); },
+    updatePreviewCueUI() { calls.push("updateCueUI"); },
+    refreshStageNotesForLiveItem: async () => { calls.push("stageNotes"); },
+    scheduleAutosaveProjectState() { calls.push("autosave"); },
+    scheduleMediaWatchSync() { calls.push("watchSync"); },
+    saveMediaFile() { calls.push("saveMediaFile"); },
+    showGnomeToast() {},
+    document: { getElementById: () => null },
+    console,
+  });
+  const undoApi = vm.runInContext(
+    `${text.slice(start, end)}\n({ trackScheduleOrder, undo: () => restoreScheduleOrder(undoRows, redoRows) })`,
+    c,
+  );
+  undoApi.trackScheduleOrder();
+  mediaQueue.splice(0, mediaQueue.length, b);
+  undoApi.trackScheduleOrder();
+  undoApi.undo();
+  assert.deepEqual(mediaQueue, [a]);
+  assert.equal(c.prePathname, a.path);
+  assert.ok(calls.includes("load:a"));
+  assert.ok(calls.includes("autosave"));
+  assert.ok(calls.includes("watchSync"));
+  assert.ok(calls.includes("stageNotes"));
+  assert.ok(calls.includes("updateCueUI"));
+  assert.ok(!calls.includes("saveMediaFile"), "must not trigger duplicate reload via saveMediaFile");
+});
+
+test("Alt+Arrow preserves group membership across headers and skips collapsed groups", async () => {
+  const sec1 = { type: "section", id: "g1", collapsed: true };
+  const hidden = { type: "image", id: "h1", groupId: "g1" };
+  const item = { type: "image", id: "m1", groupId: null };
+  const sec2 = { type: "section", id: "g2", collapsed: false };
+  const item2 = { type: "image", id: "m2", groupId: "g2" };
+  const mediaQueue = [sec1, hidden, item, sec2, item2];
+  const moves = [];
+  const listeners = new Map();
+  const makeRow = idx => ({
+    dataset: { queueIndex: String(idx) },
+    getAttribute: name => name === "data-queue-index" ? String(idx) : null,
+    closest: selector => selector.includes("data-queue-index") ? makeRow(idx) : null,
+    focus() {},
+  });
+  const list = {
+    dataset: {},
+    contains: () => true,
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    querySelector: () => ({ focus() {} }),
+    querySelectorAll: () => [makeRow(0), makeRow(2), makeRow(3), makeRow(4)],
+    closest: () => null,
+  };
+  const c = await controller("schedule-controller", "function installMediaQueueListDelegation(", "function installQueueStartControls(", {
+    document: { getElementById: id => id === "mediaQueueList" ? list : null },
+    mediaQueue,
+    queueIndexInRange: i => i >= 0 && i < mediaQueue.length,
+    isQueueItemSection: entry => entry?.type === "section",
+    isScheduleItemCurrentlyPlayable: () => true,
+    scheduleSectionEndIndex: (queue, start) => {
+      let end = start;
+      while (end + 1 < queue.length && queue[end + 1].groupId === queue[start].id) end++;
+      return end;
+    },
+    reorderQueueEntriesAtInsertIndex: (from, insert, opts) => moves.push([from, insert, opts.destinationGroupId]),
+    cancelPendingQueueItemActivation() {},
+    lastQueueItemClick: null,
+    moveScheduleSection() {},
+    setSelectedQueueAnchor() {},
+    updateQueueSelectionVisual() {},
+    onQueueItemActivate: async () => {},
+  });
+  c.installMediaQueueListDelegation();
+  const keydown = listeners.get("keydown");
+  keydown({ key: "ArrowUp", altKey: true, target: makeRow(2), preventDefault() {} });
+  keydown({ key: "ArrowDown", altKey: true, target: makeRow(2), preventDefault() {} });
+  sec1.collapsed = false;
+  keydown({ key: "ArrowUp", altKey: true, target: makeRow(4), preventDefault() {} });
+  assert.deepEqual(moves, [
+    [2, 0, null], // jumps above collapsed g1
+    [2, 4, "g2"], // enters expanded g2
+    [4, 3, null], // crosses above g2 header into ungrouped space (no group owns index 2)
+  ]);
+  moves.length = 0;
+  sec1.collapsed = true;
+  mediaQueue.splice(0, mediaQueue.length, sec2, item2, { type: "section", id: "g3", collapsed: true }, { type: "image", id: "h3", groupId: "g3" });
+  keydown({ key: "ArrowDown", altKey: true, target: makeRow(1), preventDefault() {} });
+  assert.deepEqual(moves, [
+    [1, 4, null], // skips past collapsed g3 block
+  ]);
+});
+
+test("operator settings ignore standalone Meta and re-filter shortcuts on restore", async () => {
+  const source = await readFile(new URL("../src/control-window/operator-settings.mjs", import.meta.url), "utf8");
+  const { shortcutKey, shortcutConflict, shortcutDefaults } = await import("../src/shared/alert-shortcuts.mjs");
+  const elements = new Map();
+  const list = {
+    children: [],
+    append(row) { this.children.push(row); },
+    querySelectorAll() { return this.children.map(row => row.input); },
+  };
+  const notice = { textContent: "" };
+  const search = { value: "logo", oninput: null };
+  const reset = { onclick: null };
+  const panel = { dataset: {} };
+  elements.set("settingsControls", panel);
+  elements.set("shortcutList", list);
+  elements.set("shortcutNotice", notice);
+  elements.set("shortcutSearch", search);
+  elements.set("resetShortcuts", reset);
+  const store = new Map();
+  const ctx = vm.createContext({
+    shortcutKey, shortcutConflict, shortcutDefaults,
+    localStorage: {
+      getItem: key => store.get(key) ?? null,
+      setItem: (key, val) => store.set(key, val),
+    },
+    document: {
+      getElementById: id => elements.get(id) ?? null,
+      querySelectorAll: () => [],
+      createElement: tag => {
+        if (tag === "label") return { textContent: "", hidden: false, append(child) { this.input = child; }, querySelector: function () { return this.input; } };
+        return { readOnly: false, value: "", listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } };
+      },
+      body: { classList: { toggle() {} } },
+    },
+  });
+  vm.runInContext(source.replace(/^import .*\n/, "").replaceAll("export ", ""), ctx);
+  ctx.installOperatorSettings();
+  const logoRow = list.children.find(r => r.textContent === "Logo");
+  logoRow.input.listeners.keydown({ key: "Meta", preventDefault() {}, stopPropagation() {} });
+  assert.equal(notice.textContent, "", "standalone Meta must not report an error");
+  logoRow.input.listeners.keydown({ key: "k", altKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(logoRow.input.value, "Alt+K");
+  search.value = "alt+k";
+  search.oninput();
+  assert.equal(logoRow.hidden, false);
+  reset.onclick();
+  assert.equal(logoRow.input.value, "L");
+  assert.equal(logoRow.hidden, true, "restore defaults re-applies active search filter");
+});
+
+test("preview hold ignores missing media and cancels when switching to a workspace surface", async () => {
+  const appended = [];
+  const stack = {
+    dataset: { activeSurface: "live" },
+    clientWidth: 640, clientHeight: 360,
+    querySelector: sel => sel.includes("#previewCue") ? null : sel.includes("#audioPreviewInfo") ? null : {
+      tagName: "IMG", hidden: false, style: {}, currentSrc: "file:///a.png", src: "file:///a.png", naturalWidth: 100,
+    },
+    appendChild(node) { appended.push(node); node.removed = false; node.remove = () => { node.removed = true; }; },
+  };
+  const wrapper = { dataset: { previewSurface: "live" } };
+  const c = await controller("app-preview-surfaces".replace("app-", ""), "function setPreviewStackSurface(", "function resetPreviewSurfaceToEmptyState(", {
+    PREVIEW_SURFACE_LIVE: "live", PREVIEW_SURFACE_CUE_VIDEO: "cue-video", PREVIEW_SURFACE_CUE_IMAGE: "cue-image",
+    PREVIEW_SURFACE_SONGS: "songs", PREVIEW_SURFACE_SLIDES: "slides", PREVIEW_SURFACE_BIBLE: "bible",
+    PREVIEW_SURFACE_PPTX: "pptx", PREVIEW_SURFACE_CUE_AUDIO: "cue-audio",
+    previewStackElement: () => stack,
+    document: { querySelector: () => wrapper },
+    updatePreviewEmptyState() {},
+    isFileBackedMediaPath: () => true,
+    isQueueItemVideo: () => false,
+    isQueueItemImage: () => true,
+    isPreviewWorkspaceOverlayVisible: () => false,
+    mediaQueue: [], currentQueueIndex: -1, previewCueIndex: -1,
+    Image: class { setAttribute() {} },
+    setTimeout, clearTimeout, requestAnimationFrame: () => 0,
+  });
+  assert.equal(c.beginSchedulePreviewChange({ path: "/missing.png", missing: true }, true), null);
+  assert.equal(appended.length, 0);
+  const change = c.beginSchedulePreviewChange({ path: "/next.png", missing: false }, true);
+  assert.ok(change && appended.length === 1);
+  c.setPreviewStackSurface("songs");
+  assert.equal(appended[0].removed, true, "preview hold must be cancelled when switching to a workspace");
+});

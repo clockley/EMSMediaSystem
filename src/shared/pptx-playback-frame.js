@@ -57,6 +57,21 @@ window.settlePptxBuild = function (viewer, clicks, triggers = []) {
   }
 };
 
+window.countPptxMainClicks = function (viewer) {
+  const slide = viewer?.store?.get?.().slides?.[viewer.getCurrentSlide()];
+  if (!slide) return 0;
+  const timeline = PresentationAnimationController.fromSlide(slide);
+  let clicks = 0;
+  let time = 0;
+  while (timeline.hasMoreSteps()) {
+    if (!timeline.shouldAutoAdvance()) clicks++;
+    const group = timeline.advance(time);
+    if (!group) break;
+    time += Math.max(1, group.totalDurationMs + 1);
+  }
+  return clicks;
+};
+
 const host = document.getElementById("slide");
 
 // Clear Text keeps pictures and shapes. Hiding the text nodes, instead of the

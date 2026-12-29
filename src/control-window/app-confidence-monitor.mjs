@@ -1246,7 +1246,11 @@ function installDisplayChangeHandler() {
 
   installStageAudienceRelay();
   on("display-changed", async () => {
-    await populateDisplaySelect({ force: true });
+    await Promise.all([
+      populateDisplaySelect({ force: true }),
+      populateStageDisplaySelect(),
+    ]);
+    reportDisplayConflicts();
   });
 
   installDisplayChangeHandler.initialized = true;
@@ -1301,6 +1305,8 @@ import {
   networkPreviewUsesRendererCapture,
   on,
   populateDisplaySelect,
+  populateStageDisplaySelect,
+  reportDisplayConflicts,
   send,
   syncNetworkPreviewMirrorCapture,
   video,

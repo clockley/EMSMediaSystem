@@ -86,18 +86,24 @@ export function invalidateQueueUndoToastAfterMutation() {
 function rememberNotification(message, options) {
   const list = document.getElementById("noticeHistory");
   if (!list) return;
-  const error = options?.error ?? (!/missing files relinked|no missing files/i.test(message) &&
-    /failed|error|unavailable|could not|couldn.t|cannot|missing|not found|disconnected/i.test(message));
+  const text = String(message ?? "").trim() || "Notification";
+  const error = options?.error ?? (!/missing files relinked|no missing files/i.test(text) &&
+    /failed|error|unavailable|could not|couldn.t|cannot|missing|not found|disconnected/i.test(text));
   const count = document.getElementById("noticeCount");
+  const noNotices = document.getElementById("noNotices");
   const refresh = () => {
     const total = list.querySelectorAll("[data-unresolved]").length;
-    count.hidden = total === 0;
-    count.textContent = String(total);
-    count.parentElement.title = total ? total + " errors to review" : "Notification history";
-    document.getElementById("noNotices").hidden = Boolean(list.childElementCount);
+    if (count) {
+      count.hidden = total === 0;
+      count.textContent = String(total);
+      if (count.parentElement) {
+        count.parentElement.title = total ? total + " errors to review" : "Notification history";
+      }
+    }
+    if (noNotices) noNotices.hidden = Boolean(list.childElementCount);
   };
   const entry = document.createElement("li");
-  entry.textContent = new Date().toLocaleTimeString() + " · " + message;
+  entry.textContent = new Date().toLocaleTimeString() + " · " + text;
   if (error) {
     entry.dataset.unresolved = "true";
     const acknowledge = document.createElement("button");

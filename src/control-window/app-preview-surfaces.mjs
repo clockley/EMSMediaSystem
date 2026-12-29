@@ -129,6 +129,13 @@ function setPreviewStackSurface(surface = PREVIEW_SURFACE_LIVE) {
     return;
   }
 
+  if (
+    surface !== PREVIEW_SURFACE_LIVE &&
+    surface !== PREVIEW_SURFACE_CUE_VIDEO &&
+    surface !== PREVIEW_SURFACE_CUE_IMAGE
+  ) {
+    pendingPreviewChange?.cancel();
+  }
   stack.dataset.activeSurface = surface;
   if (wrapper) wrapper.dataset.previewSurface = surface;
   updatePreviewEmptyState();
@@ -158,23 +165,42 @@ function syncPreviewStackSurface() {
 // frame over them while a schedule selection replaces their source.
 let pendingPreviewChange = null;
 
-function visiblePreviewMedia(stack) {
-  return stack.querySelector("#previewCue:not([hidden])") ||
-    stack.querySelector("img#preview") || stack.querySelector("video#preview");
+function cancelSchedulePreviewChange() {
+  pendingPreviewChange?.cancel();
+}
+
+function visiblePreviewMedia(stack, idle = true) {
+  const cue = stack.querySelector("#previewCue:not([hidden])");
+  if (cue) return cue;
+  // While a live presentation owns #preview, staging a separate cue loads #previewCue.
+  if (!idle) return null;
+  if (
+    stack.querySelector(
+      "#audioPreviewInfo:not([hidden]), #audioCuePanel:not([hidden]), #previewEmptyState:not([hidden]), #networkPreviewStatusOverlay:not([hidden])",
+    )
+  ) {
+    return null;
+  }
+  const img = stack.querySelector("img#preview");
+  if (img && !img.hidden && img.style.display !== "none") return img;
+  const vid = stack.querySelector("video#preview");
+  if (vid && !vid.hidden && vid.style.display !== "none") return vid;
+  return null;
 }
 
 function capturePreviewFrame(stack, media) {
   if (!media || isPreviewWorkspaceOverlayVisible()) return null;
+  if (stack.clientWidth <= 0 || stack.clientHeight <= 0) return null;
   if (media.tagName === "IMG" || (!media.videoWidth && media.poster)) {
     const still = new Image();
     still.src = media.currentSrc || media.poster || media.src;
     return still;
   }
-  if (!media.videoWidth || media.readyState < 2) return null;
+  if (!media.videoWidth || !media.videoHeight || media.readyState < 2) return null;
   const frame = document.createElement("canvas");
   const scale = Math.min(1, stack.clientWidth / media.videoWidth, stack.clientHeight / media.videoHeight);
-  frame.width = Math.round(media.videoWidth * scale);
-  frame.height = Math.round(media.videoHeight * scale);
+  frame.width = Math.max(1, Math.round(media.videoWidth * scale));
+  frame.height = Math.max(1, Math.round(media.videoHeight * scale));
   try {
     frame.getContext("2d").drawImage(media, 0, 0, frame.width, frame.height);
     return frame;
@@ -187,8 +213,8 @@ function beginSchedulePreviewChange(item, idle) {
   const stack = previewStackElement();
   const previous = pendingPreviewChange?.frame;
   pendingPreviewChange?.cancel();
-  if (!stack || !isFileBackedMediaPath(item.path) || (!isQueueItemVideo(item) && !isQueueItemImage(item))) return null;
-  const current = visiblePreviewMedia(stack);
+  if (!stack || !item || item.missing === true || !isFileBackedMediaPath(item.path) || (!isQueueItemVideo(item) && !isQueueItemImage(item))) return null;
+  const current = visiblePreviewMedia(stack, idle);
   if (!previous && idle && previewCueIndex < 0 && mediaQueue[currentQueueIndex] === item &&
       !item.missing && !item.pendingMediaUpdate && mediaFile === item.path && activePreviewResolvedMediaFile &&
       !isPreviewWorkspaceOverlayVisible() && current && !current.error &&
@@ -282,9 +308,15 @@ function resetPreviewSurfaceToEmptyState() {
   setSharedRendererState({ pendingCueVolume: null });
   setSharedRendererState({ cueVolumeDirty: false });
   setMediaCountdownOverlayVisible(false);
-  document
-    .getElementById("customControls")
-    ?.style.setProperty("visibility", "hidden");
+  const audioInfo = document.getElementById("audioPreviewInfo");
+  if (audioInfo) audioInfo.hidden = true;
+  const audioDest = document.getElementById("audioDestination");
+  if (audioDest) audioDest.hidden = true;
+  const controls = document.getElementById("customControls");
+  if (controls) {
+    controls.dataset.audio = "false";
+    controls.style.setProperty("visibility", "hidden");
+  }
   syncGtkSliderToCueState();
   updatePreviewCueUI();
   updatePreviewEmptyState();
@@ -371,11 +403,27 @@ async function restoreStagedPreviewPlayback(
     const cacheBust = queueItemMediaCacheBust(previewItem);
     handleMediaPlayback(isImgFile, resolvedPath, cacheBust);
     handleImageDisplay(isImgFile, document.querySelector("img#preview"), resolvedPath, cacheBust);
+    if (isImgFile) {
+      const audioInfo = document.getElementById("audioPreviewInfo");
+      if (audioInfo) audioInfo.hidden = true;
+      const audioDest = document.getElementById("audioDestination");
+      if (audioDest) audioDest.hidden = true;
+      const controls = document.getElementById("customControls");
+      if (controls) controls.dataset.audio = "false";
+    }
     return true;
   }
   if (!requestStillOwnsPreview()) return false;
   handleMediaPlayback(isImgFile);
   handleImageDisplay(isImgFile, document.querySelector("img#preview"));
+  if (isImgFile) {
+    const audioInfo = document.getElementById("audioPreviewInfo");
+    if (audioInfo) audioInfo.hidden = true;
+    const audioDest = document.getElementById("audioDestination");
+    if (audioDest) audioDest.hidden = true;
+    const controls = document.getElementById("customControls");
+    if (controls) controls.dataset.audio = "false";
+  }
   return true;
 }
 
@@ -692,6 +740,7 @@ async function restorePreviewToLiveOutput(index) {
 export {
   applyVideoPoster,
   beginSchedulePreviewChange,
+  cancelSchedulePreviewChange,
   clearVideoPoster,
   currentPreviewSourcePath,
   currentQueuePreviewItem,

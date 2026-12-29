@@ -1221,9 +1221,9 @@ footer {
     z-index: 10;
 }
 
-/* Browse Media owns input while open, including over a retained PPTX preview. */
+/* Browse Media owns input while open, including over a retained PPTX preview or preview hold. */
 .preview-stack > #mediaLibraryWorkspace:not([hidden]) {
-    z-index: 11;
+    z-index: 12;
 }
 
 /* Workspace overlays sit above the live preview mirror; keep the hidden
@@ -12312,8 +12312,8 @@ body:not(.compact-schedule) .queue-item .item-label { white-space: normal; overf
 #audioPreviewInfo strong { font-size: 22px; }
 #audioPreviewInfo :is(svg,span) { opacity: .72; }
 #customControls[data-audio="true"] { opacity: 1; transform: none; pointer-events: auto; }
-.video-wrapper:has(:is(#songsWorkspace,#bibleWorkspace,#slidesWorkspace,#mediaLibraryWorkspace,#previewCue):not([hidden])) #audioPreviewInfo,
-.video-wrapper:is([data-preview-surface="pptx"],[data-preview-surface="image"]) #audioPreviewInfo { display: none; }
+.video-wrapper:has(:is(#songsWorkspace,#bibleWorkspace,#slidesWorkspace,#mediaLibraryWorkspace,#previewCue,#audioCuePanel,#previewEmptyState):not([hidden]), img#preview) #audioPreviewInfo,
+.video-wrapper:is([data-preview-surface="pptx"],[data-preview-surface="cue-image"]) #audioPreviewInfo { display: none; }
 
 /* Workspace editors own their own Take Live button and editing surface. */
 .video-wrapper:has(:is(#songsWorkspace, #bibleWorkspace, #slidesWorkspace):not([hidden])) .preview-heading { display: none; }

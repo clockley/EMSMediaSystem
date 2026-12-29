@@ -578,13 +578,18 @@ export function installMobileRemote({ invoke, on, send }) {
     button.textContent = label;
     if (className) button.className = className;
     button.addEventListener("click", async () => {
-      button.disabled = true;
+      const rowButtons = button.parentElement
+        ? [...button.parentElement.querySelectorAll("button")]
+        : [button];
+      for (const control of rowButtons) control.disabled = true;
       try {
         await handler();
       } catch (error) {
-        statusLine.textContent = friendlyError(error);
+        const message = friendlyError(error);
+        statusLine.textContent = message;
+        if (!dialog.open) showGnomeToast(message);
       } finally {
-        button.disabled = false;
+        for (const control of rowButtons) control.disabled = false;
       }
     });
     return button;
@@ -739,8 +744,8 @@ export function installMobileRemote({ invoke, on, send }) {
       for (const device of pending) {
         const row = document.createElement("div");
         row.append(text("span", device.name + " requests remote control", "mobile-remote__name"),
-          actionButton("Decline", () => invoke("remote:reject", device.deviceId)),
-          actionButton("Approve", () => invoke("remote:approve", device.deviceId), "suggested-action"));
+          actionButton("Decline", () => invokeStatus("remote:reject", device.deviceId)),
+          actionButton("Approve", () => invokeStatus("remote:approve", device.deviceId), "suggested-action"));
         requests.append(row);
       }
     }

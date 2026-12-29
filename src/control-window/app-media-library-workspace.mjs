@@ -1170,7 +1170,7 @@ function updatePresentationControls(shell) {
   const previous = shell.querySelector("[data-presentation-step='previous']");
   const next = shell.querySelector("[data-presentation-step='next']");
   const position = shell.querySelector(".media-library__presentation-position");
-  if (previous) previous.disabled = presentationSlideIndex === 0 && presentationViewer?.clickCount !== -1;
+  if (previous) previous.disabled = presentationSlideIndex === 0 && (presentationViewer?.clickCount ?? 0) === 0;
   if (next) next.disabled = presentationSlideIndex >= presentationSlideCount - 1 &&
     presentationViewer.viewer.renderer.presentationPlayback.isComplete();
   if (position) position.textContent = `Slide ${presentationSlideIndex + 1} of ${Math.max(1, presentationSlideCount)}`;

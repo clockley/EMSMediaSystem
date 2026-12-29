@@ -24,6 +24,7 @@ import {
   bibleStyleDirtyState,
   classifyQueueMediaType,
   clearSlideUndoHistory,
+  closeSongEditor,
   currentMode,
   currentQueueIndex,
   deckQueuePath,
@@ -328,7 +329,9 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
     if (typeof result?.projectCreated === "string" && result.projectCreated.length > 0) {
       currentProjectCreated = result.projectCreated;
     }
-    savedContent = projectSwitchContentFingerprint(snapshot);
+    savedContent = projectSwitchContentFingerprint(
+      buildProjectStateSnapshot({ deferNormalization: true, backgroundAudio }),
+    );
     updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
@@ -523,7 +526,10 @@ function buildProjectStateSnapshot(opts = {}) {
     currentMode,
     currentQueueIndex,
     previewCueIndex,
-    mediaQueue: opts.queue ?? buildProjectQueueSnapshot(),
+    mediaQueue: opts.queue ?? (opts.deferNormalization === true
+      ? (ensureProjectQueueIdentityAndGroups({ preserveExistingGroups: true }),
+         mediaQueue.map(item => buildProjectQueueItemSnapshot(item, true)))
+      : buildProjectQueueSnapshot()),
   };
 }
 
@@ -531,6 +537,7 @@ let savedContent = null;
 let projectModified = false;
 let recoveredProject = false;
 let autosaveFailed = false;
+let projectStatusInstalled = false;
 function paintProjectStatus(failed = autosaveFailed) {
   autosaveFailed = failed;
   const label = document.getElementById("autosaveStatus");
@@ -542,10 +549,13 @@ function paintProjectStatus(failed = autosaveFailed) {
 
 export function installProjectStatus() {
   if (!projectSessionIsActive()) savedContent = projectSwitchContentFingerprint();
-  document.addEventListener("click", event => {
-    if (event.target.id === "retryAutosave") void scheduleAutosaveProjectState();
-    if (event.target.id === "recoverySave") void requestProjectSaveAs();
-  });
+  if (!projectStatusInstalled) {
+    projectStatusInstalled = true;
+    document.addEventListener("click", event => {
+      if (event.target.closest?.("#retryAutosave")) void scheduleAutosaveProjectState();
+      if (event.target.closest?.("#recoverySave")) void requestProjectSaveAs();
+    });
+  }
   updateProjectWindowTitle();
 }
 
@@ -572,7 +582,7 @@ function projectContent(snapshot) {
   };
 }
 
-function projectSwitchContentFingerprint(snapshot = buildProjectStateSnapshot()) {
+function projectSwitchContentFingerprint(snapshot = buildProjectStateSnapshot({ deferNormalization: true })) {
   const content = projectContent(snapshot);
   return JSON.stringify({ ...content, mediaQueue: [...content.mediaQueue] });
 }
@@ -869,6 +879,9 @@ function applyProjectStateSnapshot(state, opts = {}) {
       } finally {
         if (body) body.inert = wasInert;
       }
+    }
+    if (document.getElementById("songEditorDrawer")?.hidden === false) {
+      closeSongEditor({ preserveDraft: true });
     }
     projectSessionRevision++;
     currentProjectPath = nextProjectPath;
@@ -1303,6 +1316,7 @@ async function relinkMissingFilesDialog(locateItem = null) {
 export function newProject() {
   return projectOpenQueue.run(async () => {
     assertProjectSwitchIsIdle();
+    await syncCurrentPptxSlideForProjectSnapshot();
     const outgoingFingerprint = projectSwitchContentFingerprint();
     await preserveCurrentProjectBeforeSwitch();
     assertProjectSwitchContentUnchanged(outgoingFingerprint);
@@ -1333,6 +1347,7 @@ async function openProjectByPath(filePath) {
 
 async function openProjectByPathSerialized(filePath, { startup = false } = {}) {
   assertProjectSwitchIsIdle();
+  await syncCurrentPptxSlideForProjectSnapshot();
   const outgoingFingerprint = projectSwitchContentFingerprint();
   if (projectSessionIsActive()) await preserveCurrentProjectBeforeSwitch();
   assertProjectSwitchIsIdle();
@@ -1394,7 +1409,12 @@ async function saveProjectAsDialog() {
     currentProjectCreated = result?.projectCreated || snapshot.projectCreated;
     currentProjectNeedsSaveAs = false;
     recoveredProject = false;
-    savedContent = projectSwitchContentFingerprint(snapshot);
+    savedContent = projectSwitchContentFingerprint(buildProjectStateSnapshot({
+      deferNormalization: true,
+      projectPath: res.filePath,
+      projectGuid: currentProjectGuid,
+      projectCreated: currentProjectCreated,
+    }));
     updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
