@@ -136,14 +136,15 @@ app.whenReady().then(async () => {
   assert.ok(await run(`item.path === r.bibleQueuePath("Acts 8:36-38", "YLT") && item.name === "Acts 8:36-38 YLT" &&
     !item.bible.text && !item.bible.attribution && item.bible.color === "#facade" &&
     item.notes === "Keep" && item.presentationId === "reading" && saved.length === 1`));
-  // A reading might go live from the remote while the dialog is open.
+  // A reading might go live from the remote while the dialog is open; changing
+  // its version should still update it safely while live.
   await run(`rightClick(q("#mediaQueueList .queue-item"));
     q("#scheduleBibleContextMenu [data-bible-change-version]").click()`);
   await waitFor(`q("${dialog} input[value=KJV]")`);
   await run(`r.setSharedRendererState({ currentQueueIndex: 0, isQueuePlaying: true, isPlaying: true });
     q("${dialog} input[value=KJV]").click(); q("${dialog} [type=submit]").click()`);
   await waitFor(`!q("${dialog}")`);
-  assert.equal(await run("item.bible.version"), "YLT");
+  assert.equal(await run("item.bible.version"), "KJV");
   console.log("Bible passage version changes passed");
   app.quit();
 }).catch(error => { console.error(error); app.exit(1); });

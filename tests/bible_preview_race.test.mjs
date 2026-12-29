@@ -722,3 +722,196 @@ test("changeScheduledBibleVersions updates eligible readings in one batch and sk
   assert.equal(stageCalls.length, 1);
   assert.deepEqual(toasts, ["Changed 2 readings; 1 could not be edited"]);
 });
+
+test("scheduledVersionChangeBlocked allows settled live readings and blocks only missing, pending, or transitioning items", () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "function scheduledVersionChangeBlocked(",
+    "async function resolveLiveScheduledBibleEntry(",
+  );
+  const live = { id: "live" };
+  const other = { id: "other" };
+  const context = vm.createContext({
+    mediaQueue: [live, other],
+    pendingQueueSwitchIndex: -1,
+    audiencePlaybackCoordinator: { isTransitioningItem: () => false },
+  });
+  vm.runInContext(`${source}; globalThis.blocked = scheduledVersionChangeBlocked;`, context);
+
+  assert.equal(context.blocked(live), false);
+  assert.equal(context.blocked({ id: "missing" }), true);
+  context.pendingQueueSwitchIndex = 0;
+  assert.equal(context.blocked(live), true);
+  context.pendingQueueSwitchIndex = -1;
+  context.audiencePlaybackCoordinator.isTransitioningItem = (item) => item === live;
+  assert.equal(context.blocked(live), true);
+  assert.equal(context.blocked(other), false);
+});
+
+test("changeScheduledBibleVersion updates a live scheduled reading, preserves slide cursors, and leaves outputs intact on lookup failure", async () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "function scheduledVersionChangeBlocked(",
+    "async function changeBiblePassageVersion(",
+  );
+  const run = async ({ lookupResult }) => {
+    const oldPath = bibleQueuePath("Acts 8:36-38", "KJV");
+    const item = {
+      type: "bible",
+      path: oldPath,
+      name: "Acts 8:36-38 KJV",
+      transition: { type: "fade" },
+      bible: { version: "KJV", text: "Old KJV", reference: "Acts 8:36-38", currentSlideId: "s2" },
+    };
+    const calls = [];
+    const toasts = [];
+    const mediaPlayerInputState = { filePaths: [oldPath] };
+    const context = vm.createContext({
+      mediaQueue: [item],
+      previewCueIndex: -1,
+      currentQueueIndex: 0,
+      pendingQueueSwitchIndex: -1,
+      mediaFile: oldPath,
+      mediaPlayerInputState,
+      activeMediaWindowContentType: "bible",
+      bibleLowerThirdOutputActive: true,
+      DEFAULT_ITEM_SLIDE_TRANSITION: { type: "none" },
+      SCRIPTURE_LOOK_FULLSCREEN: "fullscreen",
+      SCRIPTURE_LOOK_LOWER_THIRD: "lower-third",
+      scripturePresentation: { state: { status: "live", revision: 7 } },
+      audiencePlaybackCoordinator: { isTransitioningItem: () => false },
+      lastAudienceBibleTextMessage: {
+        resolvedPresentation: {
+          slides: [{ slideId: "s1", verse: 36 }, { slideId: "s2", verse: 37 }],
+          activeSlide: { slideId: "s2", verse: 37 },
+        },
+      },
+      lastLowerThirdBibleTextMessage: {
+        resolvedPresentation: {
+          slides: [{ slideId: "lt1", verse: 36 }, { slideId: "lt2", verse: 37 }],
+          activeSlide: { slideId: "lt2", verse: 37 },
+        },
+      },
+      isScheduledBiblePresentationActive: () => true,
+      isActiveMediaWindow: () => true,
+      isBibleLowerThirdFeatureEnabled: () => true,
+      isBibleWorkspaceVisible: () => true,
+      isBibleEditorTargetLiveItem: () => true,
+      hydrateBibleEntryStyle: (entry) => ({ ...entry }),
+      bibleEntryWithLookupText: async (entry, opts) => {
+        calls.push(["lookup", entry.version, opts?.requireLookup]);
+        return lookupResult ? { ...entry, ...lookupResult } : null;
+      },
+      scriptureCursorFromPresentation: (pres) => ({ verse: pres.activeSlide.verse }),
+      buildBibleTextMessage: (_entry, { look }) => ({
+        resolvedPresentation: {
+          slides: look === "lower-third"
+            ? [{ slideId: "ylt-lt1", verse: 36 }, { slideId: "ylt-lt2", verse: 37 }]
+            : [{ slideId: "ylt-s1", verse: 36 }, { slideId: "ylt-s2", verse: 37 }],
+        },
+      }),
+      resolveScriptureSlideForCursor: (slides, cursor) => slides.find((s) => s.verse === cursor.verse),
+      sendBibleTextToOutput: async (entry, rev) => calls.push(["audience", entry.version, entry.currentSlideId, rev]),
+      sendBibleLowerThirdTextToOutput: async (entry, _tok, rev) => calls.push(["lowerThird", entry.version, entry.currentLowerThirdSlideId, entry.lowerThirdSegmentIndex, rev]),
+      syncStageContentFromQueueItem: async () => calls.push(["stageItem"]),
+      updateDynUI: () => calls.push(["dynUI"]),
+      showGnomeToast: (msg) => toasts.push(msg),
+      invalidateQueueUndoToastAfterMutation() {},
+      bibleQueuePath,
+      projectBibleQueueName: (chosen) => `${chosen.reference} ${chosen.version}`,
+      renderQueue: () => calls.push(["renderQueue"]),
+      scheduleAutosaveProjectState: () => calls.push(["autosave"]),
+      nextPreviewLoadToken: () => 55,
+      loadQueueItemIntoPreviewCue: async () => calls.push(["cue"]),
+      loadQueueItemIntoControlWindow: async (target, opts) => calls.push(["control", target.path, opts.previewLoadToken]),
+      setSharedRendererState() {},
+      updateQueueFileLabel() {},
+      refreshStageNotesForLiveItem: async () => calls.push(["stageNotes"]),
+    });
+    vm.runInContext(`${source}; globalThis.change = changeScheduledBibleVersion;`, context);
+    await context.change(item, oldPath, { version: "YLT", reference: "Acts 8:36-38" });
+    return { item, calls, toasts };
+  };
+
+  const success = await run({ lookupResult: { text: "New YLT text" } });
+  assert.equal(success.item.bible.version, "YLT");
+  assert.equal(success.item.bible.currentSlideId, "ylt-s2");
+  assert.equal(success.item.bible.currentLowerThirdSlideId, "ylt-lt2");
+  assert.equal(success.item.bible.lowerThirdSegmentIndex, 1);
+  assert.ok(success.calls.some((c) => c[0] === "lookup" && c[1] === "YLT" && c[2] === true));
+  assert.deepEqual(success.calls.find((c) => c[0] === "audience"), ["audience", "YLT", "ylt-s2", 7]);
+  assert.deepEqual(success.calls.find((c) => c[0] === "lowerThird"), ["lowerThird", "YLT", "ylt-lt2", 1, 7]);
+  assert.ok(success.calls.some((c) => c[0] === "dynUI"));
+  assert.deepEqual(success.calls.find((c) => c[0] === "control"), ["control", bibleQueuePath("Acts 8:36-38", "YLT"), 55]);
+
+  const failed = await run({ lookupResult: null });
+  assert.equal(failed.item.bible.version, "KJV");
+  assert.equal(failed.item.bible.text, "Old KJV");
+  assert.ok(!failed.calls.some((c) => c[0] === "audience" || c[0] === "lowerThird" || c[0] === "renderQueue"));
+  assert.deepEqual(failed.toasts, ["Could not load that version"]);
+});
+
+test("changeScheduledBibleVersions updates a batch including a live reading in place", async () => {
+  const source = functionSource(
+    bibleWorkspace,
+    "function scheduledVersionChangeBlocked(",
+    "async function changeBiblePassageVersion(",
+  );
+  const p1 = bibleQueuePath("Acts 8:36", "KJV");
+  const p2 = bibleQueuePath("Acts 8:37", "KJV");
+  const item1 = { type: "bible", path: p1, name: "Acts 8:36 KJV", bible: { version: "KJV", text: "Old 36" } };
+  const item2 = { type: "bible", path: p2, name: "Acts 8:37 KJV", bible: { version: "KJV", text: "Old 37" } };
+  let renders = 0;
+  let autosaves = 0;
+  const outputs = [];
+  const context = vm.createContext({
+    mediaQueue: [item1, item2],
+    previewCueIndex: -1,
+    currentQueueIndex: 0,
+    pendingQueueSwitchIndex: -1,
+    mediaFile: p1,
+    mediaPlayerInputState: { filePaths: [p1] },
+    activeMediaWindowContentType: "bible",
+    bibleLowerThirdOutputActive: false,
+    DEFAULT_ITEM_SLIDE_TRANSITION: { type: "none" },
+    SCRIPTURE_LOOK_FULLSCREEN: "fullscreen",
+    SCRIPTURE_LOOK_LOWER_THIRD: "lower-third",
+    scripturePresentation: { state: { status: "live", revision: 3 } },
+    audiencePlaybackCoordinator: { isTransitioningItem: () => false },
+    lastAudienceBibleTextMessage: null,
+    lastLowerThirdBibleTextMessage: null,
+    isScheduledBiblePresentationActive: () => true,
+    isActiveMediaWindow: () => true,
+    isBibleLowerThirdFeatureEnabled: () => false,
+    isBibleWorkspaceVisible: () => false,
+    isBibleEditorTargetLiveItem: () => false,
+    hydrateBibleEntryStyle: (entry) => ({ ...entry }),
+    bibleEntryWithLookupText: async (entry) => ({ ...entry, text: "New YLT 36" }),
+    sendBibleTextToOutput: async (entry, rev) => outputs.push(["audience", entry.version, entry.text, rev]),
+    sendBibleLowerThirdTextToOutput: async () => {},
+    syncStageContentFromQueueItem: async () => {},
+    updateDynUI: () => outputs.push(["dynUI"]),
+    showGnomeToast() {},
+    invalidateQueueUndoToastAfterMutation() {},
+    bibleQueuePath,
+    projectBibleQueueName: (chosen) => `${chosen.reference} ${chosen.version}`,
+    renderQueue() { renders++; },
+    scheduleAutosaveProjectState() { autosaves++; },
+    nextPreviewLoadToken: () => 1,
+    loadQueueItemIntoPreviewCue: async () => {},
+    loadQueueItemIntoControlWindow: async () => {},
+    setSharedRendererState() {},
+    updateQueueFileLabel() {},
+    refreshStageNotesForLiveItem: async () => {},
+  });
+  vm.runInContext(`${source}; globalThis.batch = changeScheduledBibleVersions;`, context);
+  await context.batch(
+    [{ item: item1, path: p1 }, { item: item2, path: p2 }],
+    [{ version: "YLT", reference: "Acts 8:36" }, { version: "YLT", reference: "Acts 8:37" }],
+  );
+  assert.equal(item1.bible.version, "YLT");
+  assert.equal(item2.bible.version, "YLT");
+  assert.equal(renders, 1);
+  assert.equal(autosaves, 1);
+  assert.deepEqual(outputs, [["audience", "YLT", "New YLT 36", 3], ["dynUI"]]);
+});

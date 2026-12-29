@@ -4966,6 +4966,13 @@ async function syncShowNowBiblePresentation() {
     audience: audienceUpdated === true,
     lowerThird: lowerThirdUpdated === true,
   });
+  if (audienceUpdated || lowerThirdUpdated) {
+    setSharedRendererState({ liveTextTitle: entry.name || entry.bible?.reference || "" });
+    if (!audienceLive && lowerThirdLive && lowerThirdUpdated) {
+      void syncStageContentFromQueueItem(transientEntry).catch(() => {});
+    }
+    updateDynUI();
+  }
   return true;
 }
 
@@ -5441,17 +5448,79 @@ function bibleVersionChangePassage(entry) {
 function scheduledVersionChangeBlocked(item) {
   const index = mediaQueue.indexOf(item);
   return index < 0 || index === pendingQueueSwitchIndex ||
-    audiencePlaybackCoordinator.isTransitioningItem(item) ||
-    (index === currentQueueIndex && (isQueuePresentationActive() || isScheduledBiblePresentationActive()));
+    audiencePlaybackCoordinator.isTransitioningItem(item);
+}
+
+async function resolveLiveScheduledBibleEntry(item, candidateBible) {
+  const resolvedEntry = await bibleEntryWithLookupText(
+    {
+      ...hydrateBibleEntryStyle(candidateBible),
+      transition: item.transition || DEFAULT_ITEM_SLIDE_TRANSITION,
+    },
+    { requireLookup: true },
+  );
+  if (!resolvedEntry) return null;
+  const audienceSlides = lastAudienceBibleTextMessage?.resolvedPresentation?.slides;
+  if (Array.isArray(audienceSlides) && audienceSlides.length > 1) {
+    const cursor = scriptureCursorFromPresentation(lastAudienceBibleTextMessage.resolvedPresentation);
+    const nextMessage = buildBibleTextMessage(resolvedEntry, { look: SCRIPTURE_LOOK_FULLSCREEN });
+    const matched = resolveScriptureSlideForCursor(nextMessage.resolvedPresentation?.slides || [], cursor);
+    if (matched?.slideId) {
+      resolvedEntry.currentSlideId = matched.slideId;
+      candidateBible.currentSlideId = matched.slideId;
+    }
+  }
+  const lowerThirdSlides = lastLowerThirdBibleTextMessage?.resolvedPresentation?.slides;
+  if (Array.isArray(lowerThirdSlides) && lowerThirdSlides.length > 1) {
+    const ltCursor = scriptureCursorFromPresentation(lastLowerThirdBibleTextMessage.resolvedPresentation);
+    const nextLtMessage = buildBibleTextMessage(resolvedEntry, { look: SCRIPTURE_LOOK_LOWER_THIRD });
+    const ltSlideList = nextLtMessage.resolvedPresentation?.slides || [];
+    const matchedLt = resolveScriptureSlideForCursor(ltSlideList, ltCursor);
+    if (matchedLt?.slideId) {
+      const ltIndex = ltSlideList.indexOf(matchedLt);
+      resolvedEntry.currentLowerThirdSlideId = matchedLt.slideId;
+      candidateBible.currentLowerThirdSlideId = matchedLt.slideId;
+      if (ltIndex >= 0) {
+        resolvedEntry.lowerThirdSegmentIndex = ltIndex;
+        candidateBible.lowerThirdSegmentIndex = ltIndex;
+      }
+    }
+  }
+  return resolvedEntry;
+}
+
+async function pushLiveScheduledBibleVersion(item, resolvedEntry) {
+  if (mediaQueue.indexOf(item) !== currentQueueIndex || !isScheduledBiblePresentationActive()) {
+    return;
+  }
+  const expectedRevision = ["live", "taking"].includes(scripturePresentation.state.status)
+    ? scripturePresentation.state.revision
+    : null;
+  const audienceLive = isActiveMediaWindow() && activeMediaWindowContentType === "bible";
+  const lowerThirdLive = isBibleLowerThirdFeatureEnabled() && bibleLowerThirdOutputActive;
+  if (audienceLive) {
+    await sendBibleTextToOutput(resolvedEntry, expectedRevision);
+  }
+  if (lowerThirdLive) {
+    await sendBibleLowerThirdTextToOutput(resolvedEntry, undefined, expectedRevision);
+  }
+  if (!audienceLive && lowerThirdLive) {
+    void syncStageContentFromQueueItem(item).catch(() => {});
+  }
+  updateDynUI();
 }
 
 async function changeScheduledBibleVersion(item, path, chosen) {
-  // A row can move, be replaced or go live while the chooser is open.
+  // A row can move, be replaced or start transitioning while the chooser is open.
   const index = mediaQueue.indexOf(item);
   if (item.path !== path || scheduledVersionChangeBlocked(item)) {
     showGnomeToast("This reading is no longer available to edit");
     return;
   }
+  const isLive =
+    index === currentQueueIndex &&
+    typeof isScheduledBiblePresentationActive === "function" &&
+    isScheduledBiblePresentationActive();
   const bible = {
     ...item.bible, ...chosen, currentSlideId: null,
     currentLowerThirdSlideId: null, lowerThirdSegmentIndex: 0,
@@ -5461,6 +5530,18 @@ async function changeScheduledBibleVersion(item, path, chosen) {
   delete bible.attribution;
   delete bible.autosizeGroupFontSize;
   delete bible.autosizeGroupScope;
+  let resolvedEntry = null;
+  if (isLive) {
+    resolvedEntry = await resolveLiveScheduledBibleEntry(item, bible);
+    if (mediaQueue.indexOf(item) < 0 || item.path !== path || scheduledVersionChangeBlocked(item)) {
+      showGnomeToast("This reading is no longer available to edit");
+      return;
+    }
+    if (!resolvedEntry) {
+      showGnomeToast("Could not load that version");
+      return;
+    }
+  }
   invalidateQueueUndoToastAfterMutation();
   Object.assign(item, {
     bible, path: bibleQueuePath(chosen.reference, chosen.version),
@@ -5469,10 +5550,22 @@ async function changeScheduledBibleVersion(item, path, chosen) {
   delete item.unavailableTranslation;
   renderQueue();
   scheduleAutosaveProjectState();
-  if (index === previewCueIndex) {
-    await loadQueueItemIntoPreviewCue(index);
+  if (resolvedEntry) {
+    await pushLiveScheduledBibleVersion(item, resolvedEntry);
+  }
+  const latestIndex = mediaQueue.indexOf(item);
+  if (latestIndex === previewCueIndex) {
+    await loadQueueItemIntoPreviewCue(latestIndex);
   } else {
-    if (index === currentQueueIndex && previewCueIndex < 0 && mediaFile === path) {
+    const matchesLiveEditor =
+      isLive &&
+      previewCueIndex < 0 &&
+      isBibleWorkspaceVisible() &&
+      (mediaFile === path ||
+        (typeof isBibleEditorTargetLiveItem === "function" && isBibleEditorTargetLiveItem()));
+    if (matchesLiveEditor) {
+      await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
+    } else if (latestIndex === currentQueueIndex && previewCueIndex < 0 && mediaFile === path) {
       if (isBibleWorkspaceVisible()) {
         await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
       } else {
@@ -5490,15 +5583,20 @@ async function changeScheduledBibleVersion(item, path, chosen) {
 }
 
 async function changeScheduledBibleVersions(targets, chosenEntries) {
-  const updated = [];
+  const prepared = [];
   let skipped = 0;
   for (let i = 0; i < targets.length; i++) {
     const { item, path } = targets[i];
     const chosen = chosenEntries[i];
-    if (!chosen || item.path !== path || scheduledVersionChangeBlocked(item)) {
+    const index = mediaQueue.indexOf(item);
+    if (!chosen || index < 0 || item.path !== path || scheduledVersionChangeBlocked(item)) {
       skipped++;
       continue;
     }
+    const isLive =
+      index === currentQueueIndex &&
+      typeof isScheduledBiblePresentationActive === "function" &&
+      isScheduledBiblePresentationActive();
     const bible = {
       ...item.bible, ...chosen, currentSlideId: null,
       currentLowerThirdSlideId: null, lowerThirdSegmentIndex: 0,
@@ -5508,12 +5606,33 @@ async function changeScheduledBibleVersions(targets, chosenEntries) {
     delete bible.attribution;
     delete bible.autosizeGroupFontSize;
     delete bible.autosizeGroupScope;
+    let resolvedEntry = null;
+    if (isLive) {
+      resolvedEntry = await resolveLiveScheduledBibleEntry(item, bible);
+      if (mediaQueue.indexOf(item) < 0 || item.path !== path || scheduledVersionChangeBlocked(item)) {
+        skipped++;
+        continue;
+      }
+      if (!resolvedEntry) {
+        skipped++;
+        continue;
+      }
+    }
+    prepared.push({ item, oldPath: path, chosen, bible, resolvedEntry, wasLive: isLive });
+  }
+  const updated = [];
+  for (const entry of prepared) {
+    const { item, oldPath, chosen, bible, resolvedEntry, wasLive } = entry;
+    if (mediaQueue.indexOf(item) < 0 || item.path !== oldPath || scheduledVersionChangeBlocked(item)) {
+      skipped++;
+      continue;
+    }
     Object.assign(item, {
       bible, path: bibleQueuePath(chosen.reference, chosen.version),
       name: projectBibleQueueName(chosen), currentSlideId: null, missing: false,
     });
     delete item.unavailableTranslation;
-    updated.push({ item, oldPath: path });
+    updated.push({ item, oldPath, resolvedEntry, wasLive });
   }
   if (!updated.length) {
     showGnomeToast("These readings are no longer available to edit");
@@ -5522,25 +5641,40 @@ async function changeScheduledBibleVersions(targets, chosenEntries) {
   invalidateQueueUndoToastAfterMutation();
   renderQueue();
   scheduleAutosaveProjectState();
+  for (const { item, resolvedEntry } of updated) {
+    if (resolvedEntry) {
+      await pushLiveScheduledBibleVersion(item, resolvedEntry);
+    }
+  }
   let refreshedPreviewCue = false;
-  for (const { item, oldPath } of updated) {
+  for (const { item, oldPath, wasLive } of updated) {
     const index = mediaQueue.indexOf(item);
     if (index < 0) continue;
     if (index === previewCueIndex) {
       refreshedPreviewCue = true;
       await loadQueueItemIntoPreviewCue(index);
-    } else if (index === currentQueueIndex && previewCueIndex < 0 && mediaFile === oldPath) {
-      if (isBibleWorkspaceVisible()) {
+    } else {
+      const matchesLiveEditor =
+        wasLive &&
+        previewCueIndex < 0 &&
+        isBibleWorkspaceVisible() &&
+        (mediaFile === oldPath ||
+          (typeof isBibleEditorTargetLiveItem === "function" && isBibleEditorTargetLiveItem()));
+      if (matchesLiveEditor) {
         await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
-      } else {
+      } else if (index === currentQueueIndex && previewCueIndex < 0 && mediaFile === oldPath) {
+        if (isBibleWorkspaceVisible()) {
+          await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
+        } else {
+          setSharedRendererState({ mediaFile: item.path });
+          mediaPlayerInputState.filePaths = [item.path];
+          updateQueueFileLabel(item.name);
+        }
+      } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === oldPath) {
         setSharedRendererState({ mediaFile: item.path });
         mediaPlayerInputState.filePaths = [item.path];
         updateQueueFileLabel(item.name);
       }
-    } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === oldPath) {
-      setSharedRendererState({ mediaFile: item.path });
-      mediaPlayerInputState.filePaths = [item.path];
-      updateQueueFileLabel(item.name);
     }
   }
   if (!refreshedPreviewCue || updated.length > 1) {
@@ -5576,6 +5710,14 @@ async function changeBiblePassageVersion(passage, { item, path, targets, recent 
   }
   if (chosen.version === passage.version || !bibleVersionMetadataByKey.has(chosen.version)) return;
   if (item) return changeScheduledBibleVersion(item, path, chosen);
+  if (
+    isScheduledBiblePresentationActive() &&
+    isBibleEditorTargetLiveItem() &&
+    bibleEntryMatchesQueueItemShallow(passage, mediaQueue[currentQueueIndex])
+  ) {
+    const liveItem = mediaQueue[currentQueueIndex];
+    return changeScheduledBibleVersion(liveItem, liveItem.path, chosen);
+  }
 
   // Verify the actual rows before changing the controls or remembered version.
   // In particular, never use the toolbar's first-available-verse fallback here.
@@ -5625,9 +5767,7 @@ function openBibleContextMenu(menu, event, entry, hide, options = {}) {
     ? (!passages.every(Boolean) || !bibleUiEnabled || Boolean(blocked))
     : (!passage || !bibleUiEnabled || Boolean(blocked));
   change.title = blocked
-    ? (isMulti
-      ? "Stop the presentation to change a live reading’s version"
-      : "Stop the presentation to change this reading’s version")
+    ? "Wait for the live transition to finish before changing the version"
     : "";
   change.onclick = () => {
     dismiss();
