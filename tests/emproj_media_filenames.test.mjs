@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { constants as fsConstants, createWriteStream } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import fsPromises, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -294,8 +294,11 @@ test("a rewrite during capture retries from the new version and repeated changes
   const copyFile = fsPromises.copyFile;
   let changes = ["second version"];
   const mocked = t.mock.method(fsPromises, "copyFile", async (from, to, flags) => {
-    await copyFile(from, to, flags);
-    if (from === source && changes.length) await writeFile(source, changes.shift());
+    try {
+      await copyFile(from, to, flags);
+    } finally {
+      if (from === source && changes.length) await writeFile(source, changes.shift());
+    }
   });
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
@@ -390,4 +393,53 @@ test("a repeatedly rewritten soundtrack cannot leave a partial packed import", a
   await assert.rejects(importProjectBackgroundAudio(loaded, source), /Media changed/);
   assert.equal(copies, 2);
   await assert.rejects(readFile(destination), { code: "ENOENT" });
+});
+
+test("autosave skips creating a backup file and skips re-hashing working media", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ems-autosave-fast-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "video.mp4");
+  const project = path.join(dir, "autosave.emproj");
+  await writeFile(source, "video-bytes");
+  let hashes = 0;
+  configureMediaFileHasher(async () => {
+    hashes += 1;
+    return createHash("sha256").update("video-bytes").digest("hex").slice(0, 16);
+  });
+  await saveEmprojSnapshot(project, { mediaQueue: [{ path: source, type: "video", name: "Video" }] }, {}, { autosave: true });
+  await saveEmprojSnapshot(project, { mediaQueue: [{ path: source, type: "video", name: "Video" }] }, {}, { autosave: true });
+  assert.equal(hashes, 0, "autosave must not re-hash unbundled working media from disk");
+  await assert.rejects(readFile(`${project}.bak`), { code: "ENOENT" });
+});
+
+test("packed saves compute accurate SHA-256 integrity on non-CoW copy fallback and fail on missing sources", async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ems-packed-sha-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = path.join(dir, "clip.mp4");
+  const project = path.join(dir, "portable.emproj");
+  const bytes = Buffer.from("portable-video-payload");
+  await writeFile(source, bytes);
+  const expectedSha256 = createHash("sha256").update(bytes).digest("hex");
+  const copy = fsPromises.copyFile;
+  const mock = t.mock.method(fsPromises, "copyFile", async (from, to, flags) => {
+    if (flags === fsConstants.COPYFILE_FICLONE_FORCE) {
+      const err = new Error("Not supported");
+      err.code = "ENOTSUP";
+      throw err;
+    }
+    return copy(from, to, flags);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+
+  await saveEmprojSnapshot(project, { mediaQueue: [{ path: source, type: "video", name: "Clip" }] }, {}, { packMedia: true });
+  const entries = await readZipEntries(project);
+  const assets = JSON.parse(entries.find(e => e.path === "assets.json").buffer.toString("utf8"));
+  assert.equal(assets.assets[0].integrityHash, expectedSha256);
+
+  await rm(source);
+  await assert.rejects(
+    saveEmprojSnapshot(project, { mediaQueue: [{ path: source, type: "video", name: "Clip" }] }, {}, { packMedia: true }),
+    /missing media/,
+  );
 });

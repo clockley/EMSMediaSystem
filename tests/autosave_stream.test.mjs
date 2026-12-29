@@ -92,7 +92,7 @@ for (const phase of ["upload", "commit"]) {
       },
     });
     vm.runInContext(section("async function persistAutosave()", "async function stampBaseline") +
-      section("async function flushAutosaveOnClose()", "/** Re-stamp"), context);
+      section("async function flushAutosaveOnClose(", "/** Re-stamp"), context);
     const first = context.scheduleAutosaveProjectState();
     await entered.promise;
     context.mediaQueue[0].name = "latest";
@@ -140,4 +140,49 @@ test("a new project can flush while the previous project is discarding an upload
   await Promise.all([oldSave, newSave]);
   assert.deepEqual(commits, [2]);
   assert.equal(context.committedAutosaveRevision, context.autosaveRevision);
+});
+
+test("flushAutosaveOnClose reuses an identical in-flight or committed save and flushes navigation changes", async () => {
+  const entered = Promise.withResolvers();
+  const proceed = Promise.withResolvers();
+  const commits = [];
+  let uploads = 0;
+  const context = vm.createContext({
+    paintProjectStatus() {},
+    console, performance, setTimeout, clearTimeout, writeAutosaveChunks,
+    autosaveRevision: 0, committedAutosaveRevision: -1, autosaveInFlight: null,
+    projectHasChanges: async () => false, projectModified: false, currentProjectNeedsSaveAs: false,
+    autosaveWriteWaiters: [], autosaveWriteTimer: null, AUTOSAVE_WRITE_DEBOUNCE_MS: 0,
+    projectSessionRevision: 1, currentMode: 0, currentQueueIndex: 0, previewCueIndex: -1,
+    mediaQueue: [{ id: "cue-1", name: "first" }, { id: "cue-2", name: "second" }],
+    projectQueueIdentitySteps: function* () {}, buildProjectQueueItemSnapshot: item => item,
+    buildProjectStateSnapshot: ({ queue }) => ({ mediaQueue: queue }),
+    async invoke(channel, token) {
+      if (channel === "begin-autosave-upload") return ++uploads;
+      if (channel === "save-autosave-project-state") {
+        commits.push(token);
+        if (token === 1) {
+          entered.resolve();
+          await proceed.promise;
+        }
+        return { ok: true };
+      }
+    },
+  });
+  vm.runInContext(section("async function persistAutosave()", "async function stampBaseline") +
+    section("async function flushAutosaveOnClose(", "/** Re-stamp"), context);
+
+  const scheduled = context.scheduleAutosaveProjectState();
+  await entered.promise;
+  const closeDuringFlight = context.flushAutosaveOnClose();
+  proceed.resolve();
+  await Promise.all([scheduled, closeDuringFlight]);
+  assert.deepEqual(commits, [1], "must not write a duplicate snapshot while the identical save is in flight");
+
+  await context.flushAutosaveOnClose();
+  assert.deepEqual(commits, [1], "must not rewrite when nothing changed since the last commit");
+
+  context.currentQueueIndex = 1;
+  await context.flushAutosaveOnClose();
+  assert.deepEqual(commits, [1, 2], "must flush when navigation state changed after the last commit");
 });

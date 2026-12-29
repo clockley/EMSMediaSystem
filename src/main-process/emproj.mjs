@@ -1337,6 +1337,37 @@ async function copyStableMedia(source, destination, info) {
   }
 }
 
+async function copyStableMediaWithSha256(source, destination, info) {
+  // Prefer an O(1) CoW clone when supported; otherwise compute SHA-256 while
+  // streaming the copy so non-CoW filesystems avoid an extra full read pass.
+  for (let attempt = 0; ; attempt++) {
+    let sha256 = null;
+    let cloned = false;
+    if (typeof constants.COPYFILE_FICLONE_FORCE === "number") {
+      try {
+        await copyFile(source, destination, constants.COPYFILE_FICLONE_FORCE);
+        cloned = true;
+      } catch (err) {
+        if (err?.code === "ENOENT") throw err;
+      }
+    }
+    if (!cloned) {
+      const hasher = sha256Transform();
+      try {
+        await pipeline(createReadStream(source), hasher.stream, createWriteStream(destination));
+      } catch (err) {
+        await rm(destination, { force: true }).catch(() => {});
+        throw err;
+      }
+      sha256 = hasher.digest();
+    }
+    const after = await stat(source);
+    if (fileIdentityMatches(after, info)) return { info: after, sha256 };
+    if (attempt > 0) throw new Error(`Media changed while saving: ${source}`);
+    info = after;
+  }
+}
+
 export async function importProjectBackgroundAudio(snapshot, source) {
   const root = extractedProjectRootBySnapshot.get(snapshot);
   if (!activeExtractedProjectRoots.has(root)) throw new Error("Project media directory is unavailable");
@@ -1961,7 +1992,7 @@ async function saveEmprojSnapshotUnlocked(
     };
     if (!bundle || !info) {
       let fingerprint = assetFingerprintFields(fallback);
-      if (info && (!storedFileHashFromRecord(fingerprint) ||
+      if (info && opts?.autosave !== true && (!storedFileHashFromRecord(fingerprint) ||
           fallback.sizeBytes !== info.size || fallback.modifiedTime !== modifiedTime)) {
         try {
           fingerprint = baselineFileHashFields(await hashMediaFile(source));
@@ -1976,14 +2007,24 @@ async function saveEmprojSnapshotUnlocked(
     fileIndex.set(key, entry);
     if (bundle && info) {
       const captured = path.join(captureDir, assetId);
-      info = await copyStableMedia(source, captured, info);
+      const copied = await copyStableMediaWithSha256(source, captured, info);
+      info = copied.info;
       record.modifiedTime = statModifiedTime(info);
-      let fingerprint;
-      try {
-        fingerprint = await hashMediaFile(captured);
-      } catch (error) {
-        if (pin) throw new Error(`Cannot verify pinned media: ${filePath}`, { cause: error });
-      }
+      const storedFallbackHash = storedFileHashFromRecord(fallback);
+      const reuseAutosaveHash =
+        opts?.autosave === true &&
+        !pin &&
+        storedFallbackHash &&
+        fallback.sizeBytes === info.size &&
+        fallback.modifiedTime === record.modifiedTime;
+      const hashTask = reuseAutosaveHash
+        ? Promise.resolve(storedFallbackHash)
+        : hashMediaFile(captured).catch((error) => {
+            if (pin) throw new Error(`Cannot verify pinned media: ${filePath}`, { cause: error });
+            return undefined;
+          });
+      const shaTask = copied.sha256 ? Promise.resolve(copied.sha256) : sha256File(captured);
+      const [fingerprint, integritySha256] = await Promise.all([hashTask, shaTask]);
       if (pin && fingerprint !== pin) throw new Error(`Pinned media does not match: ${filePath}`);
       const archivePath = bundledArchivePathForFile(normalizedPath, kind, index, record.originalName);
       entry.bundled = true;
@@ -1991,7 +2032,7 @@ async function saveEmprojSnapshotUnlocked(
       record.path = archivePath;
       record.sizeBytes = (await stat(captured)).size;
       if (fingerprint) Object.assign(record, baselineFileHashFields(fingerprint));
-      Object.assign(record, packedIntegrityFields(await sha256File(captured)));
+      Object.assign(record, packedIntegrityFields(integritySha256));
       fileEntries.push({ realPath: captured, path: archivePath, uncompressedSize: record.sizeBytes, compress: false });
     }
     return entry;
@@ -2557,15 +2598,17 @@ async function saveEmprojSnapshotUnlocked(
   }
   for (const file of fileEntries) accountProjectArchiveEntry(budget, file, file.path);
   await addZipFromBuffersAndFiles(tmpPath, zipBuffers, fileEntries, archiveComment);
-  const backup = path.join(captureDir, "previous.zip");
-  let hasPrevious = true;
-  try {
-    await copyFile(projectPath, backup, constants.COPYFILE_FICLONE);
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    hasPrevious = false;
+  if (opts?.autosave !== true) {
+    const backup = path.join(captureDir, "previous.zip");
+    let hasPrevious = true;
+    try {
+      await copyFile(projectPath, backup, constants.COPYFILE_FICLONE);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      hasPrevious = false;
+    }
+    if (hasPrevious) await rename(backup, bakPath);
   }
-  if (hasPrevious) await rename(backup, bakPath);
   await rename(tmpPath, projectPath);
   return {
     ok: true,

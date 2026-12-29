@@ -641,6 +641,8 @@ import {
   exportPortableProjectDialog,
   firstDroppedProjectPath,
   flushAutosaveOnClose,
+  markProjectStartupFailed,
+  markProjectStartupReady,
   openProjectByPath,
   openProjectDialog,
   pinQueueMediaSources,
@@ -657,6 +659,7 @@ import {
   saveProject,
   saveProjectAsDialog,
   scheduleAutosaveProjectState,
+  shouldFlushProjectOnClose,
   stampBaselineForQueueItems,
 } from "./app-project-session.mjs";
 import {
@@ -1003,6 +1006,25 @@ function attachElectronBridge() {
     await refreshSongFolders();
     const search = document.getElementById("songsSearchInput");
     if (search) await refreshSongsBrowser(search.value);
+  });
+  on("app-close-autosave-requested", (_event, requestId) => {
+    send("app-close-autosave-progress", { requestId, phase: "received" });
+    if (!shouldFlushProjectOnClose()) {
+      send("app-close-autosave-complete", { requestId, ok: true });
+      return;
+    }
+    void flushAutosaveOnClose({
+      onProgress: () => send("app-close-autosave-progress", { requestId, phase: "saving" }),
+    })
+      .then(() => send("app-close-autosave-complete", { requestId, ok: true }))
+      .catch((err) => {
+        console.error("Close autosave failed:", err);
+        send("app-close-autosave-complete", {
+          requestId,
+          ok: false,
+          error: err?.message || String(err),
+        });
+      });
   });
   getPathForFile = webUtils.getPathForFile;
 
@@ -4315,6 +4337,8 @@ export {
   exportPortableProjectDialog,
   firstDroppedProjectPath,
   flushAutosaveOnClose,
+  markProjectStartupFailed,
+  markProjectStartupReady,
   openProjectByPath,
   openProjectDialog,
   pinQueueMediaSources,
@@ -4839,5 +4863,6 @@ export {
 };
 
 bootstrapRenderer().catch((error) => {
+  markProjectStartupFailed();
   console.error("Failed to bootstrap application:", error);
 });

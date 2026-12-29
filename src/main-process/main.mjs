@@ -5275,6 +5275,32 @@ function enqueueActiveProjectOperation(operation) {
   return run;
 }
 
+const activeProjectSavesBySender = new Map();
+const closeAutosaveActivityListeners = new Set();
+
+function notifyCloseAutosaveActivity(sender) {
+  for (const listener of closeAutosaveActivityListeners) {
+    listener(sender);
+  }
+}
+
+function hasActiveProjectSave(sender) {
+  return (activeProjectSavesBySender.get(sender) || 0) > 0;
+}
+
+async function trackActiveProjectSave(sender, operation) {
+  activeProjectSavesBySender.set(sender, (activeProjectSavesBySender.get(sender) || 0) + 1);
+  notifyCloseAutosaveActivity(sender);
+  try {
+    return await operation();
+  } finally {
+    const nextCount = (activeProjectSavesBySender.get(sender) || 1) - 1;
+    if (nextCount > 0) activeProjectSavesBySender.set(sender, nextCount);
+    else activeProjectSavesBySender.delete(sender);
+    notifyCloseAutosaveActivity(sender);
+  }
+}
+
 function projectGuidFromSnapshot(snapshot) {
   return (
     normalizeProjectGuid(snapshot?.projectGuid) ||
@@ -6512,6 +6538,7 @@ async function handlePreflightCheckMedia(_, items) {
 }
 
 function wireMainWindowCloseAutosave(mainWindow) {
+  const CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS = 30000;
   allowMainWindowClose = false;
   let closeRequestInProgress = false;
 
@@ -6519,12 +6546,46 @@ function wireMainWindowCloseAutosave(mainWindow) {
     const requestId = randomUUID();
     let settled = false;
     let timer = null;
+    let timerGeneration = 0;
+    const onActivity = (sender) => {
+      if (sender === mainWindow.webContents) resetTimer();
+    };
+    const onAutosaveProgress = (event, payload) => {
+      if (event.sender !== mainWindow.webContents || payload?.requestId !== requestId) return;
+      resetTimer();
+    };
+    const onRenderProcessGone = () => {
+      finish({ ok: false, error: "The control window stopped responding while saving." });
+    };
+    const onClosed = () => {
+      finish({ ok: false, error: "The window closed before saving finished." });
+    };
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      timerGeneration += 1;
       clearTimeout(timer);
       ipcMain.removeListener("app-close-autosave-complete", onAutosaveComplete);
+      ipcMain.removeListener("app-close-autosave-progress", onAutosaveProgress);
+      if (typeof closeAutosaveActivityListeners !== "undefined") {
+        closeAutosaveActivityListeners.delete(onActivity);
+      }
+      mainWindow.webContents?.removeListener?.("render-process-gone", onRenderProcessGone);
+      mainWindow.removeListener?.("closed", onClosed);
       resolve(result);
+    };
+    const resetTimer = () => {
+      if (settled) return;
+      const currentGeneration = ++timerGeneration;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (currentGeneration !== timerGeneration) return;
+        if (typeof hasActiveProjectSave === "function" && hasActiveProjectSave(mainWindow.webContents)) {
+          resetTimer();
+          return;
+        }
+        finish({ ok: false, error: "The save did not finish within 30 seconds." });
+      }, CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS);
     };
     const onAutosaveComplete = (event, result) => {
       if (event.sender !== mainWindow.webContents || result?.requestId !== requestId) return;
@@ -6533,7 +6594,13 @@ function wireMainWindowCloseAutosave(mainWindow) {
         : { ok: false, error: result?.error || "The project could not be saved." });
     };
     ipcMain.on("app-close-autosave-complete", onAutosaveComplete);
-    timer = setTimeout(() => finish({ ok: false, error: "The save did not finish within 30 seconds." }), 30000);
+    ipcMain.on("app-close-autosave-progress", onAutosaveProgress);
+    if (typeof closeAutosaveActivityListeners !== "undefined") {
+      closeAutosaveActivityListeners.add(onActivity);
+    }
+    mainWindow.webContents?.once?.("render-process-gone", onRenderProcessGone);
+    mainWindow.once?.("closed", onClosed);
+    resetTimer();
     try {
       mainWindow.webContents.send("app-close-autosave-requested", requestId);
     } catch (error) {
@@ -6549,6 +6616,7 @@ function wireMainWindowCloseAutosave(mainWindow) {
   mainWindow.on("close", (event) => {
     if (allowMainWindowClose) return;
     if (!mainWindow.webContents || mainWindow.webContents.isDestroyed()) return;
+    if (mainWindow.webContents.isLoadingMainFrame?.()) return;
     event.preventDefault();
     if (closeRequestInProgress) return;
     closeRequestInProgress = true;
@@ -7038,7 +7106,8 @@ function setIPC() {
     enqueueActiveProjectOperation(() => handleDiscardProjectFileOpen(...args)));
   ipcMain.handle("write-project-file", (event, ...args) => {
     assertControlSender(event);
-    return enqueueActiveProjectOperation(() => handleWriteProjectFile(event, ...args));
+    return trackActiveProjectSave(event.sender, () =>
+      enqueueActiveProjectOperation(() => handleWriteProjectFile(event, ...args)));
   });
   let pendingAutosave = null;
   function releaseAutosave(owner) {
@@ -7061,6 +7130,7 @@ function setIPC() {
   }
   ipcMain.handle("begin-autosave-upload", async event => {
     assertAutosaveFrame(event);
+    notifyCloseAutosaveActivity(event.sender);
     pendingAutosave?.abandon();
     const owner = { sender: event.sender, token: randomUUID() };
     owner.abandon = () => {
@@ -7081,6 +7151,7 @@ function setIPC() {
   });
   ipcMain.handle("append-autosave-chunk", (event, token, chunk) => {
     autosaveOwner(event, token);
+    notifyCloseAutosaveActivity(event.sender);
     if (typeof chunk !== "string" || chunk.length > AUTOSAVE_CHUNK_LENGTH) throw new Error("Invalid autosave chunk");
     return mainWorker.call("appendAutosave", { token, chunk });
   });
@@ -7089,14 +7160,15 @@ function setIPC() {
   });
   ipcMain.handle("save-autosave-project-state", (event, token) => {
     const owner = autosaveOwner(event, token);
-    return enqueueActiveProjectOperation(async () => {
-      autosaveOwner(event, token);
-      try {
-        return await handleSaveAutosaveProjectState(token);
-      } finally {
-        releaseAutosave(owner);
-      }
-    });
+    return trackActiveProjectSave(event.sender, () =>
+      enqueueActiveProjectOperation(async () => {
+        autosaveOwner(event, token);
+        try {
+          return await handleSaveAutosaveProjectState(token);
+        } finally {
+          releaseAutosave(owner);
+        }
+      }));
   });
   ipcMain.handle("set-active-project-path", (...args) =>
     enqueueActiveProjectOperation(() => handleSetActiveProjectPath(...args)));

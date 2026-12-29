@@ -22,7 +22,7 @@ function functionSlice(source, first, next) {
   return source.slice(start, end);
 }
 
-function closeHarness(dialogResponses = []) {
+function closeHarness(dialogResponses = [], extraContext = {}) {
   const ipcMain = new EventEmitter();
   const sends = [];
   const prompts = [];
@@ -59,6 +59,7 @@ function closeHarness(dialogResponses = []) {
       timers.set(id, callback);
       return id;
     },
+    ...extraContext,
   };
   const code = functionSlice(mainSource, "function wireMainWindowCloseAutosave(", "function createPreflightDialogWindow(");
   vm.runInNewContext(`${code}\nwireMainWindowCloseAutosave(mainWindow);`, { ...context, mainWindow: window });
@@ -140,6 +141,61 @@ test("Retry Save waits for the new request and ignores a late old reply", async 
   assert.equal(harness.window.destroyed, false);
   harness.ipcMain.emit("app-close-autosave-complete", { sender: harness.window.webContents }, { requestId: retryId, ok: true });
   await settle();
+  assert.equal(harness.window.destroyed, true);
+});
+
+test("close autosave progress resets the 30s inactivity timer", async () => {
+  const harness = closeHarness([1]);
+  harness.window.close();
+  const requestId = harness.sends[0][1];
+  const [firstTimerId, firstTimer] = [...harness.timers.entries()][0];
+  harness.ipcMain.emit("app-close-autosave-progress", { sender: harness.window.webContents }, { requestId, phase: "saving" });
+  assert.equal(harness.timers.has(firstTimerId), false, "progress must clear the previous timer");
+  firstTimer();
+  await settle();
+  assert.equal(harness.prompts.length, 0);
+  harness.ipcMain.emit("app-close-autosave-complete", { sender: harness.window.webContents }, { requestId, ok: true });
+  await settle();
+  assert.equal(harness.window.destroyed, true);
+  assert.equal(harness.timers.size, 0);
+});
+
+test("close autosave waits while a project save is actively running", async () => {
+  let activeSave = true;
+  const harness = closeHarness([1], {
+    hasActiveProjectSave: () => activeSave,
+  });
+  harness.window.close();
+  const [firstTimer] = [...harness.timers.values()];
+  firstTimer();
+  await settle();
+  assert.equal(harness.prompts.length, 0, "must re-arm instead of failing during an active save");
+  assert.equal(harness.timers.size, 1);
+
+  activeSave = false;
+  const [secondTimer] = [...harness.timers.values()];
+  secondTimer();
+  await settle();
+  assert.equal(harness.prompts.length, 1);
+  assert.match(harness.prompts[0].detail, /30 seconds/);
+});
+
+test("close autosave settles immediately if the control renderer crashes", async () => {
+  const harness = closeHarness([1]);
+  harness.window.close();
+  assert.equal(harness.timers.size, 1);
+  harness.window.webContents.emit("render-process-gone");
+  await settle();
+  assert.equal(harness.timers.size, 0);
+  assert.equal(harness.prompts.length, 1);
+  assert.match(harness.prompts[0].detail, /stopped responding/);
+});
+
+test("closing while the main frame is still loading does not block on autosave", () => {
+  const harness = closeHarness();
+  harness.window.webContents.isLoadingMainFrame = () => true;
+  harness.window.close();
+  assert.equal(harness.sends.length, 0);
   assert.equal(harness.window.destroyed, true);
 });
 

@@ -84,7 +84,6 @@ import {
   exportPortableProjectDialog,
   extractAndFilterDroppedMediaPaths,
   firstDroppedProjectPath,
-  flushAutosaveOnClose,
   getLivePreviewDisplayVolume,
   getPreviewControlMediaElement,
   getPreviewCueDisplayVolume,
@@ -142,6 +141,8 @@ import {
   loadedmetadataHandler,
   localTimeStampUpdateIsRunning,
   loopEnabledForLiveMedia,
+  markProjectStartupFailed,
+  markProjectStartupReady,
   markQueueItemMediaUpdate,
   masterPauseState,
   mediaElementLoadedAudioOnly,
@@ -2593,6 +2594,7 @@ async function loadOpMode(mode) {
       setSBFormMediaPlayer();
       installPreviewEventHandlers();
       await initializeProjectLauncher();
+      markProjectStartupReady();
 
       // Drag and drop: the renderer is the OS-level drop target (Electron does
       // not surface drop events to the main process). The renderer only
@@ -2624,21 +2626,10 @@ async function loadOpMode(mode) {
         }
         showGnomeToast("Drop media on the Schedule to use it, or on Media to keep it");
       });
-      on("app-close-autosave-requested", (_event, requestId) => {
-        void flushAutosaveOnClose()
-          .then(() => send("app-close-autosave-complete", { requestId, ok: true }))
-          .catch((err) => {
-            console.error("Close autosave failed:", err);
-            send("app-close-autosave-complete", {
-              requestId,
-              ok: false,
-              error: err?.message || String(err),
-            });
-          });
-      });
 
       console.log("Application initialized successfully");
     } catch (error) {
+      markProjectStartupFailed();
       console.error("Failed to initialize application:", error);
 
       // Show error message to user

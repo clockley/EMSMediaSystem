@@ -137,6 +137,19 @@ let currentProjectCreated = new Date().toISOString();
 // activation so another read cannot discard media that is still in use.
 const projectOpenQueue = createSerializedAsyncQueue();
 let projectSessionRevision = 0;
+let projectStartupState = "pending";
+
+function markProjectStartupReady() {
+  projectStartupState = "ready";
+}
+
+function markProjectStartupFailed() {
+  if (projectStartupState === "pending") projectStartupState = "failed";
+}
+
+function shouldFlushProjectOnClose() {
+  return projectStartupState === "ready" || projectSessionIsActive();
+}
 
 // Public save/export actions share the open transaction. Its preservation step
 // calls the underlying save directly while it already owns the queue.
@@ -1048,6 +1061,11 @@ async function persistAutosave() {
   const session = projectSessionRevision;
   for (;;) {
     const revision = autosaveRevision;
+    const nav = currentAutosaveNavigationSignature();
+    if (autosaveInFlight && autosaveInFlight.session === session) {
+      autosaveInFlight.revision = revision;
+      autosaveInFlight.nav = nav;
+    }
     const superseded = new Error("Autosave changed during capture");
     function checkpoint() {
       if (session !== projectSessionRevision) throw new Error("Project changed during autosave");
@@ -1079,6 +1097,8 @@ async function persistAutosave() {
       upload = null;
       checkpoint();
       committedAutosaveRevision = revision;
+      committedAutosaveSession = session;
+      committedAutosaveNav = nav;
       return;
     } catch (error) {
       if (error !== superseded) throw error;
@@ -1086,6 +1106,26 @@ async function persistAutosave() {
       if (upload) await invoke("discard-autosave-upload", upload).catch(() => {});
     }
   }
+}
+
+let committedAutosaveSession = -1;
+let committedAutosaveNav = "";
+
+function currentAutosaveNavigationSignature() {
+  const mode = typeof currentMode === "number" ? currentMode : -1;
+  const currentId = typeof currentQueueIndex === "number" && currentQueueIndex >= 0
+    ? (mediaQueue[currentQueueIndex]?.id ?? currentQueueIndex)
+    : -1;
+  const previewId = typeof previewCueIndex === "number" && previewCueIndex >= 0
+    ? (mediaQueue[previewCueIndex]?.id ?? previewCueIndex)
+    : -1;
+  const stageDisplay = typeof document !== "undefined"
+    ? (document.getElementById("stageDisplaySelect")?.value || "")
+    : "";
+  const stageProfile = typeof document !== "undefined"
+    ? (document.getElementById("stageProfileSelect")?.value || "")
+    : "";
+  return `${mode}|${currentId}|${previewId}|${stageDisplay}|${stageProfile}`;
 }
 
 async function commitLatestAutosave() {
@@ -1097,10 +1137,15 @@ async function commitLatestAutosave() {
       await autosaveInFlight.completion.catch(() => {});
       continue;
     }
-    autosaveInFlight ??= {
-      session,
-      completion: persistAutosave().finally(() => { autosaveInFlight = null; }),
-    };
+    if (!autosaveInFlight) {
+      autosaveInFlight = {
+        session,
+        revision: autosaveRevision,
+        nav: currentAutosaveNavigationSignature(),
+        completion: null,
+      };
+      autosaveInFlight.completion = persistAutosave().finally(() => { autosaveInFlight = null; });
+    }
     await autosaveInFlight.completion;
   }
 }
@@ -1160,14 +1205,37 @@ async function stampBaselineForQueueItems(items, opts = {}) {
 }
 
 /** Persist pending autosave on app close without re-reading baselines from disk. */
-async function flushAutosaveOnClose() {
-  autosaveRevision++;
+async function flushAutosaveOnClose(opts = {}) {
   if (autosaveWriteTimer !== null) {
     clearTimeout(autosaveWriteTimer);
     autosaveWriteTimer = null;
   }
   const waiters = autosaveWriteWaiters;
   autosaveWriteWaiters = [];
+  opts?.onProgress?.();
+  const nav = currentAutosaveNavigationSignature();
+  if (
+    committedAutosaveSession === projectSessionRevision &&
+    committedAutosaveRevision === autosaveRevision &&
+    committedAutosaveNav === nav &&
+    !autosaveInFlight
+  ) {
+    for (const resolve of waiters) resolve(true);
+    return;
+  }
+  const sameSaveInFlight = Boolean(
+    autosaveInFlight &&
+      autosaveInFlight.session === projectSessionRevision &&
+      autosaveInFlight.revision === autosaveRevision &&
+      autosaveInFlight.nav === nav,
+  );
+  if (
+    !sameSaveInFlight &&
+    committedAutosaveSession === projectSessionRevision &&
+    committedAutosaveRevision === autosaveRevision
+  ) {
+    autosaveRevision++;
+  }
   try {
     await commitLatestAutosave();
     for (const resolve of waiters) resolve(true);
@@ -1572,7 +1640,13 @@ const editProjectBackgroundAudio = forCurrentProject(async (choose) => {
   scheduleAutosaveProjectState();
 });
 
-const flushAfterProjectOperations = () => projectOpenQueue.run(flushAutosaveOnClose);
+const flushAfterProjectOperations = (opts) => {
+  opts?.onProgress?.();
+  return projectOpenQueue.run(() => {
+    opts?.onProgress?.();
+    return flushAutosaveOnClose(opts);
+  });
+};
 const requestProjectSave = forCurrentProject(saveProject);
 const requestProjectSaveAs = forCurrentProject(saveProjectAsDialog);
 const requestStorageModeSave = forCurrentProject(saveCurrentProjectInStorageMode);
@@ -1600,6 +1674,8 @@ export {
   firstDroppedProjectPath,
   flushAfterProjectOperations as flushAutosaveOnClose,
   liveSourceSnapshotFields,
+  markProjectStartupFailed,
+  markProjectStartupReady,
   openProjectByPath,
   openProjectDialog,
   pinQueueMediaSources,
@@ -1620,6 +1696,7 @@ export {
   requestProjectSave as saveProject,
   requestProjectSaveAs as saveProjectAsDialog,
   scheduleAutosaveProjectState,
+  shouldFlushProjectOnClose,
   stampBaselineForQueueItems,
   syncActiveProjectPathToMain,
 };
