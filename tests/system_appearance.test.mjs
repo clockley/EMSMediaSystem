@@ -124,7 +124,7 @@ for (const overrides of [{ platform: "win32" }, { platform: "darwin" }, { env: {
 test("main installs appearance detection before any startup windows and cleans up on quit", async () => {
   const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
   const startup = source.slice(source.indexOf("app.whenReady().then(async () =>"));
-  assert.match(startup, /await installSystemAppearance\(\{ nativeTheme \}\)/);
-  assert.match(startup, /app\.once\("will-quit", disposeSystemAppearance\)/);
-  assert.ok(startup.indexOf("await installSystemAppearance") < startup.indexOf("createWindow"));
+  assert.match(startup, /installSystemAppearance\(\{ nativeTheme \}\)/);
+  assert.match(startup, /app\.once\("will-quit", dispose\)/);
+  assert.ok(startup.indexOf("installSystemAppearance") < startup.indexOf("createWindow"));
 });

@@ -674,6 +674,7 @@ test("pinMediaSource reuses intact staged snapshot before hashing the full sourc
   const context = vm.createContext({
     activeProjectPath: "/proj/show.emproj",
     activeProjectGuid: "guid-1",
+    startMediaStagingMaintenanceOnStartup: () => Promise.resolve(),
     isRemoteMediaPath: () => false,
     isVirtualMediaPath: () => false,
     localFileSystemPathFromMediaPath: (p) => p,

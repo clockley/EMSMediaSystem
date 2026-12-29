@@ -3708,12 +3708,16 @@ async function bootstrapRenderer() {
   await waitForPreloadBridge();
   attachElectronBridge();
   configureOutputHoldBridge();
-  await loadOutputHoldPreferencesFromSettings();
-  await loadActiveThemeFromSettings();
+  const operatingModePromise = invoke("get-setting", "operating-mode");
+  operatingModePromise.catch(() => {});
+  await Promise.all([
+    loadOutputHoldPreferencesFromSettings(),
+    loadActiveThemeFromSettings(),
+  ]);
   installIPCHandler();
   installEvents();
   installBackgroundAudioControls();
-  return invoke("get-setting", "operating-mode").then(loadOpMode);
+  return operatingModePromise.then(loadOpMode);
 }
 
 function setSharedRendererState(patch) {

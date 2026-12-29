@@ -23,8 +23,10 @@ import {
   localPathFromFileUrl,
 } from "../shared/ems-media-url.min.mjs";
 
-let isInitialized = false;
-let initPromise = null;
+let bibleInitialized = false;
+let bibleInitPromise = null;
+let songsInitialized = false;
+let songsInitPromise = null;
 let timeRemainingPort = null;
 let timeRemainingTickListener = null;
 
@@ -85,32 +87,45 @@ ipcRenderer.on("timeRemaining-port", (event) => {
   timeRemainingPort.start?.();
 });
 
-async function initialize() {
-  if (isInitialized) return;
-  if (!initPromise) {
-    initPromise = (async () => {
+async function initializeBible() {
+  if (bibleInitialized) return;
+  if (!bibleInitPromise) {
+    bibleInitPromise = (async () => {
       try {
-        await Promise.all([
-          ipcRenderer.invoke("bible-rpc", "bible.ready", []),
-          ipcRenderer.invoke("songs-rpc", "songs.ready", [])
-        ]);
-        isInitialized = true;
+        await ipcRenderer.invoke("bible-rpc", "bible.ready", []);
+        bibleInitialized = true;
       } catch (err) {
-        initPromise = null;
+        bibleInitPromise = null;
         throw err;
       }
     })();
   }
-  return initPromise;
+  return bibleInitPromise;
+}
+
+async function initializeSongs() {
+  if (songsInitialized) return;
+  if (!songsInitPromise) {
+    songsInitPromise = (async () => {
+      try {
+        await ipcRenderer.invoke("songs-rpc", "songs.ready", []);
+        songsInitialized = true;
+      } catch (err) {
+        songsInitPromise = null;
+        throw err;
+      }
+    })();
+  }
+  return songsInitPromise;
 }
 
 async function callBible(method, params = []) {
-  await initialize();
+  await initializeBible();
   return ipcRenderer.invoke("bible-rpc", method, params);
 }
 
 async function callSongs(method, params = []) {
-  await initialize();
+  await initializeSongs();
   return ipcRenderer.invoke("songs-rpc", method, params);
 }
 
@@ -220,7 +235,7 @@ async function importSongFiles(paths, options = {}) {
 }
 
 const bibleAPI = {
-  waitForReady: () => initialize(),
+  waitForReady: () => initializeBible(),
   getVersions: () => callBible("bible.getVersions"),
   listAllVersions: () => callBible("bible.versions.list", []),
   hasEasyWorshipInstallation: () => callBible("bible.hasEasyWorshipInstallation"),
@@ -256,7 +271,7 @@ const bibleAPI = {
 };
 
 const songsAPI = {
-  waitForReady: () => initialize(),
+  waitForReady: () => initializeSongs(),
   search: (query = "", options = {}) =>
     callSongs("songs.search", [{
       query,
@@ -405,11 +420,3 @@ contextBridge.exposeInMainWorld("windowControls", {
   maximize: () => ipcRenderer.send("maximize-window"),
   onMaximizeChange: (callback) => ipcRenderer.on("maximize-change", callback),
 });
-
-// Freeze objects after initialization
-initialize()
-  .then(() => {
-    Object.freeze(window.electron);
-    Object.freeze(window.windowControls);
-  })
-  .catch(console.error);

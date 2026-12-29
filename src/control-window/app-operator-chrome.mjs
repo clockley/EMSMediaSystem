@@ -2409,54 +2409,7 @@ let takeLiveCueClickBound = false;
 async function loadOpMode(mode) {
   const execute = async () => {
     try {
-          // Show loading indicator
-      const loadingDiv = document.createElement("div");
-      loadingDiv.id = "loading-indicator";
-      loadingDiv.style.cssText = `
-          position: fixed;
-          top: 50%;
-          left: 50%;
-          transform: translate(-50%, -50%);
-          text-align: center;
-          z-index: 10000;
-          color: #5c87b2;
-          font-family: system-ui, -apple-system, sans-serif;
-        `;
-      loadingDiv.innerHTML = `
-          <div class="spinner" style="
-            width: 40px;
-            height: 40px;
-            border: 4px solid #f3f3f3;
-            border-top: 4px solid #5c87b2;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin: 0 auto 10px;
-          "></div>
-          <div>Loading...</div>
-        `;
-
-      // Add spinner animation
-      if (!document.querySelector("#spinner-style")) {
-        const style = document.createElement("style");
-        style.id = "spinner-style";
-        style.textContent = `
-            @keyframes spin {
-              0% { transform: rotate(0deg); }
-              100% { transform: rotate(360deg); }
-            }
-          `;
-        document.head.appendChild(style);
-      }
-
-      document.body.appendChild(loadingDiv);
-
       await waitForPreloadBridge();
-
-      // Wait for DOM to be stable
-      await new Promise((r) => setTimeout(r, 0));
-
-      // Remove loading indicator
-      loadingDiv.remove();
 
       installOperatorSettings();
       document.getElementById("menuNewProject").onclick = newProject;

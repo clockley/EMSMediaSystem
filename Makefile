@@ -78,9 +78,15 @@ else
 endif
 
 JS_FILES := $(patsubst ./%,%,$(JS_FILES))
-JS_FILES := $(filter-out src/control-window/app.js src/Bible.mjs src/wasm_exec.js,$(JS_FILES))
+JS_FILES := $(filter-out src/control-window/app.js src/main-process/main.mjs src/main-process/worker.mjs src/Bible.mjs src/wasm_exec.js,$(JS_FILES))
 APP_BUNDLE_SRC = src/control-window/app.js
 APP_BUNDLE_OUT = $(DERIVED_DIR)/src/app.min.js
+MAIN_BUNDLE_SRC = src/main-process/main.mjs
+MAIN_BUNDLE_OUT = $(DERIVED_DIR)/src/main-process/main.min.mjs
+WORKER_BUNDLE_SRC = src/main-process/worker.mjs
+WORKER_BUNDLE_OUT = $(DERIVED_DIR)/src/main-process/worker.min.mjs
+NODE_BUNDLE_SCRIPT = build-scripts/bundle-node-entry.cjs
+NODE_BUNDLE_DEPS = $(wildcard src/main-process/*.mjs src/shared/*.mjs src/schemas/*.mjs) $(NODE_BUNDLE_SCRIPT) Makefile
 BIBLE_RPC_ROOT = sidecars/bible-rpc
 MEDIA_WATCHER_ROOT = sidecars/media-watcher
 MEDIA_LIBRARY_RPC_ROOT = sidecars/media-library-rpc
@@ -332,7 +338,7 @@ endif
 HTML_PROD_FILES := $(patsubst %.html,$(DERIVED_DIR)/%.prod.html,$(HTML_FILES))
 
 # Corresponding minified files in derived directory
-MINIFIED_JS_FILES := $(patsubst %.js,$(DERIVED_DIR)/%.min.js,$(patsubst %.mjs,$(DERIVED_DIR)/%.min.mjs,$(JS_FILES))) $(APP_BUNDLE_OUT)
+MINIFIED_JS_FILES := $(patsubst %.js,$(DERIVED_DIR)/%.min.js,$(patsubst %.mjs,$(DERIVED_DIR)/%.min.mjs,$(JS_FILES))) $(APP_BUNDLE_OUT) $(MAIN_BUNDLE_OUT) $(WORKER_BUNDLE_OUT)
 
 # Default target
 all: app bible
@@ -945,20 +951,58 @@ $(APP_BUNDLE_OUT): src/shared/pptx-playback.mjs src/shared/pptx-range-reader.mjs
 $(APP_BUNDLE_OUT): $(APP_BUNDLE_SRC) src/control-window/app-renderer.mjs src/control-window/app-song-slides-workspace.mjs src/control-window/app-bible-workspace.mjs src/control-window/app-confidence-monitor.mjs src/control-window/app-network-preview.mjs src/control-window/app-preview-controller.mjs src/control-window/app-project-session.mjs src/control-window/app-schedule-controller.mjs src/control-window/app-presentation-playback.mjs src/control-window/app-live-outputs.mjs src/control-window/app-logo-hold.mjs src/control-window/app-media-loop.mjs src/control-window/app-preview-surfaces.mjs src/control-window/app-operator-chrome.mjs src/control-window/app-media-runtime.mjs src/control-window/app-workspace-shell.mjs src/control-window/app-media-library-workspace.mjs src/shared/async-operation-ownership.mjs src/shared/app-media-utils.mjs src/shared/media-watch-identity.mjs src/shared/preview-audio-tracks.mjs src/shared/ems-media-url.mjs src/shared/app-bible-reference-utils.mjs src/shared/app-bible-scripture-render.mjs src/shared/scripture-presentation-state.mjs src/shared/lower-third-theme.mjs src/shared/app-countdown.mjs src/shared/app-pptx-utils.mjs src/shared/local-video-relay.mjs src/shared/app-controls-utils.mjs src/shared/app-media-loading-utils.mjs src/shared/app-toasts.mjs src/shared/app-output-hold.mjs src/shared/app-ui-templates.mjs src/shared/app-song-utils.mjs src/shared/app-slide-utils.mjs src/shared/playback-transition-coordinator.mjs src/shared/output-compositor.mjs src/shared/output-roles.mjs src/shared/global-navigation-state.mjs src/shared/schedule-item-notes.mjs src/shared/stage-content.mjs src/schemas/ems-slide.types.mjs Makefile | $(DERIVED_DIR)
 ifeq ($(WINDOWS), 1)
 	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
+	@powershell -NoProfile -c "if (Test-Path '$(DERIVED_DIR)/src/app-chunks') { Remove-Item -Recurse -Force -Path '$(DERIVED_DIR)/src/app-chunks' }"
 else
 	@mkdir -p $(dir $@)
+	@rm -rf "$(DERIVED_DIR)/src/app-chunks"
 endif
 	@echo "$(COLOR_YELLOW)Bundling $(APP_BUNDLE_SRC) → $@$(COLOR_RESET)"
 	@$(ESBUILD) "$(APP_BUNDLE_SRC)" \
 		--bundle \
-		--format=iife \
+		--format=esm \
+		--splitting \
 		--platform=browser \
 		--target=chrome120 \
 		--tree-shaking=true \
 		--minify \
 		--legal-comments=none \
 		--drop:debugger \
-		--outfile="$@"
+		--outdir="$(DERIVED_DIR)/src" \
+		--entry-names=app.min \
+		--chunk-names=app-chunks/[name]-[hash]
+
+$(MAIN_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR) $(DERIVED_DIR)/src/main-process/settings.min.mjs $(DERIVED_DIR)/src/main-process/mp4-sync-fix.min.mjs $(DERIVED_DIR)/src/main-process/emproj.min.mjs $(DERIVED_DIR)/src/shared/theme-pack.min.mjs
+ifeq ($(WINDOWS), 1)
+	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
+else
+	@mkdir -p $(dir $@)
+endif
+	@echo "$(COLOR_YELLOW)Checking $(MAIN_BUNDLE_SRC)$(COLOR_RESET)"
+	@$(NODE) --check "$(MAIN_BUNDLE_SRC)"
+	@echo "$(COLOR_YELLOW)Bundling $(MAIN_BUNDLE_SRC) → $@$(COLOR_RESET)"
+	@$(NODE) "$(NODE_BUNDLE_SCRIPT)" \
+		--entry "$(MAIN_BUNDLE_SRC)" \
+		--out "$@" \
+		--external electron \
+		--external electron/main \
+		--external youtubei.js \
+		--external ./settings.min.mjs \
+		--external ./mp4-sync-fix.min.mjs \
+		--external ./emproj.min.mjs \
+		--external ../shared/theme-pack.min.mjs
+
+$(WORKER_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR)
+ifeq ($(WINDOWS), 1)
+	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
+else
+	@mkdir -p $(dir $@)
+endif
+	@echo "$(COLOR_YELLOW)Checking $(WORKER_BUNDLE_SRC)$(COLOR_RESET)"
+	@$(NODE) --check "$(WORKER_BUNDLE_SRC)"
+	@echo "$(COLOR_YELLOW)Bundling $(WORKER_BUNDLE_SRC) → $@$(COLOR_RESET)"
+	@$(NODE) "$(NODE_BUNDLE_SCRIPT)" \
+		--entry "$(WORKER_BUNDLE_SRC)" \
+		--out "$@"
 
 # Keep optional viewer features out of the audience window's startup imports.
 PPTX_VIEWER_FLAGS = --bundle --platform=browser --minify --external:ai --external:y-webrtc --external:y-websocket --external:html2canvas-pro --external:jspdf

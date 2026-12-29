@@ -79,17 +79,9 @@ import { REMOTE_REQUEST_CHANNEL, RemoteService } from "./remote_service.min.mjs"
 import { createRemoteThumbnailService } from "./remote_thumbnails.min.mjs";
 import { ThemeLibrary } from "../shared/theme-manager.min.mjs";
 import { EMS_SAFE_DEFAULT_THEME } from "../shared/theme-resolver.min.mjs";
-import { exportThemePack, importThemePack } from "../shared/theme-pack.min.mjs";
 import { resolveManagedThemeAsset } from "../shared/theme-assets.min.mjs";
 import { isWindowOnConnectedDisplay, isWindowTiled } from "../shared/window-layout.min.mjs";
 import settings from "./settings.min.mjs";
-import {
-  importProjectBackgroundAudio,
-  loadEmprojSnapshot,
-  saveEmprojSnapshot,
-  cleanupExtractedProjectMedia,
-  readEmprojProjectGuid,
-} from "./emproj.min.mjs";
 import { MediaWatcher } from "./media-watcher.min.mjs";
 import { MediaLibraryRpcClient } from "./media-library-rpc-client.min.mjs";
 import { generateVideoPoster } from "./video-poster.min.mjs";
@@ -202,6 +194,7 @@ async function saveEmprojSnapshotOffThread(payload, options) {
 async function importProjectBackgroundAudioOffThread(snapshot, source) {
   const meta = snapshot && typeof snapshot === "object" ? workerSnapshotMeta.get(snapshot) : null;
   if (!meta?.snapshotSessionId && !meta?.extractedRoot) {
+    const { importProjectBackgroundAudio } = await import("./emproj.min.mjs");
     return importProjectBackgroundAudio(snapshot, source);
   }
   return mainWorker.call("importProjectBackgroundAudio", {
@@ -211,11 +204,17 @@ async function importProjectBackgroundAudioOffThread(snapshot, source) {
   });
 }
 
+async function readEmprojProjectGuid(filePath) {
+  const { readEmprojProjectGuid: readGuid } = await import("./emproj.min.mjs");
+  return readGuid(filePath);
+}
+
 async function cleanupExtractedProjectMediaOffThread(snapshot) {
   if (!snapshot || typeof snapshot !== "object") return;
   const meta = workerSnapshotMeta.get(snapshot) || null;
   workerSnapshotMeta.delete(snapshot);
   if (!meta?.snapshotSessionId && !meta?.extractedRoot) {
+    const { cleanupExtractedProjectMedia } = await import("./emproj.min.mjs");
     await cleanupExtractedProjectMedia(snapshot);
     return;
   }
@@ -268,6 +267,10 @@ let allowMainWindowClose = false;
 let acknowledgeAutosaveOnClose = false;
 let quitCleanupStarted = false;
 let quitCleanupComplete = false;
+let appWillQuit = false;
+app.once("will-quit", () => {
+  appWillQuit = true;
+});
 const TIME_REMAINING_PORT_CHANNEL = "timeRemaining-port";
 const pendingProjectOpens = [];
 const bibleRpcClient = new BibleRpcClient({
@@ -729,10 +732,14 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
 
   const cleanup = () => {
     if (timer !== null) clearTimeout(timer);
-    targetWebContents.removeListener("did-finish-load", armTimeout);
+    if (targetWebContents && !targetWebContents.isDestroyed?.()) {
+      targetWebContents.removeListener("did-finish-load", armTimeout);
+    }
     ipcMain.removeListener("audience-output-ready", handleReady);
     ipcMain.removeListener("audience-output-failed", handleFailure);
-    targetWindow.removeListener("closed", handleClosed);
+    if (targetWindow && !targetWindow.isDestroyed?.()) {
+      targetWindow.removeListener("closed", handleClosed);
+    }
   };
   const settle = (callback, value) => {
     if (settled) return;
@@ -860,6 +867,7 @@ function savePreferencesWindowBounds() {
 }
 
 async function checkHelpWindowState() {
+  if (!helpWindow || helpWindow.isDestroyed() || helpWindow.webContents.isDestroyed()) return;
   const bounds = helpWindow.getBounds();
   saveHelpWindowBounds(helpWindow.getNormalBounds());
   const targetScreen = screen.getDisplayMatching(bounds);
@@ -873,6 +881,7 @@ async function checkHelpWindowState() {
 }
 
 async function checkWindowState() {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
   const bounds = win.getBounds();
   saveWindowBounds(win.getNormalBounds());
   const targetScreen = screen.getDisplayMatching(bounds);
@@ -885,12 +894,29 @@ async function checkWindowState() {
   win.webContents.send("window-maximized", isWindowTiled(bounds, targetScreen.bounds));
 }
 
+let deferredStartupWarmupScheduled = false;
+let deferredStartupWarmupTimer = null;
+
+function scheduleDeferredStartupWarmup() {
+  if (deferredStartupWarmupScheduled || quitCleanupStarted) return;
+  deferredStartupWarmupScheduled = true;
+  deferredStartupWarmupTimer = setTimeout(() => {
+    deferredStartupWarmupTimer = null;
+    if (quitCleanupStarted || !win || win.isDestroyed()) return;
+    warmMp4SyncWorker();
+    pptxThumbnailService?.warm();
+  }, 400);
+  deferredStartupWarmupTimer.unref?.();
+}
+
 function lateInit() {
+  if (!win || win.isDestroyed()) return;
   measurePerformance(
     "Setting window aspect ratio",
     win.setAspectRatio.bind(win, 1.778),
   );
   win.show();
+  scheduleDeferredStartupWarmup();
 }
 
 let stageStartupRestoreAttempted = false;
@@ -910,15 +936,21 @@ function restoreStageOutputAtStartup() {
 }
 
 function handleMaximizeChange(isMaximized) {
+  if (!win || win.isDestroyed()) return;
   saveWindowBounds(win.getNormalBounds());
   win.setBackgroundColor("#00000000");
-  win?.webContents.send("maximize-change", isMaximized);
+  if (!win.webContents.isDestroyed()) {
+    win.webContents.send("maximize-change", isMaximized);
+  }
 }
 
 function handleMaximizeChangeHelpWindow(isMaximized) {
+  if (!helpWindow || helpWindow.isDestroyed()) return;
   saveHelpWindowBounds(helpWindow.getNormalBounds());
   helpWindow.setBackgroundColor("#00000000");
-  helpWindow?.webContents.send("maximize-change", isMaximized);
+  if (!helpWindow.webContents.isDestroyed()) {
+    helpWindow.webContents.send("maximize-change", isMaximized);
+  }
 }
 
 let identifyDisplayBadges = [];
@@ -982,6 +1014,8 @@ function createWindow() {
   win.webContents.on("did-finish-load", installTimeRemainingMessagePort);
   win.on("maximize", handleMaximizeChange.bind(null, true));
   win.on("unmaximize", handleMaximizeChange.bind(null, false));
+  win.on("move", checkWindowState);
+  win.on("resize", checkWindowState);
   wireMainWindowCloseAutosave(win);
 
   win.on("closed", () => {
@@ -5721,6 +5755,18 @@ async function verifyAndRegisterStagedSnapshot(
   });
 }
 
+let startupStagingMaintenancePromise = null;
+
+function startMediaStagingMaintenanceOnStartup() {
+  if (!startupStagingMaintenancePromise) {
+    if (quitCleanupStarted) return Promise.resolve();
+    startupStagingMaintenancePromise = maintainMediaStagingIndexOnStartup().catch((err) => {
+      console.error("media staging index maintenance failed:", err);
+    });
+  }
+  return startupStagingMaintenancePromise;
+}
+
 async function maintainMediaStagingIndexOnStartup() {
   await mainWorker.call("maintainMediaStagingIndexOnStartup", {
     stagingDir: mediaStagingDir(),
@@ -5738,6 +5784,7 @@ async function reconcileStagingForProject({
   protectedSnapshotIds,
   detectProtected = true,
 }) {
+  startMediaStagingMaintenanceOnStartup();
   await mainWorker.call("reconcileStagingForProject", {
     projectGuid,
     projectPath: typeof (projectPath || activeProjectPath) === "string"
@@ -5893,6 +5940,7 @@ async function getSessionMediaStagingCapability() {
     );
   }
   const cacheKey = `${stagingInfo.dev}:${filesystem}`;
+  await startMediaStagingMaintenanceOnStartup();
   if (!stagingCapabilityCache.has(cacheKey)) {
     let probe = stagingCapabilityProbes.get(cacheKey);
     if (!probe) {
@@ -6115,6 +6163,7 @@ async function tryResolvePreservedStagedPin({
 }
 
 async function pinMediaSource(payload = {}) {
+  startMediaStagingMaintenanceOnStartup();
   const rawPath =
     typeof payload?.path === "string"
       ? payload.path
@@ -6325,6 +6374,7 @@ async function pinMediaSource(payload = {}) {
 }
 
 async function resolveStagedMediaPath(payload = {}) {
+  startMediaStagingMaintenanceOnStartup();
   if (typeof payload === "string") {
     return localFileSystemPathFromMediaPath(payload);
   }
@@ -6548,6 +6598,7 @@ async function handlePreflightCheckMedia(_, items) {
 function wireMainWindowCloseAutosave(mainWindow) {
   const CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS = 30000;
   const MAX_STALLED_ACTIVE_SAVE_EXTENSIONS = 10;
+  const contents = mainWindow.webContents;
   allowMainWindowClose = false;
   if (typeof acknowledgeAutosaveOnClose !== "undefined") {
     acknowledgeAutosaveOnClose = false;
@@ -6557,13 +6608,21 @@ function wireMainWindowCloseAutosave(mainWindow) {
   const onWindowRendererGone = () => {
     rendererGone = true;
   };
-  mainWindow.webContents?.on?.("render-process-gone", onWindowRendererGone);
+  contents?.on?.("render-process-gone", onWindowRendererGone);
   mainWindow.once?.("closed", () => {
-    mainWindow.webContents?.removeListener?.("render-process-gone", onWindowRendererGone);
+    if (contents && !contents.isDestroyed?.()) {
+      contents.removeListener?.("render-process-gone", onWindowRendererGone);
+    }
   });
 
   const requestAutosave = () => {
-    if (rendererGone || mainWindow.webContents?.isCrashed?.()) {
+    if (
+      rendererGone ||
+      mainWindow.isDestroyed?.() ||
+      !contents ||
+      contents.isDestroyed?.() ||
+      contents.isCrashed?.()
+    ) {
       return Promise.resolve({ ok: false, error: "The control window stopped responding while saving." });
     }
     return new Promise((resolve) => {
@@ -6573,10 +6632,10 @@ function wireMainWindowCloseAutosave(mainWindow) {
       let timerGeneration = 0;
       let stalledActiveSaveExtensions = 0;
       const onActivity = (sender) => {
-        if (sender === mainWindow.webContents) resetTimer();
+        if (sender === contents) resetTimer();
       };
       const onAutosaveProgress = (event, payload) => {
-        if (event.sender !== mainWindow.webContents || payload?.requestId !== requestId) return;
+        if (event.sender !== contents || payload?.requestId !== requestId) return;
         resetTimer();
       };
       const onRenderProcessGone = () => {
@@ -6596,8 +6655,12 @@ function wireMainWindowCloseAutosave(mainWindow) {
         if (typeof closeAutosaveActivityListeners !== "undefined") {
           closeAutosaveActivityListeners.delete(onActivity);
         }
-        mainWindow.webContents?.removeListener?.("render-process-gone", onRenderProcessGone);
-        mainWindow.removeListener?.("closed", onClosed);
+        if (contents && !contents.isDestroyed?.()) {
+          contents.removeListener?.("render-process-gone", onRenderProcessGone);
+        }
+        if (!mainWindow.isDestroyed?.()) {
+          mainWindow.removeListener?.("closed", onClosed);
+        }
         resolve(result);
       };
       const resetTimer = ({ fromStallExtension = false } = {}) => {
@@ -6609,7 +6672,7 @@ function wireMainWindowCloseAutosave(mainWindow) {
           if (currentGeneration !== timerGeneration) return;
           if (
             typeof hasActiveProjectSave === "function" &&
-            hasActiveProjectSave(mainWindow.webContents) &&
+            hasActiveProjectSave(contents) &&
             stalledActiveSaveExtensions < MAX_STALLED_ACTIVE_SAVE_EXTENSIONS
           ) {
             stalledActiveSaveExtensions += 1;
@@ -6620,7 +6683,7 @@ function wireMainWindowCloseAutosave(mainWindow) {
         }, CLOSE_AUTOSAVE_IDLE_TIMEOUT_MS);
       };
       const onAutosaveComplete = (event, result) => {
-        if (event.sender !== mainWindow.webContents || result?.requestId !== requestId) return;
+        if (event.sender !== contents || result?.requestId !== requestId) return;
         finish(result?.ok === true
           ? { ok: true, skipped: result?.skipped === true }
           : { ok: false, error: result?.error || "The project could not be saved." });
@@ -6630,11 +6693,11 @@ function wireMainWindowCloseAutosave(mainWindow) {
       if (typeof closeAutosaveActivityListeners !== "undefined") {
         closeAutosaveActivityListeners.add(onActivity);
       }
-      mainWindow.webContents?.once?.("render-process-gone", onRenderProcessGone);
+      contents?.once?.("render-process-gone", onRenderProcessGone);
       mainWindow.once?.("closed", onClosed);
       resetTimer();
       try {
-        mainWindow.webContents.send("app-close-autosave-requested", requestId);
+        contents.send("app-close-autosave-requested", requestId);
       } catch (error) {
         finish({ ok: false, error: error?.message || String(error) });
       }
@@ -6651,8 +6714,8 @@ function wireMainWindowCloseAutosave(mainWindow) {
 
   mainWindow.on("close", (event) => {
     if (allowMainWindowClose) return;
-    if (!mainWindow.webContents || mainWindow.webContents.isDestroyed()) return;
-    if (mainWindow.webContents.isLoadingMainFrame?.()) return;
+    if (!contents || contents.isDestroyed?.()) return;
+    if (contents.isLoadingMainFrame?.()) return;
     event.preventDefault();
     if (closeRequestInProgress) return;
     closeRequestInProgress = true;
@@ -6674,6 +6737,7 @@ function wireMainWindowCloseAutosave(mainWindow) {
           cancelId: 1,
           noLink: true,
         });
+        if (mainWindow.isDestroyed()) return;
         if (choice.response === 0) continue;
         if (choice.response === 2) finishClose(false);
         return;
@@ -7849,6 +7913,7 @@ function setIPC() {
       ? await dialog.showOpenDialog(parent, dialogOptions)
       : await dialog.showOpenDialog(dialogOptions);
     if (selected.canceled || !selected.filePaths[0]) return { canceled: true };
+    const { importThemePack } = await import("../shared/theme-pack.min.mjs");
     return { canceled: false, ...(await importThemePack(selected.filePaths[0], themeLibrary, { conflict: "copy" })) };
   });
   ipcMain.handle("themes:export", async (event, id) => {
@@ -7861,6 +7926,7 @@ function setIPC() {
       : await dialog.showSaveDialog(dialogOptions);
     if (selected.canceled || !selected.filePath) return { canceled: true };
     const themeDir = id === EMS_SAFE_DEFAULT_THEME.id ? path.join(app.getPath("userData"), "themes", id) : themeLibrary.themeDir(id);
+    const { exportThemePack } = await import("../shared/theme-pack.min.mjs");
     await exportThemePack({ theme, themeDir, destination: selected.filePath, app: { name: app.getName(), version: app.getVersion() } });
     return { canceled: false, filePath: selected.filePath };
   });
@@ -7962,6 +8028,10 @@ app.on("before-quit", (event) => {
     return;
   }
   quitCleanupStarted = true;
+  if (deferredStartupWarmupTimer) {
+    clearTimeout(deferredStartupWarmupTimer);
+    deferredStartupWarmupTimer = null;
+  }
   pptxThumbnailService?.destroy();
   bibleService.close();
   authService.close();
@@ -7995,13 +8065,17 @@ app.whenReady().then(async () => {
   powerMonitor.on("resume", () => void bibleService.checkWebCache());
   if (!gotSingleInstanceLock) return;
   await settingsReady;
-  const disposeSystemAppearance = await installSystemAppearance({ nativeTheme });
-  app.once("will-quit", disposeSystemAppearance);
+  const systemAppearancePromise = installSystemAppearance({ nativeTheme })
+    .then((dispose) => {
+      if (quitCleanupStarted || appWillQuit) dispose();
+      else app.once("will-quit", dispose);
+    })
+    .catch((err) => {
+      console.error("Failed to install system appearance:", err);
+    });
+  void systemAppearancePromise;
   await purgeEmbeddedAutosaveProjectState().catch((err) => {
     console.error("failed to purge embedded autosave project state:", err);
-  });
-  await maintainMediaStagingIndexOnStartup().catch((err) => {
-    console.error("media staging index maintenance failed:", err);
   });
   const startupProjectPath = firstProjectPathFromArgv(process.argv.slice(1));
   if (startupProjectPath && !pendingProjectOpens.some(request => request.filePath === startupProjectPath)) {
@@ -8027,9 +8101,6 @@ app.whenReady().then(async () => {
     nativeFileFetch: (fileUrl, init) =>
       electronNet.fetch(fileUrl, { ...init, bypassCustomProtocolHandlers: true }),
   });
-  await installEmsMediaProtocol(session.defaultSession, emsMediaProtocolHandler);
-  await installEmsMediaProtocol(mediaPresentationSession, emsMediaProtocolHandler);
-  warmMp4SyncWorker();
   pptxThumbnailService = createPptxThumbnailService({
     app,
     devRoot: derivedRoot,
@@ -8038,9 +8109,12 @@ app.whenReady().then(async () => {
     accessToken: emsMediaAccessToken,
     pathForId: emsMediaPathRegistry.pathForId,
   });
-  await installEmsThumbnailProtocol(session.defaultSession, emsThumbnailProtocolHandler);
-  await installEmsThumbnailProtocol(mediaPresentationSession, emsThumbnailProtocolHandler);
-  pptxThumbnailService.warm();
+  await Promise.all([
+    installEmsMediaProtocol(session.defaultSession, emsMediaProtocolHandler),
+    installEmsMediaProtocol(mediaPresentationSession, emsMediaProtocolHandler),
+    installEmsThumbnailProtocol(session.defaultSession, emsThumbnailProtocolHandler),
+    installEmsThumbnailProtocol(mediaPresentationSession, emsThumbnailProtocolHandler),
+  ]);
 
   // Many googlevideo URLs expect a YouTube Referer; hls.js / dash.js XHRs
   // do not send one by default.
@@ -8179,6 +8253,7 @@ app.whenReady().then(async () => {
   );
   if (quitCleanupStarted) return;
   measurePerformance("Creating window", createWindow);
+  startMediaStagingMaintenanceOnStartup();
   app.on("activate", () => {
     if (!win && !quitCleanupStarted) measurePerformance("Creating window on activate", createWindow);
   });
@@ -8188,9 +8263,6 @@ app.whenReady().then(async () => {
       `Application ready in ${(appReadyTime - appStartTime).toFixed(2)} ms`,
     );
   }
-
-  win.on("move", checkWindowState);
-  win.on("resize", checkWindowState);
 
   const onDisplayChange = () => { void handleDisplayChange().catch(console.error); };
   screen.on("display-added", onDisplayChange);

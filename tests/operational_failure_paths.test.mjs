@@ -252,6 +252,95 @@ test("skipped close and Exit Without Saving do not acknowledge lastClosedAutosav
   }
 });
 
+test("wireMainWindowCloseAutosave does not touch destroyed webContents getter on closed", async () => {
+  const code = functionSlice(mainSource, "function wireMainWindowCloseAutosave(", "function createPreflightDialogWindow(");
+
+  // Scenario 1: Normal close finishes and emits "closed" after BrowserWindow is destroyed.
+  {
+    const ipcMain = new EventEmitter();
+    const contents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => true,
+      send: () => {},
+    });
+    const win = new EventEmitter();
+    win.destroyed = false;
+    win.isDestroyed = () => win.destroyed;
+    Object.defineProperty(win, "webContents", {
+      get() {
+        if (win.destroyed) throw new TypeError("Object has been destroyed");
+        return contents;
+      },
+    });
+    win.close = () => {
+      let prevented = false;
+      win.emit("close", { preventDefault: () => { prevented = true; } });
+      if (!prevented) {
+        win.destroyed = true;
+        win.emit("closed");
+      }
+    };
+    const sandbox = {
+      allowMainWindowClose: false,
+      clearTimeout() {},
+      console,
+      dialog: { showMessageBox: async () => ({ response: 2 }) },
+      ipcMain,
+      randomUUID: () => "req-destroyed-1",
+      setTimeout: () => 1,
+      mainWindow: win,
+    };
+    vm.runInNewContext(`${code}\nwireMainWindowCloseAutosave(mainWindow);`, sandbox);
+    contents.isDestroyed = () => false;
+    win.close();
+    ipcMain.emit("app-close-autosave-complete", { sender: contents }, { requestId: "req-destroyed-1", ok: true });
+    await settle();
+    assert.equal(win.destroyed, true);
+  }
+
+  // Scenario 2: Window closes / emits "closed" while an autosave request is still in flight.
+  {
+    const ipcMain = new EventEmitter();
+    const contents = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      send: () => {},
+    });
+    const win = new EventEmitter();
+    win.destroyed = false;
+    win.isDestroyed = () => win.destroyed;
+    Object.defineProperty(win, "webContents", {
+      get() {
+        if (win.destroyed) throw new TypeError("Object has been destroyed");
+        return contents;
+      },
+    });
+    win.close = () => {
+      let prevented = false;
+      win.emit("close", { preventDefault: () => { prevented = true; } });
+      if (!prevented) {
+        win.destroyed = true;
+        win.emit("closed");
+      }
+    };
+    const sandbox = {
+      allowMainWindowClose: false,
+      clearTimeout() {},
+      console,
+      dialog: { showMessageBox: async () => ({ response: 1 }) },
+      ipcMain,
+      randomUUID: () => "req-destroyed-2",
+      setTimeout: () => 1,
+      mainWindow: win,
+    };
+    vm.runInNewContext(`${code}\nwireMainWindowCloseAutosave(mainWindow);`, sandbox);
+    win.close();
+    // Simulate OS destroying the window while autosave IPC is still pending.
+    win.destroyed = true;
+    contents.isDestroyed = () => true;
+    assert.doesNotThrow(() => win.emit("closed"));
+    await settle();
+  }
+});
+
 test("stalled active saves eventually time out after bounded extensions and progress resets the bound", async () => {
   const harness = closeHarness([1], {
     hasActiveProjectSave: () => true,
