@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
+import { appPageUrl } from "../src/main-process/app-protocol.mjs";
 
 const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
 
@@ -81,6 +82,16 @@ test("a cold page load leaves a full media startup deadline and all exit paths c
   ipcMain.emit("audience-output-ready", { sender }, { playbackId: "expected" });
   assert.equal((await cold.promise).playbackId, "expected");
   assertClean();
+  const readyFirst = start();
+  ipcMain.emit("audience-output-ready", { sender }, { playbackId: "expected" });
+  sender.emit("did-finish-load");
+  assert.equal((await readyFirst.promise).playbackId, "expected");
+  assertClean();
+  const stuckNavigation = start();
+  ipcMain.emit("audience-output-ready", { sender }, { playbackId: "expected" });
+  t.mock.timers.tick(60000);
+  await assert.rejects(stuckNavigation.promise, /timed out/);
+  assertClean();
   const failed = start();
   ipcMain.emit("audience-output-failed", { sender }, { playbackId: "expected", message: "bad file" });
   await assert.rejects(failed.promise, /bad file/);
@@ -111,11 +122,11 @@ test("audience replacements serialize close and creation, and recover after a fa
       setImmediate(() => this.destroy());
     }
     destroy() { this.destroyed = true; this.emit("closed"); }
-    async loadFile() { if (this.id === 2) throw new Error("load failed"); }
+    async loadURL() { if (this.id === 2) throw new Error("load failed"); }
     setBounds() {}
   }
   const state = vm.createContext({
-    path, derivedSrcDir: "/derived/src", mediaPresentationSession: {},
+    path, derivedSrcDir: "/derived/src", mediaPresentationSession: {}, appPageUrl,
     mediaWindow: new Window(), mediaWindowCreatePromise: null, BrowserWindow: Window,
     win: null, audienceLayerCommands: new Map(), outputLayerRevisions: new Map(),
     audienceContentKind: "none", randomUUID: () => "session", hasActiveAlerts: () => false,
@@ -138,3 +149,48 @@ test("audience replacements serialize close and creation, and recover after a fa
   assert.equal(await last, 4);
   assert.deepEqual(windows.filter(win => !win.destroyed).map(win => win.id), [4]);
 });
+
+for (const handler of ["handleCreateMediaWindow", "handleCreateLowerThirdWindow"]) {
+  test(`${handler} releases the queue on a bootstrap failure during navigation`, async () => {
+    const firstLoad = Promise.withResolvers();
+    const windows = [];
+    class Window extends EventEmitter {
+      constructor() {
+        super();
+        windows.push(this);
+        this.id = windows.length;
+      }
+      setIgnoreMouseEvents() {}
+      isDestroyed() { return Boolean(this.destroyed); }
+      destroy() { this.destroyed = true; this.emit("closed"); }
+      loadURL(url) {
+        assert.equal(url, "ems-app://app/derived/src/media-window/media.prod.html");
+        return this.id === 1 ? firstLoad.promise : Promise.resolve();
+      }
+    }
+    const state = vm.createContext({
+      path, derivedSrcDir: "/derived/src", mediaPresentationSession: {}, appPageUrl,
+      mediaWindow: null, lowerThirdWindow: null, win: null, BrowserWindow: Window,
+      mediaWindowCreatePromise: null, lowerThirdWindowCreatePromise: null,
+      audienceLayerCommands: new Map(), outputLayerRevisions: new Map(), randomUUID: () => "session",
+      resolveDisplaySelection: value => ({ display: {}, value }),
+      fullscreenWindowBoundsForDisplay: () => ({}), measurePerformance: (_label, action) => action(),
+      additionalArgumentValue() {}, configureAudiencePeek() {}, applyMediaWindowPresentationMode() {},
+      installTimeRemainingMessagePort() {}, publishOutputStatus() {}, stopMediaPlaybackPowerHint() {},
+      settings: { set: async () => {} },
+      waitForAudienceOutputBootstrap: target => ({
+        promise: target.id === 1 ? Promise.reject(new Error("startup timed out")) : Promise.resolve(),
+        cancel() {},
+      }),
+    });
+    vm.runInContext(source.match(new RegExp(`^async function ${handler}\\([\\s\\S]*?^}`, "m"))[0], state);
+    const first = state[handler](null, {}, "display");
+    const next = state[handler](null, {}, "display");
+    await assert.rejects(first, /startup timed out/);
+    assert.equal(windows[0].isDestroyed(), true);
+    assert.equal(await next, 2);
+    firstLoad.reject(new Error("late navigation error"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(windows[1].isDestroyed(), false);
+  });
+}

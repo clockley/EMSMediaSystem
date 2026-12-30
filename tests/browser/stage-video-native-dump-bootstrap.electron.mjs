@@ -12,7 +12,7 @@ assert.ok(process.argv.includes("--native-dump"), "Diagnostic bootstrap requires
 assert.ok(reportDir && path.isAbsolute(reportDir) && profile && path.isAbsolute(profile), "Owned diagnostic paths required");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 assert.equal(pkg.name, "emsmediasystem");
-assert.equal(pkg.main, "derived/src/main-process/main.min.mjs");
+assert.equal(pkg.main, "derived/src/main-process/bootstrap.min.mjs");
 assert.equal(app.isReady(), false, "Crashpad must precede production ready handlers");
 process.chdir(root);
 app.setAppPath(root);

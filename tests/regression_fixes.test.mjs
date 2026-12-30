@@ -42,9 +42,9 @@ test("output windows install cleanup before loading their renderer", async () =>
   const stageStart = source.indexOf("async function createStageWindow");
   assert.ok(stageStart >= 0, "stage creation implementation exists behind the serialized wrapper");
   const stage = source.slice(source.indexOf("const created = new BrowserWindow", stageStart), source.indexOf("function handleStageOutputCommand"));
-  assert.ok(audience.indexOf('once("closed"') < audience.indexOf("await createdMediaWindow.loadFile"));
-  assert.ok(lowerThird.indexOf('once("closed"') < lowerThird.indexOf("await createdLowerThirdWindow.loadFile"));
-  assert.ok(stage.indexOf('once("closed"') < stage.indexOf("await created.loadFile"));
+  for (const creation of [audience, lowerThird, stage]) {
+    assert.match(creation, /\.once\("closed"[\s\S]*?\.loadURL\(/);
+  }
   assert.match(audience, /catch \(error\)[\s\S]*createdMediaWindow\.destroy\(\)[\s\S]*throw error/);
   assert.match(lowerThird, /catch \(error\)[\s\S]*createdLowerThirdWindow\.destroy\(\)[\s\S]*throw error/);
   assert.match(stage, /catch \(error\)[\s\S]*created\.destroy\(\)[\s\S]*throw error/);

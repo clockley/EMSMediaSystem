@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
+import { appPageUrl } from "../src/main-process/app-protocol.mjs";
 import { sanitizeStageContentPayload, stageDeckKey } from "../src/main-process/stage-item-media.mjs";
 import {
   applyOutputCommand,
@@ -104,6 +105,7 @@ function harness() {
         return "ems-media://test/registered/deck.pptx";
       },
     },
+    appPageUrl,
   };
   s.sanitizeStageContentPayload = (...args) => {
     s.sanitizeCalls += 1;
@@ -138,7 +140,7 @@ function harness() {
     setBounds(bounds) { this.bounds = bounds; }
     getBounds() { return this.bounds || this.options; }
     setFullScreen() {}
-    loadFile(file) { this.loadedFile = file; return this.load.promise; }
+    loadURL(url) { this.loadedUrl = url; return this.load.promise; }
     destroy() { this.destroyed = true; this.emit("closed"); }
     close() { this.destroy(); }
   };
@@ -197,7 +199,7 @@ test("overlapping stage creation waits for loading and serializes display prefer
   let secondDone = false;
   const second = s.handleCreateStageWindow(null, "second").then((result) => { secondDone = true; return result; });
   await flush();
-  assert.equal(s.settingsRequests.length, 0, "no preference writes before loadFile completes");
+  assert.equal(s.settingsRequests.length, 0, "no preference writes before loadURL completes");
   assert.equal(secondDone, false);
   const write = await s.loadSettings();
   await flush();
@@ -247,6 +249,35 @@ test("failed loading rejects its caller but does not poison queued stage creatio
   assert.equal(s.savedSettings.stageDisplay, "second");
 });
 
+test("a stage closed during navigation cannot commit its display on a late load", async () => {
+  const s = harness();
+  const opening = s.handleCreateStageWindow(null, "first");
+  const created = s.stageWindow;
+  const replacement = s.handleCreateStageWindow(null, "second");
+  created.close();
+  await assert.rejects(opening, /closed while it was loading/);
+  await flush();
+  const current = s.stageWindow;
+  assert.ok(current && current !== created);
+  created.load.resolve();
+  await flush();
+  assert.equal(s.settingsRequests.length, 0);
+  assert.equal(s.stageWindow, current);
+  await s.finish(replacement);
+  assert.equal(s.savedSettings.stageDisplay, "second");
+});
+
+test("a closed stage cannot acknowledge a display move after its write finishes", async () => {
+  const s = harness();
+  await s.finish(s.handleCreateStageWindow(null, "first"));
+  const moving = s.handleCreateStageWindow(null, "second");
+  await flush();
+  s.stageWindow.close();
+  s.settingsRequests[1].resolve();
+  await assert.rejects(moving, /closed while changing displays/);
+  assert.equal(s.stageWindow, null);
+});
+
 test("failed preference write releases the display queue for a later selection", async () => {
   const s = harness();
   const first = s.handleSetStageDisplayIndex(null, "first");
@@ -268,7 +299,7 @@ test("creation seeds saved content/widgets before load and readiness/reload neve
   const saved = new Map(s.stageLayerCommands);
   const opening = s.handleCreateStageWindow(null, "secondary");
   assert.notEqual(s.stageSessionId, "previous-session");
-  assert.ok(s.stageWindow.loadedFile, "loadFile is pending");
+  assert.ok(s.stageWindow.loadedUrl, "loadURL is pending");
   assert.deepEqual([...s.stageLayerCommands.keys()], ["content", "widgets"]);
   assert.equal(s.outputLayerRevisions.has("stage:alert"), false);
   assert.equal(s.outputLayerRevisions.has("stage:privateMessage"), false);
@@ -301,7 +332,7 @@ test("creation seeds saved content/widgets before load and readiness/reload neve
   assert.deepEqual(s.replay(), commands, "reload replays the same cached commands without new revisions");
 });
 
-for (const phase of ["loadFile", "settings"]) {
+for (const phase of ["loadURL", "settings"]) {
   test(`new content and widgets during deferred ${phase} survive creation and reload`, async () => {
     const s = harness();
     seedSavedLayers(s);

@@ -16,6 +16,7 @@ import {
   SLIDE_TRANSITION_NONE,
 } from "../src/shared/app-media-utils.mjs";
 import { createSerializedAsyncQueue } from "../src/shared/async-operation-ownership.mjs";
+import { appCssUrl } from "../src/shared/app-local-url.mjs";
 import {
   configureOutputHold,
   resetAudienceOutputHold,
@@ -1321,6 +1322,7 @@ test("text background media waits for decode on new background URLs while shared
     scheduleStableTextPresentationRefit() {},
     applyTextPresentationTransition() {},
     resetTextBackgroundVideo() {},
+    appCssUrl,
   });
   for (const name of [
     "awaitProjectionImageReady",

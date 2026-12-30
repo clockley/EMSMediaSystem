@@ -400,6 +400,13 @@ export function localPathToFileUrl(filePath) {
   return normalized.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`;
 }
 
+// Slide and theme assets may already carry a registered or remote URL.
+// Only encode native paths, including literal #, ? and % in filenames.
+export function mediaAssetUrl(value) {
+  if (typeof value !== "string" || !value) return "";
+  return /^(?:[a-z][a-z\d+.-]*:\/\/|blob:|data:)/i.test(value) ? value : localPathToFileUrl(value);
+}
+
 /**
  * Synchronous bridge to the main-process opaque media registry. Until a
  * renderer configures it, every local path keeps mapping to file://.

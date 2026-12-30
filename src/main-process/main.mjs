@@ -20,8 +20,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 // media hashing from stalling foreground ems-media:// Range reads.
 process.env.UV_THREADPOOL_SIZE ||= "8";
 
-//import { enableCompileCache } from 'module';
-//process.env.NODE_COMPILE_CACHE = enableCompileCache().directory;
 import {
   app,
   BrowserWindow,
@@ -127,6 +125,13 @@ import {
 } from "./stage-item-media.min.mjs";
 import { sanitizeStageLocalMedia } from "./stage-local-media.min.mjs";
 import {
+  EMS_APP_SCHEME,
+  EMS_APP_SCHEME_PRIVILEGES,
+  appPageUrl,
+  createEmsAppProtocolHandler,
+  installEmsAppProtocol,
+} from "./app-protocol.min.mjs";
+import {
   clearEmsMediaFileHandlePools,
   createEmsMediaAccessToken,
   createEmsMediaPathRegistry,
@@ -164,11 +169,15 @@ const derivedSrcDir = path.dirname(import.meta.dirname);
 const derivedRoot = path.dirname(derivedSrcDir);
 const mainWorker = createMainWorkerClient({
   utilityProcess,
-  workerPath: path.join(derivedSrcDir, "main-process", "worker.min.mjs"),
+  workerPath: path.join(derivedSrcDir, "main-process", "worker-bootstrap.min.mjs"),
   getEnv: () => ({
     ...process.env,
     EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
     EMS_DERIVED_ROOT: derivedRoot,
+    // enableCompileCache adds the Node version suffix in each process.
+    EMS_COMPILE_CACHE_DIR: process.env.APPIMAGE
+      ? ""
+      : path.join(app.getPath("userData"), "compile-cache"),
   }),
 });
 const workerSnapshotMeta = new WeakMap();
@@ -246,7 +255,6 @@ let helpWindow = null;
 let pptxThumbnailService = null;
 let preflightDialogWindow = null;
 const PREFLIGHT_DIALOG_IPC_CHANNEL = "preflight-dialog-response";
-let preflightDialogResponseListener = null;
 let preferencesWindow = null;
 let copyrightWindow = null;
 let themeManagerWindow = null;
@@ -569,7 +577,9 @@ app.commandLine.appendSwitch("disable-ipv6");
 // fails with PIPELINE_ERROR_DECODE when it seeks to one). Scheme privileges
 // must be registered before `app.whenReady`. Per-launch, unguessable media IDs
 // keep native paths out of URLs and limit the handler to registered resources.
-registerEmsMediaSchemePrivileges(protocol);
+registerEmsMediaSchemePrivileges(protocol, [
+  { scheme: EMS_APP_SCHEME, privileges: { ...EMS_APP_SCHEME_PRIVILEGES } },
+]);
 let emsMediaBroadcastReady = false;
 function broadcastEmsMediaEntries(entries, excludeSender = null) {
   if (!emsMediaBroadcastReady || !Array.isArray(entries) || entries.length === 0) return;
@@ -726,6 +736,8 @@ function additionalArgumentValue(args, prefix) {
 function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
   const targetWebContents = targetWindow.webContents;
   let settled = false;
+  let pageLoaded = false;
+  let readyPayload = null;
   let timer = null;
   let resolvePromise;
   let rejectPromise;
@@ -733,7 +745,7 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
   const cleanup = () => {
     if (timer !== null) clearTimeout(timer);
     if (targetWebContents && !targetWebContents.isDestroyed?.()) {
-      targetWebContents.removeListener("did-finish-load", armTimeout);
+      targetWebContents.removeListener("did-finish-load", handleLoaded);
     }
     ipcMain.removeListener("audience-output-ready", handleReady);
     ipcMain.removeListener("audience-output-failed", handleFailure);
@@ -752,7 +764,15 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
     (!expectedPlaybackId || payload?.playbackId === expectedPlaybackId);
   const handleReady = (event, payload) => {
     if (!payloadMatches(event, payload)) return;
-    settle(resolvePromise, payload || {});
+    // IPC can arrive before the page's remaining resources finish loading.
+    // Keep the navigation deadline and close listener until both are ready.
+    readyPayload = payload || {};
+    if (pageLoaded) settle(resolvePromise, readyPayload);
+  };
+  const handleLoaded = () => {
+    pageLoaded = true;
+    if (readyPayload) settle(resolvePromise, readyPayload);
+    else armTimeout();
   };
   const handleFailure = (event, payload) => {
     if (!payloadMatches(event, payload)) return;
@@ -779,7 +799,7 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
     targetWindow.on("closed", handleClosed);
     // A cold renderer can spend much of the startup budget loading the page.
     // Give media initialization its full deadline once the page has loaded.
-    targetWebContents.once("did-finish-load", armTimeout);
+    targetWebContents.once("did-finish-load", handleLoaded);
     armTimeout();
   });
 
@@ -1032,9 +1052,9 @@ function createWindow() {
 
   measurePerformanceAsync(
     "Loading index.prod.html",
-    win.loadFile.bind(
+    win.loadURL.bind(
       win,
-      `${derivedRoot}/src/control-window/index.prod.html`,
+      appPageUrl("derived/src/control-window/index.prod.html"),
     ),
   ).catch((error) => {
     if (app.isQuitting || !gotSingleInstanceLock) return;
@@ -2177,6 +2197,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        v8CacheOptions: "bypassHeatCheck",
         backgroundThrottling: false,
         // devTools: isDevMode ? true : incomingPrefs.devTools,
         // Electron 45's sandbox preload reader rejects otherwise valid paths
@@ -2242,21 +2263,18 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       createdMediaWindow,
       expectedPlaybackId,
     );
-    // Attach both branches immediately so a fast renderer failure cannot become
-    // an unhandled rejection while Electron is still resolving loadFile().
-    const bootstrapResult = bootstrap.promise.then(
-      (payload) => ({ payload, error: null }),
-      (error) => ({ payload: null, error }),
-    );
-
     try {
       applyMediaWindowPresentationMode(createdMediaWindow);
-      await createdMediaWindow.loadFile("derived/src/media-window/media.prod.html");
+      // A renderer failure or startup deadline must also interrupt a pending
+      // navigation, otherwise it blocks every queued replacement.
+      const bootstrapResult = Promise.all([
+        createdMediaWindow.loadURL(appPageUrl("derived/src/media-window/media.prod.html")),
+        bootstrap.promise,
+      ]);
+      await bootstrapResult;
       if (createdMediaWindow.isDestroyed() || mediaWindow !== createdMediaWindow) {
         throw new Error("Audience output closed while it was loading");
       }
-      const { error: bootstrapError } = await bootstrapResult;
-      if (bootstrapError) throw bootstrapError;
       creationComplete = true;
       installTimeRemainingMessagePort();
     } catch (error) {
@@ -2324,6 +2342,7 @@ async function handleCreateLowerThirdWindow(event, windowOptions, displayIndex) 
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,
+          v8CacheOptions: "bypassHeatCheck",
           backgroundThrottling: false,
           preload: path.join(derivedSrcDir, "media-window", "media_preload.min.js"),
           session: mediaPresentationSession,
@@ -2348,18 +2367,16 @@ async function handleCreateLowerThirdWindow(event, windowOptions, displayIndex) 
       };
       createdLowerThirdWindow.once("closed", releaseLowerThirdWindow);
       const bootstrap = waitForAudienceOutputBootstrap(createdLowerThirdWindow, "");
-      const bootstrapResult = bootstrap.promise.then(
-        (payload) => ({ payload, error: null }),
-        (error) => ({ payload: null, error }),
-      );
       try {
         createdLowerThirdWindow.setIgnoreMouseEvents(true);
-        await createdLowerThirdWindow.loadFile("derived/src/media-window/media.prod.html");
+        const bootstrapResult = Promise.all([
+          createdLowerThirdWindow.loadURL(appPageUrl("derived/src/media-window/media.prod.html")),
+          bootstrap.promise,
+        ]);
+        await bootstrapResult;
         if (createdLowerThirdWindow.isDestroyed() || lowerThirdWindow !== createdLowerThirdWindow) {
           throw new Error("Lower-third output closed while it was loading");
         }
-        const { error: bootstrapError } = await bootstrapResult;
-        if (bootstrapError) throw bootstrapError;
         creationComplete = true;
       } catch (error) {
         bootstrap.cancel();
@@ -2754,11 +2771,15 @@ async function createStageWindow(_event, displayIndex) {
   const targetSelection = resolveDisplaySelection(displayIndex);
   if (!targetSelection) return null;
   if (stageWindow && !stageWindow.isDestroyed()) {
-    stageWindow.setBounds(fullscreenWindowBoundsForDisplay(targetSelection.display));
-    stageWindow.setFullScreen(true);
+    const existing = stageWindow;
+    existing.setBounds(fullscreenWindowBoundsForDisplay(targetSelection.display));
+    existing.setFullScreen(true);
     await settings.set(STAGE_DISPLAY_KEY, targetSelection.value);
+    if (existing.isDestroyed() || stageWindow !== existing) {
+      throw new Error("Stage output closed while changing displays");
+    }
     publishOutputStatus();
-    return { id: stageWindow.id, sessionId: stageSessionId };
+    return { id: existing.id, sessionId: stageSessionId };
   }
   if (stageWindowCreatePromise) return stageWindowCreatePromise;
   const restorableStageLayers = [...stageLayerCommands.entries()]
@@ -2796,6 +2817,7 @@ async function createStageWindow(_event, displayIndex) {
         backgroundThrottling: false,
         contextIsolation: true,
         sandbox: true,
+        v8CacheOptions: "bypassHeatCheck",
         preload: path.join(derivedSrcDir, "stage-window", "stage_preload.min.js"),
         additionalArguments: [`__stage-session=${stageSessionId}`],
       },
@@ -2806,7 +2828,9 @@ async function createStageWindow(_event, displayIndex) {
     created.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
     stageWindow = created;
     stageHealth = "starting";
+    const closed = Promise.withResolvers();
     const releaseStageWindow = () => {
+      closed.resolve();
       if (stageWindow === created) {
         stageWindow = null;
         stageHealth = "inactive";
@@ -2822,7 +2846,15 @@ async function createStageWindow(_event, displayIndex) {
     created.once("closed", releaseStageWindow);
     try {
       created.setAlwaysOnTop(true, "screen-saver");
-      await created.loadFile("derived/src/stage-window/stage.prod.html");
+      // A destroyed window must release the display queue even if its
+      // navigation hasn't settled yet.
+      await Promise.race([
+        created.loadURL(appPageUrl("derived/src/stage-window/stage.prod.html")),
+        closed.promise,
+      ]);
+      if (created.isDestroyed() || stageWindow !== created) {
+        throw new Error("Stage output closed while it was loading");
+      }
       await settings.set(STAGE_DISPLAY_KEY, targetSelection.value);
       if (created.isDestroyed() || stageWindow !== created) {
         throw new Error("Stage output closed while it was loading");
@@ -3864,13 +3896,45 @@ function bindDialogHelp(dialog, section) {
   });
 }
 
+// A second open request can arrive before the dialog has installed its IPC
+// listeners. Keep just the latest destination for that particular window.
+const pendingDialogLoads = new WeakMap();
+
+function sendDialogNavigation(target, channel, payload) {
+  const loading = pendingDialogLoads.get(target);
+  if (loading) loading.navigation = { channel, payload };
+  else if (!target.isDestroyed() && !target.webContents.isDestroyed()) {
+    target.webContents.send(channel, payload);
+  }
+}
+
+async function loadDialogPage(target, url, onLoaded) {
+  const loading = {};
+  pendingDialogLoads.set(target, loading);
+  try {
+    await target.loadURL(url);
+    if (target.isDestroyed() || target.webContents.isDestroyed()) return;
+    if (loading.navigation) {
+      target.webContents.send(loading.navigation.channel, loading.navigation.payload);
+    }
+    if (onLoaded) await onLoaded(target.webContents);
+  } catch (error) {
+    if (target.isDestroyed()) return;
+    console.error("Failed to load dialog:", error);
+    // Release the modal and let its closed handler settle any pending reply.
+    target.destroy();
+  } finally {
+    pendingDialogLoads.delete(target);
+  }
+}
+
 function createHelpWindow(section = "") {
   const hash = typeof section === "string" && /^[a-z-]+$/.test(section) ? section : "";
   if (helpWindow != null && !helpWindow?.isDestroyed()) {
     if (helpWindow.isMinimized()) {
       helpWindow.restore();
     }
-    if (hash) helpWindow.webContents.send("help-section", hash);
+    if (hash) sendDialogNavigation(helpWindow, "help-section", hash);
     helpWindow.focus();
     return;
   }
@@ -3911,12 +3975,13 @@ function createHelpWindow(section = "") {
       sandbox: false,
       navigateOnDragDrop: false,
       spellcheck: false,
+      v8CacheOptions: "bypassHeatCheck",
       preload: path.join(derivedSrcDir, "dialogs", "help_preload.min.mjs"),
       devTools: false,
     },
   });
 
-  helpWindow.loadFile("derived/src/dialogs/help.prod.html", { hash });
+  void loadDialogPage(helpWindow, appPageUrl("derived/src/dialogs/help.prod.html", { hash }));
 
   helpWindow.on("move", checkHelpWindowState);
   helpWindow.on("resize", checkHelpWindowState);
@@ -3952,13 +4017,14 @@ function createAboutWindow(parentWindow) {
       contextIsolation: true,
       webviewTag: false,
       sandbox: true,
+      v8CacheOptions: "bypassHeatCheck",
       navigateOnDragDrop: false,
       spellcheck: false,
       devTools: false,
     },
   });
 
-  aboutWindow.loadFile("derived/src/dialogs/about.prod.html");
+  void loadDialogPage(aboutWindow, appPageUrl("derived/src/dialogs/about.prod.html"));
 
   // Position it centered relative to parent
   aboutWindow.once("ready-to-show", () => {
@@ -3991,7 +4057,7 @@ function createCopyrightWindow(parentWindow, options = {}) {
     if (!copyrightWindow.webContents.isDestroyed()) {
       copyrightWindow.webContents.focus();
       if (focusVersion) {
-        copyrightWindow.webContents.send("bible-copyright-focus", focusVersion);
+        sendDialogNavigation(copyrightWindow, "bible-copyright-focus", focusVersion);
       }
     }
     return copyrightWindow;
@@ -4030,6 +4096,7 @@ function createCopyrightWindow(parentWindow, options = {}) {
       webviewTag: false,
       navigateOnDragDrop: false,
       spellcheck: false,
+      v8CacheOptions: "bypassHeatCheck",
       devTools: isDevMode,
       preload: path.join(derivedSrcDir, "dialogs", "copyright_preload.min.mjs"),
     },
@@ -4056,9 +4123,12 @@ function createCopyrightWindow(parentWindow, options = {}) {
   });
 
   bindDialogHelp(copyrightWindow, "bible-workspace");
-  copyrightWindow.loadFile(
-    "derived/src/dialogs/copyright.prod.html",
-    focusVersion ? { query: { version: focusVersion } } : undefined,
+  void loadDialogPage(
+    copyrightWindow,
+    appPageUrl(
+      "derived/src/dialogs/copyright.prod.html",
+      focusVersion ? { query: { version: focusVersion } } : undefined,
+    ),
   );
 
   copyrightWindow.once("ready-to-show", () => {
@@ -4082,7 +4152,7 @@ function createPreferencesWindow(parentWindow, options = {}) {
     preferencesWindow.focus();
     if (!preferencesWindow.webContents.isDestroyed()) {
       if (page || section) {
-        preferencesWindow.webContents.send("preferences-navigate", { page: page || "bibles", section });
+        sendDialogNavigation(preferencesWindow, "preferences-navigate", { page: page || "bibles", section });
       }
       preferencesWindow.webContents.focus();
     }
@@ -4128,24 +4198,22 @@ function createPreferencesWindow(parentWindow, options = {}) {
       webviewTag: false,
       navigateOnDragDrop: false,
       spellcheck: false,
+      v8CacheOptions: "bypassHeatCheck",
       devTools: isDevMode,
       preload: path.join(derivedSrcDir, "dialogs", "preferences_dialog_preload.min.mjs"),
     },
   });
 
-  const onPreferencesClose = (event, openSettings) => {
-    if (openSettings === true && event.sender === preferencesWindow?.webContents && parentWindow && !parentWindow.isDestroyed()) {
+  const created = preferencesWindow;
+  created.webContents.ipc.once(PREFERENCES_DIALOG_CLOSE_CHANNEL, (_event, openSettings) => {
+    if (preferencesWindow !== created || created.isDestroyed()) return;
+    if (openSettings === true && parentWindow && !parentWindow.isDestroyed()) {
       parentWindow.webContents.send("open-operator-settings");
     }
-    if (preferencesWindow && !preferencesWindow.isDestroyed()) {
-      preferencesWindow.close();
-    }
-  };
-  ipcMain.once(PREFERENCES_DIALOG_CLOSE_CHANNEL, onPreferencesClose);
-
-  preferencesWindow.once("closed", () => {
-    ipcMain.removeListener(PREFERENCES_DIALOG_CLOSE_CHANNEL, onPreferencesClose);
-    preferencesWindow = null;
+    created.close();
+  });
+  created.once("closed", () => {
+    if (preferencesWindow === created) preferencesWindow = null;
   });
 
   preferencesWindow.on("move", savePreferencesWindowBounds);
@@ -4156,9 +4224,12 @@ function createPreferencesWindow(parentWindow, options = {}) {
     ...(section ? { section } : {}),
   };
   bindDialogHelp(preferencesWindow, "themes-preferences");
-  preferencesWindow.loadFile(
-    "derived/src/dialogs/preferences_dialog.prod.html",
-    Object.keys(query).length ? { query } : undefined,
+  void loadDialogPage(
+    preferencesWindow,
+    appPageUrl(
+      "derived/src/dialogs/preferences_dialog.prod.html",
+      Object.keys(query).length ? { query } : undefined,
+    ),
   );
 
   preferencesWindow.once("ready-to-show", () => {
@@ -4202,7 +4273,7 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
   const context = normalizeThemeManagerContext(requestedContext);
   if (themeManagerWindow && !themeManagerWindow.isDestroyed()) {
     if (!themeManagerWindow.webContents.isDestroyed()) {
-      themeManagerWindow.webContents.send("theme-manager-open-context", context);
+      sendDialogNavigation(themeManagerWindow, "theme-manager-open-context", context);
     }
     themeManagerWindow.focus();
     return themeManagerWindow;
@@ -4230,6 +4301,7 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
       contextIsolation: true,
       sandbox: false,
       spellcheck: false,
+      v8CacheOptions: "bypassHeatCheck",
       devTools: isDevMode,
       preload: path.join(derivedSrcDir, "dialogs", "theme_manager_preload.min.mjs"),
     },
@@ -4238,20 +4310,17 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
     navEvent.preventDefault();
   });
   themeManagerWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
-  const themeManagerSenderId = themeManagerWindow.webContents.id;
-  const onThemeManagerClose = (event) => {
-    if (themeManagerWindow && !themeManagerWindow.isDestroyed() && event.sender === themeManagerWindow.webContents) {
-      themeManagerWindow.close();
-    }
-  };
-  ipcMain.once(THEME_MANAGER_CLOSE_CHANNEL, onThemeManagerClose);
-  themeManagerWindow.once("closed", () => {
-    ipcMain.removeListener(THEME_MANAGER_CLOSE_CHANNEL, onThemeManagerClose);
-    themeManagerWindow = null;
+  const created = themeManagerWindow;
+  const themeManagerSenderId = created.webContents.id;
+  created.webContents.ipc.once(THEME_MANAGER_CLOSE_CHANNEL, () => {
+    if (!created.isDestroyed()) created.close();
+  });
+  created.once("closed", () => {
+    if (themeManagerWindow === created) themeManagerWindow = null;
     void cleanupPendingThemeAssetsForSender(themeManagerSenderId);
   });
   bindDialogHelp(themeManagerWindow, "themes-preferences");
-  themeManagerWindow.loadFile("derived/src/dialogs/theme_manager.prod.html", {
+  void loadDialogPage(themeManagerWindow, appPageUrl("derived/src/dialogs/theme_manager.prod.html", {
     query: {
       contentKind: context.contentKind,
       outputRole: context.outputRole,
@@ -4259,7 +4328,7 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
       queueItemId: context.queueItemId || "",
       queueIndex: context.queueIndex === null ? "" : String(context.queueIndex),
     },
-  });
+  }));
   themeManagerWindow.once("ready-to-show", () => {
     if (!themeManagerWindow || themeManagerWindow.isDestroyed()) return;
     themeManagerWindow.center();
@@ -6762,45 +6831,6 @@ function createPreflightDialogWindow(parentWindow, payload) {
       preflightDialogWindow = null;
     }
 
-    let resolved = false;
-    const finish = (action = "dismiss") => {
-      if (resolved) return;
-      resolved = true;
-      if (preflightDialogResponseListener) {
-        ipcMain.removeListener(
-          PREFLIGHT_DIALOG_IPC_CHANNEL,
-          preflightDialogResponseListener,
-        );
-        preflightDialogResponseListener = null;
-      }
-      resolve(action);
-    };
-
-    const onResponse = (_event, action) => {
-      const dlg = preflightDialogWindow;
-      if (!dlg || dlg.isDestroyed()) {
-        return false;
-      }
-      const normalizedAction =
-        ["reload", "keep", "ok", "relink", "recheck"].includes(action) || /^locate:\d+$/.test(action)
-          ? action
-          : "dismiss";
-      finish(normalizedAction);
-      if (!preflightDialogWindow.isDestroyed()) {
-        preflightDialogWindow.close();
-      }
-      return true;
-    };
-
-    if (preflightDialogResponseListener) {
-      ipcMain.removeListener(
-        PREFLIGHT_DIALOG_IPC_CHANNEL,
-        preflightDialogResponseListener,
-      );
-    }
-    preflightDialogResponseListener = onResponse;
-    ipcMain.on(PREFLIGHT_DIALOG_IPC_CHANNEL, onResponse);
-
     const changedCount = Array.isArray(payload?.changedItems)
       ? payload.changedItems.length
       : 0;
@@ -6816,7 +6846,7 @@ function createPreflightDialogWindow(parentWindow, payload) {
       Math.max(420, 340 + sectionCount * 36 + rowCount * 58),
     );
 
-    preflightDialogWindow = new BrowserWindow({
+    const dialogWindow = new BrowserWindow({
       parent: parentWindow,
       modal: true,
       width: 520,
@@ -6841,40 +6871,34 @@ function createPreflightDialogWindow(parentWindow, payload) {
         webviewTag: false,
         navigateOnDragDrop: false,
         spellcheck: false,
+        v8CacheOptions: "bypassHeatCheck",
         devTools: isDevMode,
         preload: path.join(derivedSrcDir, "dialogs", "preflight_dialog_preload.min.mjs"),
       },
     });
 
-    preflightDialogWindow.once("closed", () => {
-      if (preflightDialogResponseListener) {
-        ipcMain.removeListener(
-          PREFLIGHT_DIALOG_IPC_CHANNEL,
-          preflightDialogResponseListener,
-        );
-        preflightDialogResponseListener = null;
-      }
-      preflightDialogWindow = null;
-      finish();
+    preflightDialogWindow = dialogWindow;
+    dialogWindow.webContents.ipc.once(PREFLIGHT_DIALOG_IPC_CHANNEL, (_event, action) => {
+      if (preflightDialogWindow !== dialogWindow || dialogWindow.isDestroyed()) return;
+      const normalizedAction =
+        ["reload", "keep", "ok", "relink", "recheck"].includes(action) || /^locate:\d+$/.test(action)
+          ? action
+          : "dismiss";
+      resolve(normalizedAction);
+      dialogWindow.close();
+    });
+    dialogWindow.once("closed", () => {
+      if (preflightDialogWindow === dialogWindow) preflightDialogWindow = null;
+      resolve("dismiss");
     });
 
-    bindDialogHelp(preflightDialogWindow, "projects");
-    preflightDialogWindow.loadFile("derived/src/dialogs/preflight_dialog.prod.html");
+    bindDialogHelp(dialogWindow, "projects");
+    void loadDialogPage(dialogWindow, appPageUrl("derived/src/dialogs/preflight_dialog.prod.html"), contents =>
+      contents.executeJavaScript(`window.preflightDialog.render(${JSON.stringify(payload ?? {})});`),
+    );
 
-    preflightDialogWindow.webContents.once("did-finish-load", () => {
-      if (!preflightDialogWindow || preflightDialogWindow.isDestroyed()) {
-        return;
-      }
-      const literal = JSON.stringify(payload ?? {});
-      preflightDialogWindow.webContents
-        .executeJavaScript(
-          `window.preflightDialog?.render?.(${literal});`,
-        )
-        .catch(() => {});
-    });
-
-    preflightDialogWindow.once("ready-to-show", () => {
-      if (!preflightDialogWindow || preflightDialogWindow.isDestroyed() || !parentWindow || parentWindow.isDestroyed()) {
+    dialogWindow.once("ready-to-show", () => {
+      if (preflightDialogWindow !== dialogWindow || dialogWindow.isDestroyed() || !parentWindow || parentWindow.isDestroyed()) {
         return;
       }
       const parentBounds = parentWindow.getBounds();
@@ -6882,15 +6906,15 @@ function createPreflightDialogWindow(parentWindow, payload) {
       const h = dialogHeight;
       const x = Math.round(parentBounds.x + (parentBounds.width - w) / 2);
       const y = Math.round(parentBounds.y + (parentBounds.height - h) / 2);
-      preflightDialogWindow.setBounds({ x, y, width: w, height: h });
-      preflightDialogWindow.show();
-      preflightDialogWindow.focus();
-      if (!preflightDialogWindow.webContents.isDestroyed()) {
-        preflightDialogWindow.webContents.focus();
+      dialogWindow.setBounds({ x, y, width: w, height: h });
+      dialogWindow.show();
+      dialogWindow.focus();
+      if (!dialogWindow.webContents.isDestroyed()) {
+        dialogWindow.webContents.focus();
       }
     });
 
-    preflightDialogWindow.webContents.setWindowOpenHandler(({ url }) => {
+    dialogWindow.webContents.setWindowOpenHandler(({ url }) => {
       openSafeExternalUrl(url);
       return { action: "deny" };
     });
@@ -8095,11 +8119,17 @@ app.whenReady().then(async () => {
 
   // One handler (and analysis cache) shared by the control window's
   // defaultSession and the presentation session.
+  const nativeFileFetch = (fileUrl, init) =>
+    electronNet.fetch(fileUrl, { ...init, bypassCustomProtocolHandlers: true });
+  const emsAppProtocolHandler = createEmsAppProtocolHandler({
+    appRoot: path.dirname(derivedRoot),
+    assetRoots: ["derived/src", "fonts", "node_modules/hls.js/dist", "node_modules/dashjs/dist"],
+    nativeFileFetch,
+  });
   const emsMediaProtocolHandler = createEmsMediaProtocolHandler({
     accessToken: emsMediaAccessToken,
     pathForMediaId: emsMediaPathRegistry.pathForId,
-    nativeFileFetch: (fileUrl, init) =>
-      electronNet.fetch(fileUrl, { ...init, bypassCustomProtocolHandlers: true }),
+    nativeFileFetch,
   });
   pptxThumbnailService = createPptxThumbnailService({
     app,
@@ -8110,11 +8140,20 @@ app.whenReady().then(async () => {
     pathForId: emsMediaPathRegistry.pathForId,
   });
   await Promise.all([
+    installEmsAppProtocol(session.defaultSession, emsAppProtocolHandler),
+    installEmsAppProtocol(mediaPresentationSession, emsAppProtocolHandler),
     installEmsMediaProtocol(session.defaultSession, emsMediaProtocolHandler),
     installEmsMediaProtocol(mediaPresentationSession, emsMediaProtocolHandler),
     installEmsThumbnailProtocol(session.defaultSession, emsThumbnailProtocolHandler),
     installEmsThumbnailProtocol(mediaPresentationSession, emsThumbnailProtocolHandler),
   ]);
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("console-message", (details) => {
+      if (String(details?.message || "").includes("Not allowed to load local resource")) {
+        console.warn(`[ems-app] ${contents.getURL()} blocked local resource: ${details.message}`);
+      }
+    });
+  });
 
   // Many googlevideo URLs expect a YouTube Referer; hls.js / dash.js XHRs
   // do not send one by default.
@@ -8222,6 +8261,12 @@ app.whenReady().then(async () => {
   // COOP + COEP for the main renderer only (SharedArrayBuffer / high-res timers).
   // Do not attach this to mediaPresentationSession.
   const headersHandler = (details, callback) => {
+    // file:// pages were never cross-origin isolated, and isolating ems-app
+    // pages would block remote no-CORP images and media.
+    if (/^ems-app:/i.test(details.url)) {
+      callback({});
+      return;
+    }
     if (!details.responseHeaders) details.responseHeaders = {};
 
     details.responseHeaders["Cross-Origin-Opener-Policy"] = ["same-origin"];

@@ -15,6 +15,8 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
+import "../shared/install-app-local-url-bridge.min.mjs";
+import { appCssUrl } from "../shared/app-local-url.min.mjs";
 import {
   boxFitsMeasurement,
   findLargestFittingFontSize,
@@ -26,6 +28,7 @@ import {
 } from "../shared/ems-media-url.min.mjs";
 
 import {
+  mediaAssetUrl,
   normalizeSlideTransition,
   OPTIONS_SLIDE_TRANSITION,
   SLIDE_TRANSITION_FADE,
@@ -50,7 +53,7 @@ let disableContentTransitions = argv.includes("__disable-content-transitions=tru
 /**
  * Local MP4/M4V/MOV clips are loaded through ems-media:// so the main process
  * can hide non-IDR "sync samples" that make Chromium fail seeks with a fatal
- * decode error. Those loads are cross-origin to this file:// page, so the
+ * decode error. Those loads are cross-origin to this page, so the
  * policy marks them CORS (`crossorigin="anonymous"`) to keep Web Audio and
  * captureStream() working. Installed before any element gets a source.
  */
@@ -3118,7 +3121,7 @@ function applyLowerThirdBarBackground(box, message = {}) {
   }
 
   if (barImage) {
-    box.style.backgroundImage = `url('${barImage}')`;
+    box.style.backgroundImage = appCssUrl(barImage);
     box.style.backgroundSize = "cover";
     box.style.backgroundPosition = "center";
     return;
@@ -3575,9 +3578,9 @@ function renderSlideTextObjectBackground(box, object) {
     bgEl.appendChild(videoEl);
     void videoEl.play().catch(() => {});
   } else if (bg.backgroundImage) {
-    bgEl.style.backgroundImage = `url('${bg.backgroundImage}')`;
+    bgEl.style.backgroundImage = appCssUrl(bg.backgroundImage);
   } else if (bg.path) {
-    const src = /^[a-z]+:\/\//i.test(bg.path) ? bg.path : `file://${String(bg.path).replace(/\\/g, "/")}`;
+    const src = mediaAssetUrl(bg.path);
     if (bg.type === "video") {
       const videoEl = document.createElement("video");
       videoEl.src = src;
@@ -3588,7 +3591,7 @@ function renderSlideTextObjectBackground(box, object) {
       bgEl.appendChild(videoEl);
       void videoEl.play().catch(() => {});
     } else {
-      bgEl.style.backgroundImage = `url('${src}')`;
+      bgEl.style.backgroundImage = appCssUrl(src);
     }
   }
   box.appendChild(bgEl);
@@ -3850,7 +3853,7 @@ function applyTextCanvasBackground(textCanvas, safeMessage, lowerThirdOutput, lo
     backgroundSurface.hidden = false;
     backgroundSurface.style.backgroundColor = safeMessage.backgroundColor;
     backgroundSurface.style.backgroundImage = safeMessage.backgroundImage
-      ? `url('${safeMessage.backgroundImage}')`
+      ? appCssUrl(safeMessage.backgroundImage)
       : "";
     textCanvas.style.backgroundColor = "transparent";
     textCanvas.style.backgroundImage = "";
@@ -3870,7 +3873,7 @@ function applyTextCanvasBackground(textCanvas, safeMessage, lowerThirdOutput, lo
         : safeMessage.backgroundColor;
     textCanvas.style.backgroundRepeat = "no-repeat";
     if (!lowerThirdOutput && look !== SCRIPTURE_LOOK_LOWER_THIRD && safeMessage.backgroundImage) {
-      textCanvas.style.backgroundImage = `url('${safeMessage.backgroundImage}')`;
+      textCanvas.style.backgroundImage = appCssUrl(safeMessage.backgroundImage);
       textCanvas.style.backgroundSize = "cover";
       textCanvas.style.backgroundPosition = "center";
     } else {

@@ -32,6 +32,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
+import { EMS_APP_ORIGIN } from "../shared/app-local-url.mjs";
 import {
   analyzeMp4SyncSamples,
   fileIdentityMatches,
@@ -96,10 +97,11 @@ export const EMS_THUMBNAIL_SCHEME_PRIVILEGES = Object.freeze({
 });
 
 /** Must be called before `app.whenReady()`. */
-export function registerEmsMediaSchemePrivileges(protocol) {
+export function registerEmsMediaSchemePrivileges(protocol, extraSchemes = []) {
   protocol.registerSchemesAsPrivileged([
     { scheme: EMS_MEDIA_SCHEME, privileges: { ...EMS_MEDIA_SCHEME_PRIVILEGES } },
     { scheme: EMS_THUMBNAIL_SCHEME, privileges: { ...EMS_THUMBNAIL_SCHEME_PRIVILEGES } },
+    ...extraSchemes,
   ]);
 }
 
@@ -795,13 +797,12 @@ export function nativePathFromEmsMediaPath(localPath, platform = process.platfor
 }
 
 /**
- * Origins that may read ems-media responses: EMS's own file:// pages (whose
- * serialized origin is "null" or "file://") or requests without an Origin
- * (plain no-cors media loads).
+ * Allow the EMS app, file-based viewers and requests without an Origin
+ * (plain no-cors media loads). The token and media ID are always required.
  */
 function isAllowedRequestOrigin(origin) {
   if (origin == null || origin === "") return true;
-  return origin === "null" || origin === "file://";
+  return origin === EMS_APP_ORIGIN || origin === "null" || origin === "file://";
 }
 
 /**

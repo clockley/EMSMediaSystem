@@ -412,7 +412,7 @@ async function main() {
     // libX11 may otherwise look for authentication under the isolated HOME.
     if (!env.XAUTHORITY && fs.existsSync(path.join(os.homedir(), ".Xauthority"))) env.XAUTHORITY = path.join(os.homedir(), ".Xauthority");
     const pkg = JSON.parse(await fsp.readFile(path.join(root, "package.json"), "utf8"));
-    assert.equal(pkg.main, "derived/src/main-process/main.min.mjs");
+    assert.equal(pkg.main, "derived/src/main-process/bootstrap.min.mjs");
     report.build = { main: pkg.main, version: pkg.version, edition: (await fsp.readFile(path.join(root, "derived/.bible-edition"), "utf8")).trim() };
     assert.equal(report.build.edition, "paid", "Build dev-paid first; this test does not modify build outputs");
     const bundle = await fsp.readFile(path.join(root, "derived/src/app.min.js"), "utf8");

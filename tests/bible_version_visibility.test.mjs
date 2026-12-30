@@ -147,7 +147,15 @@ test("BibleService lists, persists, and filters enabled Bible translations", asy
   service.registerProvider(createFakeWebProvider({ versions: webVersions }));
 
   try {
-    // Default: all translations are enabled.
+    // First read returns local Bibles immediately while web versions load in the background.
+    assert.deepEqual(
+      (await service.handleRpc("bible.getVersions", [])).map((v) => v.abbreviation),
+      ["KJV", "ASV"],
+    );
+    await service.waitForWebVersions();
+    assert.equal(changedCount, 1);
+
+    // Default: all translations are enabled once web versions finish loading.
     const initial = await service.handleRpc("bible.getVersions", []);
     assert.deepEqual(
       initial.map((v) => v.abbreviation),
@@ -167,7 +175,7 @@ test("BibleService lists, persists, and filters enabled Bible translations", asy
       [{ versions: ["ASV", "apibible.esv-1", "apibible.esv-2"], enabled: false }],
       OPERATOR,
     );
-    assert.equal(changedCount, 1);
+    assert.equal(changedCount, 2);
     assert.deepEqual(updated.disabledVersions, ["ASV", "apibible.esv-1", "apibible.esv-2"]);
     assert.deepEqual(
       updated.versions.filter((v) => v.enabled).map((v) => v.key),
@@ -260,6 +268,10 @@ test("BibleService keeps KJV fallback if only enabled web Bible disconnects and 
       : [];
 
   try {
+    // Load web versions into cache before testing active-set filtering.
+    await service.handleRpc("bible.getVersions", []);
+    await service.waitForWebVersions();
+
     // Only WEB (local) and NIV (web) are enabled.
     // All-versions local search should search only the single enabled local Bible (WEB).
     const singleLocalSearch = await service.handleRpc("bible.searchText", ["*", "God", { limit: 10 }]);
@@ -280,6 +292,7 @@ test("BibleService keeps KJV fallback if only enabled web Bible disconnects and 
 
     // Disconnect web Bibles -> KJV fallback stays visible so UI is never empty!
     webConnected = false;
+    await service.refreshWebVersions({ force: true });
     assert.deepEqual(
       (await service.handleRpc("bible.getVersions", [])).map((v) => v.abbreviation),
       ["KJV"],
@@ -296,6 +309,147 @@ test("BibleService keeps KJV fallback if only enabled web Bible disconnects and 
       filteredSearch.results.map((r) => r.version),
       ["KJV", "ASV"],
     );
+  } finally {
+    service.close();
+  }
+});
+
+test("slow Web Bible provider never blocks local versions or local visibility toggles", async () => {
+  const settings = createMemorySettings({
+    [WEB_BIBLE_SETTINGS_KEY]: {
+      deviceId: "123e4567-e89b-42d3-a456-426614174000",
+      providers: { apibible: { keyring: true, deviceId: "123e4567-e89b-42d3-a456-426614174000" } },
+    },
+  });
+  const releaseWeb = Promise.withResolvers();
+  const webStarted = Promise.withResolvers();
+  let changedCount = 0;
+
+  const service = new BibleService({
+    readSettings: settings.read,
+    writeSettings: settings.write,
+    onProvidersChanged: () => {
+      changedCount++;
+    },
+    logPurge: async () => {},
+  });
+  service.registerProvider(createFakeLocalProvider({
+    versions: [
+      { abbreviation: "KJV", version: "King James Version" },
+      { abbreviation: "ASV", version: "American Standard Version" },
+    ],
+  }));
+  service.registerProvider({
+    id: "apibible",
+    kind: "web",
+    displayName: "API.Bible",
+    nativeCredentials: false,
+    async getVersions() {
+      webStarted.resolve();
+      await releaseWeb.promise;
+      return [{ abbreviation: "apibible.csb", version: "CSB", source: "api.bible", provider: "apibible" }];
+    },
+    async status() {
+      return { providerId: "apibible", kind: "web", connected: true };
+    },
+    async purgeCache() {
+      return { purged: true };
+    },
+  });
+
+  // Also stall the provider queue to simulate a slow connect/enrollment request.
+  const releaseQueue = Promise.withResolvers();
+  service.serializeProviderOperation(() => releaseQueue.promise);
+
+  try {
+    const initial = await service.handleRpc("bible.getVersions", []);
+    assert.deepEqual(initial.map((v) => v.abbreviation), ["KJV", "ASV"]);
+
+    const listed = await service.handleRpc("bible.versions.list", [], OPERATOR);
+    assert.equal(listed.webLoading, true);
+    assert.deepEqual(listed.versions.map((v) => v.key), ["KJV", "ASV"]);
+
+    // Toggling a local Bible must succeed immediately even while providerOperation is stalled.
+    const toggled = await service.handleRpc(
+      "bible.versions.setEnabled",
+      [{ versions: ["ASV"], enabled: false }],
+      OPERATOR,
+    );
+    assert.equal(toggled.webLoading, true);
+    assert.deepEqual(toggled.versions.filter((v) => v.enabled).map((v) => v.key), ["KJV"]);
+
+    await webStarted.promise;
+    const changesBeforeResolve = changedCount;
+    releaseWeb.resolve();
+    await service.waitForWebVersions();
+    assert.equal(changedCount, changesBeforeResolve + 1);
+
+    const after = await service.handleRpc("bible.versions.list", [], OPERATOR);
+    assert.equal(after.webLoading, false);
+    assert.deepEqual(after.versions.map((v) => v.key), ["KJV", "ASV", "apibible.csb"]);
+  } finally {
+    releaseWeb.resolve();
+    releaseQueue.resolve();
+    service.close();
+  }
+});
+
+test("failing Web Bible provider keeps local Bibles available and backs off retries", async () => {
+  const settings = createMemorySettings({
+    [WEB_BIBLE_SETTINGS_KEY]: {
+      deviceId: "123e4567-e89b-42d3-a456-426614174000",
+      providers: { apibible: { keyring: true, deviceId: "123e4567-e89b-42d3-a456-426614174000" } },
+    },
+  });
+  let grantCalls = 0;
+  let webCalls = 0;
+  let changedCount = 0;
+  const service = new BibleService({
+    readSettings: settings.read,
+    writeSettings: settings.write,
+    onProvidersChanged: () => {
+      changedCount++;
+    },
+    getWebBibleGrant: async () => {
+      grantCalls++;
+      throw new Error("Network disconnected");
+    },
+    webBibleRpcClient: {
+      isAvailable: () => true,
+      ready: async () => true,
+      stop() {},
+      close() {},
+      call: async () => {
+        throw new Error("Network disconnected");
+      },
+    },
+    logPurge: async () => {},
+  });
+  service.registerProvider(createFakeLocalProvider({
+    versions: [{ abbreviation: "KJV", version: "King James Version" }],
+  }));
+  const webProvider = service.providers.get("apibible");
+  const origGetVersions = webProvider.getVersions.bind(webProvider);
+  webProvider.getVersions = async (args) => {
+    webCalls++;
+    return origGetVersions(args);
+  };
+
+  try {
+    const first = await service.handleRpc("bible.getVersions", []);
+    assert.deepEqual(first.map((v) => v.abbreviation), ["KJV"]);
+    await service.waitForWebVersions();
+    assert.equal(grantCalls, 1);
+    assert.equal(webCalls, 0);
+    assert.equal(changedCount, 0);
+
+    // Subsequent reads stay fast and backed off without retrying the failed provider.
+    const second = await service.handleRpc("bible.getVersions", []);
+    assert.deepEqual(second.map((v) => v.abbreviation), ["KJV"]);
+    assert.equal(service.webVersionsRefresh, null);
+    assert.equal(grantCalls, 1);
+    assert.equal(webCalls, 0);
+    assert.equal((await service.handleRpc("bible.getPassage", ["KJV", "John 3:16"])).ok, true);
   } finally {
     service.close();
   }

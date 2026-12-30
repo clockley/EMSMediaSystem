@@ -9,6 +9,8 @@ the Free Software Foundation, either version 3 of the License, or
 
 "use strict";
 
+import { appCssUrl } from "./app-local-url.mjs";
+
 export const SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND = "#101010";
 export const SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE = 40;
 export const SCRIPTURE_LOWER_THIRD_MIN_FONT_SIZE = 20;
@@ -177,7 +179,7 @@ export function applyLowerThirdBarBackground(box, message = {}) {
   }
 
   if (barImage) {
-    box.style.backgroundImage = `url('${barImage}')`;
+    box.style.backgroundImage = appCssUrl(barImage);
     box.style.backgroundSize = "cover";
     box.style.backgroundPosition = "center";
     return;

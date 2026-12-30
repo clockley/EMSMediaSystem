@@ -1,3 +1,4 @@
+import "../shared/install-app-local-url-bridge.min.mjs";
 import {
   applyOutputCommand,
   createCompositorState,

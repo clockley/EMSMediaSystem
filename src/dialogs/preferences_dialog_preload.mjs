@@ -2,7 +2,8 @@
 Copyright (C) 2026 Christian Lockley
 */
 import { contextBridge, ipcRenderer } from "electron/renderer";
-import { localPathToFileUrl } from "../shared/app-media-utils.min.mjs";
+import { toAppLocalUrl } from "../shared/app-local-url.min.mjs";
+import { mediaAssetUrl } from "../shared/app-media-utils.min.mjs";
 import {
   API_BIBLE_PROVIDER_ID,
   bibleVersionOptionLabel,
@@ -21,12 +22,6 @@ function basename(filePath = "") {
 function normalizeHexColor(value, fallback = "#000000") {
   const color = String(value || "").trim();
   return /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color) ? color : fallback;
-}
-
-function pathToFileUrl(filePath) {
-  if (!filePath || typeof filePath !== "string") return "";
-  if (/^(file|https?|blob):/i.test(filePath)) return filePath;
-  return localPathToFileUrl(filePath);
 }
 
 let draft = {
@@ -80,7 +75,7 @@ function syncLogoPreview() {
   preview.style.backgroundColor = draft.logoBackground;
   preview.setAttribute("aria-hidden", "false");
   preview.innerHTML = "";
-  const mediaUrl = pathToFileUrl(logoPath);
+  const mediaUrl = toAppLocalUrl(mediaAssetUrl(logoPath));
   if (isVideoLogoPath(logoPath)) {
     const video = document.createElement("video");
     video.src = mediaUrl;
@@ -140,6 +135,7 @@ async function loadPreferences() {
       : [],
   };
   applyDraftToForm();
+  void loadBibleTranslationsState();
   await updateAccount("status");
 }
 
@@ -150,6 +146,7 @@ let pendingUserCode = "";
 let copyCodeResetTimer;
 
 let bibleTranslationsBusy = false;
+let bibleTranslationsLoadSeq = 0;
 let bibleTranslationsSearch = "";
 let bibleTranslationsFilter = "all";
 let bibleTranslationsLanguage = "";
@@ -466,14 +463,17 @@ function applyBibleVersionsPayload(payload) {
 }
 
 async function loadBibleTranslationsState() {
+  const seq = ++bibleTranslationsLoadSeq;
   try {
     const payload = await ipcRenderer.invoke("bible-rpc", "bible.versions.list", []);
+    if (seq !== bibleTranslationsLoadSeq) return;
     if (payload && Array.isArray(payload.versions)) {
       applyBibleVersionsPayload(payload);
     } else {
       applyBibleVersionsPayload({ versions: [] });
     }
   } catch (err) {
+    if (seq !== bibleTranslationsLoadSeq) return;
     setBibleTranslationsStatus(cleanIpcError(err, "Could not load Bible translations."), "error");
     applyBibleVersionsPayload({ versions: [] });
   }
@@ -488,6 +488,7 @@ async function setTranslationKeysEnabled(keys, enabled, { allowFallback = false 
     const payload = await ipcRenderer.invoke("bible-rpc", "bible.versions.setEnabled", [
       { versions: keys, enabled, allowFallback },
     ]);
+    bibleTranslationsLoadSeq += 1;
     applyBibleVersionsPayload(payload);
     if (payload?.keptFallbackVersion) {
       const keptEntry = bibleTranslationEntries.find((v) => v.key === payload.keptFallbackVersion);
@@ -803,6 +804,9 @@ async function updateAccount(action) {
     status.textContent = cleanIpcError(error, "Could not check your EMS account.");
     status.classList.add("is-error");
     show("start", "plans", "refresh", "logout");
+    webBibleAccess = false;
+    document.getElementById("preferencesConnectWebBibleBtn").disabled = true;
+    void refreshBibleProvidersAndTranslations();
   } finally {
     for (const button of buttons) button.disabled = false;
     accountBusy = false;

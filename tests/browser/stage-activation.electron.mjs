@@ -3,13 +3,14 @@
  * Build first: make -j dev-paid
  * Run: node tests/browser/stage-activation.electron.mjs
  * Fallback: node tests/browser/stage-activation.electron.mjs --snapshot-fallback
- * CI:  node tests/browser/stage-activation.electron.mjs --headless --disable-gpu --ozone-platform=x11
+ * CI:  node tests/browser/stage-activation.electron.mjs --headless --ozone-platform=x11 --use-angle=swiftshader --enable-unsafe-swiftshader
  *
  * The Node supervisor owns an isolated profile/fixtures and a 90s deadline,
  * including SIGILL cleanup. Electron imports the actual built main BEFORE
  * ready; all windows, preloads, IPC handlers, capturePage and viewers are real.
- * Native is mandatory by default: taps forward real source IPC/media calls
- * unchanged, without source selection mocks or desktop enumeration. Explicit
+ * Native confidence capture is mandatory by default. For visual cues, the
+ * first cycle simulates an unavailable audience relay to exercise local file
+ * playback. Reopening exercises the production WebRTC relay. Explicit
  * fallback mode calls the real source guard, then replaces ONLY a valid native
  * source response with null to simulate an unsupported capture backend.
  * No user settings are read or restored. Direct Electron invocation cannot clean up after
@@ -124,9 +125,7 @@ async function electronTest() {
   app.setPath("userData", profile);
   app.setPath("sessionData", chromium);
   app.setPath("logs", path.join(temporary, "logs"));
-  // Electron itself resolves BrowserWindow.loadFile(relativePath) against
-  // app.getAppPath(), not cwd. Keep production relative loads and sidecars
-  // rooted exactly as a normal `electron .` launch, without rewriting loads.
+  // Keep app resources and sidecars rooted as in a normal `electron .` launch.
   app.setAppPath(root);
   process.chdir(root);
   process.env.ems_dev = "false";
@@ -345,8 +344,10 @@ async function electronTest() {
     const pptx = document.getElementById("stageCurrentPptx");
     const audio = document.getElementById("stageCurrentAudio");
     return { kind: document.getElementById("stageRoot").dataset.currentMedia, video: { src: video.currentSrc, srcObject: Boolean(video.srcObject), muted: video.muted, volume: video.volume, frames: video.getVideoPlaybackQuality().totalVideoFrames, paused: video.paused, hidden: video.hidden },
+      relayTracks: video.srcObject?.getTracks().map(t => [t.kind, t.readyState]) || [],
       image: { src: image.currentSrc, complete: image.complete, width: image.naturalWidth, visible: image.checkVisibility() },
-      pptx: { text: pptx.textContent, visible: pptx.checkVisibility() }, audio: { visible: audio.checkVisibility(), text: audio.textContent },
+      pptx: { text: pptx.querySelector("iframe")?.contentDocument?.body?.textContent, visible: pptx.checkVisibility() },
+      audio: { visible: audio.checkVisibility(), text: audio.textContent },
       capturedSources: [...document.querySelectorAll("video,audio")].filter((v) => v.srcObject).length,
       audibleSources: [...document.querySelectorAll("video,audio")].filter((v) => (v.currentSrc || v.srcObject) && !v.muted && v.volume > 0).length };
   });
@@ -361,7 +362,7 @@ async function electronTest() {
 
     // Electron awaits this ESM entry, so the production main installs scheme
     // privileges, settings, single-instance lock and ready listeners normally.
-    await import(pathToFileURL(path.join(root, "derived/src/main-process/main.min.mjs")).href);
+    await import(pathToFileURL(path.join(root, require("../../package.json").main)).href);
     // Release entry-module evaluation after importing main. Awaiting ready
     // here would deadlock Electron's ESM-before-ready bootstrap.
     void app.whenReady().then(async () => {
@@ -471,7 +472,8 @@ async function electronTest() {
         await until(() => evaluate(audience, () => !document.body.classList.contains("is-transparent-output")), `${kind}: production compositor content committed`);
         if (kind === "video") await until(async () => (await timeline(audience, "bigPlayer")).frames > 2, "real audience MP4 decoded");
         if (kind === "image") await until(() => evaluate(audience, () => [...document.images].some((image) => image.complete && image.naturalWidth === 640 && image.checkVisibility())), "real audience image decoded");
-        if (kind === "pptx") await until(() => evaluate(audience, () => window._pptxMediaViewer?.slideCount === 2 && document.getElementById("pptxCanvas").textContent.includes("Stage activation slide 1")), "real audience PPTX rendered");
+        if (kind === "pptx") await until(() => evaluate(audience, () => window._pptxMediaViewer?.slideCount === 2 &&
+          window._pptxMediaViewer.frame.contentDocument?.body?.textContent.includes("Stage activation slide 1")), "real audience PPTX rendered");
       }
 
       if (concurrentAudience) {
@@ -518,6 +520,12 @@ async function electronTest() {
         const nativeBefore = await evaluate(control, () => window.__stageActivationProbe.native.length);
         const userMediaBefore = await evaluate(control, () => window.__stageActivationProbe.userMedia.length);
         const audienceBefore = concurrentAudience ? await previewState("stageActivationAudienceConfidence") : null;
+        const expectRelay = kind !== "audio" && cycle === 1;
+        // Without this controlled fallback the live relay can replace the
+        // local decoder between two samples, making the test depend on timing.
+        const [peerHandler] = ipcMain.listeners("stage-audience-peer");
+        const simulateUnavailable = kind !== "audio" && cycle === 0;
+        if (simulateUnavailable) ipcMain.off("stage-audience-peer", peerHandler);
         await selectStage(display);
         const opened = await until(async () => { const s = await status(); return s.stage.window === "open" && s.stage.health === "ok" && s; }, `${label}: create-stage-window via real UI`);
         const stage = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/stage-window/stage.prod.html"));
@@ -537,11 +545,15 @@ async function electronTest() {
           const s = await localState(stage);
           if (s.kind !== kind || s.audibleSources) return false;
           if (kind === "audio") return s.audio.visible && s.audio.text.includes("♪") && !s.video.src && !s.video.srcObject && s;
+          if (expectRelay) return s.video.srcObject && !s.video.src && !s.video.hidden &&
+            s.video.muted && !s.video.paused && s.video.frames > 0 && s;
           if (kind === "video") return s.video.src && !s.video.srcObject && s.video.muted && !s.video.paused && s.video.frames > 2 && s;
           if (kind === "image") return s.image.complete && s.image.width === 640 && s.image.visible && s;
-          return s.pptx.visible && s.pptx.text.includes("Stage activation slide 1") && s;
-        }, `${label}: silent locally rendered current ${kind}`);
-        check(local.audibleSources === 0 && !local.video.srcObject && local.capturedSources === 0, `${label}: local silent stage content`, { local });
+          return s.pptx.visible && s.pptx.text?.includes("Stage activation slide 1") && s;
+        }, `${label}: silent ${expectRelay ? "relayed" : "local"} ${kind}`);
+        assert.deepEqual(local.relayTracks, expectRelay ? [["video", "live"]] : []);
+        check(local.audibleSources === 0 && local.capturedSources === Number(expectRelay),
+          `${label}: silent stage content`, { local });
 
         const preview = await until(async () => {
           const s = await previewState();
@@ -621,7 +633,7 @@ async function electronTest() {
           check(simultaneous.stageSink.streamId !== simultaneous.audienceSink.streamId &&
             simultaneous.stageSink.tracks[0].deviceId !== simultaneous.audienceSink.tracks[0].deviceId &&
             simultaneous.audienceSink.tracks[0].readyState === "live" && simultaneous.audienceSink.pixels.litFraction > 0.01 &&
-            simultaneous.stageLocal.capturedSources === 0 && audienceLocal.capturedSources === 0 && audienceLocal.src === before.src,
+            simultaneous.stageLocal.capturedSources === Number(expectRelay) && audienceLocal.capturedSources === 0 && audienceLocal.src === before.src,
           `${label}: simultaneous native audience/stage pipelines; no capture feedback`, { ...simultaneous, audienceLocal });
           concurrencySamples.push({ label, phase: "stage-open", stageFrames: [advanced.frames, simultaneous.stageSink.frames],
             audienceFrames: [audienceBefore.frames, simultaneous.audienceSink.frames],
@@ -667,6 +679,7 @@ async function electronTest() {
         await evaluate(control, () => window.__stageActivationProbe.oldStreams.push(document.getElementById("confidenceStagePreview").srcObject));
         await selectStage("");
         await until(async () => (await status()).stage.window === "closed" || stage.isDestroyed(), `${label}: real selector closes stage`);
+        if (simulateUnavailable) ipcMain.on("stage-audience-peer", peerHandler);
         await until(() => evaluate(control, () => {
           const probe = window.__stageActivationProbe;
           return probe.oldStreams.every((s) => s && s.getTracks().every((t) => t.readyState === "ended")) &&

@@ -7,6 +7,8 @@ import {
   SCRIPTURE_MIN_BODY_FONT_SIZE,
 } from "./app-bible-scripture-render.mjs";
 import { deckToTransientSong } from "./app-slide-utils.mjs";
+import { mediaAssetUrl } from "./app-media-utils.mjs";
+import { appCssUrl } from "./app-local-url.mjs";
 import { messageFromResolvedPresentation, renderSongForTarget } from "./theme-render-message.mjs";
 
 /** Scoped, self-installed CSS contract. The host supplies viewport dimensions and fonts.
@@ -124,9 +126,6 @@ export function escapeHtml(str) {
 }
 
 const videoStates = new WeakMap();
-const cssUrl = (value) => `url(${JSON.stringify(String(value))})`;
-const mediaPath = (path) => /^[a-z]+:\/\//i.test(path) ? path : `file://${String(path).replace(/\\/g, "/")}`;
-
 function silence(video) {
   video.muted = true;
   video.defaultMuted = true;
@@ -208,13 +207,13 @@ export function renderSlideTextObjectBackground(box, object) {
   } else if (bg.backgroundVideo) {
     bgEl.appendChild(createSilentVideo(document, bg.backgroundVideo));
   } else if (bg.backgroundImage) {
-    bgEl.style.backgroundImage = cssUrl(bg.backgroundImage);
+    bgEl.style.backgroundImage = appCssUrl(bg.backgroundImage);
   } else if (bg.path) {
-    const src = mediaPath(bg.path);
+    const src = mediaAssetUrl(bg.path);
     if (bg.type === "video") {
       bgEl.appendChild(createSilentVideo(document, src));
     } else {
-      bgEl.style.backgroundImage = cssUrl(src);
+      bgEl.style.backgroundImage = appCssUrl(src);
     }
   }
   box.appendChild(bgEl);
@@ -559,7 +558,7 @@ export function createNativeSlideRenderer({ viewport, width = 1920, height = 108
     slide.hidden = false;
     background.style.backgroundColor = m.backgroundColor;
     const image = m.backgroundImage || (!m.backgroundVideo ? m.backgroundPath : "");
-    background.style.backgroundImage = image ? cssUrl(image) : "";
+    background.style.backgroundImage = image ? appCssUrl(image) : "";
     if (m.backgroundVideo) background.appendChild(createSilentVideo(document, m.backgroundVideo, m.backgroundVideoSync));
     content.classList.remove("scripture-render--slide-objects");
     Object.assign(content.style, {

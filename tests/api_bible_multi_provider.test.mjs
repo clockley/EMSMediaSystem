@@ -416,11 +416,12 @@ test("BibleService automatically enrolls and routes across local, API.Bible, and
   assert.equal(harness.credentials.calls.length, 0);
   assert.equal(harness.requests.length, 0);
 
-  // An ordinary renderer read enrolls automatically, without a configure RPC or static registry.
-  const [versions, initialProviders] = await Promise.all([
-    bibleService.handleRpc("bible.getVersions", []),
-    bibleService.handleRpc("bible.providers.list", [], OPERATOR),
-  ]);
+  // An ordinary renderer read returns local Bibles immediately while enrolling in the background.
+  const initialLocalVersions = await bibleService.handleRpc("bible.getVersions", []);
+  assert.deepEqual(initialLocalVersions.map((v) => v.abbreviation), ["KJV"]);
+  const initialProviders = await bibleService.handleRpc("bible.providers.list", [], OPERATOR);
+  await bibleService.waitForWebVersions();
+  const versions = await bibleService.handleRpc("bible.getVersions", []);
   assert.equal(initialProviders.defaultOrigin, "https://bible-api.ems.church");
   const apiStatus = initialProviders.providers.find((p) => p.providerId === "apibible");
   assert.equal(apiStatus.connected, true);
@@ -618,6 +619,7 @@ test("Worker removal reaches a warm desktop, revokes views and logs only the out
   const version = "apibible.a556c5305ee15c3f-01";
   const read = () => service.handleRpc("bible.getPassage", [version, "John 3:16"]);
   await service.handleRpc("bible.getVersions");
+  await service.waitForWebVersions();
   const passage = await read();
   assert.equal((await status()).cacheEntries, 1);
   await service.checkWebCache();
@@ -917,6 +919,8 @@ test("a country change during active use re-enrolls once and retries the read", 
   // A metadata refresh can also be the first network request after travel.
   await harness.service.purgeProviderCache();
   harness.cf.country = "US";
+  await harness.service.handleRpc("bible.getVersions", []);
+  await harness.service.waitForWebVersions();
   const versions = await harness.service.handleRpc("bible.getVersions", []);
   assert.ok(versions.some(v => v.abbreviation === version));
   assert.equal(harness.issued.length, 3);
@@ -934,6 +938,7 @@ test("a country change on a view replaces the credential without replaying the o
   const read = () => harness.service.handleRpc("bible.getPassage", [version, "John 3:16"]);
   const report = passage => harness.service.reportUsage({ version, viewId: passage.attribution.viewId });
   await harness.service.handleRpc("bible.getVersions", []);
+  await harness.service.waitForWebVersions();
   assert.ok(harness.service.allowedAttributionUrls.has("apibible." + usOnly));
   const passage = await read();
   harness.cf.country = "GB";
@@ -996,6 +1001,8 @@ test("signed credentials renew, expire, and recover from Worker signing-key rota
       }
       if (scenario === "rotation on restart") await harness.restart();
 
+      await harness.service.handleRpc("bible.getVersions", []);
+      await harness.service.waitForWebVersions();
       const versions = await harness.service.handleRpc("bible.getVersions", []);
       assert.deepEqual(versions.map((version) => version.abbreviation), ["KJV", "apibible.a556c5305ee15c3f-01"]);
       const status = await harness.status();
@@ -1189,6 +1196,8 @@ test("subscription changes gate a warm chapter, purge displays and preserve loca
   assert.equal(requests.length, 0);
   service.getWebBibleGrant = allowed;
   await service.accountChanged(true);
+  await versions();
+  await service.waitForWebVersions();
   assert.equal((await versions()).length, 2);
   await read();
   assert.equal((await status()).cacheEntries, 1);
@@ -1200,6 +1209,8 @@ test("subscription changes gate a warm chapter, purge displays and preserve loca
   assert.deepEqual((await versions()).map(v => v.abbreviation), ["KJV"]);
   service.getWebBibleGrant = allowed;
   await service.accountChanged(true);
+  await versions();
+  await service.waitForWebVersions();
   assert.equal((await versions()).length, 2, "a returning subscriber reconnects with the saved device ID");
   await service.accountChanged(false);
   assert.equal(cleared, 2);
@@ -1266,6 +1277,7 @@ test("removal during renewal or startup clears the saved credential and displays
         // Start a fresh display window shortly before the 24-hour token expires.
         clock.now = h.record.expiresAt - 60 * 60_000;
         await h.service.handleRpc("bible.getVersions");
+        await h.service.waitForWebVersions();
       }
       const purges = [];
       h.service.logPurge = entry => purges.push(entry.reason);

@@ -111,7 +111,12 @@ function harness({ snapshot = { revision: 0, media: null, playback: null },
       return renderPptx({ url, slideIndex, ...options });
     },
   });
-  vm.runInContext(source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, ""), context);
+  vm.runInContext(
+    source
+      .replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, "")
+      .replace(/^import\s+"[^"]+";\n/gm, ""),
+    context,
+  );
   const command = (layer, payload) => {
     callbacks.command(createOutputCommand({
       commandId: `command-${++revision}`, sessionId: "stage", targetRole: "stage", revision, layer, payload,
@@ -668,7 +673,12 @@ test("stage requests a live audience RTC peer stream when available and replaces
     PptxPlayback: class { destroy() {} },
     emsThumbnailUrlFromMediaUrl: (url, slideIndex) => `ems-thumbnail://test/${encodeURIComponent(url)}/${slideIndex}.webp`,
   });
-  vm.runInContext(source.replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, ""), context);
+  vm.runInContext(
+    source
+      .replace(/^import\s*\{[\s\S]*?\}\s*from\s*"[^"]+";\n/gm, "")
+      .replace(/^import\s+"[^"]+";\n/gm, ""),
+    context,
+  );
   await settle();
   assert.equal(relays.length, 1);
   const peerId = peerSignals[0].peerId;

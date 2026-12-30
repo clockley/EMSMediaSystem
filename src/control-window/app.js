@@ -11,4 +11,5 @@ the Free Software Foundation, either version 3 of the License, or
 
 // The stable renderer entry point. esbuild follows this static import and
 // flattens the complete module graph into the existing single IIFE bundle.
+import "../shared/install-app-local-url-bridge.mjs";
 import "./app-renderer.mjs";

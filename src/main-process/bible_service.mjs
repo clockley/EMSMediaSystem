@@ -19,6 +19,7 @@ import {
 export const WEB_BIBLE_SETTINGS_KEY = "webBibleProviders";
 const PURGE_CHECK_MS = 5 * 60_000;
 const MAX_RESIDENCE_MS = 6 * 60 * 60_000;
+const WEB_VERSIONS_CACHE_TTL_MS = 5 * 60_000;
 const UUID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 
@@ -239,6 +240,10 @@ export class BibleService {
     this.credentialGeneration = 0;
     this.accountGeneration = 0;
     this.providerOperation = Promise.resolve();
+    this.settingsOperation = Promise.resolve();
+    this.webVersionsCache = new Map();
+    this.webVersionsRefresh = null;
+    this.webVersionsRefreshToken = 0;
 
     if (this.webBibleRpcClient && !this.webBibleRpcClient.onSessionStart) {
       this.webBibleRpcClient.onSessionStart = (rawCall) => this.seedWebProviders(rawCall);
@@ -271,19 +276,21 @@ export class BibleService {
   }
 
   async ensureDeviceId() {
-    const current = this.readStoredWebSettings();
-    if (typeof current.deviceId === "string" && UUID_PATTERN.test(current.deviceId)) {
-      return current.deviceId.toLowerCase();
-    }
-    const deviceId = randomUUID().toLowerCase();
-    await this.writeSettings({
-      [WEB_BIBLE_SETTINGS_KEY]: {
-        ...current,
-        deviceId,
-        providers: current.providers && typeof current.providers === "object" ? current.providers : {},
-      },
+    return this.serializeSettingsOperation(async () => {
+      const current = this.readStoredWebSettings();
+      if (typeof current.deviceId === "string" && UUID_PATTERN.test(current.deviceId)) {
+        return current.deviceId.toLowerCase();
+      }
+      const deviceId = randomUUID().toLowerCase();
+      await this.writeSettings({
+        [WEB_BIBLE_SETTINGS_KEY]: {
+          ...current,
+          deviceId,
+          providers: current.providers && typeof current.providers === "object" ? current.providers : {},
+        },
+      });
+      return deviceId;
     });
-    return deviceId;
   }
 
   isSecureStorageAvailable() {
@@ -330,13 +337,21 @@ export class BibleService {
     return task;
   }
 
+  serializeSettingsOperation(operation) {
+    const task = this.settingsOperation.then(operation);
+    this.settingsOperation = task.catch(() => {});
+    return task;
+  }
+
   async saveProviderRecord(providerId, record) {
-    const stored = this.readStoredWebSettings();
-    await this.writeSettings({
-      [WEB_BIBLE_SETTINGS_KEY]: {
-        ...stored,
-        providers: { ...stored.providers, [providerId]: record },
-      },
+    return this.serializeSettingsOperation(async () => {
+      const stored = this.readStoredWebSettings();
+      await this.writeSettings({
+        [WEB_BIBLE_SETTINGS_KEY]: {
+          ...stored,
+          providers: { ...stored.providers, [providerId]: record },
+        },
+      });
     });
   }
 
@@ -363,6 +378,9 @@ export class BibleService {
       this.webBibleRpcClient.stop();
       if (this.purgeDeadline) await this.purgeProviderCache(API_BIBLE_PROVIDER_ID, "account");
     }
+    this.webVersionsRefreshToken += 1;
+    this.webVersionsRefresh = null;
+    this.clearWebVersionsCache(API_BIBLE_PROVIDER_ID);
     this.connectionErrors.delete(API_BIBLE_PROVIDER_ID);
     this.retryAfter.delete(API_BIBLE_PROVIDER_ID);
     this.onProvidersChanged();
@@ -433,6 +451,18 @@ export class BibleService {
       this.credentialGeneration += 1;
       this.connectionErrors.delete(provider.id);
       this.retryAfter.delete(provider.id);
+      if (provider.nativeCredentials) {
+        const loaded = await invoke("bible.getVersions", [provider.id]).catch(() => null);
+        if (
+          Array.isArray(loaded) &&
+          !this.closed &&
+          account === this.accountGeneration &&
+          !this.purging &&
+          !this.purgeRetry
+        ) {
+          this.setCachedWebVersions(provider.id, loaded.filter((v) => v?.provider === provider.id));
+        }
+      }
     } catch (error) {
       if (this.closed || account !== this.accountGeneration) throw error;
       if (error.code === -32004 || error.code === -32005) {
@@ -441,6 +471,7 @@ export class BibleService {
       }
       this.connectionErrors.set(provider.id, error?.message || "Could not connect to Web Bible.");
       this.retryAfter.set(provider.id, Date.now() + 60_000);
+      this.clearWebVersionsCache(provider.id);
       await provider.configure(null, invoke).catch(() => {});
       throw error;
     }
@@ -452,7 +483,7 @@ export class BibleService {
     const removed = error?.code !== -32005;
     const current = this.readStoredWebSettings().providers?.[provider.id];
     this.credentialGeneration++;
-    this.forgetAttributionUrls(provider.id);
+    this.clearWebVersionsCache(provider.id);
     if (error) this.connectionErrors.set(provider.id, error.message);
     else this.connectionErrors.delete(provider.id);
     if (removed) this.retryAfter.delete(provider.id);
@@ -520,7 +551,7 @@ export class BibleService {
       }
       if (error.code !== -32001 || !afterRecovery) throw error;
       // The replacement credential can have a different territorial catalog.
-      this.forgetAttributionUrls(provider.id);
+      this.clearWebVersionsCache(provider.id);
       if (!record?.expiresAt) throw error;
       await this.serializeProviderOperation(async () => {
         const current = this.readStoredWebSettings().providers?.[provider.id];
@@ -542,8 +573,7 @@ export class BibleService {
     }
   }
 
-  rememberVersionAttributionUrls(versions) {
-    this.allowedAttributionUrls.clear();
+  addVersionAttributionUrls(versions) {
     for (const entry of versions) {
       if (!entry || typeof entry !== "object") continue;
       const key = String(entry.abbreviation || "").trim();
@@ -568,6 +598,156 @@ export class BibleService {
     }
   }
 
+  rememberVersionAttributionUrls(versions) {
+    this.allowedAttributionUrls.clear();
+    this.addVersionAttributionUrls(versions);
+  }
+
+  setCachedWebVersions(providerId, versions) {
+    const list = Array.isArray(versions) ? versions : [];
+    this.webVersionsCache.set(providerId, {
+      versions: list,
+      expiresAt: Date.now() + WEB_VERSIONS_CACHE_TTL_MS,
+    });
+    this.forgetAttributionUrls(providerId);
+    this.addVersionAttributionUrls(list);
+    if (providerId === API_BIBLE_PROVIDER_ID && list.length > 0) {
+      this.watchWebCache();
+    }
+  }
+
+  clearWebVersionsCache(providerId = null) {
+    if (providerId) {
+      this.webVersionsCache.delete(providerId);
+      this.forgetAttributionUrls(providerId);
+      return;
+    }
+    const ids = new Set(this.webVersionsCache.keys());
+    for (const provider of this.providers.values()) {
+      if (provider.kind === "web") ids.add(provider.id);
+    }
+    this.webVersionsCache.clear();
+    for (const id of ids) this.forgetAttributionUrls(id);
+  }
+
+  webVersionsSignature() {
+    const parts = [];
+    for (const provider of this.providers.values()) {
+      if (provider.kind !== "web") continue;
+      const cached = this.webVersionsCache.get(provider.id);
+      if (!cached?.versions?.length) continue;
+      const keys = cached.versions.map(versionKeyOf).filter(Boolean).sort();
+      parts.push(`${provider.id}:${keys.join(",")}`);
+    }
+    parts.sort();
+    return parts.join("|");
+  }
+
+  isWebProviderCacheFresh(provider, record, now = Date.now()) {
+    if (provider.nativeCredentials && record?.disabled) return true;
+    const cached = this.webVersionsCache.get(provider.id);
+    if (!cached || cached.expiresAt <= now) return false;
+    if (provider.nativeCredentials) {
+      if (!record?.keyring) return false;
+      if (this.connectionErrors.has(provider.id)) return false;
+      if (record.expiresAt && record.expiresAt <= now + 5 * 60_000) return false;
+    }
+    return true;
+  }
+
+  needsWebVersionsRefresh(now = Date.now()) {
+    if (this.closed || this.purging || this.purgeRetry) return false;
+    const stored = this.readStoredWebSettings();
+    const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
+    for (const provider of this.providers.values()) {
+      if (provider.kind !== "web") continue;
+      const record = providerRecords[provider.id];
+      if (provider.nativeCredentials) {
+        if (!this.webBibleRpcClient?.isAvailable?.()) continue;
+        if (record?.disabled) continue;
+        if ((this.retryAfter.get(provider.id) || 0) > now) continue;
+      }
+      if (!this.isWebProviderCacheFresh(provider, record, now)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async waitForWebVersions() {
+    return this.webVersionsRefresh ? await this.webVersionsRefresh : false;
+  }
+
+  refreshWebVersions({ force = false } = {}) {
+    if (this.closed || this.purging || this.purgeRetry) return Promise.resolve(false);
+    if (this.webVersionsRefresh && !force) return this.webVersionsRefresh;
+    if (!force && !this.needsWebVersionsRefresh()) return Promise.resolve(false);
+
+    const generation = this.purgeGeneration;
+    const account = this.accountGeneration;
+    const token = ++this.webVersionsRefreshToken;
+    const beforeSig = this.webVersionsSignature();
+    const isCurrent = () =>
+      !this.closed &&
+      generation === this.purgeGeneration &&
+      account === this.accountGeneration &&
+      token === this.webVersionsRefreshToken &&
+      !this.purging &&
+      !this.purgeRetry;
+
+    let task;
+    task = (async () => {
+      await this.prepareWebProviders().catch(() => {});
+      if (!isCurrent()) return false;
+      const stored = this.readStoredWebSettings();
+      const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
+      const now = Date.now();
+
+      await Promise.all(
+        [...this.providers.values()]
+          .filter((p) => p.kind === "web")
+          .map(async (provider) => {
+            const record = providerRecords[provider.id];
+            const isConfigured = Boolean(record?.keyring || record?.encrypted);
+            if (provider.nativeCredentials && (record?.disabled || !isConfigured)) {
+              if (isCurrent()) this.clearWebVersionsCache(provider.id);
+              return;
+            }
+            if (!force && provider.nativeCredentials && this.isWebProviderCacheFresh(provider, record, now)) {
+              return;
+            }
+            try {
+              const list = await this.withCredentialRecovery(provider, () => provider.getVersions({ isConfigured }));
+              if (!isCurrent()) return;
+              this.setCachedWebVersions(provider.id, Array.isArray(list) ? list : []);
+              this.retryAfter.delete(provider.id);
+            } catch (err) {
+              console.warn(`[bible-service] Failed to load versions from ${provider.id}:`, err?.message || err);
+              if (!isCurrent()) return;
+              this.clearWebVersionsCache(provider.id);
+              if (provider.nativeCredentials && !this.readStoredWebSettings().providers?.[provider.id]?.disabled) {
+                this.retryAfter.set(provider.id, Date.now() + 60_000);
+              }
+            }
+          }),
+      );
+
+      if (!isCurrent()) return false;
+      if (this.webVersionsSignature() !== beforeSig) {
+        this.onProvidersChanged();
+        return true;
+      }
+      return false;
+    })().finally(() => {
+      if (this.webVersionsRefresh === task) {
+        this.webVersionsRefresh = null;
+      }
+    });
+
+    this.webVersionsRefresh = task;
+    return task;
+  }
+
   readDisabledVersionSet() {
     const raw = this.readStoredWebSettings().disabledVersions;
     if (!Array.isArray(raw)) return new Set();
@@ -582,36 +762,37 @@ export class BibleService {
     return [kjvFallback ?? all[0]];
   }
 
-  async collectAllVersions() {
+  async collectAllVersions({ waitForWeb = false } = {}) {
     const generation = this.purgeGeneration;
     const localProvider = this.providers.get(LOCAL_BIBLE_PROVIDER_ID);
     const localVersions = localProvider ? await localProvider.getVersions() : [];
-    if (this.purging || this.purgeRetry) return localVersions;
-    await this.prepareWebProviders().catch(() => {});
-    if (generation !== this.purgeGeneration || this.purging || this.purgeRetry) return localVersions;
+    if (this.purging || this.purgeRetry || generation !== this.purgeGeneration) {
+      this.rememberVersionAttributionUrls(localVersions);
+      return localVersions;
+    }
+
+    const refresh = this.refreshWebVersions({ force: waitForWeb });
+    if (waitForWeb) {
+      await refresh.catch(() => {});
+    } else {
+      refresh.catch(() => {});
+    }
+
+    if (generation !== this.purgeGeneration || this.purging || this.purgeRetry) {
+      this.rememberVersionAttributionUrls(localVersions);
+      return localVersions;
+    }
+
     const stored = this.readStoredWebSettings();
     const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
-
-    const webVersionLists = await Promise.all(
-      [...this.providers.values()]
-        .filter((p) => p.kind === "web")
-        .map(async (provider) => {
-          const isConfigured = Boolean(providerRecords[provider.id]?.keyring || providerRecords[provider.id]?.encrypted);
-          if (provider.nativeCredentials && !isConfigured) return [];
-          try {
-            return await this.withCredentialRecovery(provider, () => provider.getVersions({ isConfigured }));
-          } catch (err) {
-            console.warn(`[bible-service] Failed to load versions from ${provider.id}:`, err?.message || err);
-            return [];
-          }
-        }),
-    );
-
     const combined = [...localVersions];
     const seenKeys = new Set(localVersions.map(versionKeyOf));
-    for (const list of webVersionLists) {
-      if (generation !== this.purgeGeneration || this.purging) break;
-      for (const version of list) {
+    for (const provider of this.providers.values()) {
+      if (provider.kind !== "web") continue;
+      if (provider.nativeCredentials && providerRecords[provider.id]?.disabled) continue;
+      const cached = this.webVersionsCache.get(provider.id);
+      if (!cached?.versions?.length) continue;
+      for (const version of cached.versions) {
         const key = versionKeyOf(version);
         if (!key || seenKeys.has(key)) continue;
         seenKeys.add(key);
@@ -645,6 +826,7 @@ export class BibleService {
     return {
       versions,
       disabledVersions: [...disabled],
+      webLoading: Boolean(this.webVersionsRefresh),
     };
   }
 
@@ -654,9 +836,9 @@ export class BibleService {
     }
     const all = await this.collectAllVersions();
     const allKeys = all.map(versionKeyOf).filter(Boolean);
-    // Visibility and credentials share one settings record. Only queue the
-    // read-modify-write so loading versions can still seed the sidecar.
-    const keptFallbackVersion = await this.serializeProviderOperation(() => this.saveVersionVisibility(payload, allKeys));
+    // Visibility and credentials share one settings record, serialized on the
+    // dedicated settings queue so slow Web Bible network I/O never blocks local toggles.
+    const keptFallbackVersion = await this.serializeSettingsOperation(() => this.saveVersionVisibility(payload, allKeys));
     this.onProvidersChanged();
     const result = await this.listVersions();
     return keptFallbackVersion ? { ...result, keptFallbackVersion } : result;
@@ -708,7 +890,7 @@ export class BibleService {
 
   async listProviders() {
     await this.prepareWebProviders().catch(() => {});
-    const deviceId = await this.serializeProviderOperation(() => this.ensureDeviceId());
+    const deviceId = await this.ensureDeviceId();
     const stored = this.readStoredWebSettings();
     const providerRecords = stored.providers && typeof stored.providers === "object" ? stored.providers : {};
 
@@ -758,6 +940,8 @@ export class BibleService {
     }
     // Finish startup outside the mutation queue to avoid a seed/mutation deadlock.
     await this.webBibleRpcClient.ready();
+    this.webVersionsRefreshToken += 1;
+    this.webVersionsRefresh = null;
     await this.serializeProviderOperation(async () => {
       if (input === null) {
         const localId = await this.ensureDeviceId();
@@ -765,6 +949,7 @@ export class BibleService {
         await provider.configure(null);
         await this.saveProviderRecord(providerId, { disabled: true });
         this.credentialGeneration++;
+        this.clearWebVersionsCache(providerId);
         this.connectionErrors.delete(providerId);
         this.retryAfter.delete(providerId);
       } else {
@@ -878,7 +1063,9 @@ export class BibleService {
       this.purgeDeadline = 0;
     }
     this.purgeGeneration++;
-    for (const provider of targets) this.forgetAttributionUrls(provider.id);
+    this.webVersionsRefreshToken += 1;
+    this.webVersionsRefresh = null;
+    for (const provider of targets) this.clearWebVersionsCache(provider.id);
     const startedAt = new Date().toISOString();
     // Never wait for the sidecar (possibly stalled on network I/O) to blank displays.
     this.purging = Promise.allSettled([
@@ -941,7 +1128,7 @@ export class BibleService {
     }
     const versionKey = typeof version === "string" ? version.trim() : "";
     if (!this.allowedAttributionUrls.has(versionKey)) {
-      await this.getVersions().catch(() => []);
+      await this.collectAllVersions({ waitForWeb: parseBibleProviderVersion(versionKey).isWeb }).catch(() => []);
     }
     const allowedForVersion = this.allowedAttributionUrls.get(versionKey);
     const allowedAnywhere =

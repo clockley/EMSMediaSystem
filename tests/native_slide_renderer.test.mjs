@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { appCssUrl, toAppLocalUrl } from "../src/shared/app-local-url.mjs";
 import {
   createNativeSlideRenderer, NATIVE_SLIDE_RENDERER_CSS,
   renderSongSectionHTML, renderSongSegmentHTML, songSegmentStyleAttribute, escapeHtml,
@@ -135,6 +136,7 @@ test("song operator preview plays video backgrounds without restarting on slide 
     document: h.document, DEFAULT_SONG_RENDER: { fontSize: 66 },
     pathToUrlSafe: path => `ems-media://${path}`,
     songFontFamilyCSS: family => family || "sans-serif",
+    appCssUrl,
   });
   const names = ["clearSongPreviewContent", "syncSongPreviewBackground", "renderSongBlocksIntoPreview",
     "clampSlideOpacity", "renderSlideObjectsIntoPreview", "renderSongCopyrightIntoPreview",
@@ -179,7 +181,9 @@ test("song operator preview plays video backgrounds without restarting on slide 
   assert.equal(preview.querySelector("video"), null);
   assert.equal(next.pauseCalls, 1);
   assert.equal(next.loadCalls, 1);
-  assert.equal(preview.style.backgroundImage, "url('ems-media:///sky.jpg')");
+  assert.equal(preview.style.backgroundImage, 'url("ems-media:///sky.jpg")');
+  context.renderResolvedSongMessageIntoPreview(preview, { backgroundImage: "file:///Sunday's%20sky.jpg", blocks: [] });
+  assert.equal(preview.style.backgroundImage, `url("ems-app://app/__local__/Sunday's%20sky.jpg")`);
   context.renderResolvedSongMessageIntoPreview(preview, { backgroundColor: "#123456", blocks: [] });
   assert.equal(preview.style.backgroundImage, "");
   assert.equal(preview.style.backgroundColor, "#123456");
@@ -260,7 +264,7 @@ test("background images and backgroundPath fallback are CSS values, never HTML",
   for (const field of ["backgroundImage", "backgroundPath"]) {
     const path = `file:///image's \"name\".jpg`;
     h.renderer.render({ text: field, [field]: path, backgroundColor: "navy" });
-    assert.equal(h.find(".stage-native-slide__background").style.backgroundImage, `url(${JSON.stringify(path)})`);
+    assert.equal(h.find(".stage-native-slide__background").style.backgroundImage, `url(${JSON.stringify(toAppLocalUrl(path))})`);
     assert.equal(h.find(".stage-native-slide__background").style.backgroundColor, "navy");
     assert.equal(h.all("video").length, 0);
   }
@@ -343,7 +347,7 @@ test("object backgrounds match color/image/video/path precedence and always sile
   const layers = h.all(".slide-text-output-object__background");
   assert.equal(layers[0].style.backgroundColor, "green");
   assert.equal(layers[1].style.backgroundImage, 'url("image.png")');
-  assert.equal(layers[2].style.backgroundImage, 'url("file:///folder/image.png")');
+  assert.equal(layers[2].style.backgroundImage, `url(${JSON.stringify(toAppLocalUrl("file:///folder/image.png"))})`);
   assert.equal(layers[3].style.backgroundImage, 'url("https://example.test/image.png")');
   const videos = h.all("video");
   assert.deepEqual(videos.map((el) => el.src), ["clip.mp4", "file:///folder/clip.mp4"]);

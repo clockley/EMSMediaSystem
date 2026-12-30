@@ -941,6 +941,7 @@ js-minify: $(MINIFIED_JS_FILES)
 	@echo "$(COLOR_GREEN)$(TICK) Minified all JS/MJS files$(COLOR_RESET)"
 
 # Pattern rule to minify .js files
+$(APP_BUNDLE_OUT): src/shared/app-local-url.mjs src/shared/install-app-local-url-bridge.mjs
 $(APP_BUNDLE_OUT): src/control-window/operator-settings.mjs src/shared/alert-shortcuts.mjs src/shared/alert-state.mjs src/shared/alert-tokens.mjs
 $(APP_BUNDLE_OUT): src/shared/slide-editor-geometry.mjs src/control-window/slide-editor-context-menu.mjs src/shared/song-chunking.mjs src/shared/native-slide-renderer.mjs
 $(APP_BUNDLE_OUT): src/control-window/song-sidebar-resize.mjs
@@ -1030,6 +1031,9 @@ endif
 		--mangle \
 		--output "$@"
 
+# Terser's module parser supports the entry points' top-level await.
+$(DERIVED_DIR)/src/main-process/bootstrap.min.mjs $(DERIVED_DIR)/src/main-process/worker-bootstrap.min.mjs: private TERSER_MODULE = --module
+
 # Pattern rule to minify .mjs files
 $(DERIVED_DIR)/%.min.mjs: %.mjs $(IMPORT_REWRITE_SCRIPT) | $(DERIVED_DIR)
 ifeq ($(WINDOWS), 1)
@@ -1040,7 +1044,7 @@ endif
 	@echo "$(COLOR_YELLOW)Checking $<$(COLOR_RESET)"
 	@$(NODE) --check "$<"
 	@echo "$(COLOR_YELLOW)Minifying $< → $@$(COLOR_RESET)"
-	@$(TERSER) "$<" \
+	@$(TERSER) $(TERSER_MODULE) "$<" \
 		--compress \
 		--mangle \
 		--output "$@"

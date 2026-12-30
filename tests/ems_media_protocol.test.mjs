@@ -402,15 +402,15 @@ test("handler rejects bad tokens, foreign origins, methods and non-video paths",
   assert.equal((await handle(request(otherRegistry.registerPath(clipPath)))).status, 403);
   assert.equal((await handle(request(`ems-media://${TOKEN}`))).status, 403);
   assert.equal((await handle(request(url, { headers: { Origin: "https://evil.example" } }))).status, 403);
+  assert.equal((await handle(request(url, { headers: { Origin: "ems-app://other" } }))).status, 403);
   assert.equal((await handle(request(url, { method: "POST" }))).status, 405);
   const unknown = registeredMediaIdToEmsMediaUrl("unknown_media_id_1234", "notes.txt", TOKEN);
   assert.equal((await handle(request(unknown))).status, 404);
   assert.equal((await handle(request(registeredUrl(path.join(tmpDir, "missing.mp4"))))).status, 404);
   assert.equal((await handle(request(registeredUrl(tmpDir + ".mp4")))).status, 404);
 
-  // EMS's own file:// pages (opaque "null" origin or file://) are allowed and
-  // get the CORS approval Web Audio / captureStream need.
-  for (const origin of ["null", "file://"]) {
+  // App pages and the file-based viewers need CORS for Web Audio and captureStream.
+  for (const origin of ["ems-app://app", "null", "file://"]) {
     const response = await handle(request(url, { headers: { Origin: origin, Range: "bytes=0-7" } }));
     assert.equal(response.status, 206);
     assert.equal(response.headers.get("access-control-allow-origin"), origin);

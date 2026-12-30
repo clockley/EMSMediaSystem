@@ -1,3 +1,5 @@
+import "../shared/install-app-local-url-bridge.min.mjs";
+import { appCssUrl } from "../shared/app-local-url.min.mjs";
 import { themeBackdropCornerRadius, themeSafeMargin } from "../shared/theme-editor-values.min.mjs";
 
 const api = window.themeManager;
@@ -229,7 +231,7 @@ function renderPreview() {
   const backgroundUrl = background.assetUrl || backgroundAsset?.assetUrl || "";
   preview.style.backgroundColor = background.color || (outputRole === "lowerThird" ? "#00ff00" : "#000000");
   preview.style.backgroundImage = outputRole === "audience" && background.type === "image" && backgroundUrl
-    ? `url(${JSON.stringify(backgroundUrl)})`
+    ? appCssUrl(backgroundUrl)
     : "none";
   preview.style.backgroundSize = background.fit || "cover";
   preview.style.backgroundPosition = background.position || "center";

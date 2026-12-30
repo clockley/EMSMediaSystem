@@ -1,3 +1,5 @@
+import { mediaAssetUrl as pathToUrlSafe } from "../shared/app-media-utils.mjs";
+import { appCssUrl } from "../shared/app-local-url.mjs";
 import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
 import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
 import { readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput } from "./song-editor-style-controls.mjs";
@@ -331,7 +333,7 @@ function syncSongPreviewBackground(preview, message = {}) {
   const backgroundImage = backgroundVideo ? "" : message.backgroundImage ||
     (message.backgroundPath ? pathToUrlSafe(message.backgroundPath) : "");
   preview.style.backgroundColor = message.backgroundColor || "#000000";
-  preview.style.backgroundImage = backgroundImage ? `url('${backgroundImage}')` : "";
+  preview.style.backgroundImage = backgroundImage ? appCssUrl(backgroundImage) : "";
   let video = preview.querySelector(".song-preview-background-video");
   if (video && video.getAttribute("src") !== backgroundVideo) {
     video.pause();
@@ -558,7 +560,7 @@ function renderSlideObjectsIntoPreview(preview, objects, message = {}) {
       box.appendChild(videoEl);
       void videoEl.play().catch(() => {});
     } else if (bg?.backgroundImage || bg?.path) {
-      box.style.backgroundImage = `url('${bg.backgroundImage || pathToUrlSafe(bg.path)}')`;
+      box.style.backgroundImage = appCssUrl(bg.backgroundImage || pathToUrlSafe(bg.path));
       box.style.backgroundSize = "cover";
       box.style.backgroundPosition = "center";
     }
@@ -1645,7 +1647,7 @@ function syncSongEditorWorkspaceStyles(message = null) {
   if (canvas) {
     canvas.style.backgroundColor = style.backgroundColor || DEFAULT_SONG_RENDER.backgroundColor;
     if (message?.backgroundImage) {
-      canvas.style.backgroundImage = `url('${message.backgroundImage}')`;
+      canvas.style.backgroundImage = appCssUrl(message.backgroundImage);
     } else {
       canvas.style.backgroundImage = "";
     }
@@ -5590,7 +5592,7 @@ function applyDeckPageThumbnailBackground(thumb, page) {
   thumb.style.backgroundPosition = "center";
   if (bg.type === "image" && bg.path) {
     thumb.style.backgroundColor = "#000";
-    thumb.style.backgroundImage = `url("${pathToUrlSafe(bg.path)}")`;
+    thumb.style.backgroundImage = appCssUrl(pathToUrlSafe(bg.path));
   } else if (bg.type === "color" && bg.color) {
     thumb.style.backgroundColor = bg.color;
   }
@@ -5730,7 +5732,7 @@ function renderDeckPageThumbnail(thumb, page, deck = currentDeck) {
   if (cached?.signature === signature && cached.url) {
     thumb.classList.add("slides-page-list__thumb--rendered");
     thumb.style.backgroundColor = "#000";
-    thumb.style.backgroundImage = `url("${cached.url}")`;
+    thumb.style.backgroundImage = appCssUrl(cached.url);
     thumb.style.backgroundRepeat = "no-repeat";
     thumb.style.backgroundSize = "contain";
     thumb.style.backgroundPosition = "center";
@@ -5846,16 +5848,6 @@ function renderDeckPageStrip() {
     });
     host.appendChild(row);
   });
-}
-
-function pathToUrlSafe(p) {
-  if (!p) return "";
-  if (/^[a-z]+:\/\//i.test(p)) return p;
-  try {
-    return `file://${p.replace(/\\/g, "/")}`;
-  } catch {
-    return p;
-  }
 }
 
 function slideThumbnailSignature(page, deck = currentDeck) {
@@ -6784,7 +6776,7 @@ function applySlideTextObjectBackground(el, object) {
       bgEl.appendChild(videoEl);
       void videoEl.play().catch(() => {});
     } else {
-      bgEl.style.backgroundImage = `url("${pathToUrlSafe(bg.path)}")`;
+      bgEl.style.backgroundImage = appCssUrl(pathToUrlSafe(bg.path));
     }
   }
 }
@@ -7359,7 +7351,7 @@ function renderSlideCanvas() {
     }
     if (bg.type === "image" && bg.path) {
       bgEl.style.backgroundColor = "#000";
-      bgEl.style.backgroundImage = `url("${pathToUrlSafe(bg.path)}")`;
+      bgEl.style.backgroundImage = appCssUrl(pathToUrlSafe(bg.path));
     } else {
       bgEl.style.backgroundColor = bg.color || currentDeck.theme?.backgroundColor || "#000";
       bgEl.style.backgroundImage = "";

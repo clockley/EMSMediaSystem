@@ -309,7 +309,8 @@ async function main() {
     }
     const read = await archiveReader(path.join(appDir, "resources", "app.asar"));
     const packaged = JSON.parse(await read("package.json"));
-    check(packaged.main === "derived/src/main-process/main.min.mjs", "archive uses production main entry", { main: packaged.main, version: packaged.version });
+    check(packaged.main === "derived/src/main-process/bootstrap.min.mjs", "archive uses production main entry", { main: packaged.main, version: packaged.version });
+    const mainBundle = "derived/src/main-process/main.min.mjs";
     const sources = [
       ["derived/src/main-process/confidence-capture-runtime.min.mjs", "ozone-platform"],
       ["derived/src/shared/stage-preview-snapshot.min.mjs", "captureStream"],
@@ -318,14 +319,17 @@ async function main() {
       ["derived/src/stage-window/stage.min.mjs", "stageCurrentAudio"],
       ["derived/src/stage-window/stage.prod.html", "EMS Stage Output"],
       ["derived/src/stage-window/stage_preload.min.js", "stage-local-media"],
-      [packaged.main, "stage-preview-source"],
+      [packaged.main, "./main.min.mjs"],
+      [mainBundle, "stage-preview-source"],
+      ["derived/src/main-process/worker-bootstrap.min.mjs", "./worker.min.mjs"],
+      ["derived/src/main-process/worker.min.mjs", "parentPort"],
       ["derived/src/app.min.js", "chromeMediaSourceId"],
     ];
     let bundle;
     for (const [name, token] of sources) {
       const source = await read(name);
       check(source.includes(token), "required production source in artifact", { name, token });
-      if (name === packaged.main) check(source.includes("stage-preview-frame") && source.includes("getMediaSourceId") && source.includes("stage-output-command"), "packaged main includes guarded native/source/snapshot/content IPC");
+      if (name === mainBundle) check(source.includes("stage-preview-frame") && source.includes("getMediaSourceId") && source.includes("stage-output-command"), "packaged main includes guarded native/source/snapshot/content IPC");
       if (name === "derived/src/app.min.js") bundle = source;
     }
     const server = net.createServer();
@@ -335,10 +339,21 @@ async function main() {
     const argv = [`--remote-debugging-port=${port}`, "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling"];
     check(!argv.some((arg) => /ozone|disable-gpu|no-sandbox/.test(arg)), "supervisor supplies no backend/GPU/sandbox overrides", { argv });
     child = run(executable, argv, cwd, env, "artifact");
+    // AppRun and the wrapper exec the binary in the same process. Capture
+    // argv and environ at exec, before Electron overwrites both for its title.
+    const proc = `/proc/${child.pid}`;
+    while (await fsp.readlink(`${proc}/exe`) !== binary) {
+      abort.signal.throwIfAborted();
+      await pause(1);
+    }
+    const commandLine = (await fsp.readFile(`${proc}/cmdline`, "utf8")).split("\0").filter(Boolean);
+    const processEnv = Object.fromEntries((await fsp.readFile(`${proc}/environ`, "utf8")).split("\0").filter(Boolean).map((entry) => {
+      const i = entry.indexOf("="); return [entry.slice(0, i), entry.slice(i + 1)];
+    }));
     const json = async (suffix) => (await fetch(`http://127.0.0.1:${port}/${suffix}`, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(Math.min(1500, remaining()))]) })).json();
     const targets = () => json("json/list");
     const target = await until(async () => (await targets()).find((t) => t.type === "page" && /EMS/i.test(t.title) && /\/control-window\/index\.prod\.html$/.test(t.url)), "packaged EMS control target", 20_000);
-    check(target.url.includes("/resources/app.asar/"), "control loaded from actual artifact ASAR, not workspace", { url: target.url });
+    check(target.url === "ems-app://app/derived/src/control-window/index.prod.html", "control loaded through packaged app protocol", { url: target.url });
     const rendererErrors = [];
     control = await connect(target.webSocketDebuggerUrl, (message) => {
       if (message.method === "Runtime.exceptionThrown") rendererErrors.push(message.params.exceptionDetails);
@@ -349,15 +364,11 @@ async function main() {
     const version = await browser.send("Browser.getVersion");
     const userAgent = await control.evaluate(() => navigator.userAgent);
     const electron = /Electron\/([\d.]+)/.exec(userAgent)?.[1];
-    check(/^40\./.test(electron || ""), "actual packaged runtime is Electron 40", { electron, userAgent, browser: version });
+    check(/^46\./.test(electron || ""), "actual packaged runtime is Electron 46", { electron, userAgent, browser: version });
     report.runtime = { electron, userAgent, browser: version };
     const processInfo = await browser.send("SystemInfo.getProcessInfo");
     const browserPid = Number(processInfo.processInfo.find((p) => p.type === "browser")?.id);
-    assert.ok(browserPid > 0, "browser PID from actual CDP process info");
-    const commandLine = (await fsp.readFile(`/proc/${browserPid}/cmdline`, "utf8")).split("\0").filter(Boolean);
-    const processEnv = Object.fromEntries((await fsp.readFile(`/proc/${browserPid}/environ`, "utf8")).split("\0").filter(Boolean).map((entry) => {
-      const i = entry.indexOf("="); return [entry.slice(0, i), entry.slice(i + 1)];
-    }));
+    assert.equal(browserPid, child.pid, "CDP browser matches the launched process");
     const actualCwd = await fsp.readlink(`/proc/${browserPid}/cwd`);
     const actualElf = await fsp.readlink(`/proc/${browserPid}/exe`);
     check(commandLine.includes("--ozone-platform=x11") && argv.every((arg) => commandLine.includes(arg)) && actualElf === binary,
@@ -384,6 +395,9 @@ async function main() {
     check((await control.evaluate(installMediaProbe)).stageClosed, "observation installed before stage native acquisition");
     await control.send("Debugger.enable");
     report.breakpoints = [];
+    // The app URL no longer contains the ASAR path. Compare the executing
+    // script directly with the bytes read from this artifact.
+    let verifiedScriptId;
     for (const [channel, counter] of [["stage-preview-source", "sourceCalls"], ["stage-preview-frame", "snapshotCalls"]]) {
       const matcher = new RegExp(`\\b[\\w$]+\\(["']${channel}["']`, "g");
       let match, count = 0;
@@ -394,6 +408,13 @@ async function main() {
         const result = await control.send("Debugger.setBreakpointByUrl", { urlRegex: "[/]app\\.min\\.js$", lineNumber, columnNumber,
           condition: `(window.__packagedConfidence.${counter}++,false)` });
         check(result.locations?.length === 1, "non-pausing observation bound to actual packaged IPC call site", { channel, lineNumber, columnNumber, locations: result.locations });
+        const { scriptId } = result.locations[0];
+        if (!verifiedScriptId) {
+          const { scriptSource } = await control.send("Debugger.getScriptSource", { scriptId });
+          check(scriptSource === bundle, "running control script matches the packaged ASAR");
+          verifiedScriptId = scriptId;
+        }
+        assert.equal(scriptId, verifiedScriptId);
         report.breakpoints.push({ channel, ...result });
         count++;
       }
@@ -424,7 +445,7 @@ async function main() {
       const stageTarget = await until(async () => (await targets()).find((t) => t.type === "page" && t.title === "EMS Stage Output" && /\/stage-window\/stage\.prod\.html$/.test(t.url)), "actual packaged stage target");
       const stage = await connect(stageTarget.webSocketDebuggerUrl);
       await stage.send("Runtime.enable");
-      check(stageTarget.url.includes("/resources/app.asar/") && (await stage.evaluate(stageState)).sessionId === opened.sessionId, "stage uses actual packaged source/preload and matching session", { cycle, url: stageTarget.url });
+      check(stageTarget.url === "ems-app://app/derived/src/stage-window/stage.prod.html" && (await stage.evaluate(stageState)).sessionId === opened.sessionId, "stage uses packaged app protocol, preload and matching session", { cycle, url: stageTarget.url });
       check((await content(opened.sessionId, cycle, 0))?.delivered, "authorized generated stage content command delivered", { cycle });
       const local = await until(async () => { const s = await stage.evaluate(stageState); return s.kind === "audio" && s.audioVisible && s.current.includes(`PACKAGED NATIVE CAPTURE ${cycle} / 0`) && s; }, "stage rendered generated visual audio note locally");
       check(local.audioNote.includes("♪") && !local.videoSrc && !local.videoSrcObject && local.capturedSources === 0 && local.sourceUrls === 0 && local.audibleSources === 0,

@@ -13,6 +13,7 @@ the Free Software Foundation, either version 3 of the License, or
  * renderer entry point.
  */
 
+import { appCssUrl } from "../shared/app-local-url.mjs";
 import { adjacentBibleVerseEntry } from "../shared/bible-verse-navigation.mjs";
 import { createBibleVersionPicker } from "./bible-version-picker.mjs";
 import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
@@ -1874,7 +1875,7 @@ function applyBiblePreview(entry = bibleDesignerState, opts = {}) {
   queueBiblePreviewMediaWindowSizeRefresh();
   syncBiblePreviewOutputScale();
   if (audienceMessage.backgroundImage) {
-    audienceShell.style.backgroundImage = `url('${audienceMessage.backgroundImage}')`;
+    audienceShell.style.backgroundImage = appCssUrl(audienceMessage.backgroundImage);
   } else {
     audienceShell.style.backgroundImage = "";
   }
@@ -6136,20 +6137,9 @@ async function syncBibleWorkspacePlanDiscoveryBanner(enabledVersions = []) {
     dismissed = window.localStorage?.getItem("ems.dismissWebBiblePlanBanner") === "1";
   } catch {}
 
-  let hasConnectedWeb = Array.isArray(enabledVersions) &&
-    enabledVersions.some((v) => isWebBibleVersion(v?.abbreviation || v));
-  if (!hasConnectedWeb && typeof bibleAPI?.listProviders === "function") {
-    try {
-      const info = await bibleAPI.listProviders();
-      hasConnectedWeb = Boolean(
-        info?.providers?.some((p) => p?.providerId === "apibible" && p?.connected),
-      );
-    } catch {}
-  }
-  banner.hidden = hasConnectedWeb || dismissed;
-
   const manageBtn = document.getElementById("bibleManageTranslationsBtn");
-  if (manageBtn && typeof bibleAPI?.listAllVersions === "function") {
+  const updateManageButton = async () => {
+    if (!manageBtn || typeof bibleAPI?.listAllVersions !== "function") return;
     try {
       const allPayload = await bibleAPI.listAllVersions();
       const total = Array.isArray(allPayload?.versions) ? allPayload.versions.length : 0;
@@ -6160,11 +6150,57 @@ async function syncBibleWorkspacePlanDiscoveryBanner(enabledVersions = []) {
         ? `Manage Bibles (${enabled} of ${total} enabled)`
         : "Manage Bibles and ems.church plan";
     } catch {}
-  }
+  };
+
+  let hasConnectedWeb = Array.isArray(enabledVersions) &&
+    enabledVersions.some((v) => isWebBibleVersion(v?.abbreviation || v));
+  banner.hidden = hasConnectedWeb || dismissed;
+
+  await Promise.all([
+    updateManageButton(),
+    (async () => {
+      if (hasConnectedWeb || typeof bibleAPI?.listProviders !== "function") return;
+      try {
+        const info = await bibleAPI.listProviders();
+        hasConnectedWeb = Boolean(
+          info?.providers?.some((p) => p?.providerId === "apibible" && p?.connected),
+        );
+        banner.hidden = hasConnectedWeb || dismissed;
+      } catch {}
+    })(),
+  ]);
 }
 
 let bibleVersionMetadataLoadPromise = null;
 let bibleCatalogLoadToken = 0;
+let deferredRememberedBibleVersion = "";
+
+function reconcileUnavailableScheduleBibleItems(versions = []) {
+  if (!Array.isArray(versions) || versions.length === 0 || !Array.isArray(mediaQueue)) return;
+  const availableVersions = new Set(
+    versions.map((entry) => normalizedProjectBibleVersion(entry?.abbreviation)),
+  );
+  let restoredAny = false;
+  for (const item of mediaQueue) {
+    if (!isQueueItemBible(item) || !item.unavailableTranslation) continue;
+    const entry = projectBibleReferenceEntryForQueueItem(item);
+    if (!entry?.reference) continue;
+    const version = normalizedProjectBibleVersion(entry.version);
+    if (!availableVersions.has(version)) continue;
+    delete item.unavailableTranslation;
+    item.path = bibleQueuePath(entry.reference, version);
+    item.name = projectBibleQueueName(entry);
+    item.type = "bible";
+    item.missing = false;
+    item.bible = projectBibleReferenceOnlyEntry({ ...entry, version });
+    restoredAny = true;
+  }
+  if (restoredAny) {
+    renderQueue();
+    updatePreviewCueUI();
+    updateDynUI();
+  }
+}
 
 async function loadBibleVersionMetadataFromSidecar() {
   ensureBibleProvidersChangedSubscription();
@@ -6210,6 +6246,11 @@ async function loadBibleVersionMetadataFromSidecar() {
       }
     }
     if (!isCurrentLoad()) return [];
+    reconcileUnavailableScheduleBibleItems(versions);
+    if (deferredRememberedBibleVersion && bibleVersionIsInstalled(deferredRememberedBibleVersion, versions)) {
+      deferredRememberedBibleVersion = "";
+      void applyRememberedBibleVersion(versions).catch(() => {});
+    }
     void syncBibleWorkspacePlanDiscoveryBanner(versions);
     return versions;
   })().finally(() => {
@@ -6278,9 +6319,18 @@ async function resolveStoredBibleVersion(availableVersions = []) {
       availableVersions.length === 0 ||
       bibleVersionIsInstalled(stored, availableVersions))
   ) {
+    deferredRememberedBibleVersion = "";
     return bibleVersionPicker
       ? bibleVersionPicker.preferredVersion(stored, { preserveDistinct: true })
       : stored;
+  }
+  if (
+    stored &&
+    Array.isArray(availableVersions) &&
+    availableVersions.length > 0 &&
+    isWebBibleVersion(stored)
+  ) {
+    deferredRememberedBibleVersion = stored;
   }
   return DEFAULT_BIBLE_VERSION;
 }
@@ -6327,6 +6377,7 @@ function setBibleDesignerVersion(version, opts = {}) {
   bibleDesignerState.version = normalized;
   bibleDesignerState.attribution = bibleAttributionForVersion(normalized);
   if (opts.persist !== false) {
+    deferredRememberedBibleVersion = "";
     persistBibleVersion(normalized);
   }
   if (opts.syncControls) {
@@ -7340,16 +7391,18 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
     (await loadBibleVersionMetadataFromSidecar()).map((version) =>
       normalizedProjectBibleVersion(version.abbreviation)),
   );
+  const isWeb = (v) => typeof isWebBibleVersion === "function" && isWebBibleVersion(v);
   let availableVersions;
   try {
     await bibleAPI.waitForReady();
     availableVersions = await readVersions();
     if (!availableVersions.size) return false;
-    const missingVersion = bibleItems.some((item) => {
+    const missingLocalVersion = bibleItems.some((item) => {
       const entry = projectBibleReferenceEntryForQueueItem(item);
-      return entry.reference && !availableVersions.has(normalizedProjectBibleVersion(entry.version));
+      const version = normalizedProjectBibleVersion(entry.version);
+      return entry.reference && !isWeb(version) && !availableVersions.has(version);
     });
-    if (missingVersion) {
+    if (missingLocalVersion) {
       const approved = await invoke("get-setting", "useInstalledEasyWorshipBibles") === true;
       if (approved || (interactive && await bibleAPI.hasEasyWorshipInstallation())) {
         // An installation declined by the operator still leaves the reading unavailable.
@@ -7370,10 +7423,17 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
     .filter(entry => entry.reference)
     .map(entry => normalizedProjectBibleVersion(entry.version))
     .filter(version => version && !availableVersions.has(version)));
-  const replace = unavailableVersions.size && availableVersions.has("KJV") && await showRendererConfirm(
+  const hasUnavailableWeb = [...unavailableVersions].some(isWeb);
+  const webLoading = hasUnavailableWeb && typeof bibleAPI?.listAllVersions === "function"
+    ? Boolean((await bibleAPI.listAllVersions().catch(() => null))?.webLoading)
+    : false;
+  const promptVersions = new Set(
+    [...unavailableVersions].filter((version) => !(webLoading && isWeb(version))),
+  );
+  const replace = promptVersions.size && availableVersions.has("KJV") && await showRendererConfirm(
     "Replace unavailable translations with KJV in this project?", {
       title: "Unavailable Bible translations",
-      detail: [...unavailableVersions].join(", ") + ". Keep the requested translations to leave these readings disabled until the Bibles are available.",
+      detail: [...promptVersions].join(", ") + ". Keep the requested translations to leave these readings disabled until the Bibles are available.",
       cancelLabel: "Keep requested", confirmLabel: "Use KJV",
     });
   let changed = false;
@@ -7392,7 +7452,7 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
       return;
     }
 
-    if (!replace || !unavailableVersions.has(version)) {
+    if (!replace || !promptVersions.has(version)) {
       item.unavailableTranslation = true;
       return;
     }
@@ -7408,7 +7468,7 @@ async function fallbackUnavailableBibleTranslationsOnLoad({ interactive = false 
     changed = true;
   });
 
-  const shouldWarn = unavailableVersions.size > 0;
+  const shouldWarn = promptVersions.size > 0;
   if (changed) {
     renderQueue();
     updatePreviewCueUI();

@@ -133,6 +133,45 @@ test("unavailable Scripture stays in its requested translation until approved", 
   assert.equal(item.bible.version, "KJV");
 });
 
+test("loading Web Bibles does not prompt to replace them with KJV", async () => {
+  const localItem = { bible: { version: "KJV", reference: "John 3:16" } };
+  const webItem = { bible: { version: "apibible.csb", reference: "John 3:16" } };
+  let confirmCalls = 0;
+  let toastCalls = 0;
+  const c = await controller("bible-workspace", "async function fallbackUnavailableBibleTranslationsOnLoad(", "function hideScheduleBibleContextMenu(", {
+    mediaQueue: [localItem, webItem],
+    isQueueItemBible: () => true,
+    isWebBibleVersion: (v) => String(v || "").startsWith("apibible."),
+    projectBibleReferenceEntryForQueueItem: cue => cue.bible,
+    bibleAPI: {
+      waitForReady() {},
+      hasEasyWorshipInstallation: () => { throw new Error("should not probe EasyWorship for web Bibles"); },
+      listAllVersions: async () => ({ webLoading: true }),
+    },
+    loadBibleVersionMetadataFromSidecar: () => [{ abbreviation: "KJV" }],
+    normalizedProjectBibleVersion: v => v,
+    invoke: async () => false,
+    showRendererConfirm: async () => { confirmCalls++; return true; },
+    projectBibleReferenceOnlyEntry: entry => entry,
+    bibleQueuePath: (ref, version) => version + ref,
+    projectBibleQueueName: entry => entry.reference,
+    currentMode: 1,
+    MEDIAPLAYER: 2,
+    renderQueue() {},
+    updatePreviewCueUI() {},
+    updateDynUI() {},
+    scheduleAutosaveProjectState() {},
+    showGnomeToast() { toastCalls++; },
+  });
+  const warned = await c.fallbackUnavailableBibleTranslationsOnLoad({ interactive: true });
+  assert.equal(warned, false);
+  assert.equal(confirmCalls, 0);
+  assert.equal(toastCalls, 0);
+  assert.equal(localItem.unavailableTranslation, undefined);
+  assert.equal(webItem.unavailableTranslation, true);
+  assert.equal(webItem.bible.version, "apibible.csb");
+});
+
 test("Add Media returns the selection even if remembering the folder fails", async () => {
   const source = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
   const paths = ["/media/Opening song.wav", "/media/Slide #1.png"];
