@@ -133,6 +133,7 @@ test("MediaWatcher truncates fractional fs.stat mtimeMs values for sidecar watch
   });
   let recordedCalls = [];
   watcher.sidecar.ensureStarted = async () => {};
+  watcher.sidecar.watchReadyInfo = { ok: true };
   watcher.sidecar.request = async (method, params) => {
     recordedCalls.push({ method, params });
     return { watchedDirectories: 1, pollIntervalMs: 5000 };
@@ -389,10 +390,14 @@ test("watcher ready waits for the first handshake even after the child is assign
   const gate = Promise.withResolvers();
   client.start = async () => {
     client.child = { exitCode: null };
-    client.readyInfo = await gate.promise;
+    client.watchReadyInfo = await gate.promise;
   };
-  const first = client.ready();
-  const second = client.ready();
+  client.request = async (method) => {
+    assert.equal(method, "watch.ready");
+    return { version: 1 };
+  };
+  const first = client.watchReady();
+  const second = client.watchReady();
   await new Promise(setImmediate);
   gate.resolve({ version: 1 });
   assert.deepEqual(await Promise.all([first, second]), [{ version: 1 }, { version: 1 }]);

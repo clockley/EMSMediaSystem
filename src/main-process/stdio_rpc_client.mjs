@@ -12,11 +12,30 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 
 // One lookup can fetch metadata and solve multiple 30-second ALTCHA challenges.
-const RPC_TIMEOUT_MS = 120_000;
-const MAX_REQUEST_BYTES = 64 * 1024;
+const DEFAULT_RPC_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_REQUEST_BYTES = 64 * 1024;
+const MAX_STDERR_BYTES = 4096;
 
 export class StdioRpcClient {
-  constructor({ app, devRoot, binaryName, label, profileVariable, args = [], onSessionStart = null }) {
+  constructor({
+    app,
+    devRoot,
+    binaryName,
+    label,
+    profileVariable = null,
+    args = [],
+    onSessionStart = null,
+    defaultTimeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+    maxRequestBytes = DEFAULT_MAX_REQUEST_BYTES,
+    arrayParamsOnly = true,
+    waitForSpawn = false,
+    logStderr = false,
+    captureStderr = false,
+    stderrTag = null,
+    redactParseErrors = true,
+    onNotification = null,
+    closedErrorFactory = null,
+  } = {}) {
     this.app = app;
     this.devRoot = devRoot;
     this.binaryName = binaryName;
@@ -24,14 +43,57 @@ export class StdioRpcClient {
     this.profileVariable = profileVariable;
     this.args = args;
     this.onSessionStart = typeof onSessionStart === "function" ? onSessionStart : null;
+    this.defaultTimeoutMs = defaultTimeoutMs;
+    this.maxRequestBytes = maxRequestBytes;
+    this.arrayParamsOnly = arrayParamsOnly;
+    this.waitForSpawn = waitForSpawn;
+    this.logStderr = logStderr;
+    this.captureStderr = captureStderr;
+    this.stderrTag = stderrTag || `[${label}]`;
+    this.redactParseErrors = redactParseErrors;
+    this.onNotification = typeof onNotification === "function" ? onNotification : null;
+    this.closedErrorFactory = typeof closedErrorFactory === "function" ? closedErrorFactory : null;
+
     this.session = null;
     this.seedPromise = null;
+    this.startPromise = null;
     this.closed = false;
+    this.closing = null;
     this.nextId = 1;
+    this._emptyPending = new Map();
   }
 
   get child() {
     return this.session?.child ?? null;
+  }
+
+  set child(value) {
+    if (!value) {
+      this.session = null;
+      return;
+    }
+    this.session = {
+      child: value,
+      buffer: "",
+      pending: new Map(),
+      stderr: "",
+      startup: null,
+      retired: false,
+    };
+  }
+
+  get pending() {
+    return this.session ? this.session.pending : this._emptyPending;
+  }
+
+  get buffer() {
+    return this.session?.buffer ?? "";
+  }
+
+  closedError() {
+    return this.closedErrorFactory
+      ? this.closedErrorFactory()
+      : new Error(`${this.label} sidecar closed`);
   }
 
   resourcesRoot() {
@@ -50,28 +112,61 @@ export class StdioRpcClient {
     }
   }
 
+  getSpawnSpec() {
+    const binaryPath = this.binaryPath();
+    if (!existsSync(binaryPath)) {
+      throw new Error(`${this.label} sidecar not found: ${binaryPath}`);
+    }
+    const env = this.profileVariable
+      ? { ...process.env, [this.profileVariable]: this.app?.getPath?.("userData") || "" }
+      : undefined;
+    return { command: binaryPath, args: this.args, env, cwd: undefined };
+  }
+
   isSessionAlive(session) {
     const child = session?.child;
     return Boolean(
       session &&
+      !session.retired &&
       child &&
       !child.killed &&
-      child.exitCode === null &&
+      child.exitCode == null &&
       child.signalCode == null &&
-      child.stdin?.writable,
+      !child.stdin?.destroyed &&
+      !child.stdin?.writableEnded &&
+      child.stdin?.writable !== false,
     );
+  }
+
+  async ensureStarted() {
+    if (this.closed) throw this.closedError();
+    if (this.startPromise) return this.startPromise;
+    if (this.session && this.child && !this.child.killed) return;
+    let opening;
+    try {
+      opening = Promise.resolve(this.start());
+    } catch (err) {
+      throw err;
+    }
+    this.startPromise = opening;
+    try {
+      await opening;
+    } finally {
+      if (this.startPromise === opening) this.startPromise = null;
+    }
   }
 
   async ensureSession({ skipSeed = false } = {}) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (this.closed) throw new Error(`${this.label} sidecar closed`);
+      if (this.closed) throw this.closedError();
       if (this.isSessionAlive(this.session)) {
         if (!skipSeed && this.seedPromise) await this.seedPromise;
-        if (this.closed) throw new Error(`${this.label} sidecar closed`);
+        if (this.closed) throw this.closedError();
         if (this.isSessionAlive(this.session)) return this.session;
         continue;
       }
-      const session = this.start();
+      const started = this.start();
+      const session = this.waitForSpawn ? (await started, this.session) : started;
       if (this.onSessionStart) {
         const seedTask = Promise.resolve()
           .then(() => this.onSessionStart((m, p) => this.request(session, m, p)))
@@ -81,7 +176,7 @@ export class StdioRpcClient {
         this.seedPromise = seedTask;
         if (!skipSeed) {
           await seedTask;
-          if (this.closed) throw new Error(`${this.label} sidecar closed`);
+          if (this.closed) throw this.closedError();
           if (this.session !== session || !this.isSessionAlive(session)) continue;
         } else {
           seedTask.catch(() => {});
@@ -89,49 +184,131 @@ export class StdioRpcClient {
       }
       return session;
     }
-    throw new Error(`${this.label} sidecar closed`);
+    throw this.closedError();
   }
 
-  async call(method, params = [], options = {}) {
-    const session = await this.ensureSession(options);
-    return this.request(session, method, params);
+  call(method, params = [], options = {}) {
+    if (this.waitForSpawn) {
+      return (async () => {
+        const ready = this.ensureStarted();
+        const session = this.session;
+        await ready;
+        if (this.closed) throw this.closedError();
+        if (!session || this.session !== session) throw new Error(`${this.label} sidecar restarted`);
+        return this.request(session, method, params, options?.timeoutMs);
+      })();
+    }
+    if (!this.closed && !this.onSessionStart && !this.seedPromise) {
+      let session = this.session;
+      if (!this.isSessionAlive(session)) {
+        try {
+          session = this.start();
+        } catch (err) {
+          return Promise.reject(err);
+        }
+      }
+      return this.request(session, method, params, options?.timeoutMs);
+    }
+    return this.ensureSession(options).then((session) =>
+      this.request(session, method, params, options?.timeoutMs),
+    );
   }
 
   start() {
-    const binaryPath = this.binaryPath();
-    if (!existsSync(binaryPath)) {
-      throw new Error(`${this.label} sidecar not found: ${binaryPath}`);
+    if (this.closed) {
+      const err = this.closedError();
+      return this.waitForSpawn ? Promise.reject(err) : (() => { throw err; })();
     }
-    const child = spawn(binaryPath, this.args, {
+
+    let spec;
+    try {
+      spec = this.getSpawnSpec();
+    } catch (err) {
+      return this.waitForSpawn ? Promise.reject(err) : (() => { throw err; })();
+    }
+
+    const spawnOpts = {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      env: { ...process.env, [this.profileVariable]: this.app?.getPath?.("userData") || "" },
-    });
-    const session = { child, buffer: "", pending: new Map() };
+      ...(spec.env ? { env: spec.env } : {}),
+      ...(spec.cwd ? { cwd: spec.cwd } : {}),
+    };
+    const child = spawn(spec.command, spec.args || [], spawnOpts);
+    const session = {
+      child,
+      buffer: "",
+      pending: new Map(),
+      stderr: "",
+      startup: null,
+      retired: false,
+    };
     this.session = session;
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      this.handleStdout(session, chunk);
+      if (!session.retired) {
+        this.handleStdout(session, chunk);
+      }
     });
-    // Diagnostics may contain credential fragments. Never forward raw output.
-    child.stderr.resume();
+
+    if (this.logStderr || this.captureStderr) {
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        const text = String(chunk || "");
+        if (this.captureStderr) {
+          session.stderr = `${session.stderr}${text}`.slice(-MAX_STDERR_BYTES);
+        }
+        if (this.logStderr) {
+          const trimmed = text.trim();
+          if (trimmed) console.error(`${this.stderrTag} ${trimmed}`);
+        }
+      });
+    } else {
+      // Diagnostics may contain credential fragments. Never forward raw output.
+      child.stderr.resume();
+    }
+
     const fail = (err) => {
-      this.rejectSession(session, err);
-      if (child.exitCode === null && child.signalCode == null && !child.killed) child.kill();
+      this.retireSession(session, err);
     };
     child.stdin.on("error", fail);
     child.stdout.on("error", fail);
     child.stderr.on("error", fail);
-    child.on("error", (err) => this.rejectSession(session, err));
+    child.on("error", (err) => this.retireSession(session, err));
+    // Node can deliver the last stdout data after the process exit event.
     child.once("close", (code, signal) => {
       const detail = signal ? `signal ${signal}` : `code ${code}`;
-      this.rejectSession(session, new Error(`${this.label} sidecar exited with ${detail}`));
+      const captured = this.captureStderr ? session.stderr.trim() : "";
+      const exitError = new Error(captured || `${this.label} sidecar exited with ${detail}`);
+      const startupError = new Error(`${this.label} sidecar stopped during startup`);
+      this.retireSession(session, exitError, { kill: false, startupError });
     });
-    return session;
+
+    if (!this.waitForSpawn) {
+      return session;
+    }
+
+    return new Promise((resolve, reject) => {
+      session.startup = { reject };
+      child.once("spawn", () => {
+        if (session.startup) session.startup = null;
+        if (this.session === session && !session.retired) {
+          resolve(session);
+        } else {
+          reject(new Error(`${this.label} sidecar stopped during startup`));
+        }
+      });
+    });
+  }
+
+  handleData(chunk) {
+    if (this.session && !this.session.retired) {
+      this.handleStdout(this.session, chunk);
+    }
   }
 
   handleStdout(session, chunk) {
+    if (!session || session.retired) return;
     session.buffer += chunk;
     let newlineIndex = session.buffer.indexOf("\n");
     while (newlineIndex >= 0) {
@@ -142,20 +319,40 @@ export class StdioRpcClient {
     }
   }
 
+  handleNotification(method, params) {
+    return this.onNotification?.(method, params);
+  }
+
   handleMessage(session, line) {
     let message;
     try {
       message = JSON.parse(line);
-    } catch {
-      // JSON parser errors can include fragments of credentials or Scripture.
-      console.error(`[${this.label}] Failed to parse response`);
+    } catch (err) {
+      if (this.redactParseErrors) {
+        // JSON parser errors can include fragments of credentials or Scripture.
+        console.error(`${this.stderrTag} Failed to parse response`);
+      } else {
+        console.error(`${this.stderrTag} Failed to parse response:`, err, line);
+      }
       return;
     }
 
-    const pending = session.pending.get(message?.id);
+    if (typeof message?.method === "string" && message.id == null) {
+      // A closed renderer or rejected listener must not interrupt the next frame.
+      const report = () => console.error(`${this.stderrTag} Notification handler failed`);
+      try {
+        Promise.resolve(this.handleNotification(message.method, message.params)).catch(report);
+      } catch {
+        report();
+      }
+      return;
+    }
+
+    const key = String(message?.id);
+    const pending = session.pending.get(key);
     if (!pending) return;
     clearTimeout(pending.timer);
-    session.pending.delete(message.id);
+    session.pending.delete(key);
     if (message.error) {
       const error = new Error(message.error.message || `${this.label} RPC error`);
       error.code = message.error.code;
@@ -165,63 +362,157 @@ export class StdioRpcClient {
     }
   }
 
-  request(session, method, params = []) {
-    if (!this.isSessionAlive(session)) {
+  request(sessionOrMethod, ...rest) {
+    if (typeof sessionOrMethod === "string") {
+      return this.requestSession(this.session, sessionOrMethod, rest[0], rest[1]);
+    }
+    return this.requestSession(sessionOrMethod, rest[0], rest[1], rest[2]);
+  }
+
+  requestSession(session, method, params = [], timeoutMs = this.defaultTimeoutMs) {
+    if (this.closed) {
+      return Promise.reject(this.closedError());
+    }
+    if (!session) {
       return Promise.reject(new Error(`${this.label} sidecar unavailable`));
     }
-    const id = this.nextId;
-    this.nextId += 1;
-    const payload = JSON.stringify({
-      jsonrpc: "2.0",
-      id,
-      method,
-      params: Array.isArray(params) ? params : [],
-    });
-    if (Buffer.byteLength(payload) > MAX_REQUEST_BYTES) {
-      return Promise.reject(Object.assign(new Error(`${this.label} request too large`), { code: -32600 }));
+    if (!this.isSessionAlive(session)) {
+      return Promise.reject(new Error(`${this.label} sidecar is not running`));
     }
 
+    const wireParams = this.arrayParamsOnly
+      ? (Array.isArray(params) ? params : [])
+      : params;
+    const id = this.nextId++;
+    let payload;
+    try {
+      payload = JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: wireParams,
+      });
+    } catch (err) {
+      return Promise.reject(err);
+    }
+
+    if (this.maxRequestBytes && Buffer.byteLength(payload) > this.maxRequestBytes) {
+      return Promise.reject(
+        Object.assign(new Error(`${this.label} request too large`), { code: -32600 }),
+      );
+    }
+
+    const key = String(id);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        session.pending.delete(id);
+        session.pending.delete(key);
         reject(new Error(`${this.label} RPC timed out: ${method}`));
-      }, RPC_TIMEOUT_MS);
-      session.pending.set(id, { resolve, reject, timer });
+      }, timeoutMs);
+      session.pending.set(key, { resolve, reject, timer });
+
       const onWrite = (err) => {
         if (!err) return;
-        clearTimeout(timer);
-        session.pending.delete(id);
-        reject(err);
+        this.retireSession(session, err);
       };
       try {
-        session.child.stdin.write(`${payload}\n`, "utf8", onWrite);
+        session.child.stdin.write(`${payload}\n`, onWrite);
       } catch (err) {
-        onWrite(err);
+        this.retireSession(session, err);
       }
     });
   }
 
-  rejectSession(session, err) {
+  onSessionRetired(_session, _err) {}
+
+  rejectSession(session, err, { startupError = err } = {}) {
+    if (!session) return;
+    if (session.startup) {
+      const { reject } = session.startup;
+      session.startup = null;
+      reject(startupError);
+    }
     if (this.session === session) {
       this.session = null;
       this.seedPromise = null;
+      this.startPromise = null;
     }
-    for (const [id, pending] of session.pending) {
+    session.buffer = "";
+    for (const [key, pending] of session.pending) {
       clearTimeout(pending.timer);
       pending.reject(err);
-      session.pending.delete(id);
+      session.pending.delete(key);
+    }
+  }
+
+  retireSession(session, err, { kill = true, startupError = err } = {}) {
+    if (!session || session.retired) return;
+    session.retired = true;
+    const isCurrent = this.session === session;
+    this.rejectSession(session, err, { startupError });
+    if (isCurrent) {
+      this.onSessionRetired(session, err);
+    }
+    const child = session.child;
+    if (kill && child && !child.killed && child.exitCode == null && child.signalCode == null) {
+      try {
+        child.kill();
+      } catch (killError) {
+        console.error(`Failed to stop ${this.label} sidecar:`, killError);
+      }
     }
   }
 
   stop() {
     const session = this.session;
     if (!session) return;
-    this.rejectSession(session, new Error(`${this.label} sidecar stopped`));
-    if (!session.child.killed) session.child.kill();
+    this.retireSession(session, new Error(`${this.label} sidecar stopped`));
   }
 
   close() {
     this.closed = true;
-    this.stop();
+    const session = this.session;
+    if (session) {
+      this.retireSession(session, this.closedError());
+    }
+  }
+
+  closeGracefully(timeoutMs = 2000) {
+    if (this.closing) return this.closing;
+    this.closed = true;
+    const session = this.session;
+    if (!session) {
+      this.closing = Promise.resolve();
+      return this.closing;
+    }
+    const err = this.closedError();
+    const child = session.child;
+    // Reject pending/startup immediately without killing yet so EOF can flush cleanly.
+    session.retired = true;
+    this.rejectSession(session, err);
+    this.onSessionRetired(session, err);
+
+    this.closing = new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        child.removeListener?.("close", done);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (!child.killed && child.exitCode == null && child.signalCode == null) {
+          try { child.kill(); } catch {}
+        }
+        done();
+      }, timeoutMs);
+      child.once("close", done);
+      try {
+        child.stdin.end();
+      } catch {
+        if (!child.killed && child.exitCode == null && child.signalCode == null) {
+          try { child.kill(); } catch {}
+        }
+        done();
+      }
+    });
+    return this.closing;
   }
 }

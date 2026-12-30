@@ -20,14 +20,14 @@ const bibleRpcBinaries = {
     arm64: "bible-rpc-win32-arm64.exe",
   },
 };
-const mediaWatcherBinaries = {
+const mediaLibraryBinaries = {
   linux: {
-    x64: "media-watcher-linux-x64",
-    arm64: "media-watcher-linux-arm64",
+    x64: "media-library-rpc-linux-x64",
+    arm64: "media-library-rpc-linux-arm64",
   },
   win32: {
-    x64: "media-watcher-win32-x64.exe",
-    arm64: "media-watcher-win32-arm64.exe",
+    x64: "media-library-rpc-win32-x64.exe",
+    arm64: "media-library-rpc-win32-arm64.exe",
   },
 };
 
@@ -102,15 +102,15 @@ function sidecarName(platform, arch) {
   return binaryName;
 }
 
-function mediaWatcherSidecarName(platform, arch) {
+function mediaLibrarySidecarName(platform, arch) {
   const archName = archNames[arch] || String(arch || "");
-  const platformBinaries = mediaWatcherBinaries[platform];
+  const platformBinaries = mediaLibraryBinaries[platform];
   if (!platformBinaries) {
-    throw new Error(`Unsupported media watcher sidecar platform for packaging: ${platform}`);
+    throw new Error(`Unsupported media library sidecar platform for packaging: ${platform}`);
   }
   const binaryName = platformBinaries[archName];
   if (!binaryName) {
-    throw new Error(`Unsupported media watcher sidecar architecture for packaging: ${platform}/${archName}`);
+    throw new Error(`Unsupported media library sidecar architecture for packaging: ${platform}/${archName}`);
   }
   return binaryName;
 }
@@ -124,10 +124,10 @@ module.exports = async function verifyPackagedBibleAssets(context) {
     "bin",
     sidecarName(context.electronPlatformName, context.arch),
   );
-  const mediaWatcherBinaryPath = path.join(
+  const mediaLibraryBinaryPath = path.join(
     resourcesDir,
     "bin",
-    mediaWatcherSidecarName(context.electronPlatformName, context.arch),
+    mediaLibrarySidecarName(context.electronPlatformName, context.arch),
   );
 
   if (fs.existsSync(legacySidecarDir)) {
@@ -136,13 +136,13 @@ module.exports = async function verifyPackagedBibleAssets(context) {
 
   const { bundlePath, bundle, cachePath, cacheStat } = verifyBibleBundle(bibleDir);
   const binaryStat = requireFile(binaryPath, "Bible RPC sidecar");
-  const mediaWatcherBinaryStat = requireFile(mediaWatcherBinaryPath, "media watcher sidecar");
+  const mediaLibraryBinaryStat = requireFile(mediaLibraryBinaryPath, "media library sidecar");
 
   if (context.electronPlatformName !== "win32" && (binaryStat.mode & 0o111) === 0) {
     throw new Error(`Bible RPC sidecar is not executable: ${binaryPath}`);
   }
-  if (context.electronPlatformName !== "win32" && (mediaWatcherBinaryStat.mode & 0o111) === 0) {
-    throw new Error(`Media watcher sidecar is not executable: ${mediaWatcherBinaryPath}`);
+  if (context.electronPlatformName !== "win32" && (mediaLibraryBinaryStat.mode & 0o111) === 0) {
+    throw new Error(`Media library sidecar is not executable: ${mediaLibraryBinaryPath}`);
   }
 
   console.log(
@@ -150,6 +150,6 @@ module.exports = async function verifyPackagedBibleAssets(context) {
       `${path.relative(context.appOutDir, bundlePath)} (${bundle.edition}, ${bundle.sources.length} sources), ` +
       `${path.relative(context.appOutDir, cachePath)} (${cacheStat.size} bytes), ` +
       `${path.relative(context.appOutDir, binaryPath)} (${binaryStat.size} bytes), ` +
-      `${path.relative(context.appOutDir, mediaWatcherBinaryPath)} (${mediaWatcherBinaryStat.size} bytes)`,
+      `${path.relative(context.appOutDir, mediaLibraryBinaryPath)} (${mediaLibraryBinaryStat.size} bytes)`,
   );
 };

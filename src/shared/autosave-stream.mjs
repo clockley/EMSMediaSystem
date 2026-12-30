@@ -61,11 +61,11 @@ export async function writeAutosaveChunks(snapshot, append, checkpoint) {
   let deadline = performance.now() + 4;
   for (const token of tokens(snapshot, new Set())) {
     if (length + token.length > AUTOSAVE_CHUNK_LENGTH) {
+      // Keep the yield deadline across appends that resolve in a microtask.
       await append(parts.join(""));
       checkpoint();
       parts = [];
       length = 0;
-      deadline = performance.now() + 4;
     }
     parts.push(token);
     length += token.length;

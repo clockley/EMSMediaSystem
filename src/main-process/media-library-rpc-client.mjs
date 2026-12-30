@@ -1,10 +1,11 @@
 /* Copyright (C) 2026 Christian Lockley */
 
-import { spawn } from "child_process";
-import { existsSync, mkdirSync } from "fs";
-import path from "path";
+import path from "node:path";
+import { StdioRpcClient } from "./stdio_rpc_client.mjs";
 
-const RPC_TIMEOUT_MS = 120000;
+const WATCH_RPC_TIMEOUT_MS = 10_000;
+const HASH_RPC_TIMEOUT_MS = 10 * 60 * 1000;
+const POSTER_RPC_TIMEOUT_MS = 15_000;
 const BINARIES = Object.freeze({
   linux: Object.freeze({ x64: "media-library-rpc-linux-x64", arm64: "media-library-rpc-linux-arm64" }),
   win32: Object.freeze({ x64: "media-library-rpc-win32-x64.exe", arm64: "media-library-rpc-win32-arm64.exe" }),
@@ -16,45 +17,118 @@ export function mediaLibraryBinaryName(platform = process.platform, arch = proce
   return name;
 }
 
+function normalizeWatchInteger(value) {
+  return Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
 class MediaLibraryClosedError extends Error {
   constructor() { super("Media Library sidecar closed"); }
 }
 
-export class MediaLibraryRpcClient {
-  constructor({ app, devRoot, notify }) {
-    this.app = app;
-    this.devRoot = devRoot;
+export class MediaLibraryRpcClient extends StdioRpcClient {
+  constructor({ app, devRoot, notify, onWatchEvent, onWatchError } = {}) {
+    super({
+      app,
+      devRoot,
+      binaryName: mediaLibraryBinaryName,
+      label: "Media Library",
+      maxRequestBytes: null,
+      arrayParamsOnly: false,
+      waitForSpawn: true,
+      logStderr: true,
+      captureStderr: true,
+      stderrTag: "[Media Library RPC]",
+      redactParseErrors: false,
+      closedErrorFactory: () => new MediaLibraryClosedError(),
+    });
     this.notify = notify;
-    this.child = null;
-    this.buffer = "";
-    this.nextId = 1;
-    this.pending = new Map();
-    this.startPromise = null;
-    this.startup = null;
+    this.onWatchEvent = typeof onWatchEvent === "function" ? onWatchEvent : () => {};
+    this.onWatchError = typeof onWatchError === "function" ? onWatchError : () => {};
     this.initialized = false;
     this.initializing = null;
-    this.closed = false;
+    this.watchParams = null;
+    this.watchRevision = 0;
+    this.watchReadyInfo = null;
   }
 
-  resourcesRoot() { return this.app?.isPackaged ? process.resourcesPath : this.devRoot; }
-  binaryPath() { return path.join(this.resourcesRoot(), "bin", mediaLibraryBinaryName()); }
+  setWatchHandlers({ onEvent, onError } = {}) {
+    this.onWatchEvent = typeof onEvent === "function" ? onEvent : () => {};
+    this.onWatchError = typeof onError === "function" ? onError : () => {};
+  }
+
   storageRoot() { return path.join(this.app.getPath("userData"), "media-library"); }
   databasePath() { return path.join(this.storageRoot(), "media-library.sqlite"); }
   thumbnailCachePath() { return path.join(this.storageRoot(), "thumbnails"); }
 
-  async ready() {
+  handleNotification(method, params) {
+    if (method === "media-library.changed") {
+      return this.notify?.("media-library:changed", params);
+    }
+    if (method === "watch.changed") {
+      return this.onWatchEvent?.(params || {});
+    }
+    if (method === "watch.error") {
+      return this.onWatchError?.(params || {});
+    }
+    return super.handleNotification(method, params);
+  }
+
+  onSessionRetired() {
+    this.initialized = false;
+    this.initializing = null;
+    this.watchReadyInfo = null;
+  }
+
+  reset(error) {
+    if (this.session) {
+      this.retireSession(this.session, error, { kill: false });
+    } else {
+      this.startPromise = null;
+      this.onSessionRetired();
+    }
+  }
+
+  async ensureStarted({ replayWatches = true } = {}) {
+    if (this.closed) throw this.closedError();
+    if (this.startPromise) return this.startPromise;
+    if (this.session && this.child && !this.child.killed) return;
+    const opening = (async () => {
+      const session = await this.start();
+      if (replayWatches && this.watchParams && session) {
+        try {
+          const info = await this.requestSession(session, "watch.ready", [], WATCH_RPC_TIMEOUT_MS);
+          if (this.session !== session) throw new Error("Media Library sidecar stopped during startup");
+          this.watchReadyInfo = info;
+          if (this.watchParams) {
+            await this.requestSession(session, "watch.set", this.watchParams, WATCH_RPC_TIMEOUT_MS);
+            if (this.session !== session) throw new Error("Media Library sidecar stopped during startup");
+          }
+        } catch (error) {
+          this.retireSession(session, error);
+          throw error;
+        }
+      }
+    })();
+    this.startPromise = opening;
+    try {
+      await opening;
+    } finally {
+      if (this.startPromise === opening) this.startPromise = null;
+    }
+  }
+
+  async ready({ snapshot = true } = {}) {
     const ready = this.ensureStarted();
     const child = this.child;
     await ready;
-    if (this.closed) throw new MediaLibraryClosedError();
+    if (this.closed) throw this.closedError();
     if (this.child !== child) throw new Error("Media Library sidecar restarted");
     if (this.initializing) return this.initializing;
     if (!this.initialized) {
-      mkdirSync(this.thumbnailCachePath(), { recursive: true });
       const opening = this.request("library.ready", [{
         databasePath: this.databasePath(),
         thumbnailCachePath: this.thumbnailCachePath(),
-      }]).then(result => {
+      }]).then((result) => {
         if (child !== this.child) throw new Error("Media Library sidecar stopped during startup");
         this.initialized = true;
         return result;
@@ -66,7 +140,74 @@ export class MediaLibraryRpcClient {
         if (this.initializing === opening) this.initializing = null;
       }
     }
-    return this.request("library.snapshot", []);
+    return snapshot ? this.request("library.snapshot", []) : undefined;
+  }
+
+  async watchReady() {
+    await this.ensureStarted({ replayWatches: true });
+    if (this.closed) throw this.closedError();
+    if (!this.watchReadyInfo) {
+      const child = this.child;
+      const info = await this.request("watch.ready", [], WATCH_RPC_TIMEOUT_MS);
+      if (this.child !== child) throw new Error("Media Library sidecar stopped during startup");
+      this.watchReadyInfo = info;
+    }
+    return this.watchReadyInfo;
+  }
+
+  async setWatches(items, options = {}) {
+    const normalizedItems = Array.isArray(items)
+      ? items.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const pinnedSizeBytes = normalizeWatchInteger(item.pinnedSizeBytes);
+          const pinnedMtimeMs = normalizeWatchInteger(item.pinnedMtimeMs);
+          return {
+            ...item,
+            pinnedSizeBytes: pinnedSizeBytes !== null ? pinnedSizeBytes : undefined,
+            pinnedMtimeMs: pinnedMtimeMs !== null ? pinnedMtimeMs : undefined,
+          };
+        })
+      : [];
+    if (this.closed) throw this.closedError();
+    const params = [{ items: normalizedItems, options: { ...options } }];
+    const revision = ++this.watchRevision;
+    await this.ensureStarted({ replayWatches: false });
+    if (this.closed) throw this.closedError();
+    if (!this.watchReadyInfo) {
+      const child = this.child;
+      const info = await this.request("watch.ready", [], WATCH_RPC_TIMEOUT_MS);
+      if (this.child !== child) throw new Error("Media Library sidecar stopped during startup");
+      this.watchReadyInfo = info;
+    }
+    if (this.closed) throw this.closedError();
+    if (revision !== this.watchRevision) return { superseded: true };
+    this.watchParams = params;
+    return this.request("watch.set", params, WATCH_RPC_TIMEOUT_MS);
+  }
+
+  async clearWatches() {
+    if (this.closed) throw this.closedError();
+    ++this.watchRevision;
+    this.watchParams = null;
+    if (!this.child || this.child.killed || this.child.exitCode != null || this.child.signalCode != null) {
+      return { watchedItems: 0, watchedFiles: 0, watchedDirectories: 0 };
+    }
+    return this.callRaw("watch.clear", [], WATCH_RPC_TIMEOUT_MS);
+  }
+
+  async hashFile(filePath) {
+    const digest = await this.callRaw("hash.file", [{ filePath }], HASH_RPC_TIMEOUT_MS);
+    if (typeof digest !== "string" || !/^[a-f0-9]{16}$/i.test(digest)) {
+      throw new Error("Media Library returned an invalid XXH3-64 digest");
+    }
+    return digest.toLowerCase();
+  }
+
+  generateVideoPoster(filePath, { size = 512, timeoutMs = POSTER_RPC_TIMEOUT_MS } = {}) {
+    const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.ceil(timeoutMs) : POSTER_RPC_TIMEOUT_MS;
+    // Let the sidecar expire this caller before the transport gives up.
+    const deadlineMs = Date.now() + budget;
+    return this.callRaw("poster.generate", [{ path: filePath, size, deadlineMs }], budget + 1000);
   }
 
   async snapshot() {
@@ -79,121 +220,20 @@ export class MediaLibraryRpcClient {
   }
 
   async call(method, params = [], options) {
-    const ready = this.ready();
+    const ready = this.ready({ snapshot: false });
     const child = this.child;
     await ready;
     if (this.child !== child) throw new Error("Media Library sidecar restarted");
     return this.request(method, params, options?.timeoutMs);
   }
 
-  async ensureStarted() {
-    if (this.closed) throw new MediaLibraryClosedError();
-    if (this.startPromise) return this.startPromise;
-    if (this.child && !this.child.killed) return;
-    const opening = this.start();
-    this.startPromise = opening;
-    try { await opening; } finally {
-      if (this.startPromise === opening) this.startPromise = null;
-    }
-  }
-
-  start() {
-    return new Promise((resolve, reject) => {
-      if (this.closed) { reject(new MediaLibraryClosedError()); return; }
-      const binary = this.binaryPath();
-      const fallback = !existsSync(binary) && !this.app?.isPackaged;
-      const command = fallback ? "go" : binary;
-      const args = fallback ? ["run", "."] : [];
-      const cwd = fallback ? path.resolve(this.devRoot, "..", "sidecars", "media-library-rpc") : undefined;
-      const child = spawn(command, args, cwd ? { cwd } : undefined);
-      this.child = child;
-      this.startup = { child, reject };
-      this.buffer = "";
-      let stderr = "";
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (data) => {
-        if (this.child === child) this.handleData(data);
-      });
-      child.stderr.on("data", (data) => { stderr = `${stderr}${data}`.slice(-4096); console.error(`[Media Library RPC] ${data}`); });
-      const failSession = (error) => { reject(error); this.retireSession(child, error); };
-      child.on("error", failSession);
-      // Write callbacks do not consume the stream's error event (for example EPIPE).
-      child.stdin.on("error", failSession);
-      child.stdout.on("error", failSession);
-      child.stderr.on("error", failSession);
-      // stdout can still deliver replies after exit; close marks the end of stdio.
-      child.on("close", (code) => {
-        if (this.child !== child) return;
-        reject(new Error("Media Library sidecar stopped during startup"));
-        this.reset(new Error(stderr.trim() || `Media Library service exited with code ${code}`));
-      });
-      child.once("spawn", () => {
-        if (this.startup?.child === child) this.startup = null;
-        if (this.child === child) resolve();
-        else reject(new Error("Media Library sidecar stopped during startup"));
-      });
-    });
-  }
-
-  handleData(data) {
-    this.buffer += data;
-    const lines = this.buffer.split("\n");
-    this.buffer = lines.pop();
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try {
-        const message = JSON.parse(line);
-        if (message.method === "media-library.changed") {
-          this.notify?.("media-library:changed", message.params);
-          continue;
-        }
-        const pending = this.pending.get(message.id);
-        if (!pending) continue;
-        this.pending.delete(message.id);
-        clearTimeout(pending.timeout);
-        if (message.error) pending.reject(new Error(message.error.message));
-        else pending.resolve(message.result);
-      } catch (error) { console.error("Failed to parse Media Library RPC response:", error, line); }
-    }
-  }
-
-  request(method, params = [], timeoutMs = RPC_TIMEOUT_MS) {
-    return new Promise((resolve, reject) => {
-      if (this.closed) { reject(new MediaLibraryClosedError()); return; }
-      const child = this.child;
-      if (!child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) { reject(new Error("Media Library sidecar is not running")); return; }
-      const id = this.nextId++;
-      const frame = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
-      const timeout = setTimeout(() => { this.pending.delete(id); reject(new Error(`Media Library RPC timeout for ${method}`)); }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timeout });
-      try {
-        child.stdin.write(frame, (error) => {
-          if (error) this.retireSession(child, error);
-        });
-      } catch (error) {
-        this.retireSession(child, error);
-      }
-    });
-  }
-
-  reset(error) {
-    this.startup?.reject(error);
-    this.startup = null;
-    this.startPromise = null;
-    this.child = null;
-    this.buffer = "";
-    this.initialized = false;
-    this.initializing = null;
-    for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(error); }
-    this.pending.clear();
-  }
-
-  retireSession(child, error) {
-    if (this.child !== child) return;
-    this.reset(error);
-    if (!child.killed && child.exitCode == null && child.signalCode == null) {
-      try { child.kill(); } catch (killError) { console.error("Failed to stop Media Library sidecar:", killError); }
-    }
+  async callRaw(method, params = [], timeoutMs = this.defaultTimeoutMs) {
+    const starting = this.ensureStarted({ replayWatches: true });
+    const child = this.child;
+    await starting;
+    if (this.closed) throw this.closedError();
+    if (child && this.child !== child) throw new Error("Media Library sidecar restarted");
+    return this.request(method, params, timeoutMs);
   }
 
   changesSince(revision) { return this.call("library.changes", [revision]); }
@@ -210,10 +250,9 @@ export class MediaLibraryRpcClient {
   refreshAll() { return this.call("library.source.rescan", []); }
   recordActivity(activity) { return this.call("library.activity.record", [activity]); }
   thumbnail(request) { return this.call("library.thumbnail", [request]); }
+
   close() {
-    this.closed = true;
-    const child = this.child;
-    if (child) this.retireSession(child, new MediaLibraryClosedError());
-    else this.reset(new MediaLibraryClosedError());
+    this.watchParams = null;
+    super.close();
   }
 }

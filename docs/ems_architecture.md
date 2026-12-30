@@ -29,17 +29,22 @@ The slides AST is defined by the `ems.slideDeck.v1` schema (`https://ems.church/
 ## 3. Sidecar Services
 EMS isolates database, media indexing, rendering, credential storage, and remote signaling in dedicated helper processes under `sidecars/` so heavy work never blocks the Electron operator UI.
 
+### Electron utility processes
+
+The project worker imports and exports theme packs and delegates media hashes to the main process over a request and response channel. Main forwards each hash to the shared media library sidecar.
+
+The YouTube worker owns network requests. It runs each extracted player script in a fresh QuickJS WebAssembly runtime without host bindings. Main validates playback URLs and reconstructs segment redirects from the original Google Video URL and the returned token.
+
 ### Go Sidecars
 - **`bible-rpc`**: Connects to the bundled SQLite Bible database and optional EasyWorship Bibles, handling reference lookup and FTS5 search. Includes `bible-db-optimize` to compress chapters into LZFSE BLOBs.
-- **`songs-rpc`**: Manages `songs-sqlite.db`, imports hymnal and EasyWorship libraries into canonical `ems.song.v1` ASTs, tracks CCLI projections, and runs on-device multilingual E5-small ONNX semantic lyric search.
-- **`media-library-rpc`**: Indexes the local media library, tracks availability, and coordinates cached posters/metadata.
-- **`media-watcher`**: Monitors watched media folders for additions, renames, replacements, and deletions.
+- **`songs-rpc`**: Manages `songs-sqlite.db` (including slide decks in `decks`, `deck_folders`, and `deck_fts`), imports hymnal and EasyWorship libraries into canonical `ems.song.v1` ASTs, tracks CCLI projections, and runs on-device multilingual E5-small ONNX semantic lyric search.
 - **`remote-rpc`**: Hosts the desktop side of the WebRTC Mobile Remote protocol, QR pairing tokens, approval state, and thumbnail/Bible forwarding.
 
 ### Rust Sidecar
 - **`pptx-thumbnail-rpc`**: Renders high-quality thumbnails for `.pptx` and legacy `.ppt` decks out of process for reuse across the library, sidebar, stage, and Mobile Remote.
 
 ### .NET 8 Sidecars & Helpers
+- **[`media-library-rpc`](../sidecars/media-library-rpc/README.md)** (F#) indexes local media in SQLite with FTS5 search. Queue and library watches share `FileSystemWatcher` subscriptions. Folder scans, XXH3-64 hashing, queries and thumbnail generation run concurrently. A pool of persistent video poster helpers serves the library, queue and remote through one cache.
 - **`auth-rpc`** (F#): Performs Clerk device authorization and manages short-lived `ems.church` access grants.
 - **`web-bible-rpc`** (C#): Communicates with `bible-api.ems.church` using ECDSA P-256 HTTP Message Signatures, ALTCHA v2 proofs, and FUMS v3 view reporting.
 - **`native-keyring`** (C#): Shared OS credential storage backed by GNOME Keyring / Secret Service (`libsecret-1.so.0`) on Linux and Credential Manager on Windows.
@@ -59,6 +64,7 @@ Managed by `songs-rpc`.
 - **`songs` table**: Contains searchable song columns plus authoritative `canonical_json` (`ems.song.v1`). `derived_deck_json` and `derived_deck_version` form a disposable, rebuildable visual cache. `song_json` and `ast_json` remain compatibility copies of the canonical AST during the legacy migration window; raw imported source is retained in `original_import_json`.
 - **`song_folders` table**: Defines hierarchical folders (`id`, `name`, `parent_id`, `sort_order`).
 - **`song_fts`**: A virtual table using FTS5 for full-text searching across song titles, authors, and lyrics.
+- **`decks`, `deck_folders`, `deck_fts`, `deck_meta`**: Slide deck storage, folder organization, and FTS5 full-text search across deck titles and non-hidden slide text objects (preserved across song database resets, with one-time migration from `<userData>/decks/`). Partial imports record the remaining filenames in `deck_meta`. The Slides workspace reports failed imports and the next startup retries only those files. A damaged `.folders.json` is preserved with a `.corrupt-` suffix. Restore a repaired version under the original name before restarting.
 
 ### Bible Database
 Managed by `bible-rpc`.

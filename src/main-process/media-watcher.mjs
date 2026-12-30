@@ -7,40 +7,18 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MediaLibraryRpcClient, mediaLibraryBinaryName } from "./media-library-rpc-client.mjs";
 
-const RPC_TIMEOUT_MS = 10000;
-const HASH_RPC_TIMEOUT_MS = 10 * 60 * 1000;
 const WATCH_DEBOUNCE_MS = 300;
 const WATCH_STABILITY_INTERVAL_MS = 500;
 const WATCH_STABILITY_SAMPLES = 3;
 const WATCH_MAX_STABILITY_POLLS = 20;
 const WATCH_POLL_INTERVAL_MS = 5000;
 
-const MEDIA_WATCHER_BINARIES = Object.freeze({
-  linux: Object.freeze({
-    x64: "media-watcher-linux-x64",
-    arm64: "media-watcher-linux-arm64",
-  }),
-  win32: Object.freeze({
-    x64: "media-watcher-win32-x64.exe",
-    arm64: "media-watcher-win32-arm64.exe",
-  }),
-});
-
 export function mediaWatcherBinaryName(platform = process.platform, arch = process.arch) {
-  const platformBinaries = MEDIA_WATCHER_BINARIES[platform];
-  if (!platformBinaries) {
-    throw new Error(`Unsupported media watcher sidecar platform: ${platform}`);
-  }
-  const binaryName = platformBinaries[arch];
-  if (!binaryName) {
-    throw new Error(`Unsupported media watcher sidecar architecture: ${platform}/${arch}`);
-  }
-  return binaryName;
+  return mediaLibraryBinaryName(platform, arch);
 }
 
 function normalizeLocalPath(filePath) {
@@ -77,245 +55,8 @@ function sidecarWatchOptions() {
   };
 }
 
-class MediaWatcherSidecarClient {
-  constructor({ app, devRoot, onEvent, onError }) {
-    this.app = app;
-    this.devRoot = devRoot;
-    this.onEvent = typeof onEvent === "function" ? onEvent : () => {};
-    this.onError = typeof onError === "function" ? onError : () => {};
-    this.child = null;
-    this.buffer = "";
-    this.nextId = 1;
-    this.pending = new Map();
-    this.startPromise = null;
-    this.readyInfo = null;
-    this.closed = false;
-    this.watchParams = null;
-  }
-
-  resourcesRoot() {
-    return this.app?.isPackaged ? process.resourcesPath : this.devRoot;
-  }
-
-  binaryPath() {
-    return path.join(this.resourcesRoot(), "bin", mediaWatcherBinaryName());
-  }
-
-  async ready() {
-    await this.ensureStarted();
-    return this.readyInfo;
-  }
-
-  async setWatches(items, options = {}) {
-    const normalizedItems = Array.isArray(items)
-      ? items.map((item) => {
-          if (!item || typeof item !== "object") return item;
-          const pinnedSizeBytes = normalizeWatchInteger(item.pinnedSizeBytes);
-          const pinnedMtimeMs = normalizeWatchInteger(item.pinnedMtimeMs);
-          return {
-            ...item,
-            pinnedSizeBytes: pinnedSizeBytes !== null ? pinnedSizeBytes : undefined,
-            pinnedMtimeMs: pinnedMtimeMs !== null ? pinnedMtimeMs : undefined,
-          };
-        })
-      : [];
-    await this.ensureStarted();
-    if (this.closed) throw new Error("Media watcher sidecar closed");
-    this.watchParams = [{ items: normalizedItems, options: { ...options } }];
-    return this.request("watch.set", this.watchParams);
-  }
-
-  async clearWatches() {
-    if (this.closed) throw new Error("Media watcher sidecar closed");
-    this.watchParams = null;
-    if (!this.child || this.child.killed) {
-      return { watchedItems: 0, watchedFiles: 0, watchedDirectories: 0 };
-    }
-    return this.call("watch.clear");
-  }
-
-  async hashFile(filePath) {
-    const digest = await this.call(
-      "hash.file",
-      [{ filePath }],
-      HASH_RPC_TIMEOUT_MS,
-    );
-    if (typeof digest !== "string" || !/^[a-f0-9]{16}$/i.test(digest)) {
-      throw new Error("Media watcher returned an invalid XXH3-64 digest");
-    }
-    return digest.toLowerCase();
-  }
-
-  async call(method, params = [], timeoutMs = RPC_TIMEOUT_MS) {
-    await this.ensureStarted();
-    return this.request(method, params, timeoutMs);
-  }
-
-  async ensureStarted() {
-    if (this.closed) throw new Error("Media watcher sidecar closed");
-    if (this.startPromise) return this.startPromise;
-    // Keep the old session until close so its final stdout can still settle calls.
-    if (this.child && !this.child.killed) return;
-    const opening = this.start();
-    this.startPromise = opening;
-    try {
-      await opening;
-    } finally {
-      if (this.startPromise === opening) this.startPromise = null;
-    }
-  }
-
-  async start() {
-    if (this.closed) throw new Error("Media watcher sidecar closed");
-    const binaryPath = this.binaryPath();
-    if (!existsSync(binaryPath)) {
-      throw new Error(`Media watcher sidecar not found: ${binaryPath}`);
-    }
-
-    const child = spawn(binaryPath, [], {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    this.child = child;
-    this.buffer = "";
-    this.readyInfo = null;
-
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      if (this.child === child) this.handleStdout(chunk);
-    });
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
-      const message = String(chunk || "").trim();
-      if (message) console.error(`[media-watcher] ${message}`);
-    });
-    const failSession = (error) => this.retireSession(child, error);
-    child.on("error", failSession);
-    child.stdin.on("error", failSession);
-    child.stdout.on("error", failSession);
-    child.stderr.on("error", failSession);
-    child.on("close", (code, signal) => {
-      if (this.child !== child) return;
-      const detail = signal ? `signal ${signal}` : `code ${code}`;
-      this.retireSession(child, new Error(`Media watcher sidecar exited with ${detail}`));
-    });
-
-    try {
-      const info = await this.request("watch.ready");
-      if (this.child !== child) throw new Error("Sidecar stopped during startup");
-      if (this.watchParams) await this.request("watch.set", this.watchParams);
-      if (this.child !== child) throw new Error("Sidecar stopped during startup");
-      this.readyInfo = info;
-    } catch (error) {
-      this.retireSession(child, error);
-      throw error;
-    }
-  }
-
-  handleStdout(chunk) {
-    this.buffer += chunk;
-    let newlineIndex = this.buffer.indexOf("\n");
-    while (newlineIndex >= 0) {
-      const line = this.buffer.slice(0, newlineIndex).trim();
-      this.buffer = this.buffer.slice(newlineIndex + 1);
-      if (line) this.handleMessage(line);
-      newlineIndex = this.buffer.indexOf("\n");
-    }
-  }
-
-  handleMessage(line) {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch (err) {
-      console.error("[media-watcher] Failed to parse sidecar message:", err);
-      return;
-    }
-
-    if (message.method) {
-      this.handleNotification(message);
-      return;
-    }
-
-    const pending = this.pending.get(String(message.id));
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    this.pending.delete(String(message.id));
-    if (message.error) {
-      pending.reject(new Error(message.error.message || "Media watcher RPC error"));
-    } else {
-      pending.resolve(message.result);
-    }
-  }
-
-  handleNotification(message) {
-    const params = message.params || {};
-    if (message.method === "watch.changed") {
-      this.onEvent(params);
-    } else if (message.method === "watch.error") {
-      this.onError(params);
-    }
-  }
-
-  request(method, params = [], timeoutMs = RPC_TIMEOUT_MS) {
-    const child = this.child;
-    if (this.closed || !child || child.killed || child.exitCode != null || child.signalCode != null || child.stdin.destroyed || child.stdin.writableEnded) {
-      return Promise.reject(new Error(this.closed ? "Media watcher sidecar closed" : "Media watcher sidecar is not running"));
-    }
-    const id = this.nextId;
-    this.nextId += 1;
-    const payload = JSON.stringify({
-      jsonrpc: "2.0",
-      id,
-      method,
-      params: Array.isArray(params) ? params : [],
-    });
-
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(String(id));
-        reject(new Error(`Media watcher RPC timed out: ${method}`));
-      }, timeoutMs);
-      this.pending.set(String(id), { resolve, reject, timer });
-      try {
-        child.stdin.write(`${payload}\n`, "utf8", (error) => {
-          if (error) this.retireSession(child, error);
-        });
-      } catch (error) {
-        this.retireSession(child, error);
-      }
-    });
-  }
-
-  rejectAll(err) {
-    for (const [id, pending] of this.pending) {
-      clearTimeout(pending.timer);
-      pending.reject(err);
-      this.pending.delete(id);
-    }
-  }
-
-  retireSession(child, error) {
-    if (this.child !== child) return;
-    this.child = null;
-    this.startPromise = null;
-    this.buffer = "";
-    this.readyInfo = null;
-    this.rejectAll(error);
-    if (!child.killed && child.exitCode == null && child.signalCode == null) {
-      try { child.kill(); } catch (error) { console.error("Failed to stop Media watcher sidecar:", error); }
-    }
-  }
-
-  stop() {
-    this.closed = true;
-    this.watchParams = null;
-    if (this.child) this.retireSession(this.child, new Error("Media watcher sidecar stopped"));
-  }
-}
-
 export class MediaWatcher {
-  constructor({ app, devRoot, sendToRenderer }) {
+  constructor({ app, devRoot, sendToRenderer, client = null }) {
     this.sendToRenderer =
       typeof sendToRenderer === "function" ? sendToRenderer : () => {};
     this.itemsByPath = new Map();
@@ -323,15 +64,23 @@ export class MediaWatcher {
     this.syncRevision = 0;
     this.syncChain = Promise.resolve();
     this.closed = false;
-    this.sidecar = new MediaWatcherSidecarClient({
-      app,
-      devRoot,
-      onEvent: (payload) => this.handleSidecarChanged(payload),
-      onError: (payload) => {
-        const detail = payload?.dir ? `${payload.dir}: ${payload.error}` : payload?.error;
-        console.error(`[media-watcher] Sidecar watch error: ${detail || "unknown error"}`);
-      },
-    });
+    this.sharedClient = Boolean(client);
+    const onEvent = (payload) => this.handleSidecarChanged(payload);
+    const onError = (payload) => {
+      const detail = payload?.dir ? `${payload.dir}: ${payload.error}` : payload?.error;
+      console.error(`[media-watcher] Sidecar watch error: ${detail || "unknown error"}`);
+    };
+    if (client) {
+      this.sidecar = client;
+      this.sidecar.setWatchHandlers?.({ onEvent, onError });
+    } else {
+      this.sidecar = new MediaLibraryRpcClient({
+        app,
+        devRoot,
+        onWatchEvent: onEvent,
+        onWatchError: onError,
+      });
+    }
   }
 
   async sync(items) {
@@ -394,6 +143,7 @@ export class MediaWatcher {
   }
 
   async hashFile(filePath) {
+    if (this.closed) throw new Error("Media watcher closed");
     return this.sidecar.hashFile(filePath);
   }
 
@@ -401,7 +151,12 @@ export class MediaWatcher {
     this.closed = true;
     this.syncRevision++;
     this.resetLocalState();
-    this.sidecar.stop();
+    if (this.sharedClient) {
+      this.sidecar.setWatchHandlers?.({ onEvent: null, onError: null });
+      void this.sidecar.clearWatches?.().catch(() => {});
+    } else {
+      this.sidecar.close?.();
+    }
   }
 
   resetLocalState() {

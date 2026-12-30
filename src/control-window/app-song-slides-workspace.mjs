@@ -4788,6 +4788,7 @@ async function openSlidesWorkspaceFromButton() {
     await slidesAPI.waitForReady();
   } catch (err) {
     console.warn("Slides store not ready:", err);
+    showGnomeToast(`Slide library setup failed. ${err.message || err}`);
   }
   await refreshSlidesFolderList();
   await refreshSlidesList();

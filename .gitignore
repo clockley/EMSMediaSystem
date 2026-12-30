@@ -35,3 +35,6 @@ cloud/bible-api/.wrangler/
 /sidecars/auth-rpc/**/obj/
 /sidecars/native-keyring/bin/
 /sidecars/native-keyring/obj/
+
+/sidecars/media-library-rpc/bin/
+/sidecars/media-library-rpc/obj/

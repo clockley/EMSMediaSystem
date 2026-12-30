@@ -356,6 +356,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@jitl/quickjs-ffi-types@npm:0.32.0":
+  version: 0.32.0
+  resolution: "@jitl/quickjs-ffi-types@npm:0.32.0"
+  checksum: 10c0/80a35558d1d466115366999cebde2aa5aa3f78297d69db1d3c662f021e39ec3b2d89b6b8b85d4defa41a4ea24b94a6fd528ddc227cd2e67fb16edb3b43a9e84f
+  languageName: node
+  linkType: hard
+
+"@jitl/quickjs-singlefile-cjs-release-sync@npm:0.32.0":
+  version: 0.32.0
+  resolution: "@jitl/quickjs-singlefile-cjs-release-sync@npm:0.32.0"
+  dependencies:
+    "@jitl/quickjs-ffi-types": "npm:0.32.0"
+  checksum: 10c0/433d506e92947076772b9a3651de9f668c43a0b80b1327541e0d3610052a70be30a804315bb307797caa0483400bc4682287d6d59376bd034ea3f4ec336d2835
+  languageName: node
+  linkType: hard
+
 "@jridgewell/gen-mapping@npm:^0.3.5":
   version: 0.3.12
   resolution: "@jridgewell/gen-mapping@npm:0.3.12"
@@ -1727,6 +1743,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "emsmediasystem@workspace:."
   dependencies:
+    "@jitl/quickjs-singlefile-cjs-release-sync": "npm:0.32.0"
     atem-connection: "npm:^3.11.1"
     concurrently: "npm:^10.1.0"
     csso: "npm:^5.0.5"
@@ -1741,6 +1758,7 @@ __metadata:
     ooxml-core: "npm:^2.9.2"
     ooxml-ui: "npm:^2.9.1"
     pptx-vanilla-viewer: "npm:4.6.1"
+    quickjs-emscripten-core: "npm:0.32.0"
     terser: "npm:^5.51.4"
     write-file-atomic: "npm:^8.0.0"
     yauzl: "npm:^3.4.0"
@@ -3871,6 +3889,15 @@ __metadata:
   version: 5.1.1
   resolution: "quick-lru@npm:5.1.1"
   checksum: 10c0/a24cba5da8cec30d70d2484be37622580f64765fb6390a928b17f60cd69e8dbd32a954b3ff9176fa1b86d86ff2ba05252fae55dc4d40d0291c60412b0ad096da
+  languageName: node
+  linkType: hard
+
+"quickjs-emscripten-core@npm:0.32.0":
+  version: 0.32.0
+  resolution: "quickjs-emscripten-core@npm:0.32.0"
+  dependencies:
+    "@jitl/quickjs-ffi-types": "npm:0.32.0"
+  checksum: 10c0/3d38df2cc6408b4bd343a955b5f435f0b26b5ed2692f0f878d5dbe1fa5bcc7e9ae0e914ea2cea04e4abd3a03691d3e4ee0e6244b9ce761374c73bf132b2c3958
   languageName: node
   linkType: hard
 

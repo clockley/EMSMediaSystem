@@ -17,31 +17,20 @@ export function createRemoteThumbnailService({
   generateVideoPoster,
   posterOptions,
   stat = statFile,
-  cacheLimit = 120,
 }) {
-  const posters = new Map();
+  // The media library owns the poster cache. Only coalesce active requests here.
   const inflight = new Map();
   let generation = 0;
 
-  async function preparePoster(key, metadata, epoch) {
-    let imagePath = posters.get(key);
-    if (!imagePath || !await stat(imagePath).then(info => info.isFile(), () => false)) {
-      if (epoch !== generation) return null;
-      const poster = await generateVideoPoster(metadata.sourcePath, posterOptions);
-      if (!poster?.ok || typeof poster.output !== "string" || !isAbsolute(poster.output)) return null;
-      imagePath = poster.output;
-    }
-    if (epoch !== generation) return null;
-    posters.delete(key);
-    posters.set(key, imagePath);
-    while (posters.size > cacheLimit) posters.delete(posters.keys().next().value);
-    return { ...metadata, imagePath };
+  async function preparePoster(metadata, epoch) {
+    const poster = await generateVideoPoster(metadata.sourcePath, posterOptions);
+    if (epoch !== generation || !poster?.ok || typeof poster.output !== "string" || !isAbsolute(poster.output)) return null;
+    return { ...metadata, imagePath: poster.output };
   }
 
   return {
     clear() {
       generation++;
-      posters.clear();
       inflight.clear();
     },
     async get(source) {
@@ -59,7 +48,7 @@ export function createRemoteThumbnailService({
       const key = JSON.stringify([sourcePath, metadata.version]);
       let pending = inflight.get(key);
       if (!pending) {
-        pending = preparePoster(key, metadata, epoch)
+        pending = preparePoster(metadata, epoch)
           .catch(() => null)
           .finally(() => {
             if (inflight.get(key) === pending) inflight.delete(key);

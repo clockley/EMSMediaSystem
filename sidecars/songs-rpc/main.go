@@ -51,6 +51,7 @@ type importFilesParams struct {
 func main() {
 	dbPath := flag.String("db", "", "Path to SQLite database")
 	models := flag.String("models", "", "Directory containing the offline song search model and tokenizer")
+	decksDir := flag.String("decks-dir", "", "Optional legacy slide decks directory for one-time migration")
 	flag.Parse()
 
 	if *dbPath == "" {
@@ -62,6 +63,12 @@ func main() {
 		log.Fatalf("Failed to initialize store: %v", err)
 	}
 	defer store.Close()
+	var migrationErr error
+	if *decksDir != "" {
+		if migrationErr = store.MigrateLegacyDecksDir(*decksDir); migrationErr != nil {
+			log.Printf("Warning: failed to migrate legacy slide decks from %s: %v", *decksDir, migrationErr)
+		}
+	}
 	if *models != "" {
 		// Leave CPU time for the live presentation during a library backfill.
 		runtime.GOMAXPROCS(min(2, runtime.GOMAXPROCS(0)))
@@ -134,6 +141,10 @@ func main() {
 			continue
 		}
 
+		if req.Method == "slides.ready" && migrationErr != nil {
+			sendError(req.ID, -32000, migrationErr.Error())
+			continue
+		}
 		if req.Method == "songs.search" {
 			opts := parseSearchOptions(req.Params)
 			if opts.LexicalOnly || opts.Interactive {
@@ -412,6 +423,103 @@ func handleRequest(store *songstore.SongStore, req JSONRPCRequest) {
 		var params []string
 		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
 			result = songimport.ParseLyricsEditorText(params[0])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.ready":
+		result = true
+	case "slides.list":
+		var opts songstore.DeckListOptions
+		if len(req.Params) > 0 {
+			var list []songstore.DeckListOptions
+			if e := json.Unmarshal(req.Params, &list); e == nil && len(list) > 0 {
+				opts = list[0]
+			} else if e := json.Unmarshal(req.Params, &opts); e != nil {
+				opts = songstore.DeckListOptions{}
+			}
+		}
+		result, err = store.ListDecks(opts)
+	case "slides.get":
+		var params []string
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			result, err = store.GetDeck(params[0])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.save":
+		var params []map[string]any
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			result, err = store.SaveDeck(params[0])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.delete":
+		var params []string
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			result, err = store.DeleteDeck(params[0])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.duplicate":
+		var params []json.RawMessage
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			var id string
+			if e := json.Unmarshal(params[0], &id); e != nil || id == "" {
+				err = fmt.Errorf("invalid parameters")
+				break
+			}
+			var title string
+			if len(params) > 1 {
+				var opts struct {
+					Title string `json:"title"`
+				}
+				_ = json.Unmarshal(params[1], &opts)
+				title = opts.Title
+			}
+			result, err = store.DuplicateDeck(id, title)
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.folders.list":
+		result, err = store.ListDeckFolders()
+	case "slides.folders.create":
+		var params []string
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			result, err = store.CreateDeckFolder(params[0])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.folders.rename":
+		var params []string
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) >= 2 {
+			result, err = store.RenameDeckFolder(params[0], params[1])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.folders.delete":
+		var params []string
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			result, err = store.DeleteDeckFolder(params[0])
+		} else {
+			err = fmt.Errorf("invalid parameters")
+		}
+	case "slides.moveToFolder":
+		var params []json.RawMessage
+		if e := json.Unmarshal(req.Params, &params); e == nil && len(params) > 0 {
+			var deckID string
+			if e := json.Unmarshal(params[0], &deckID); e != nil || deckID == "" {
+				err = fmt.Errorf("invalid parameters")
+				break
+			}
+			var folderID *string
+			if len(params) > 1 && string(params[1]) != "null" {
+				var f string
+				if e := json.Unmarshal(params[1], &f); e == nil && strings.TrimSpace(f) != "" {
+					trimmed := strings.TrimSpace(f)
+					folderID = &trimmed
+				}
+			}
+			result, err = store.MoveDeckToFolder(deckID, folderID)
 		} else {
 			err = fmt.Errorf("invalid parameters")
 		}

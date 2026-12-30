@@ -23,6 +23,7 @@ function harness(t) {
         queueMicrotask(() => reply(child, frame.id, { watchedDirectories: 1 }));
       }
     });
+    queueMicrotask(() => child.emit("spawn"));
     children.push(child);
     return child;
   });
@@ -71,7 +72,7 @@ test("notifications in flight during relink cannot change a cue's new source", a
 for (const transport of ["stdin", "stdout", "stderr", "child"]) {
   test(`watcher retires all pending calls on ${transport} error and isolates stale events`, async t => {
     const { client, children } = harness(t);
-    await client.ready();
+    await client.watchReady();
     const old = children[0];
     const error = Object.assign(new Error("broken transport"), { code: "EPIPE" });
     const calls = [client.request("first", [], 1000), client.request("second", [], 1000)];
@@ -81,7 +82,7 @@ for (const transport of ["stdin", "stdout", "stderr", "child"]) {
     await rejected;
     assert.equal(client.pending.size, 0);
     assert.equal(old.killCalls, 1);
-    await client.ready();
+    await client.watchReady();
     const fresh = client.request("fresh", [], 1000);
     const id = client.nextId - 1;
     assert.doesNotThrow(() => source.emit("error", error));
@@ -97,17 +98,17 @@ for (const transport of ["stdin", "stdout", "stderr", "child"]) {
 for (const mode of ["callback", "throw"]) {
   test(`watcher retires on write ${mode}, including a late failure after timeout`, async t => {
     const { client, children } = harness(t);
-    await client.ready();
+    await client.watchReady();
     const child = children[0];
     const error = new Error("write failed");
     let callback;
-    t.mock.method(child.stdin, "write", (_frame, _encoding, done) => {
+    t.mock.method(child.stdin, "write", (_frame, done) => {
       if (mode === "throw") throw error;
       callback = done;
       return true;
     });
     if (mode === "callback") {
-      await assert.rejects(client.request("expired", [], 1), /timed out/);
+      await assert.rejects(client.request("expired", [], 1), /timed out|timeout/);
       const pending = client.request("pending", [], 1000);
       const rejected = assert.rejects(pending, candidate => candidate === error);
       callback(error);
@@ -123,7 +124,7 @@ for (const mode of ["callback", "throw"]) {
 
 test("watcher handles a real asynchronous Writable EPIPE without an uncaught error", async t => {
   const { client, children } = harness(t);
-  await client.ready();
+  await client.watchReady();
   const error = Object.assign(new Error("broken pipe"), { code: "EPIPE" });
   const pending = client.request("pending", [], 1000);
   const rejected = assert.rejects(pending, candidate => candidate === error);
@@ -166,7 +167,7 @@ test("replacement startup replays normalized watches before concurrent hash call
   children[0].exitCode = 1;
   children[0].emit("close", 1, null);
   const hashes = [watcher.hashFile("/tmp/one"), watcher.hashFile("/tmp/two")];
-  await new Promise(setImmediate);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   const child = children[1];
   assert.equal(children.length, 2);
   assert.deepEqual(child.frames.map(frame => frame.method), ["watch.ready", "watch.set", "hash.file", "hash.file"]);
@@ -182,15 +183,15 @@ test("failed replay rejects startup and retains watches for the next replacement
   await watcher.sync(items);
   children[0].exitCode = 1;
   children[0].emit("close", 1, null);
-  const starting = client.ready();
+  const starting = client.watchReady();
   children[1].autoSet = false;
   const rejected = assert.rejects(starting, /replay failed/);
-  await new Promise(setImmediate);
+  await new Promise((resolve) => setTimeout(resolve, 10));
   const frame = children[1].frames.find(frame => frame.method === "watch.set");
   children[1].stdout.write(`${JSON.stringify({ id: frame.id, error: { message: "replay failed" } })}\n`);
   await rejected;
   assert.equal(children[1].killCalls, 1);
-  await client.ready();
+  await client.watchReady();
   assert.deepEqual(children[2].frames.map(frame => frame.method), ["watch.ready", "watch.set"]);
 });
 
@@ -200,7 +201,7 @@ test("clearing watches while stopped prevents stale replay", async t => {
   children[0].exitCode = 1;
   children[0].emit("close", 1, null);
   await watcher.sync([]);
-  await client.ready();
+  await client.watchReady();
   assert.deepEqual(children[1].frames.map(frame => frame.method), ["watch.ready"]);
 });
 
@@ -218,12 +219,12 @@ test("closeAll invalidates queued sync and prevents late sync/hash/startup", asy
 
 test("closeAll settles startup and does not allow its continuation to restart", async t => {
   const { watcher, client, children } = harness(t);
-  const starting = client.ready();
+  const starting = client.watchReady();
   children[0].autoReady = false;
-  const rejected = assert.rejects(starting, /stopped/);
+  const rejected = assert.rejects(starting, /stopped|closed/);
   watcher.closeAll();
   await rejected;
-  await assert.rejects(client.ready(), /closed/);
+  await assert.rejects(client.watchReady(), /closed/);
   assert.equal(children.length, 1);
   assert.equal(client.pending.size, 0);
   assert.equal(children[0].killCalls, 1);
@@ -238,4 +239,51 @@ test("closeAll during setWatches startup leaves no saved replay state", async t 
   await rejected;
   assert.equal(client.watchParams, null);
   assert.equal(children.length, 1);
+});
+
+test("shared client closeAll clears watches without closing the library process", async t => {
+  const { client, children } = harness(t);
+  let closedCalled = false;
+  const origClose = client.close.bind(client);
+  client.close = () => { closedCalled = true; origClose(); };
+  const events = [];
+  const sharedWatcher = new MediaWatcher({
+    client,
+    sendToRenderer: (...args) => events.push(args),
+  });
+  await sharedWatcher.sync(items);
+  sharedWatcher.closeAll();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(closedCalled, false);
+  assert.equal(children[0].killed, false);
+  assert.equal(client.watchParams, null);
+});
+
+test("library-first restart restores queue watches before servicing a snapshot", async t => {
+  const { watcher, client, children } = harness(t);
+  client.thumbnailCachePath = () => ".";
+  client.databasePath = () => "unused";
+  await watcher.sync(items);
+  children[0].emit("close", 1, null);
+  const snapshot = client.snapshot();
+  await new Promise(setImmediate);
+  const child = children[1];
+  assert.deepEqual(child.frames.map(f => f.method), ["watch.ready", "watch.set", "library.ready"]);
+  reply(child, child.frames.at(-1).id, { sources: [] });
+  assert.deepEqual(await snapshot, { sources: [] });
+});
+
+test("closing a shared watcher invalidates a set still waiting for watch.ready", async t => {
+  const { client, children } = harness(t);
+  const watcher = new MediaWatcher({ client });
+  await client.ensureStarted();
+  const child = children[0];
+  child.autoReady = false;
+  const sync = watcher.sync(items);
+  await new Promise(setImmediate);
+  watcher.closeAll();
+  reply(child, child.frames[0].id, { ok: true });
+  await sync;
+  assert.equal(client.watchParams, null);
+  assert.deepEqual(child.frames.map(f => f.method), ["watch.ready", "watch.clear"]);
 });

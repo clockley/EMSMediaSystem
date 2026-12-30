@@ -230,6 +230,9 @@ func (s *SongStore) createSchema() error {
 	if _, err := s.db.Exec(query); err != nil {
 		return fmt.Errorf("schema creation failed: %w", err)
 	}
+	if err := s.createDeckSchema(); err != nil {
+		return err
+	}
 	return s.migrateSchema()
 }
 

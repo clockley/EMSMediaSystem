@@ -79,6 +79,7 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   const settings = Promise.withResolvers();
   const worker = Promise.withResolvers();
   const songs = Promise.withResolvers();
+  const media = Promise.withResolvers();
   const events = [];
   let quit;
   const context = {
@@ -88,11 +89,13 @@ test("application shutdown includes settings persistence in awaited cleanup", as
     deferredStartupWarmupTimer: null,
     pptxThumbnailService: null, bibleService: { close() {} }, remoteService: { close() {} },
     authService: { close() { events.push("auth"); } },
-    atemService: { stop() {} }, mediaWatcher: { closeAll() {} }, mediaLibrary: { close() {} },
+    atemService: { stop() {} }, mediaWatcher: { closeAll() {} },
+    mediaLibrary: { closeGracefully() { events.push("media"); return media.promise; } },
     settings: { flush: () => settings.promise }, cleanupMediaStagingDir() {},
     unsavedProjections: new Map([["id", {}]]), flushProjectionWrites: () => writes.promise,
     activeProjectSnapshot: null, pendingProjectLoadsBySender: new Map(),
     mainWorker: { close() { events.push("worker"); return worker.promise; } },
+    youtubeWorkerClient: { close() { return Promise.resolve(); } },
     songsRpcClient: { close() { events.push("songs"); return songs.promise; } },
     closeMp4SyncWorker() {}, clearEmsMediaFileHandlePools() {},
   };
@@ -104,13 +107,16 @@ test("application shutdown includes settings persistence in awaited cleanup", as
   assert.deepEqual(events, []);
   settings.resolve();
   await new Promise(setImmediate);
-  assert.deepEqual(events, ["worker", "songs"]);
+  assert.deepEqual(events, ["worker", "media", "songs"]);
   worker.resolve();
   await new Promise(setImmediate);
   assert.equal(context.quitCleanupComplete, false);
   songs.resolve();
   await new Promise(setImmediate);
-  assert.deepEqual(events, ["worker", "songs", "quit"]);
+  assert.equal(context.quitCleanupComplete, false);
+  media.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ["worker", "media", "songs", "quit"]);
   assert.equal(context.quitCleanupComplete, true);
 });
 
@@ -151,8 +157,13 @@ test("shipped Go sidecars pin the original AMD64 CPU baseline", async () => {
   const sidecarBuilds = makefile
     .split("\n")
     .filter((line) => /\$\(GO\).* build -C/.test(line));
-  assert.equal(sidecarBuilds.length, 10);
+  for (const name of ["BIBLE", "SONGS", "REMOTE"]) {
+    assert.equal(sidecarBuilds.filter(line => line.includes(name + "_RPC_ROOT")).length, 2);
+  }
+  assert.match(makefile, /MEDIA_LIBRARY_RPC_PROJECT = .*MediaLibraryRpc\.fsproj/);
+  assert.match(makefile, /\$\(MEDIA_LIBRARY_RPC_BINS\): PROJECT := \$\(MEDIA_LIBRARY_RPC_PROJECT\)/);
   for (const build of sidecarBuilds) {
+    assert.doesNotMatch(build, /MEDIA_LIBRARY_RPC_ROOT/);
     assert.match(build, /GOAMD64.*GOAMD64_BASELINE/);
   }
 });

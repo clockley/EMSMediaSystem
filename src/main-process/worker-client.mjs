@@ -22,13 +22,14 @@ export function createMainWorkerClient({
   serviceName = "EMS Project & Media Worker",
   getEnv = () => process.env,
   spawnWorker = null,
+  onHostRequest = null,
 } = {}) {
   let activeSession = null;
   let closePromise = null;
   let closed = false;
 
   function normalizeIncomingMessage(raw) {
-    if (raw && typeof raw === "object" && "id" in raw) return raw;
+    if (raw && typeof raw === "object" && ("id" in raw || raw.type === "host-request")) return raw;
     if (raw && typeof raw === "object" && raw.data && typeof raw.data === "object") {
       return raw.data;
     }
@@ -80,7 +81,39 @@ export function createMainWorkerClient({
 
     const handleMessage = (raw) => {
       const msg = normalizeIncomingMessage(raw);
-      if (!msg || !msg.id) return;
+      if (!msg) return;
+      if (msg.type === "host-request" && msg.hostRequestId) {
+        if (session.closing || session.terminated || session !== activeSession) return;
+        const reply = (payload) => {
+          if (session.closing || session.terminated) return;
+          try {
+            instance.postMessage({
+              type: "host-response",
+              hostRequestId: msg.hostRequestId,
+              ...payload,
+            });
+          } catch (error) {
+            handleError(error);
+          }
+        };
+        if (typeof onHostRequest !== "function") {
+          reply({ error: `Host request handler unavailable for ${msg.action}` });
+          return;
+        }
+        Promise.resolve()
+          .then(() => onHostRequest(msg.action, msg.payload))
+          .then(
+            (result) => reply({ result }),
+            (err) =>
+              reply({
+                error: err?.message || String(err),
+                errorCode: typeof err?.code === "string" ? err.code : undefined,
+                errorName: typeof err?.name === "string" ? err.name : undefined,
+              }),
+          );
+        return;
+      }
+      if (!msg.id) return;
       const entry = session.pending.get(msg.id);
       if (!entry) return;
       if (msg.type === "progress") {

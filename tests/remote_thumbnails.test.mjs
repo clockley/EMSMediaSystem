@@ -27,7 +27,7 @@ test("videos use their poster frame", async () => {
   assert.deepEqual(calls, [["/v.mp4", { marker: 1 }]]);
 });
 
-test("video posters are cached per version and concurrent requests share one render", async () => {
+test("concurrent requests share one render and sequential requests recheck the shared cache", async () => {
   const loaded = [];
   let mtime = 1;
   const svc = createRemoteThumbnailService({
@@ -36,11 +36,12 @@ test("video posters are cached per version and concurrent requests share one ren
     stat: async () => ({ isFile: () => true, mtimeNs: mtime, size: 10 }),
   });
   await Promise.all([svc.get({ kind: "video", path: "/a.mp4" }), svc.get({ kind: "video", path: "/a.mp4" })]);
-  await svc.get({ kind: "video", path: "/a.mp4" });
   assert.equal(loaded.length, 1);
+  await svc.get({ kind: "video", path: "/a.mp4" });
+  assert.equal(loaded.length, 2);
   mtime = 2;
   await svc.get({ kind: "video", path: "/a.mp4" });
-  assert.equal(loaded.length, 2, "a changed file is re-rendered");
+  assert.equal(loaded.length, 3, "a changed file is rechecked");
 });
 
 test("anything that cannot be rendered yields null instead of throwing", async () => {
@@ -58,17 +59,6 @@ test("anything that cannot be rendered yields null instead of throwing", async (
   assert.equal(await dir.get({ kind: "image", path: "/dir" }), null);
 });
 
-test("the cache is bounded", async () => {
-  const loaded = [];
-  const svc = createRemoteThumbnailService({
-    resolveLocalPath: p => p, generateVideoPoster: async path => { loaded.push(path); return { ok: true, output: "/poster.png" }; },
-    stat: async () => file, cacheLimit: 2,
-  });
-  for (const name of ["/1.png", "/2.png", "/3.png"]) await svc.get({ kind: "video", path: name });
-  await svc.get({ kind: "video", path: "/1.png" });
-  assert.equal(loaded.length, 4, "the oldest entry was evicted");
-});
-
 test("PowerPoint sources are versioned and only native deck paths are released", async () => {
   const service = createRemoteThumbnailService({ resolveLocalPath: p => p, stat: async () => file });
   for (const path of ["/media/test.ppt", "/media/test.PPTX"]) {
@@ -79,26 +69,25 @@ test("PowerPoint sources are versioned and only native deck paths are released",
   assert.equal(await service.get({ kind: "slides", path: "/media/test.zip" }), null);
 });
 
-test("concurrent poster cache hits share the file check and keep the cached render", async () => {
+test("an updated video starts a fresh request while an earlier version is still rendering", async () => {
   const source = { kind: "video", path: "/source.mp4" };
-  const checking = Promise.withResolvers();
-  const checked = Promise.withResolvers();
-  let posterCalls = 0;
+  const first = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  let mtimeNs = 1n;
   const svc = createRemoteThumbnailService({
     resolveLocalPath: p => p,
-    generateVideoPoster: async () => { posterCalls++; return { ok: true, output: "/poster.png" }; },
-    stat: async path => {
-      if (path === "/poster.png") { checking.resolve(); await checked.promise; }
-      return file;
+    generateVideoPoster: async () => {
+      if (mtimeNs === 1n) { started.resolve(); return first.promise; }
+      return { ok: true, output: "/new.png" };
     },
+    stat: async () => ({ ...file, mtimeNs }),
   });
-  await svc.get(source);
-  const first = svc.get(source);
-  await checking.promise;
-  const second = svc.get(source);
-  checked.resolve();
-  assert.deepEqual(await first, await second);
-  assert.equal(posterCalls, 1);
+  const previous = svc.get(source);
+  await started.promise;
+  mtimeNs = 2n;
+  assert.equal((await svc.get(source)).imagePath, "/new.png");
+  first.resolve({ ok: true, output: "/old.png" });
+  assert.equal((await previous).version, "1:10");
 });
 
 test("clearing a session during rendering isolates a new request for the same file", async () => {
@@ -121,6 +110,5 @@ test("clearing a session during rendering isolates a new request for the same fi
   gates[1].resolve({ ok: true, output: "/fresh.png" });
   assert.equal((await fresh).imagePath, "/fresh.png");
   assert.deepEqual(await duplicate, await fresh);
-  assert.deepEqual(await get(), await fresh);
   assert.equal(calls, 2);
 });

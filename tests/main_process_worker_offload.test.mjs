@@ -456,3 +456,86 @@ test("the autosave worker retains session identity and selection across omitted 
   assert.equal(snapshot.mediaQueue[snapshot.currentQueueIndex].id, "current");
   assert.equal(snapshot.mediaQueue[snapshot.previewCueIndex].id, "next");
 });
+
+test("worker.mjs offloads exportThemePack and importThemePack from main.mjs", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-theme-worker-"));
+  const client = createThreadBackedMainWorkerClient();
+  t.after(async () => {
+    await client.close();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const sourceAsset = path.join(root, "bg.png");
+  const packPath = path.join(root, "portable.emtheme");
+  const sourceThemesDir = path.join(root, "source-themes");
+  const destThemesDir = path.join(root, "dest-themes");
+  await writeFile(sourceAsset, Buffer.from("theme-asset-bytes"));
+
+  const asset = await client.call("importThemeAsset", {
+    sourcePath: sourceAsset,
+    assetsDir: path.join(sourceThemesDir, "worker_theme", "assets"),
+    metadata: { id: "bg", name: "Background" },
+  });
+  const theme = {
+    schema: "ems.theme.v1",
+    id: "worker_theme",
+    name: "Worker Theme",
+    profiles: {},
+    assets: [asset],
+  };
+
+  await client.call("exportThemePack", {
+    theme,
+    themeDir: path.join(sourceThemesDir, "worker_theme"),
+    destination: packPath,
+    app: { name: "EMS Media System", version: "test" },
+  });
+  const imported = await client.call("importThemePack", {
+    filePath: packPath,
+    themesRootDir: destThemesDir,
+    options: { conflict: "copy" },
+  });
+  assert.equal(imported.theme.name, "Worker Theme");
+  assert.equal(
+    await readFile(path.join(destThemesDir, imported.theme.id, asset.path), "utf8"),
+    "theme-asset-bytes",
+  );
+
+  const mainSource = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(mainSource, /theme-pack/);
+  assert.match(mainSource, /mainWorker\.call\("importThemePack"/);
+  assert.match(mainSource, /mainWorker\.call\("exportThemePack"/);
+});
+
+test("production worker routes hashes to its host and drains blocked requests on shutdown", { timeout: 5000 }, async t => {
+  const entered = Promise.withResolvers();
+  const never = new Promise(() => {});
+  const calls = [];
+  let exit;
+  const client = createMainWorkerClient({
+    spawnWorker() {
+      const worker = new Worker(new URL("../src/main-process/worker.mjs", import.meta.url), {
+        env: { ...process.env, EMS_HOST_HASHER: "1" },
+      });
+      worker.once("exit", code => { exit = code; });
+      return worker;
+    },
+    onHostRequest(action, payload) {
+      calls.push([action, payload.filePath]);
+      if (calls.length === 1) return "1234567890abcdef";
+      if (calls.length === 2) throw Object.assign(new Error("read failed"), { code: "ENOENT" });
+      entered.resolve();
+      return never;
+    },
+  });
+  t.after(() => client.close());
+  const hash = () => client.call("hashMediaFile", { filePath: "/example.mp4" });
+  assert.equal(await hash(), "1234567890abcdef");
+  assert.deepEqual(calls, [["hashMediaFile", "/example.mp4"]]);
+  await assert.rejects(hash(), { code: "ENOENT" });
+  const rejected = assert.rejects(hash(), /shutting down/);
+  await entered.promise;
+  await client.close({ permanent: true });
+  await rejected;
+  assert.equal(exit, 0);
+});

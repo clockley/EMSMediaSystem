@@ -157,16 +157,20 @@ test("alert-only mode tears down all content resources but leaves compositor lay
 });
 
 test("YouTube session headers are committed only through current ownership tokens", async () => {
-  const [main, preview, audience] = await Promise.all([
+  const [main, youtubeWorker, preview, audience] = await Promise.all([
     readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/main-process/youtube-worker.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-network-preview.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8"),
   ]);
-  const resolver = main.slice(
-    main.indexOf("async function resolveYouTubeStream(url)"),
-    main.indexOf("async function handleResolveYouTubeStream", main.indexOf("async function resolveYouTubeStream(url)")),
+  const resolver = youtubeWorker.slice(
+    youtubeWorker.indexOf("export async function resolveYouTubeStream(url)"),
+    youtubeWorker.indexOf("hostPort?.on(\"message\""),
   );
   assert.doesNotMatch(resolver, /youtubeLiveSessions\.set/);
+  assert.doesNotMatch(main, /import\s*\(\s*["']youtubei\.js["']\)|from\s+["']youtubei\.js["']/);
+  assert.doesNotMatch(main, /\bnew\s+Function\s*\(/);
+  assert.match(main, /youtubeWorkerClient\.resolveStream\(url\)/);
   assert.match(main, /youtubeResolutionRequests\.isCurrent\(sender, token\)/);
   assert.match(preview, /invoke\("commit-youtube-session-mode"/);
   assert.match(audience, /ipcRenderer\.invoke\("commit-youtube-session-mode"/);

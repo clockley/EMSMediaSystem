@@ -154,6 +154,7 @@ import {
 } from "./pptx-thumbnail-service.min.mjs";
 import { installSystemAppearance } from "./system-appearance.min.mjs";
 import { createMainWorkerClient } from "./worker-client.min.mjs";
+import { createYouTubeWorkerClient } from "./youtube-worker-client.min.mjs";
 const nativeConfidenceCaptureEnabled = configureConfidenceCaptureRuntime({
   platform: process.platform,
   electronVersion: process.versions.electron,
@@ -174,11 +175,54 @@ const mainWorker = createMainWorkerClient({
     ...process.env,
     EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
     EMS_DERIVED_ROOT: derivedRoot,
+    EMS_HOST_HASHER: "1",
     // enableCompileCache adds the Node version suffix in each process.
     EMS_COMPILE_CACHE_DIR: process.env.APPIMAGE
       ? ""
       : path.join(app.getPath("userData"), "compile-cache"),
   }),
+  onHostRequest(action, payload) {
+    if (action === "hashMediaFile") {
+      return mediaLibrary.hashFile(payload?.filePath);
+    }
+    throw new Error(`Unknown worker host request: ${action}`);
+  },
+});
+const YOUTUBE_WORKER_ALLOWED_ENV_KEYS = [
+  "PATH",
+  "EMS_YOUTUBE_PO_TOKEN",
+  "EMS_COMPILE_CACHE_DIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+];
+function buildYouTubeWorkerEnv() {
+  const env = {};
+  for (const key of YOUTUBE_WORKER_ALLOWED_ENV_KEYS) {
+    if (key === "EMS_COMPILE_CACHE_DIR") {
+      env[key] = process.env.APPIMAGE
+        ? ""
+        : path.join(app.getPath("userData"), "compile-cache");
+      continue;
+    }
+    if (typeof process.env[key] === "string") {
+      env[key] = process.env[key];
+    }
+  }
+  return env;
+}
+const youtubeWorkerClient = createYouTubeWorkerClient({
+  utilityProcess,
+  workerPath: path.join(derivedSrcDir, "main-process", "youtube-worker-bootstrap.min.mjs"),
+  getEnv: buildYouTubeWorkerEnv,
 });
 const workerSnapshotMeta = new WeakMap();
 
@@ -241,9 +285,6 @@ async function cleanupExtractedProjectMediaOffThread(snapshot) {
   }
 }
 let sessionID = 0;
-let innertubePromise = null;
-const youtubePathNTransformCache = new Map();
-const youtubeMetadataCache = new Map();
 const youtubeLiveSessions = createYouTubeLiveSessionRegistry();
 const youtubeResolutionRequests = createYouTubeResolutionRegistry();
 const isDevMode = process.env.ems_dev === "true";
@@ -814,16 +855,6 @@ function waitForAudienceOutputBootstrap(targetWindow, expectedPlaybackId) {
 }
 let win = null;
 emsMediaBroadcastReady = true;
-const mediaWatcher = new MediaWatcher({
-  app,
-  devRoot: derivedRoot,
-  sendToRenderer(channel, payload) {
-    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-      win.webContents.send(channel, payload);
-    }
-  },
-});
-configureMediaFileHasher((filePath) => mediaWatcher.hashFile(filePath));
 const mediaLibrary = new MediaLibraryRpcClient({
   app,
   devRoot: derivedRoot,
@@ -833,10 +864,18 @@ const mediaLibrary = new MediaLibraryRpcClient({
     }
   },
 });
-const videoPosterOptions = {
+const mediaWatcher = new MediaWatcher({
   app,
   devRoot: derivedRoot,
-};
+  client: mediaLibrary,
+  sendToRenderer(channel, payload) {
+    if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send(channel, payload);
+    }
+  },
+});
+configureMediaFileHasher((filePath) => mediaLibrary.hashFile(filePath));
+const videoPosterOptions = { mediaLibrary };
 
 function isProjectFilePath(filePath) {
   return (
@@ -2969,8 +3008,12 @@ async function handleStageItemThumbnail(event, request = {}) {
   if (!localPath) return null;
   if (request.kind === "video") {
     const poster = await generateVideoPoster(localPath, videoPosterOptions);
-    return poster?.ok && typeof poster.thumbnailUrl === "string"
-      ? { thumbnailUrl: poster.thumbnailUrl }
+    if (!poster?.ok) return null;
+    if (typeof poster.thumbnailUrl === "string" && poster.thumbnailUrl) {
+      return { thumbnailUrl: poster.thumbnailUrl };
+    }
+    return typeof poster.output === "string" && poster.output
+      ? { thumbnailUrl: pathToFileURL(poster.output).href }
       : null;
   }
   try {
@@ -4342,318 +4385,15 @@ function getPlatform() {
   return process.platform;
 }
 
-function extractYouTubeVideoId(input) {
-  if (typeof input !== "string" || input.length === 0) return null;
-  if (/^[\w-]{11}$/.test(input)) return input;
-  let url;
-  try {
-    url = new URL(input);
-  } catch {
-    return null;
-  }
-  const host = url.hostname.replace(/^www\./, "");
-  if (host === "youtu.be") {
-    const id = url.pathname.slice(1).split("/")[0];
-    return /^[\w-]{11}$/.test(id) ? id : null;
-  }
-  if (
-    host !== "youtube.com" &&
-    host !== "m.youtube.com" &&
-    host !== "music.youtube.com"
-  ) {
-    return null;
-  }
-  const v = url.searchParams.get("v");
-  if (v && /^[\w-]{11}$/.test(v)) return v;
-  const m = url.pathname.match(
-    /^\/(?:live|embed|v|shorts)\/([\w-]{11})(?:[/?#]|$)/,
-  );
-  return m ? m[1] : null;
-}
-
-let youtubePlayerEvalInstalled = false;
-
-/**
- * youtubei.js's Node entry loads {@code Platform.shim.eval} as a stub that throws.
- * Transforming the live HLS `n` challenge requires executing YouTube's extracted
- * player code — same as ytjs.dev "custom JavaScript interpreter" / FreeTube's
- * manifest decipher step.
- */
-function installYoutubePlayerEval(Platform) {
-  if (youtubePlayerEvalInstalled) return;
-  Platform.shim.eval = async (data, _env) =>
-    new Function(`"use strict";\n${data.output}`)();
-  youtubePlayerEvalInstalled = true;
-}
-
-async function getInnertube() {
-  if (!innertubePromise) {
-    innertubePromise = (async () => {
-      const { Innertube, Platform } = await import("youtubei.js");
-      installYoutubePlayerEval(Platform);
-      const po = process.env.EMS_YOUTUBE_PO_TOKEN?.trim();
-      // Use Chromium's network stack (same as renderer playback) so any
-      // YouTube signed URL decisions are based on the same egress behavior
-      // as subsequent media segment requests.
-      const sessionFetch =
-        mediaPresentationSession?.fetch?.bind(mediaPresentationSession) ??
-        session.defaultSession?.fetch?.bind(session.defaultSession);
-      return Innertube.create({
-        generate_session_locally: true,
-        ...(sessionFetch ? { fetch: sessionFetch } : {}),
-        ...(po ? { po_token: po } : {}),
-      });
-    })().catch((err) => {
-      // Reset so a retry can re-attempt session creation.
-      innertubePromise = null;
-      throw err;
-    });
-  }
-  return innertubePromise;
-}
-
-function youtubePathParts(url) {
-  try {
-    const u = new URL(url);
-    const raw = u.pathname.split("/").filter(Boolean);
-    return {
-      url: u,
-      raw,
-      decoded: raw.map((part) => decodeURIComponent(part)),
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function transformYoutubePathNUrl(url) {
-  if (typeof url !== "string" || !url.includes("googlevideo.com")) {
-    return null;
-  }
-  const parsed = youtubePathParts(url);
-  if (!parsed) return null;
-  const nIndex = parsed.decoded.indexOf("n");
-  if (nIndex < 0 || nIndex + 1 >= parsed.decoded.length) {
-    return null;
-  }
-
-  const originalN = parsed.decoded[nIndex + 1];
-  if (!originalN) return null;
-  let transformedN = youtubePathNTransformCache.get(originalN);
-
-  if (!transformedN) {
-    const yt = await getInnertube();
-    const player = yt.session?.player;
-    if (!player) return null;
-
-    // youtubei.js transforms query-string `n`, while live WEB HLS segment
-    // URLs carry it in the path (`.../n/<token>/...`). Temporarily mirror the
-    // path token into the query, let the player transform it, then write the
-    // transformed value back into the original path.
-    const probe = new URL(url);
-    probe.searchParams.set("n", originalN);
-    const deciphered = await player.decipher(probe.href);
-    transformedN = new URL(deciphered).searchParams.get("n");
-    if (!transformedN || transformedN === originalN) return null;
-    youtubePathNTransformCache.set(originalN, transformedN);
-    youtubePathNTransformCache.set(transformedN, transformedN);
-    while (youtubePathNTransformCache.size > 512) {
-      const oldestKey = youtubePathNTransformCache.keys().next().value;
-      youtubePathNTransformCache.delete(oldestKey);
-    }
-  }
-
-  parsed.raw[nIndex + 1] = encodeURIComponent(transformedN);
-  parsed.url.pathname = `/${parsed.raw.join("/")}`;
-  return parsed.url.href;
-}
-
 async function handleGetYouTubeMetadata(_event, url) {
-  const videoId = extractYouTubeVideoId(url);
-  if (!videoId) {
-    throw new Error(`Could not extract a YouTube video ID from: ${url}`);
-  }
-  const cached = youtubeMetadataCache.get(videoId);
-  if (cached) return cached;
-
-  const yt = await getInnertube();
-  const info = await yt.getBasicInfo(videoId);
-  const details = info?.basic_info || info?.page?.[0]?.video_details || {};
-  const title =
-    typeof details.title === "string" && details.title.trim().length > 0
-      ? details.title.trim()
-      : "";
-  const author =
-    typeof details.author === "string" && details.author.trim().length > 0
-      ? details.author.trim()
-      : typeof details.channel?.name === "string"
-        ? details.channel.name.trim()
-        : "";
-  const metadata = {
-    videoId,
-    title,
-    author,
-    isLive: details.is_live === true,
-  };
-  youtubeMetadataCache.set(videoId, metadata);
-  if (youtubeMetadataCache.size > 256) {
-    const oldestKey = youtubeMetadataCache.keys().next().value;
-    youtubeMetadataCache.delete(oldestKey);
-  }
-  return metadata;
-}
-
-/** Clients to try for live HLS; IOS-first because its manifest works with the iOS UA spoof. */
-const YOUTUBE_LIVE_INFO_CLIENTS = [
-  "IOS",
-  "ANDROID_VR",
-  "WEB",
-  "ANDROID",
-];
-
-/**
- * YouTube live-HLS state is tracked per Electron Session. The control preview
- * uses defaultSession while audience output uses mediaPresentationSession, so
- * resolving or stopping one cannot change the signed-request headers of the
- * other. Live HLS segment URLs frequently omit `c=IOS` / `yt_live_broadcast`,
- * making this explicit per-session state necessary for the iOS UA injection.
- */
-
-/**
- * Clients to try for VOD playback. {@code TV_SIMPLY} (TVHTML5 simply embedded
- * player) is preferred because its signed URLs are not bound to a specific
- * IP / User-Agent the way IOS / ANDROID URLs are, so dash.js fetches from
- * the Electron renderer aren't 403'd by googlevideo. {@code WEB_EMBEDDED}
- * and {@code MWEB} are close-enough fallbacks; raw {@code IOS} is last
- * because its URLs trigger 403s once the renderer's source IP or UA differs
- * from what the manifest was signed against.
- */
-const YOUTUBE_VOD_INFO_CLIENTS = [
-  "TV_SIMPLY",
-  "WEB_EMBEDDED",
-  "MWEB",
-  "ANDROID_VR",
-  "IOS",
-];
-
-/**
- * Returns true when an audio adaptive format should be DROPPED from the DASH
- * manifest. We keep all video-only formats, drop any audio format flagged as
- * a dub/auto-dub/description/secondary, and drop formats whose `audio_track`
- * metadata says it is not the default. The aim is to leave a single audio
- * AdaptationSet (the speaker's original track), preventing both auto-dub
- * playback and dash.js audio-track switching mid-playback.
- */
-function shouldFilterOutAudioFormat(format) {
-  if (!format?.has_audio) return false;
-  if (format.has_video) return false; // keep combined formats untouched
-  if (
-    format.is_dubbed ||
-    format.is_auto_dubbed ||
-    format.is_descriptive ||
-    format.is_secondary
-  ) {
-    return true;
-  }
-  if (format.audio_track && format.audio_track.audio_is_default === false) {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Resolves a YouTube URL to something the media window can play. This pure
- * resolution step reports its required header mode but does not mutate the
- * shared Electron Session; the owning renderer commits it separately.
- * @returns {{ type: 'hls', url: string, sessionMode: 'ios-live' } | { type: 'progressive', url: string, sessionMode: 'browser' } | { type: 'dash', manifest: string, sessionMode: 'browser' }}
- */
-async function resolveYouTubeStream(url) {
-  const videoId = extractYouTubeVideoId(url);
-  if (!videoId) {
-    throw new Error(`Could not extract a YouTube video ID from: ${url}`);
-  }
-  const yt = await getInnertube();
-  const player = yt.session?.player;
-
-  // Probe with WEB first to cheaply learn live vs VOD; pick the right client
-  // list, then iterate to find a playable stream.
-  let isLive = false;
-  try {
-    const probe = await yt.getBasicInfo(videoId).catch(() => null);
-    isLive =
-      probe?.basic_info?.is_live === true ||
-      probe?.page?.[0]?.video_details?.is_live === true;
-  } catch {
-    // Fall through; treat as VOD by default and let the per-client loop sort it out.
-  }
-
-  const clients = isLive ? YOUTUBE_LIVE_INFO_CLIENTS : YOUTUBE_VOD_INFO_CLIENTS;
-  let lastError = null;
-  for (const client of clients) {
-    try {
-      const info = await yt.getInfo(videoId, { client });
-
-      const liveAccordingToClient =
-        info.basic_info?.is_live === true ||
-        info.page?.[0]?.video_details?.is_live === true;
-
-      if (liveAccordingToClient) {
-        let hlsUrl = info?.streaming_data?.hls_manifest_url;
-        if (hlsUrl) {
-          if (player) {
-            hlsUrl = await player.decipher(hlsUrl);
-          }
-          return { type: "hls", url: hlsUrl, sessionMode: "ios-live" };
-        }
-        continue;
-      }
-
-      if (!info.streaming_data) {
-        continue;
-      }
-
-      try {
-        const preferredFormat = info.chooseFormat({
-          quality: "best",
-          type: "video+audio",
-          format: "mp4",
-          language: "original",
-        });
-        const progressiveUrl = preferredFormat?.decipher
-          ? await preferredFormat.decipher(player)
-          : preferredFormat?.url;
-        if (progressiveUrl) {
-          return {
-            type: "progressive",
-            url: progressiveUrl,
-            sessionMode: "browser",
-          };
-        }
-      } catch {
-        // No combined progressive format (typical for 1080p+); use DASH below.
-      }
-
-      const manifest = await info.toDash({
-        format_filter: shouldFilterOutAudioFormat,
-      });
-      if (manifest) {
-        return { type: "dash", manifest, sessionMode: "browser" };
-      }
-    } catch (e) {
-      lastError = e;
-    }
-  }
-  throw new Error(
-    lastError?.message ??
-      "No playable stream is available for this YouTube video.",
-  );
+  return youtubeWorkerClient.getMetadata(url);
 }
 
 async function handleResolveYouTubeStream(event, url) {
   const sender = assertYouTubePlaybackSender(event);
   const resolutionToken = youtubeResolutionRequests.begin(sender);
   try {
-    const result = await resolveYouTubeStream(url);
+    const result = await youtubeWorkerClient.resolveStream(url);
     youtubeResolutionRequests.complete(
       sender,
       resolutionToken,
@@ -7351,16 +7091,25 @@ function setIPC() {
     if (!result.canceled && result.filePath) await writeFileAtomic(result.filePath, csv, "utf8");
     return !result.canceled && Boolean(result.filePath);
   });
-  for (const [channel, method] of Object.entries({
-    list: "list", get: "get", save: "save", delete: "delete", duplicate: "duplicate",
-    "list-folders": "listFolders", "create-folder": "createFolder", "rename-folder": "renameFolder",
-    "delete-folder": "deleteFolder", "move-to-folder": "moveToFolder", ready: "ready",
+  for (const [channel, rpcMethod] of Object.entries({
+    list: "slides.list",
+    get: "slides.get",
+    save: "slides.save",
+    delete: "slides.delete",
+    duplicate: "slides.duplicate",
+    "list-folders": "slides.folders.list",
+    "create-folder": "slides.folders.create",
+    "rename-folder": "slides.folders.rename",
+    "delete-folder": "slides.folders.delete",
+    "move-to-folder": "slides.moveToFolder",
+    ready: "slides.ready",
   })) {
     ipcMain.handle(`slides:${channel}`, (event, ...args) => {
       assertControlSender(event);
-      if (method === "list") args[0] ??= {};
-      if (method === "duplicate") args[1] ??= {};
-      return mainWorker.call("slideStoreOperation", { userDataPath: app.getPath("userData"), method, args });
+      if (rpcMethod === "slides.list") args[0] ??= {};
+      if (rpcMethod === "slides.duplicate") args[1] ??= {};
+      if (rpcMethod === "slides.moveToFolder") args[1] ??= null;
+      return songsRpcClient.call(rpcMethod, args);
     });
   }
   ipcMain.on("remoteplaypause", handleRemotePlayPause);
@@ -7937,8 +7686,12 @@ function setIPC() {
       ? await dialog.showOpenDialog(parent, dialogOptions)
       : await dialog.showOpenDialog(dialogOptions);
     if (selected.canceled || !selected.filePaths[0]) return { canceled: true };
-    const { importThemePack } = await import("../shared/theme-pack.min.mjs");
-    return { canceled: false, ...(await importThemePack(selected.filePaths[0], themeLibrary, { conflict: "copy" })) };
+    const imported = await mainWorker.call("importThemePack", {
+      filePath: selected.filePaths[0],
+      themesRootDir: themeLibrary.rootDir,
+      options: { conflict: "copy" },
+    });
+    return { canceled: false, ...imported };
   });
   ipcMain.handle("themes:export", async (event, id) => {
     assertControlOrThemeManagerSender(event);
@@ -7950,8 +7703,12 @@ function setIPC() {
       : await dialog.showSaveDialog(dialogOptions);
     if (selected.canceled || !selected.filePath) return { canceled: true };
     const themeDir = id === EMS_SAFE_DEFAULT_THEME.id ? path.join(app.getPath("userData"), "themes", id) : themeLibrary.themeDir(id);
-    const { exportThemePack } = await import("../shared/theme-pack.min.mjs");
-    await exportThemePack({ theme, themeDir, destination: selected.filePath, app: { name: app.getName(), version: app.getVersion() } });
+    await mainWorker.call("exportThemePack", {
+      theme,
+      themeDir,
+      destination: selected.filePath,
+      app: { name: app.getName(), version: app.getVersion() },
+    });
     return { canceled: false, filePath: selected.filePath };
   });
   ipcMain.handle("get-output-hold-preferences", (event, ...args) => {
@@ -8062,7 +7819,6 @@ app.on("before-quit", (event) => {
   const remoteShutdown = remoteService.close();
   atemService.stop();
   mediaWatcher.closeAll();
-  mediaLibrary.close();
   const cleanupTasks = [remoteShutdown, cleanupMediaStagingDir(), settings.flush()];
   if (unsavedProjections.size) cleanupTasks.push(flushProjectionWrites());
   if (activeProjectSnapshot) {
@@ -8074,11 +7830,16 @@ app.on("before-quit", (event) => {
     cleanupTasks.push(cleanupPendingProjectLoad(pending));
   }
   pendingProjectLoadsBySender.clear();
-  // Cleanup still needs the project worker and the song usage database.
+  // Cleanup still needs the project worker, media library hasher, and song usage database.
   void Promise.allSettled(cleanupTasks).then(() => {
     closeMp4SyncWorker();
     clearEmsMediaFileHandlePools();
-    return Promise.allSettled([mainWorker.close({ permanent: true }), songsRpcClient.close()]);
+    return Promise.allSettled([
+      mainWorker.close({ permanent: true }),
+      youtubeWorkerClient.close({ permanent: true }),
+      mediaLibrary.closeGracefully(),
+      songsRpcClient.close(),
+    ]);
   }).finally(() => {
     quitCleanupComplete = true;
     app.quit();
@@ -8237,7 +7998,7 @@ app.whenReady().then(async () => {
     callback({ requestHeaders });
   };
   const redirectGooglevideoPathN = (details, callback) => {
-    transformYoutubePathNUrl(details.url)
+    youtubeWorkerClient.transformPathN(details.url)
       .then((redirectURL) => {
         callback(
           redirectURL && redirectURL !== details.url ? { redirectURL } : {},

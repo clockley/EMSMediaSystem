@@ -17,7 +17,11 @@ const networkPreviewSource = await readFile(
   "utf8",
 );
 const thumbnailSource = await readFile(
-  new URL("../sidecars/media-library-rpc/thumbnail.go", import.meta.url),
+  new URL("../sidecars/media-library-rpc/src/Thumbnails.fs", import.meta.url),
+  "utf8",
+);
+const posterSource = await readFile(
+  new URL("../sidecars/media-library-rpc/src/Posters.fs", import.meta.url),
   "utf8",
 );
 
@@ -102,7 +106,9 @@ test("media watcher delegates on-demand XXH3 hashing to its sidecar", async () =
 
 test("media-library thumbnails no longer reference the removed KDE backend", () => {
   assert.doesNotMatch(thumbnailSource, /kde-video-poster|linuxPosterDesktop/);
-  assert.match(thumbnailSource, /exec\.CommandContext\(ctx, "gjs", backend\)/);
+  assert.doesNotMatch(posterSource, /kde-video-poster|linuxPosterDesktop/);
+  assert.match(posterSource, /info\.FileName <- "gjs"/);
+  assert.match(thumbnailSource, /posters\.Generate path/);
 });
 
 test("a superseded preview negotiation cannot tear down the capture that replaced it", () => {

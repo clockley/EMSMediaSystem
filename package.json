@@ -59,10 +59,12 @@
     "yjs": "13.6.33"
   },
   "dependencies": {
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0",
     "atem-connection": "^3.11.1",
     "dashjs": "^5.2.1",
     "fflate": "^0.8.3",
     "hls.js": "v1.7.3",
+    "quickjs-emscripten-core": "0.32.0",
     "write-file-atomic": "^8.0.0",
     "yauzl": "^3.4.0",
     "yazl": "^3.3.1",
@@ -198,6 +200,7 @@
         "to": "bin",
         "filter": [
           "**/*",
+          "!media-watcher-*",
           "!AeroPeekHelper.exe*"
         ]
       },

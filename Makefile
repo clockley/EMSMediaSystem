@@ -1,7 +1,7 @@
 # Copyright (C) 2025 Christian Lockley
 # Licensed under GNU General Public License v3
 #TODO: Add derived file path fixups for css, html, js and mjs files. This is needed to prevent refrencing the derived files in the source code.
-.PHONY: all all-paid dev dev-paid app app-dev bible bible-paid check-deps clean help js-minify rebuild status FORCE test test-js test-go test-rust test-dotnet dotnet-sdk test-go-songs test-go-bible test-go-media-library test-go-media-watcher test-go-remote test-songs-import
+.PHONY: all all-paid dev dev-paid app app-dev bible bible-paid check-deps clean help js-minify rebuild status FORCE test test-js test-go test-rust test-dotnet dotnet-sdk test-go-songs test-go-bible test-go-remote test-songs-import
 
 # If any recipe step fails, remove the target instead of leaving a half-written (or empty) file.
 .DELETE_ON_ERROR:
@@ -78,17 +78,18 @@ else
 endif
 
 JS_FILES := $(patsubst ./%,%,$(JS_FILES))
-JS_FILES := $(filter-out src/control-window/app.js src/main-process/main.mjs src/main-process/worker.mjs src/Bible.mjs src/wasm_exec.js,$(JS_FILES))
+JS_FILES := $(filter-out src/control-window/app.js src/main-process/main.mjs src/main-process/worker.mjs src/main-process/youtube-worker.mjs src/Bible.mjs src/wasm_exec.js,$(JS_FILES))
 APP_BUNDLE_SRC = src/control-window/app.js
 APP_BUNDLE_OUT = $(DERIVED_DIR)/src/app.min.js
 MAIN_BUNDLE_SRC = src/main-process/main.mjs
 MAIN_BUNDLE_OUT = $(DERIVED_DIR)/src/main-process/main.min.mjs
 WORKER_BUNDLE_SRC = src/main-process/worker.mjs
 WORKER_BUNDLE_OUT = $(DERIVED_DIR)/src/main-process/worker.min.mjs
+YOUTUBE_WORKER_BUNDLE_SRC = src/main-process/youtube-worker.mjs
+YOUTUBE_WORKER_BUNDLE_OUT = $(DERIVED_DIR)/src/main-process/youtube-worker.min.mjs
 NODE_BUNDLE_SCRIPT = build-scripts/bundle-node-entry.cjs
 NODE_BUNDLE_DEPS = $(wildcard src/main-process/*.mjs src/shared/*.mjs src/schemas/*.mjs) $(NODE_BUNDLE_SCRIPT) Makefile
 BIBLE_RPC_ROOT = sidecars/bible-rpc
-MEDIA_WATCHER_ROOT = sidecars/media-watcher
 MEDIA_LIBRARY_RPC_ROOT = sidecars/media-library-rpc
 SONGS_RPC_ROOT = sidecars/songs-rpc
 REMOTE_RPC_ROOT = sidecars/remote-rpc
@@ -153,10 +154,10 @@ else ifeq ($(origin DOTNET), undefined)
 endif
 WINDOWS_VIDEO_POSTER_RID = win-x64
 
-# Go source that produces the sidecar binary (edition independent).
+# Source dependencies for edition-independent sidecars.
 BIBLE_RPC_GO_SOURCES = $(wildcard $(BIBLE_RPC_ROOT)/*.go) $(wildcard $(BIBLE_RPC_ROOT)/internal/*/*.go) $(BIBLE_RPC_ROOT)/go.mod $(BIBLE_RPC_ROOT)/go.sum
-MEDIA_WATCHER_GO_SOURCES = $(MEDIA_WATCHER_ROOT)/main.go $(MEDIA_WATCHER_ROOT)/go.mod $(MEDIA_WATCHER_ROOT)/go.sum
-MEDIA_LIBRARY_RPC_GO_SOURCES = $(wildcard $(MEDIA_LIBRARY_RPC_ROOT)/*.go) $(MEDIA_LIBRARY_RPC_ROOT)/go.mod $(MEDIA_LIBRARY_RPC_ROOT)/go.sum
+MEDIA_LIBRARY_RPC_PROJECT = $(MEDIA_LIBRARY_RPC_ROOT)/MediaLibraryRpc.fsproj
+MEDIA_LIBRARY_RPC_SOURCES = $(MEDIA_LIBRARY_RPC_PROJECT) $(wildcard $(MEDIA_LIBRARY_RPC_ROOT)/src/*.fs)
 SONGS_RPC_GO_SOURCES = $(wildcard $(SONGS_RPC_ROOT)/*.go) $(wildcard $(SONGS_RPC_ROOT)/internal/*/*.go) $(SONG_MODEL_MANIFEST) $(SONGS_RPC_ROOT)/go.mod $(SONGS_RPC_ROOT)/go.sum
 REMOTE_RPC_GO_SOURCES = $(wildcard $(REMOTE_RPC_ROOT)/*.go) $(wildcard $(REMOTE_RPC_ROOT)/internal/*/*.go) $(REMOTE_RPC_ROOT)/go.mod $(REMOTE_RPC_ROOT)/go.sum
 PPTX_THUMBNAIL_RPC_SOURCES = $(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.lock) $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/src/*.rs) $(wildcard $(PPTX_THUMBNAIL_RPC_ROOT)/src/*/*.rs)
@@ -190,8 +191,6 @@ BIBLE_DB_DEPS = $(BIBLE_DB_DEPS_$(BIBLE_EDITION))
 # Sidecar binaries to produce. Cross-compile the shipped x64 targets and, when
 # the host differs, also the host-native binary so dev (`yarn start`) can run.
 BIBLE_SIDECAR_BINS := $(DERIVED_DIR)/bin/bible-rpc-linux-x64 $(DERIVED_DIR)/bin/bible-rpc-win32-x64.exe
-MEDIA_WATCHER_BINS := $(DERIVED_DIR)/bin/media-watcher-linux-x64 $(DERIVED_DIR)/bin/media-watcher-win32-x64.exe
-MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-linux-x64 $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe
 SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-linux-x64 $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
 REMOTE_RPC_BINS := $(DERIVED_DIR)/bin/remote-rpc-linux-x64 $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe
 PPTX_THUMBNAIL_RPC_BINS := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe
@@ -201,14 +200,6 @@ $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/bible-rpc-linux-x64: GOARCH_T := amd64
 $(DERIVED_DIR)/bin/bible-rpc-win32-x64.exe: GOOS_T := windows
 $(DERIVED_DIR)/bin/bible-rpc-win32-x64.exe: GOARCH_T := amd64
-$(DERIVED_DIR)/bin/media-watcher-linux-x64: GOOS_T := linux
-$(DERIVED_DIR)/bin/media-watcher-linux-x64: GOARCH_T := amd64
-$(DERIVED_DIR)/bin/media-watcher-win32-x64.exe: GOOS_T := windows
-$(DERIVED_DIR)/bin/media-watcher-win32-x64.exe: GOARCH_T := amd64
-$(DERIVED_DIR)/bin/media-library-rpc-linux-x64: GOOS_T := linux
-$(DERIVED_DIR)/bin/media-library-rpc-linux-x64: GOARCH_T := amd64
-$(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe: GOOS_T := windows
-$(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe: GOARCH_T := amd64
 $(DERIVED_DIR)/bin/remote-rpc-linux-x64: GOOS_T := linux
 $(DERIVED_DIR)/bin/remote-rpc-linux-x64: GOARCH_T := amd64
 $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe: GOOS_T := windows
@@ -223,8 +214,8 @@ $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-linux-x64: RUST_IS_WIN_T := 0
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_TARGET_T := x86_64-pc-windows-gnu
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_BIN_NAME_T := pptx-thumbnail-rpc.exe
 $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe: RUST_IS_WIN_T := 1
-$(DERIVED_DIR)/bin/web-bible-rpc-linux-x64 $(DERIVED_DIR)/bin/auth-rpc-linux-x64: SIDECAR_RID := linux-x64
-$(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe $(DERIVED_DIR)/bin/auth-rpc-win32-x64.exe: SIDECAR_RID := win-x64
+$(DERIVED_DIR)/bin/web-bible-rpc-linux-x64 $(DERIVED_DIR)/bin/auth-rpc-linux-x64 $(DERIVED_DIR)/bin/media-library-rpc-linux-x64: SIDECAR_RID := linux-x64
+$(DERIVED_DIR)/bin/web-bible-rpc-win32-x64.exe $(DERIVED_DIR)/bin/auth-rpc-win32-x64.exe $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe: SIDECAR_RID := win-x64
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_OS_T := linux
 $(DERIVED_DIR)/bin/ems-paradox-linux-x64: PARADOX_CPU_T := x86_64
 $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe: PARADOX_OS_T := win64
@@ -236,8 +227,6 @@ ifneq ($(WINDOWS), 1)
   HOST_BIN_PLATFORM := $(if $(filter windows,$(HOST_GOOS)),win32,$(HOST_GOOS))
   HOST_BIN_ARCH := $(if $(filter amd64,$(HOST_GOARCH)),x64,$(HOST_GOARCH))
   HOST_BIN := $(DERIVED_DIR)/bin/bible-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
-  MEDIA_WATCHER_HOST_BIN := $(DERIVED_DIR)/bin/media-watcher-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
-  MEDIA_LIBRARY_RPC_HOST_BIN := $(DERIVED_DIR)/bin/media-library-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   REMOTE_RPC_HOST_BIN := $(DERIVED_DIR)/bin/remote-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   SONGS_HOST_BIN := $(DERIVED_DIR)/bin/songs-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
   PPTX_THUMBNAIL_RPC_HOST_BIN := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-$(HOST_BIN_PLATFORM)-$(HOST_BIN_ARCH)$(if $(filter windows,$(HOST_GOOS)),.exe,)
@@ -247,11 +236,6 @@ ifneq ($(WINDOWS), 1)
     BIBLE_SIDECAR_BINS += $(HOST_BIN)
     $(HOST_BIN): GOOS_T := $(HOST_GOOS)
     $(HOST_BIN): GOARCH_T := $(HOST_GOARCH)
-  endif
-  ifeq ($(filter $(MEDIA_WATCHER_HOST_BIN),$(MEDIA_WATCHER_BINS)),)
-    MEDIA_WATCHER_BINS += $(MEDIA_WATCHER_HOST_BIN)
-    $(MEDIA_WATCHER_HOST_BIN): GOOS_T := $(HOST_GOOS)
-    $(MEDIA_WATCHER_HOST_BIN): GOARCH_T := $(HOST_GOARCH)
   endif
   ifeq ($(filter $(REMOTE_RPC_HOST_BIN),$(REMOTE_RPC_BINS)),)
     REMOTE_RPC_BINS += $(REMOTE_RPC_HOST_BIN)
@@ -268,11 +252,6 @@ ifneq ($(WINDOWS), 1)
     $(PARADOX_HOST_BIN): PARADOX_OS_T := $(if $(filter windows,$(HOST_GOOS)),win64,$(HOST_GOOS))
     $(PARADOX_HOST_BIN): PARADOX_CPU_T := $(if $(filter amd64,$(HOST_GOARCH)),x86_64,$(if $(filter arm64,$(HOST_GOARCH)),aarch64,$(HOST_GOARCH)))
   endif
-  ifeq ($(filter $(MEDIA_LIBRARY_RPC_HOST_BIN),$(MEDIA_LIBRARY_RPC_BINS)),)
-    MEDIA_LIBRARY_RPC_BINS += $(MEDIA_LIBRARY_RPC_HOST_BIN)
-    $(MEDIA_LIBRARY_RPC_HOST_BIN): GOOS_T := $(HOST_GOOS)
-    $(MEDIA_LIBRARY_RPC_HOST_BIN): GOARCH_T := $(HOST_GOARCH)
-  endif
   ifeq ($(filter $(PPTX_THUMBNAIL_RPC_HOST_BIN),$(PPTX_THUMBNAIL_RPC_BINS)),)
     PPTX_THUMBNAIL_RPC_BINS += $(PPTX_THUMBNAIL_RPC_HOST_BIN)
     $(PPTX_THUMBNAIL_RPC_HOST_BIN): RUST_TARGET_T := $(if $(filter windows,$(HOST_GOOS)),$(if $(filter arm64,$(HOST_GOARCH)),aarch64-pc-windows-msvc,x86_64-pc-windows-gnu),$(if $(filter arm64,$(HOST_GOARCH)),aarch64-unknown-linux-gnu,x86_64-unknown-linux-gnu))
@@ -281,14 +260,12 @@ ifneq ($(WINDOWS), 1)
   endif
   ifeq ($(filter $(WEB_BIBLE_RPC_HOST_BIN),$(WEB_BIBLE_RPC_BINS)),)
     WEB_BIBLE_RPC_BINS += $(WEB_BIBLE_RPC_HOST_BIN)
-    $(WEB_BIBLE_RPC_HOST_BIN) $(subst web-bible-rpc,auth-rpc,$(WEB_BIBLE_RPC_HOST_BIN)): SIDECAR_RID := $(subst darwin,osx,$(subst win32,win,$(HOST_BIN_PLATFORM)))-$(HOST_BIN_ARCH)
+    $(WEB_BIBLE_RPC_HOST_BIN) $(subst web-bible-rpc,auth-rpc,$(WEB_BIBLE_RPC_HOST_BIN)) $(subst web-bible-rpc,media-library-rpc,$(WEB_BIBLE_RPC_HOST_BIN)): SIDECAR_RID := $(subst darwin,osx,$(subst win32,win,$(HOST_BIN_PLATFORM)))-$(HOST_BIN_ARCH)
   endif
 endif
 
 ifeq ($(WINDOWS), 1)
   DEV_BIBLE_SIDECAR_BINS := $(DERIVED_DIR)/bin/bible-rpc-win32-x64.exe
-  DEV_MEDIA_WATCHER_BINS := $(DERIVED_DIR)/bin/media-watcher-win32-x64.exe
-  DEV_MEDIA_LIBRARY_RPC_BINS := $(DERIVED_DIR)/bin/media-library-rpc-win32-x64.exe
   DEV_SONGS_SIDECAR_BINS := $(DERIVED_DIR)/bin/songs-rpc-win32-x64.exe
   DEV_REMOTE_RPC_BINS := $(DERIVED_DIR)/bin/remote-rpc-win32-x64.exe
   DEV_PPTX_THUMBNAIL_RPC_BINS := $(DERIVED_DIR)/bin/pptx-thumbnail-rpc-win32-x64.exe
@@ -296,8 +273,6 @@ ifeq ($(WINDOWS), 1)
   DEV_PARADOX_HELPER_BINS := $(DERIVED_DIR)/bin/ems-paradox-win32-x64.exe
 else
   DEV_BIBLE_SIDECAR_BINS := $(HOST_BIN)
-  DEV_MEDIA_WATCHER_BINS := $(MEDIA_WATCHER_HOST_BIN)
-  DEV_MEDIA_LIBRARY_RPC_BINS := $(MEDIA_LIBRARY_RPC_HOST_BIN)
   DEV_SONGS_SIDECAR_BINS := $(SONGS_HOST_BIN)
   DEV_REMOTE_RPC_BINS := $(REMOTE_RPC_HOST_BIN)
   DEV_PPTX_THUMBNAIL_RPC_BINS := $(PPTX_THUMBNAIL_RPC_HOST_BIN)
@@ -305,6 +280,8 @@ else
   DEV_PARADOX_HELPER_BINS := $(PARADOX_HOST_BIN)
 endif
 
+MEDIA_LIBRARY_RPC_BINS := $(subst web-bible-rpc,media-library-rpc,$(WEB_BIBLE_RPC_BINS))
+DEV_MEDIA_LIBRARY_RPC_BINS := $(subst web-bible-rpc,media-library-rpc,$(DEV_WEB_BIBLE_RPC_BINS))
 AUTH_RPC_BINS := $(subst web-bible-rpc,auth-rpc,$(WEB_BIBLE_RPC_BINS))
 DEV_AUTH_RPC_BINS := $(subst web-bible-rpc,auth-rpc,$(DEV_WEB_BIBLE_RPC_BINS))
 
@@ -314,8 +291,8 @@ IMAGE_DEST := $(patsubst ./%,$(DERIVED_DIR)/%,$(IMAGE_SRC))
 DERIVED_RESOURCES = $(IMAGE_DEST) # Includes all copied binary/static resources
 SONG_MODEL_MANIFEST = $(SONGS_RPC_ROOT)/internal/embedding/assets.json
 SONG_MODEL_FILES = models/model_int8.onnx models/tokenizer.json models/LICENSE
-APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS) $(MEDIA_WATCHER_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
-APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) $(DEV_MEDIA_WATCHER_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(BIBLE_SIDECAR_BINS) $(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS) $(MEDIA_LIBRARY_RPC_BINS) $(REMOTE_RPC_BINS) $(SONGS_SIDECAR_BINS) $(PPTX_THUMBNAIL_RPC_BINS) $(PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
+APP_DEV_RESOURCES = $(SONG_MODEL_FILES) $(CSS_MIN_MAP) js-minify $(HTML_PROD_FILES) $(DERIVED_RESOURCES) $(DEV_BIBLE_SIDECAR_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_REMOTE_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_PPTX_THUMBNAIL_RPC_BINS) $(DEV_PARADOX_HELPER_BINS) $(ATEM_RPC_OUT) $(GNOME_VIDEO_POSTER_OUT) $(WINDOWS_VIDEO_POSTER_OUT)
 BIBLE_RESOURCES = $(BIBLE_DB_OUT) $(BIBLE_CACHE_OUT)
 
 ifeq ($(NO_COLOR), 1)
@@ -338,7 +315,7 @@ endif
 HTML_PROD_FILES := $(patsubst %.html,$(DERIVED_DIR)/%.prod.html,$(HTML_FILES))
 
 # Corresponding minified files in derived directory
-MINIFIED_JS_FILES := $(patsubst %.js,$(DERIVED_DIR)/%.min.js,$(patsubst %.mjs,$(DERIVED_DIR)/%.min.mjs,$(JS_FILES))) $(APP_BUNDLE_OUT) $(MAIN_BUNDLE_OUT) $(WORKER_BUNDLE_OUT)
+MINIFIED_JS_FILES := $(patsubst %.js,$(DERIVED_DIR)/%.min.js,$(patsubst %.mjs,$(DERIVED_DIR)/%.min.mjs,$(JS_FILES))) $(APP_BUNDLE_OUT) $(MAIN_BUNDLE_OUT) $(WORKER_BUNDLE_OUT) $(YOUTUBE_WORKER_BUNDLE_OUT)
 
 # Default target
 all: app bible
@@ -425,20 +402,6 @@ else
 	@mkdir -p $(dir $@)
 	@echo "$(COLOR_YELLOW)Building Bible RPC sidecar $(GOOS_T)/$(GOARCH_T) -> $@$(COLOR_RESET)"
 	@CGO_ENABLED=0 GOOS=$(GOOS_T) GOARCH=$(GOARCH_T) GOAMD64=$(GOAMD64_BASELINE) "$(GO)" build -C "$(BIBLE_RPC_ROOT)" -trimpath -ldflags "-s -w" -o "$(CURDIR)/$@" .
-	@[ "$(GOOS_T)" = "windows" ] || chmod 755 "$@"
-endif
-	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
-
-# --- Media watcher Go sidecar (built directly by Make) ---
-$(MEDIA_WATCHER_BINS): $(MEDIA_WATCHER_GO_SOURCES) | $(DERIVED_DIR)
-ifeq ($(WINDOWS), 1)
-	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
-	@echo "$(COLOR_YELLOW)Building media watcher sidecar $(GOOS_T)/$(GOARCH_T) -> $@$(COLOR_RESET)"
-	@powershell -NoProfile -c "$$env:CGO_ENABLED='0'; $$env:GOOS='$(GOOS_T)'; $$env:GOARCH='$(GOARCH_T)'; $$env:GOAMD64='$(GOAMD64_BASELINE)'; & '$(GO)' build -C '$(MEDIA_WATCHER_ROOT)' -trimpath -ldflags '-s -w' -o '$(CURDIR)/$@' '.'"
-else
-	@mkdir -p $(dir $@)
-	@echo "$(COLOR_YELLOW)Building media watcher sidecar $(GOOS_T)/$(GOARCH_T) -> $@$(COLOR_RESET)"
-	@CGO_ENABLED=0 GOOS=$(GOOS_T) GOARCH=$(GOARCH_T) GOAMD64=$(GOAMD64_BASELINE) "$(GO)" build -C "$(MEDIA_WATCHER_ROOT)" -trimpath -ldflags "-s -w" -o "$(CURDIR)/$@" .
 	@[ "$(GOOS_T)" = "windows" ] || chmod 755 "$@"
 endif
 	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
@@ -675,17 +638,6 @@ endif
 	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
 
 # --- Songs RPC Go sidecar (built directly by Make) ---
-$(MEDIA_LIBRARY_RPC_BINS): $(MEDIA_LIBRARY_RPC_GO_SOURCES) | $(DERIVED_DIR)
-ifeq ($(WINDOWS), 1)
-	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
-	@powershell -NoProfile -c "$$env:CGO_ENABLED='0'; $$env:GOOS='$(GOOS_T)'; $$env:GOARCH='$(GOARCH_T)'; $$env:GOAMD64='$(GOAMD64_BASELINE)'; & '$(GO)' build -C '$(MEDIA_LIBRARY_RPC_ROOT)' -trimpath -ldflags '-s -w' -o '$(CURDIR)/$@' '.'"
-else
-	@mkdir -p $(dir $@)
-	@CGO_ENABLED=0 GOOS=$(GOOS_T) GOARCH=$(GOARCH_T) GOAMD64=$(GOAMD64_BASELINE) "$(GO)" build -C "$(MEDIA_LIBRARY_RPC_ROOT)" -trimpath -ldflags "-s -w" -o "$(CURDIR)/$@" .
-	@[ "$(GOOS_T)" = "windows" ] || chmod 755 "$@"
-endif
-	@echo "$(COLOR_GREEN)$(TICK) Built $@$(COLOR_RESET)"
-
 # Read the same pins as the Go sidecar. These lookups run only for missing files.
 song_model_field = $(shell $(NODE) -p "const m = require('./$(SONG_MODEL_MANIFEST)'); const asset = m.files['$(@F)']; $(1)")
 song_model_url = https://huggingface.co/Xenova/multilingual-e5-small/resolve/$(call song_model_field,m.revision + '/' + asset.path)
@@ -763,8 +715,12 @@ $(WEB_BIBLE_RPC_BINS): $(WEB_BIBLE_RPC_SOURCES)
 $(AUTH_RPC_BINS): SIDECAR := auth-rpc
 $(AUTH_RPC_BINS): PROJECT := $(AUTH_RPC_PROJECT)
 $(AUTH_RPC_BINS): $(AUTH_RPC_SOURCES)
+$(MEDIA_LIBRARY_RPC_BINS): SIDECAR := media-library-rpc
+$(MEDIA_LIBRARY_RPC_BINS): PROJECT := $(MEDIA_LIBRARY_RPC_PROJECT)
+$(MEDIA_LIBRARY_RPC_BINS): $(MEDIA_LIBRARY_RPC_SOURCES) Makefile
 SIDECAR_PUBLISH_DIR = sidecars/$(SIDECAR)/bin/publish/$(SIDECAR_RID)
-$(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS): $(KEYRING_SOURCES) | $(DERIVED_DIR) dotnet-sdk
+$(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS): $(KEYRING_SOURCES)
+$(WEB_BIBLE_RPC_BINS) $(AUTH_RPC_BINS) $(MEDIA_LIBRARY_RPC_BINS): | $(DERIVED_DIR) dotnet-sdk
 	@echo "$(COLOR_YELLOW)Publishing $(SIDECAR) ($(SIDECAR_RID)) -> $@$(COLOR_RESET)"
 	@"$(DOTNET)" publish "$(PROJECT)" -c Release -r $(SIDECAR_RID) --self-contained true \
 		-p:BaseIntermediateOutputPath=obj/$(SIDECAR)/$(SIDECAR_RID)/ -p:BaseOutputPath=bin/$(SIDECAR)/$(SIDECAR_RID)/ -o "$(SIDECAR_PUBLISH_DIR)"
@@ -825,22 +781,22 @@ test-rust:
 	@"$(CARGO)" test --manifest-path "$(PPTX_THUMBNAIL_RPC_ROOT)/Cargo.toml"
 	@echo "$(COLOR_GREEN)$(TICK) PPTX thumbnail Rust tests passed$(COLOR_RESET)"
 
-test-dotnet: $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) | dotnet-sdk
-	@echo "$(COLOR_YELLOW)Running EMS account and Web Bible .NET tests$(COLOR_RESET)"
+test-dotnet: $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) | dotnet-sdk
+	@echo "$(COLOR_YELLOW)Running EMS account, media library and Web Bible .NET tests$(COLOR_RESET)"
 	@"$(DOTNET)" test "$(AUTH_RPC_ROOT)/tests/AuthRpc.Tests.fsproj"
 	@"$(DOTNET)" test "$(WEB_BIBLE_RPC_ROOT)/tests/WebBibleRpc.Tests.csproj"
-	@$(NODE) --test $(AUTH_RPC_ROOT)/tests/*.test.mjs $(WEB_BIBLE_RPC_ROOT)/tests/*.test.mjs
+	@$(NODE) --test $(AUTH_RPC_ROOT)/tests/*.test.mjs $(WEB_BIBLE_RPC_ROOT)/tests/*.test.mjs $(MEDIA_LIBRARY_RPC_ROOT)/tests/*.test.mjs
 
 # The integration tests import the Worker, which has its own npm lockfile.
 cloud/bible-api/node_modules/altcha-lib/package.json:
 	@npm --prefix cloud/bible-api ci --no-audit --no-fund --ignore-scripts
 
-test-js: $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) cloud/bible-api/node_modules/altcha-lib/package.json
+test-js: $(DEV_MEDIA_LIBRARY_RPC_BINS) $(DEV_SONGS_SIDECAR_BINS) $(DEV_WEB_BIBLE_RPC_BINS) $(DEV_AUTH_RPC_BINS) cloud/bible-api/node_modules/altcha-lib/package.json
 	@echo "$(COLOR_YELLOW)Running JavaScript tests$(COLOR_RESET)"
 	@$(NODE) --test tests/*.test.mjs
 	@echo "$(COLOR_GREEN)$(TICK) JavaScript tests passed$(COLOR_RESET)"
 
-test-go: test-go-songs test-go-bible test-go-media-library test-go-media-watcher test-go-remote
+test-go: test-go-songs test-go-bible test-go-remote
 
 define go-test
 @echo "$(COLOR_YELLOW)Running $(1) tests$(COLOR_RESET)"
@@ -853,12 +809,6 @@ test-go-songs: $(SONG_MODEL_FILES)
 
 test-go-bible:
 	$(call go-test,Bible RPC,$(BIBLE_RPC_ROOT))
-
-test-go-media-library:
-	$(call go-test,media library RPC,$(MEDIA_LIBRARY_RPC_ROOT))
-
-test-go-media-watcher:
-	$(call go-test,media watcher,$(MEDIA_WATCHER_ROOT))
 
 test-go-remote:
 	$(call go-test,mobile remote RPC,$(REMOTE_RPC_ROOT))
@@ -972,7 +922,7 @@ endif
 		--entry-names=app.min \
 		--chunk-names=app-chunks/[name]-[hash]
 
-$(MAIN_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR) $(DERIVED_DIR)/src/main-process/settings.min.mjs $(DERIVED_DIR)/src/main-process/mp4-sync-fix.min.mjs $(DERIVED_DIR)/src/main-process/emproj.min.mjs $(DERIVED_DIR)/src/shared/theme-pack.min.mjs
+$(MAIN_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR) $(DERIVED_DIR)/src/main-process/settings.min.mjs $(DERIVED_DIR)/src/main-process/mp4-sync-fix.min.mjs $(DERIVED_DIR)/src/main-process/emproj.min.mjs
 ifeq ($(WINDOWS), 1)
 	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
 else
@@ -986,11 +936,9 @@ endif
 		--out "$@" \
 		--external electron \
 		--external electron/main \
-		--external youtubei.js \
 		--external ./settings.min.mjs \
 		--external ./mp4-sync-fix.min.mjs \
-		--external ./emproj.min.mjs \
-		--external ../shared/theme-pack.min.mjs
+		--external ./emproj.min.mjs
 
 $(WORKER_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR)
 ifeq ($(WINDOWS), 1)
@@ -1004,6 +952,21 @@ endif
 	@$(NODE) "$(NODE_BUNDLE_SCRIPT)" \
 		--entry "$(WORKER_BUNDLE_SRC)" \
 		--out "$@"
+
+$(YOUTUBE_WORKER_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR)
+ifeq ($(WINDOWS), 1)
+	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
+else
+	@mkdir -p $(dir $@)
+endif
+	@echo "$(COLOR_YELLOW)Checking $(YOUTUBE_WORKER_BUNDLE_SRC)$(COLOR_RESET)"
+	@$(NODE) --check "$(YOUTUBE_WORKER_BUNDLE_SRC)"
+	@echo "$(COLOR_YELLOW)Bundling $(YOUTUBE_WORKER_BUNDLE_SRC) → $@$(COLOR_RESET)"
+	@$(NODE) "$(NODE_BUNDLE_SCRIPT)" \
+		--entry "$(YOUTUBE_WORKER_BUNDLE_SRC)" \
+		--out "$@" \
+		--external electron \
+		--external youtubei.js
 
 # Keep optional viewer features out of the audience window's startup imports.
 PPTX_VIEWER_FLAGS = --bundle --platform=browser --minify --external:ai --external:y-webrtc --external:y-websocket --external:html2canvas-pro --external:jspdf
@@ -1032,7 +995,7 @@ endif
 		--output "$@"
 
 # Terser's module parser supports the entry points' top-level await.
-$(DERIVED_DIR)/src/main-process/bootstrap.min.mjs $(DERIVED_DIR)/src/main-process/worker-bootstrap.min.mjs: private TERSER_MODULE = --module
+$(DERIVED_DIR)/src/main-process/bootstrap.min.mjs $(DERIVED_DIR)/src/main-process/worker-bootstrap.min.mjs $(DERIVED_DIR)/src/main-process/youtube-worker-bootstrap.min.mjs: private TERSER_MODULE = --module
 
 # Pattern rule to minify .mjs files
 $(DERIVED_DIR)/%.min.mjs: %.mjs $(IMPORT_REWRITE_SCRIPT) | $(DERIVED_DIR)
@@ -1094,7 +1057,7 @@ help:
 	@echo "  $(COLOR_GREEN)status$(COLOR_RESET)    - Show build status"
 	@echo "  $(COLOR_GREEN)test$(COLOR_RESET)      - Run JavaScript, Go, Rust, and .NET tests"
 	@echo "  $(COLOR_GREEN)test-js$(COLOR_RESET)   - Run the JavaScript test suite"
-	@echo "  $(COLOR_GREEN)test-dotnet$(COLOR_RESET) - Run account and Web Bible sidecar tests"
+	@echo "  $(COLOR_GREEN)test-dotnet$(COLOR_RESET) - Run account, media library and Web Bible sidecar tests"
 	@echo "  $(COLOR_GREEN)test-go$(COLOR_RESET)   - Run every Go sidecar test module"
 	@echo "  $(COLOR_GREEN)help$(COLOR_RESET)      - Show this help message"
 

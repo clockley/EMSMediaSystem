@@ -31,15 +31,15 @@ import {
   baselineFileHashFields,
   MEDIA_FILE_HASH_ALG,
 } from "../shared/media-file-hash.mjs";
-import { MediaWatcher } from "./media-watcher.mjs";
+import { MediaLibraryRpcClient } from "./media-library-rpc-client.mjs";
 
 import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { normalizeSlideDeck } from "../shared/app-slide-utils.mjs";
-import { SlidesStore } from "./slides_store.mjs";
 import { importThemeAsset } from "../shared/theme-assets.mjs";
+import { ThemeLibrary } from "../shared/theme-manager.mjs";
+import { exportThemePack, importThemePack } from "../shared/theme-pack.mjs";
 
-let slidesStore;
 const hostPort = process.parentPort ?? threadParentPort;
 
 function postToHost(message) {
@@ -64,19 +64,62 @@ const isPackaged =
       !import.meta.dirname.includes(`${path.sep}derived${path.sep}`) &&
       !import.meta.dirname.includes(`${path.sep}src${path.sep}`);
 
-const mediaHashWatcher = new MediaWatcher({
-  app: { isPackaged },
-  devRoot: resolveDerivedRoot(),
-  sendToRenderer() {},
-});
-configureMediaFileHasher((filePath) => mediaHashWatcher.hashFile(filePath));
-process.once("exit", () => mediaHashWatcher.closeAll());
+const pendingHostRequests = new Map();
+// Allow the media sidecar's ten-minute hash deadline to fire first.
+const HOST_REQUEST_TIMEOUT_MS = 610_000;
+let shuttingDown = false;
+function requestHost(action, payload) {
+  return new Promise((resolve, reject) => {
+    if (!hostPort || shuttingDown) {
+      reject(new Error("Worker host port unavailable"));
+      return;
+    }
+    const hostRequestId = randomUUID();
+    const timer = setTimeout(() => {
+      pendingHostRequests.delete(hostRequestId);
+      reject(Object.assign(new Error(`Host request timed out: ${action}`), { code: "ETIMEDOUT" }));
+    }, HOST_REQUEST_TIMEOUT_MS);
+    timer.unref?.();
+    pendingHostRequests.set(hostRequestId, { resolve, reject, timer });
+    try {
+      postToHost({ type: "host-request", hostRequestId, action, payload });
+    } catch (err) {
+      clearTimeout(timer);
+      pendingHostRequests.delete(hostRequestId);
+      reject(err);
+    }
+  });
+}
+
+let fallbackHasherClient = null;
+function getFallbackHasherClient() {
+  if (!fallbackHasherClient) {
+    fallbackHasherClient = new MediaLibraryRpcClient({
+      app: { isPackaged },
+      devRoot: resolveDerivedRoot(),
+    });
+  }
+  return fallbackHasherClient;
+}
+function closeFallbackHasherClient() {
+  if (fallbackHasherClient) {
+    fallbackHasherClient.close();
+    fallbackHasherClient = null;
+  }
+}
+
+if (process.env.EMS_HOST_HASHER === "1") {
+  configureMediaFileHasher((filePath) => requestHost("hashMediaFile", { filePath }));
+} else {
+  configureMediaFileHasher((filePath) => getFallbackHasherClient().hashFile(filePath));
+}
+process.once("exit", () => closeFallbackHasherClient());
 process.once("SIGTERM", () => {
-  mediaHashWatcher.closeAll();
+  closeFallbackHasherClient();
   process.exit(0);
 });
 process.once("disconnect", () => {
-  mediaHashWatcher.closeAll();
+  closeFallbackHasherClient();
 });
 
 const activeTasks = new Map(); // taskId -> cancelFlag { canceled: false }
@@ -1011,6 +1054,13 @@ async function registerSessionStagedSnapshot(payload) {
 }
 
 async function shutdownWorker() {
+  shuttingDown = true;
+  // In-flight staging work may itself be waiting for a host reply.
+  for (const entry of pendingHostRequests.values()) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error("Worker is shutting down"));
+  }
+  pendingHostRequests.clear();
   for (const token of activeTasks.values()) {
     token.canceled = true;
   }
@@ -1023,7 +1073,7 @@ async function shutdownWorker() {
   await Promise.allSettled(
     remainingSnapshots.map((snapshot) => cleanupExtractedProjectMedia(snapshot)),
   );
-  mediaHashWatcher.closeAll();
+  closeFallbackHasherClient();
 }
 
 hostPort?.on("message", async (rawEvent) => {
@@ -1031,6 +1081,21 @@ hostPort?.on("message", async (rawEvent) => {
     process.parentPort && rawEvent && typeof rawEvent === "object" && "data" in rawEvent
       ? rawEvent.data
       : rawEvent;
+  if (message?.type === "host-response" && message.hostRequestId) {
+    const entry = pendingHostRequests.get(message.hostRequestId);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    pendingHostRequests.delete(message.hostRequestId);
+    if (Object.prototype.hasOwnProperty.call(message, "error") && message.error !== undefined) {
+      const err = new Error(message.error || "Host request failed");
+      if (typeof message.errorName === "string" && message.errorName) err.name = message.errorName;
+      if (typeof message.errorCode === "string" && message.errorCode) err.code = message.errorCode;
+      entry.reject(err);
+    } else {
+      entry.resolve(message.result);
+    }
+    return;
+  }
   const { id, action, payload } = message || {};
 
   if (action === "cancel") {
@@ -1069,12 +1134,22 @@ hostPort?.on("message", async (rawEvent) => {
         case "commitAutosave":
           result = await commitAutosave(payload, id);
           break;
-        case "slideStoreOperation":
-          slidesStore ??= new SlidesStore({ userDataPath: payload.userDataPath });
-          result = await slidesStore[payload.method](...payload.args);
-          break;
         case "importThemeAsset":
           result = await importThemeAsset(payload.sourcePath, payload.assetsDir, payload.metadata);
+          break;
+        case "importThemePack": {
+          const library = new ThemeLibrary(payload.themesRootDir);
+          result = await importThemePack(payload.filePath, library, payload.options);
+          break;
+        }
+        case "exportThemePack":
+          await exportThemePack({
+            theme: payload.theme,
+            themeDir: payload.themeDir,
+            destination: payload.destination,
+            app: payload.app,
+          });
+          result = { ok: true };
           break;
         case "loadEmprojSnapshot":
           result = await loadProject(payload);

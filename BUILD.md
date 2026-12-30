@@ -8,7 +8,7 @@ This guide explains how to build the EMS Media System from source code on differ
 
 - **Go 1.27 or newer** builds the songs sidecar with its pure-Go embedding runtime.
 - Make uses `curl` to download missing multilingual E5-small weights and tokenizer files into `models/` and verifies their SHA-256 checksums against `sidecars/songs-rpc/internal/embedding/assets.json`. Both files are Git-ignored. The installer includes them for offline search. [Model source](https://huggingface.co/Xenova/multilingual-e5-small/tree/761b726dd34fb83930e26aab4e9ac3899aa1fa78)
-- **.NET 8 SDK** builds the F# account and C# Web Bible sidecars and Windows video poster. Both sidecars include their runtimes. Set `DOTNET` to override the SDK path.
+- **.NET 8 SDK** builds the F# account and [media library](sidecars/media-library-rpc/README.md) sidecars, the C# Web Bible sidecar and the Windows video poster. The published sidecars include their runtimes. Set `DOTNET` to override the SDK path.
 - **Rust and Cargo** build the PPTX thumbnail sidecar.
 - **Free Pascal (`fpc`)** builds the `ems-paradox` helper for legacy EasyWorship Paradox song databases.
 - **Python 3** with `python3-gi` (`Rsvg 2.0`), `cairo`, and `Pillow` is used only when regenerating brand icons with `scripts/generate-brand-assets.py`.

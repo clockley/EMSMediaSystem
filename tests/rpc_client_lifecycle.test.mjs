@@ -318,3 +318,15 @@ test("Songs shutdown closes stdin, rejects pending calls and prevents restarts",
   assert.equal(children.length, 1);
   assert.equal(client.pending.size, 0);
 });
+
+test("a throwing or rejecting notification handler cannot strand the next response", async t => {
+  const { client, children } = await setup(t, SongsRpcClient);
+  await client.ensureStarted();
+  for (const fn of [() => { throw Error("renderer gone"); }, async () => { throw Error("async failure"); }]) {
+    client.onInstalledImportFinished = fn;
+    const request = client.request("songs.ready", [], 1000);
+    children[0].stdout.write(JSON.stringify({ method: "songs.installedImportFinished" }) + "\n" +
+      JSON.stringify({ id: client.nextId - 1, result: true }) + "\n");
+    assert.equal(await request, true);
+  }
+});
