@@ -86,6 +86,8 @@ import { generateVideoPoster } from "./video-poster.min.mjs";
 import {
   createYouTubeLiveSessionRegistry,
   createYouTubeResolutionRegistry,
+  isGooglevideoUrl,
+  rewriteGooglevideoCorsHeaders,
 } from "./youtube-live-session.min.mjs";
 import { createOutputCommand, validateOutputCommand } from "../shared/output-compositor.min.mjs";
 import {
@@ -125,6 +127,7 @@ import {
 } from "./stage-item-media.min.mjs";
 import { sanitizeStageLocalMedia } from "./stage-local-media.min.mjs";
 import {
+  EMS_APP_ORIGIN,
   EMS_APP_SCHEME,
   EMS_APP_SCHEME_PRIVILEGES,
   appPageUrl,
@@ -7948,7 +7951,7 @@ app.whenReady().then(async () => {
     /\/videoplayback\/.+?\/index\.m3u8\//.test(url) ||
     url.includes("/file/seg.ts");
   const needsIosUserAgent = (targetSession, url) =>
-    url.includes("googlevideo.com") &&
+    isGooglevideoUrl(url) &&
     (youtubeLiveSessions.has(targetSession) || urlLooksLikeLiveSegment(url));
   const stripBrowserIdentityHeaders = (headers) => {
     // Chromium fills in these on every fetch and leaks the real browser
@@ -7975,7 +7978,7 @@ app.whenReady().then(async () => {
   };
   const injectGooglevideoHeaders = (targetSession, details, callback) => {
     let requestHeaders = details.requestHeaders;
-    if (details.url.includes("googlevideo.com")) {
+    if (isGooglevideoUrl(details.url)) {
       if (needsIosUserAgent(targetSession, details.url)) {
         // iOS-signed live segments: strip browser identity, then set iOS UA.
         // NB: order matters — we strip first so a leftover lowercase
@@ -8018,6 +8021,17 @@ app.whenReady().then(async () => {
     (details, callback) =>
       injectGooglevideoHeaders(mediaPresentationSession, details, callback),
   );
+  mediaPresentationSession.webRequest.onHeadersReceived(
+    googlevideoRequestFilter,
+    (details, callback) => {
+      callback({
+        responseHeaders: rewriteGooglevideoCorsHeaders(
+          details.responseHeaders,
+          EMS_APP_ORIGIN,
+        ),
+      });
+    },
+  );
 
   // COOP + COEP for the main renderer only (SharedArrayBuffer / high-res timers).
   // Do not attach this to mediaPresentationSession.
@@ -8026,6 +8040,15 @@ app.whenReady().then(async () => {
     // pages would block remote no-CORP images and media.
     if (/^ems-app:/i.test(details.url)) {
       callback({});
+      return;
+    }
+    if (isGooglevideoUrl(details.url)) {
+      callback({
+        responseHeaders: rewriteGooglevideoCorsHeaders(
+          details.responseHeaders,
+          EMS_APP_ORIGIN,
+        ),
+      });
       return;
     }
     if (!details.responseHeaders) details.responseHeaders = {};

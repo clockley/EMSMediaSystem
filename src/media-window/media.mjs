@@ -87,6 +87,7 @@ let previewRtcStream = null;
 let previewRtcPendingCandidates = [];
 /** Object URL backing the active dash.js manifest, revoked when the player is torn down. */
 let dashManifestObjectUrl = null;
+let streamManagedCrossOrigin = false;
 /** Guards one-time installation of the <video> playback event wiring. */
 let videoPlaybackWiringInstalled = false;
 /** Sent with playback-state-change so the control preview ignores source-swap churn. */
@@ -420,14 +421,14 @@ function waitForDomReady() {
   });
 }
 
-function reportProjectionError(context, error) {
+function reportProjectionError(context, error, options = {}) {
   const detail =
     error?.stack ||
     error?.message ||
     (typeof error === "string" ? error : JSON.stringify(error));
   const message = `${context}: ${detail}`;
   console.error(message, error);
-  if (liveStreamMode) {
+  if (liveStreamMode && options.showStreamOverlay !== false) {
     showStreamError("Stream unavailable", "The live stream could not be loaded.");
   }
   try {
@@ -1016,6 +1017,10 @@ function teardownStreamingPlayers() {
     } catch {}
     dashManifestObjectUrl = null;
   }
+  if (streamManagedCrossOrigin && video) {
+    video.removeAttribute("crossorigin");
+    streamManagedCrossOrigin = false;
+  }
 }
 
 /** Stop the <video> element and fully detach its current source. */
@@ -1391,6 +1396,8 @@ async function startLiveStreamPlayback(url) {
       hlsInstance.loadSource(ytResolved.url);
     } else if (ytResolved.type === "progressive") {
       installLiveStreamStatusHandlers(video);
+      video.crossOrigin = "anonymous";
+      streamManagedCrossOrigin = true;
       video.src = ytResolved.url;
     } else if (ytResolved.type === "dash") {
       installLiveStreamStatusHandlers(video);
@@ -2186,7 +2193,7 @@ async function startPreviewRtcPeer(message = {}) {
     // negotiation in flight here. The replacement owns the session now, so a
     // stale failure must not tear it down.
     if (!ownsPreviewRtcSession()) return;
-    reportProjectionError("Preview capture could not start", err);
+    reportProjectionError("Preview capture could not start", err, { showStreamOverlay: false });
     closePreviewRtcPeer();
   }
 }

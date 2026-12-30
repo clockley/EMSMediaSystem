@@ -6,7 +6,16 @@ import vm from "node:vm";
 import test from "node:test";
 
 import { MediaWatcher } from "../src/main-process/media-watcher.mjs";
-import { createYouTubeLiveSessionRegistry } from "../src/main-process/youtube-live-session.mjs";
+import {
+  createYouTubeLiveSessionRegistry,
+  isGooglevideoUrl,
+  rewriteGooglevideoCorsHeaders,
+} from "../src/main-process/youtube-live-session.mjs";
+
+const mainProcessSource = await readFile(
+  new URL("../src/main-process/main.mjs", import.meta.url),
+  "utf8",
+);
 
 const mediaWindowSource = await readFile(
   new URL("../src/media-window/media.mjs", import.meta.url),
@@ -227,3 +236,97 @@ for (const phase of ["frame", "tracks", "retry"]) {
     assert.equal(getEventListeners(video, "loadeddata").length, 0);
   });
 }
+
+test("isGooglevideoUrl validates googlevideo hosts strictly", () => {
+  assert.equal(
+    isGooglevideoUrl("https://rr4---sn-abc.googlevideo.com/videoplayback?expire=123"),
+    true,
+  );
+  assert.equal(isGooglevideoUrl("https://googlevideo.com/videoplayback"), true);
+  assert.equal(isGooglevideoUrl("http://rr1.googlevideo.com/videoplayback"), true);
+  assert.equal(
+    isGooglevideoUrl("https://googlevideo.com.evil.example/videoplayback"),
+    false,
+  );
+  assert.equal(isGooglevideoUrl("file:///googlevideo.com"), false);
+  assert.equal(isGooglevideoUrl(null), false);
+  assert.equal(isGooglevideoUrl(""), false);
+});
+
+test("rewriteGooglevideoCorsHeaders normalizes ACAO, CORP, and missing CORS defaults", () => {
+  const vodHeaders = rewriteGooglevideoCorsHeaders(
+    {
+      "access-control-allow-origin": ["https://www.youtube.com"],
+      "Cross-Origin-Resource-Policy": ["same-origin"],
+      "Content-Type": ["video/mp4"],
+      "access-control-allow-methods": ["GET"],
+      "Access-Control-Allow-Headers": ["Range, X-Custom"],
+      "access-control-expose-headers": ["Content-Range"],
+    },
+    "ems-app://app",
+  );
+  assert.deepEqual(vodHeaders["Access-Control-Allow-Origin"], ["ems-app://app"]);
+  assert.equal("access-control-allow-origin" in vodHeaders, false);
+  assert.deepEqual(vodHeaders["Cross-Origin-Resource-Policy"], ["cross-origin"]);
+  assert.deepEqual(vodHeaders["Content-Type"], ["video/mp4"]);
+  assert.deepEqual(vodHeaders["access-control-allow-methods"], ["GET"]);
+  assert.deepEqual(vodHeaders["Access-Control-Allow-Headers"], ["Range, X-Custom"]);
+  assert.deepEqual(vodHeaders["access-control-expose-headers"], ["Content-Range"]);
+
+  const iosLiveHeaders = rewriteGooglevideoCorsHeaders(
+    { "Content-Type": ["video/mp2t"] },
+    "ems-app://app",
+  );
+  assert.deepEqual(iosLiveHeaders["Access-Control-Allow-Origin"], ["ems-app://app"]);
+  assert.deepEqual(iosLiveHeaders["Cross-Origin-Resource-Policy"], ["cross-origin"]);
+  assert.deepEqual(iosLiveHeaders["Access-Control-Allow-Methods"], ["GET, HEAD, OPTIONS"]);
+  assert.deepEqual(iosLiveHeaders["Access-Control-Allow-Headers"], ["Range"]);
+  assert.deepEqual(iosLiveHeaders["Access-Control-Expose-Headers"], [
+    "Content-Length, Content-Range",
+  ]);
+});
+
+test("main process rewrites googlevideo CORS headers on both sessions without replacing headersHandler", () => {
+  assert.match(
+    mainProcessSource,
+    /mediaPresentationSession\.webRequest\.onHeadersReceived\(\s*googlevideoRequestFilter,[\s\S]*?rewriteGooglevideoCorsHeaders\(\s*details\.responseHeaders,\s*EMS_APP_ORIGIN,\s*\)/,
+  );
+  const defaultSessionHeadersCalls = mainProcessSource.match(
+    /session\.defaultSession\.webRequest\.onHeadersReceived\(/g,
+  );
+  assert.equal(defaultSessionHeadersCalls?.length, 1);
+  const headersHandlerStart = mainProcessSource.indexOf("const headersHandler =");
+  const headersHandlerEnd = mainProcessSource.indexOf(
+    "session.defaultSession.webRequest.onHeadersReceived(headersHandler);",
+    headersHandlerStart,
+  );
+  assert.ok(headersHandlerStart >= 0 && headersHandlerEnd > headersHandlerStart);
+  const headersHandlerBody = mainProcessSource.slice(headersHandlerStart, headersHandlerEnd);
+  assert.match(
+    headersHandlerBody,
+    /if \(isGooglevideoUrl\(details\.url\)\)[\s\S]*?rewriteGooglevideoCorsHeaders\(\s*details\.responseHeaders,\s*EMS_APP_ORIGIN,\s*\)/,
+  );
+});
+
+test("audience window enables CORS for progressive YouTube playback and isolates preview capture failures", () => {
+  assert.match(
+    mediaWindowSource,
+    /else if \(ytResolved\.type === "progressive"\)[\s\S]*?video\.crossOrigin = "anonymous";[\s\S]*?streamManagedCrossOrigin = true;[\s\S]*?video\.src = ytResolved\.url;/,
+  );
+  const teardownStart = mediaWindowSource.indexOf("function teardownStreamingPlayers()");
+  const teardownEnd = mediaWindowSource.indexOf("\n/** Stop the <video> element", teardownStart);
+  assert.ok(teardownStart >= 0 && teardownEnd > teardownStart);
+  const teardownBody = mediaWindowSource.slice(teardownStart, teardownEnd);
+  assert.match(
+    teardownBody,
+    /if \(streamManagedCrossOrigin && video\)[\s\S]*?video\.removeAttribute\("crossorigin"\);[\s\S]*?streamManagedCrossOrigin = false;/,
+  );
+  assert.match(
+    mediaWindowSource,
+    /function reportProjectionError\(context, error, options = \{\}\)[\s\S]*?if \(liveStreamMode && options\.showStreamOverlay !== false\)/,
+  );
+  assert.match(
+    mediaWindowSource,
+    /reportProjectionError\("Preview capture could not start", err, \{ showStreamOverlay: false \}\);/,
+  );
+});

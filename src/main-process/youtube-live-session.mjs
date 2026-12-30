@@ -77,3 +77,60 @@ export function createYouTubeResolutionRegistry() {
     },
   });
 }
+
+const GOOGLEVIDEO_HOST_RE = /(^|\.)googlevideo\.com$/i;
+const DEFAULT_GOOGLEVIDEO_ALLOW_METHODS = "GET, HEAD, OPTIONS";
+const DEFAULT_GOOGLEVIDEO_ALLOW_HEADERS = "Range";
+const DEFAULT_GOOGLEVIDEO_EXPOSE_HEADERS = "Content-Length, Content-Range";
+
+export function isGooglevideoUrl(url) {
+  if (typeof url !== "string" || !url.includes("googlevideo.com")) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+  return GOOGLEVIDEO_HOST_RE.test(parsed.hostname);
+}
+
+export function rewriteGooglevideoCorsHeaders(
+  responseHeaders,
+  allowedOrigin = "ems-app://app",
+) {
+  const out =
+    responseHeaders && typeof responseHeaders === "object"
+      ? { ...responseHeaders }
+      : {};
+  let hasAllowMethods = false;
+  let hasAllowHeaders = false;
+  let hasExposeHeaders = false;
+  for (const key of Object.keys(out)) {
+    const lower = key.toLowerCase();
+    if (
+      lower === "access-control-allow-origin" ||
+      lower === "cross-origin-resource-policy"
+    ) {
+      delete out[key];
+    } else if (lower === "access-control-allow-methods") {
+      hasAllowMethods = true;
+    } else if (lower === "access-control-allow-headers") {
+      hasAllowHeaders = true;
+    } else if (lower === "access-control-expose-headers") {
+      hasExposeHeaders = true;
+    }
+  }
+  out["Access-Control-Allow-Origin"] = [allowedOrigin];
+  out["Cross-Origin-Resource-Policy"] = ["cross-origin"];
+  if (!hasAllowMethods) {
+    out["Access-Control-Allow-Methods"] = [DEFAULT_GOOGLEVIDEO_ALLOW_METHODS];
+  }
+  if (!hasAllowHeaders) {
+    out["Access-Control-Allow-Headers"] = [DEFAULT_GOOGLEVIDEO_ALLOW_HEADERS];
+  }
+  if (!hasExposeHeaders) {
+    out["Access-Control-Expose-Headers"] = [DEFAULT_GOOGLEVIDEO_EXPOSE_HEADERS];
+  }
+  return out;
+}
