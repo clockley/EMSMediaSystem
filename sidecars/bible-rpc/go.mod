@@ -1,11 +1,11 @@
 module emsmediasystem/bible-rpc
 
-go 1.22.5
+go 1.25.0
 
 require (
 	github.com/attilabuti/striprtf v1.0.0
 	github.com/go-compressions/lzfse v0.1.0
-	golang.org/x/text v0.17.0
+	golang.org/x/text v0.39.0
 	modernc.org/sqlite v1.34.5
 )
 
