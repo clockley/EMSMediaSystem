@@ -83,7 +83,7 @@ test("sidecar bounds challenge parameters and signs at most two retries", async 
     const signature = h.requests.at(-1).headers["signature-input"];
     const keyId = /keyid="([^"]+)"/.exec(signature)[1];
     const parameters = {
-      algorithm: "PBKDF2/SHA-256", keyPrefix: "000", keyLength: 32, cost: 32,
+      algorithm: "PBKDF2/SHA-256", keyPrefix: "00", keyLength: 32, cost: 32,
       salt: "1".repeat(32), nonce: "2".repeat(32), expiresAt: Math.floor(Date.now() / 1000) + 120,
       data: { keyId, scope, device: scope === "enroll" ? "" : deviceId }, ...overrides,
     };
@@ -96,7 +96,7 @@ test("sidecar bounds challenge parameters and signs at most two retries", async 
       () => challenge({ cost, keyPrefix: "00" })),
     () => challenge({ expiresAt: 1 }), () => challenge({ keyLength: 99999999 }),
     () => challenge({ algorithm: "unknown" }), () => challenge({ keyPrefix: "00000000" }),
-    () => challenge({ keyPrefix: null }), () => challenge({ keyPrefix: "00" }),
+    () => challenge({ keyPrefix: null }),
     () => challenge({ cost: 32, keyPrefix: "0" }), () => challenge({ cost: 32, keyPrefix: "00a" }),
     () => challenge({ cost: 32, keyPrefix: "00000" }), () => challenge({ cost: 32, keyPrefix: ["00"] }),
     () => challenge({ cost: 8000, keyPrefix: "0000" }), () => challenge({ cost: 150, keyPrefix: "000" }),
@@ -109,7 +109,7 @@ test("sidecar bounds challenge parameters and signs at most two retries", async 
     assert.equal(h.requests.length, before + 1, "invalid challenge cannot trigger a retry");
   }
   h.requests.length = 0;
-  h.reply = () => reject(challenge({ keyPrefix: "000" }, "renew"));
+  h.reply = () => reject(challenge({ keyPrefix: "00" }, "renew"));
   await assert.rejects(h.enroll({ origin: h.origin, deviceId, token }), rejects(-32000));
   assert.equal(h.requests.length, 1, "renewal rejects the enrollment-only prefix");
 

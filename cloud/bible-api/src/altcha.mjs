@@ -4,7 +4,10 @@ import { deriveKey } from "altcha-lib/algorithms/web/pbkdf2";
 const ALGORITHM = "PBKDF2/SHA-256";
 // One bounded derivation per verification. Only the signed prefix scales.
 export const WORK_COST = 32;
+const ENROLL_PREFIX = "00";
+const NORMAL_PREFIX = "000";
 const MAX_PREFIX = "0000";
+const PREFIXES = new Set([ENROLL_PREFIX, NORMAL_PREFIX, MAX_PREFIX]);
 export const ENROLLMENT_BURST = 15;
 const TTL = 120;
 const encoder = new TextEncoder();
@@ -14,11 +17,14 @@ function hex(value, length) {
 }
 
 export function workPrefix(scope, count = 0) {
-  return scope === "enroll" && count < ENROLLMENT_BURST ? "000" : MAX_PREFIX;
+  if (scope === "enroll") return count < ENROLLMENT_BURST ? ENROLL_PREFIX : MAX_PREFIX;
+  return NORMAL_PREFIX;
 }
 
-export function validWorkParameters({ cost, keyPrefix }, scope, count = 0) {
-  return cost === WORK_COST && (keyPrefix === MAX_PREFIX || keyPrefix === workPrefix(scope, count));
+export function validWorkParameters({ cost, keyPrefix, extraWork = false }, scope, count = 0) {
+  if (cost !== WORK_COST || !PREFIXES.has(keyPrefix)) return false;
+  if (extraWork) return keyPrefix === MAX_PREFIX;
+  return keyPrefix.length >= workPrefix(scope, count).length;
 }
 
 // The next probable operation can be prepared while the operator reads.
@@ -49,7 +55,7 @@ export async function challengeHeader(secret, keyId, device, scope, { count = 0,
   if (extraDigest) data.extraDigest = extraDigest;
   const challenge = await createChallenge({
     algorithm: ALGORITHM, deriveKey, keyLength: 32, cost: WORK_COST,
-    keyPrefix: pressure ? MAX_PREFIX : workPrefix(scope, count),
+    keyPrefix: pressure || extraDigest ? MAX_PREFIX : workPrefix(scope, count),
     expiresAt: Math.floor(Date.now() / 1000) + TTL,
     data, hmacSignatureSecret: secret,
   });
@@ -61,10 +67,12 @@ export async function verifyWork(encoded, secret, keyId, device, scope, digest) 
   try {
     const { challenge, solution } = JSON.parse(atob(encoded));
     const p = challenge.parameters;
-    if (p.algorithm !== ALGORITHM || p.keyLength !== 32 || p.keySignature !== undefined || !validWorkParameters(p, scope) ||
+    const extraWork = p.data?.extraDigest !== undefined;
+    if (p.algorithm !== ALGORITHM || p.keyLength !== 32 || p.keySignature !== undefined ||
+        !validWorkParameters({ cost: p.cost, keyPrefix: p.keyPrefix, extraWork }, scope) ||
         !Number.isSafeInteger(p.expiresAt) || p.expiresAt <= Date.now() / 1000 ||
         p.data?.scope !== scope || p.data.keyId !== keyId || p.data.device !== device ||
-        (p.data.extraDigest !== undefined && (!digest || p.data.extraDigest !== digest)) ||
+        (extraWork && (!digest || p.data.extraDigest !== digest)) ||
         (!device && (typeof p.data.requestNonce !== "string" || !p.data.requestNonce)) ||
         !hex(p.nonce, 32) || !hex(p.salt, 32) ||
         !hex(challenge.signature, 64) || !hex(solution.derivedKey, 64) || !solution.derivedKey.startsWith(p.keyPrefix) ||
@@ -73,7 +81,7 @@ export async function verifyWork(encoded, secret, keyId, device, scope, digest) 
     const expiresAt = p.expiresAt * 1000;
     if (!result.verified || expiresAt <= Date.now()) return null;
     return { id: p.nonce, cost: p.cost, keyPrefix: p.keyPrefix, expiresAt,
-      requestNonce: p.data.requestNonce, extraWork: p.data.extraDigest !== undefined };
+      requestNonce: p.data.requestNonce, extraWork };
   } catch {
     return null;
   }

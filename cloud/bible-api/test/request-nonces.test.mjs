@@ -82,20 +82,21 @@ function spendAt(stub, now, scope, keyPrefix, id = randomUUID()) {
   return stub.runAt(now, randomUUID(), now + 121_000, scope, ticket);
 }
 
-test("all authenticated proofs require 0000 even after pruning and restart", async t => {
+test("all authenticated proofs require at least 000 even after pruning and restart", async t => {
   const { worker } = await localWorker(t, { entry: "./nonce-clock-worker.mjs" });
   const ns = await worker.getDurableObjectNamespace("REQUEST_NONCES");
   const key = ns.getByName("installation");
   const start = Date.now();
-  assert.equal(await spendAt(key, start, "enroll", "00"), "challenge");
-  assert.equal(await spendAt(key, start, "enroll", "000"), "ok");
+  assert.equal(await spendAt(key, start, "enroll", "0"), "challenge");
+  assert.equal(await spendAt(key, start, "enroll", "00"), "ok");
   await key.runAt(start + 180_000);
   await assert.rejects(key.resetInstance(), /test restart/);
   const reloaded = ns.getByName("installation");
   for (const scope of ["renew", "versions", "books", "chapter", "search"]) {
-    for (const prefix of ["00", "000"]) {
+    for (const prefix of ["0", "00"]) {
       assert.equal(await spendAt(reloaded, start + hour, scope, prefix), "challenge", scope);
     }
+    assert.equal(await spendAt(reloaded, start + hour, scope, "000"), "ok", scope);
     assert.equal(await spendAt(reloaded, start + hour, scope, "0000"), "ok", scope);
   }
   assert.equal(await reloaded.hasPricingHistory(), false);
@@ -107,14 +108,16 @@ test("enrollment redemption rechecks the last minute of spending across operatio
   const key = ns.getByName("installation");
   const start = Date.now();
   for (let i = 0; i < 14; i++) {
-    assert.equal(await spendAt(key, start, "chapter", "0000"), "ok");
+    assert.equal(await spendAt(key, start, "chapter", "000"), "ok");
   }
   assert.equal(await spendAt(key, start, "view"), "ok");
-  assert.equal(await spendAt(key, start, "enroll", "000"), "ok");
-  assert.equal(await spendAt(key, start + 59_999, "enroll", "000"), "challenge");
+  assert.equal(await spendAt(key, start, "enroll", "00"), "ok");
+  for (const prefix of ["00", "000"]) {
+    assert.equal(await spendAt(key, start + 59_999, "enroll", prefix), "challenge");
+  }
   assert.equal(await spendAt(key, start + 59_999, "enroll", "0000"), "ok");
-  assert.equal(await spendAt(ns.getByName("other"), start + 59_999, "enroll", "000"), "ok");
-  assert.equal(await spendAt(key, start + 60_000, "enroll", "000"), "ok");
+  assert.equal(await spendAt(ns.getByName("other"), start + 59_999, "enroll", "00"), "ok");
+  assert.equal(await spendAt(key, start + 60_000, "enroll", "00"), "ok");
 });
 
 test("search spends four units once and upgrading preserves live proofs", async t => {
@@ -123,19 +126,19 @@ test("search spends four units once and upgrading preserves live proofs", async 
   const key = ns.getByName("upgrade");
   const start = Date.now();
   await key.seedLegacyWork("old", start);
-  assert.equal(await spendAt(key, start, "chapter", "0000", "old"), "replay");
+  assert.equal(await spendAt(key, start, "chapter", "000", "old"), "replay");
   for (const id of ["a", "b", "c"]) {
-    assert.equal(await spendAt(key, start, "search", "0000", id), "ok");
+    assert.equal(await spendAt(key, start, "search", "000", id), "ok");
   }
-  assert.equal(await spendAt(key, start, "search", "0000", "a"), "replay");
+  assert.equal(await spendAt(key, start, "search", "000", "a"), "replay");
   assert.equal(await spendAt(key, start, "search"), "challenge");
-  assert.equal(await spendAt(key, start, "chapter", "0000"), "ok");
+  assert.equal(await spendAt(key, start, "chapter", "000"), "ok");
   // 1 old proof + 3 searches + 1 chapter = 14 units before enrollment.
-  assert.equal(await spendAt(key, start, "enroll", "000"), "ok");
+  assert.equal(await spendAt(key, start, "enroll", "00"), "ok");
   await assert.rejects(key.resetInstance(), /test restart/);
   const reloaded = ns.getByName("upgrade");
-  assert.equal(await spendAt(reloaded, start + 59_999, "enroll", "000"), "challenge");
-  assert.equal(await spendAt(reloaded, start + 60_000, "enroll", "000"), "ok");
+  assert.equal(await spendAt(reloaded, start + 59_999, "enroll", "00"), "challenge");
+  assert.equal(await spendAt(reloaded, start + 60_000, "enroll", "00"), "ok");
 });
 
 test("global misses share a rolling minute across concurrent callers and restarts", async t => {
@@ -438,6 +441,7 @@ test("a pressure proof is single-use and bound to the exact signed request body"
   const attempt = await search(await solve(await send(await search())));
   const extra = await send(attempt);
   assert.equal(extra.status, 428);
+  assert.equal(challengePrefix(extra), "0000");
   assert.equal(challengeFrom(extra).parameters.data.extraDigest, attempt.headers.get("Content-Digest"));
   assert.equal((await snapshot(stub)).stored, 3);
   assert.equal(searches, 0);
@@ -448,7 +452,7 @@ test("a pressure proof is single-use and bound to the exact signed request body"
   assert.equal(searches, 1);
 });
 
-test("enrollment prepares 0000 immediately and all subsequent challenges keep it", async t => {
+test("enrollment prepares 000 immediately and all subsequent normal challenges keep it", async t => {
   const { send } = await localWorker(t, {
     outboundService: req => req.url.includes("/books?")
       ? Response.json({ data: [{ id: "JHN", name: "John", chapters: [{ id: "JHN.1", number: "1" }] }] })
@@ -456,24 +460,24 @@ test("enrollment prepares 0000 immediately and all subsequent challenges keep it
   });
   const key = newInstallation();
   const initial = await send(await signed(key, "enroll"));
-  assert.equal(challengePrefix(initial), "000");
+  assert.equal(challengePrefix(initial), "00");
   const enrolled = await send(await signed(key, "enroll", null, await solve(initial)));
   const auth = await enrolled.json();
   assert.equal(challengeFrom(enrolled).parameters.data.scope, "versions");
-  assert.equal(challengePrefix(enrolled), "0000");
+  assert.equal(challengePrefix(enrolled), "000");
   const versions = await send(await signed(key, "versions", auth, await solve(enrolled)));
   assert.equal(versions.status, 200);
   assert.equal(challengeFrom(versions).parameters.data.scope, "books");
-  assert.equal(challengePrefix(versions), "0000");
+  assert.equal(challengePrefix(versions), "000");
   const books = await send(await signed(key, "books", auth, await solve(versions), { id: bible.id }));
   assert.equal(books.status, 200);
   assert.equal(challengeFrom(books).parameters.data.scope, "chapter");
-  assert.equal(challengePrefix(books), "0000");
+  assert.equal(challengePrefix(books), "000");
   for (const operation of ["enroll", "versions", "books", "chapter", "search"]) {
     const response = await send(await signed(key, operation, auth));
     assert.equal(response.status, 428);
     assert.equal(challengeFrom(response).parameters.data.scope, operation === "enroll" ? "renew" : operation);
-    assert.equal(challengePrefix(response), "0000");
+    assert.equal(challengePrefix(response), "000");
   }
 });
 
@@ -483,7 +487,7 @@ test("pruning preserves live rows, then 24 hours idle removes all storage for on
   const first = ns.getByName("first");
   const other = ns.getByName("other");
   const start = Date.now();
-  const ticket = { id: "proof", cost: WORK_COST, keyPrefix: "0000", expiresAt: start + 120_000 };
+  const ticket = { id: "proof", cost: WORK_COST, keyPrefix: "000", expiresAt: start + 120_000 };
   assert.equal(await first.runAt(start, "a", start + 121_000, "versions", ticket), "ok");
   assert.deepEqual(await snapshot(first), { alarm: start + 180_000, idleUntil: start + day, rows: [1, 1] });
   const last = start + 100_000;
@@ -507,7 +511,7 @@ test("pruning preserves live rows, then 24 hours idle removes all storage for on
   assert.deepEqual(await snapshot(first), empty);
 
   const returning = last + day + 2;
-  const expired = { id: "enrollment", cost: WORK_COST, keyPrefix: "000", expiresAt: returning };
+  const expired = { id: "enrollment", cost: WORK_COST, keyPrefix: "00", expiresAt: returning };
   const claim = ["c", returning + 121_000, "enroll"];
   assert.equal(await first.runAt(returning, ...claim, expired), "challenge");
   assert.deepEqual(await snapshot(first), empty);
@@ -565,7 +569,7 @@ test("an existing pruning alarm starts the idle timer and cleanup preserves pinn
   await read();
 });
 
-test("published .NET sidecar solves both prefixes and a second proof under global pressure", async t => {
+test("published .NET sidecar solves all three prefixes (00, 000, 0000) and a second proof under global pressure", async t => {
   let searches = 0;
   const { origin, worker } = await localWorker(t, {
     entry: "./nonce-clock-worker.mjs",
@@ -658,10 +662,10 @@ test("Workers enrollment pressure groups native and preserved IPv6 by /64", asyn
     assert.equal(res.status, 428);
     return challengePrefix(res);
   };
-  assert.equal(await enrollmentPrefix("2001:db8::1"), "000");
+  assert.equal(await enrollmentPrefix("2001:db8::1"), "00");
   assert.equal(await enrollmentPrefix("2001:0DB8:0:0:1::5"), "0000");
   assert.equal(await enrollmentPrefix("240.1.2.3", "2001:db8::a"), "0000");
-  assert.equal(await enrollmentPrefix("2001:db8:0:1::1"), "000");
+  assert.equal(await enrollmentPrefix("2001:db8:0:1::1"), "00");
 });
 
 test("Workers authenticate against edge country before claiming a proof or serving content", async t => {
@@ -695,7 +699,7 @@ test("Workers SQLite prevents concurrent proof reuse even with different signed 
   const challenge = await send(await enroll());
   assert.equal(challenge.status, 428);
   assert.equal(challengeFrom(challenge).parameters.keySignature, undefined);
-  assert.equal(challengePrefix(challenge), "000");
+  assert.equal(challengePrefix(challenge), "00");
   const proof = await solve(challenge);
   const other = await send(await signed(newInstallation(), "enroll", null, proof));
   assert.equal(other.status, 428, "a proof cannot be transferred to another installation");
@@ -718,12 +722,12 @@ test("Workers SQLite prevents concurrent proof reuse even with different signed 
   const renewal = await enroll(await solve(wrongOperation), credential);
   const renewed = await send(renewal);
   assert.equal(renewed.status, 200);
-  assert.equal(challengePrefix(renewed), "0000");
+  assert.equal(challengePrefix(renewed), "000");
   assert.equal((await renewed.json()).deviceId, credential.deviceId);
   assert.equal((await send(renewal)).status, 409);
 });
 
-test("a correctly signed 000 proof from the previous Worker is replaced before serving content", async t => {
+test("a correctly signed 00 proof is replaced, 0000 is accepted, and extraDigest requires 0000", async t => {
   const bindings = { ALTCHA_SECRET: randomBytes(32).toString("hex") };
   const { send } = await localWorker(t, { bindings });
   const key = newInstallation();
@@ -731,32 +735,45 @@ test("a correctly signed 000 proof from the previous Worker is replaced before s
   const enrolled = await send(await signed(key, "enroll", null, await solve(start)));
   const credential = await enrolled.json();
   const secret = await challengeSecret(bindings);
-  const previous = await createChallenge({
-    algorithm: "PBKDF2/SHA-256", deriveKey, keyLength: 32, cost: 32, keyPrefix: "000",
-    expiresAt: Math.floor(Date.now() / 1000) + 120, hmacSignatureSecret: secret,
-    data: { keyId: key.keyId, scope: "versions", device: credential.deviceId },
-  });
-  const saved = await solve(new Response(null, { headers: { "X-EMS-Altcha-Challenge": btoa(JSON.stringify(previous)) } }));
+  const makeProof = async (keyPrefix, extraDigest) => {
+    const challenge = await createChallenge({
+      algorithm: "PBKDF2/SHA-256", deriveKey, keyLength: 32, cost: 32, keyPrefix,
+      expiresAt: Math.floor(Date.now() / 1000) + 120, hmacSignatureSecret: secret,
+      data: { keyId: key.keyId, scope: "versions", device: credential.deviceId, ...(extraDigest && { extraDigest }) },
+    });
+    return solve(new Response(null, { headers: { "X-EMS-Altcha-Challenge": btoa(JSON.stringify(challenge)) } }));
+  };
   const versions = async proof => send(await signed(key, "versions", credential, proof));
-  const retry = await versions(saved);
+  const retry = await versions(await makeProof("00"));
   assert.equal(retry.status, 428);
-  assert.equal(challengePrefix(retry), "0000");
+  assert.equal(challengePrefix(retry), "000");
+  assert.equal((await versions(await makeProof("0000"))).status, 200);
   assert.equal((await versions(await solve(retry))).status, 200);
+  const digest = "sha-256=:test-digest:";
+  assert.equal(await verifyWork(await makeProof("000", digest), secret, key.keyId, credential.deviceId, "versions", digest), null);
 });
 
-test("both signed prefixes require a single fixed-cost verification", async t => {
+test("signed prefixes require a single fixed-cost verification", async t => {
   const secret = randomBytes(32).toString("hex");
   const { keyId } = newInstallation();
   const derive = t.mock.method(crypto.subtle, "deriveBits");
-  for (const [scope, count, expected] of [["enroll", 0, "000"], ["enroll", 15, "0000"], ["chapter", 0, "0000"]]) {
+  for (const [scope, count, extra, expected] of [
+    ["enroll", 0, false, "00"],
+    ["enroll", 15, false, "0000"],
+    ["chapter", 0, false, "000"],
+    ["chapter", 0, true, "0000"],
+  ]) {
     const device = scope === "enroll" ? "" : randomUUID();
-    const headers = await challengeHeader(secret, keyId, device, scope, { count, requestNonce: randomUUID() });
+    const extraDigest = extra ? "sha-256=:test-digest:" : undefined;
+    const headers = await challengeHeader(secret, keyId, device, scope, {
+      count, requestNonce: randomUUID(), ...(extraDigest && { extraDigest }),
+    });
     const challenge = challengeFrom(new Response(null, { headers }));
     assert.equal(challenge.parameters.keyPrefix, expected);
     assert.equal(challenge.parameters.cost, 32);
     // A plausible but incorrect solution reaches the complete verification path.
     const proof = btoa(JSON.stringify({ challenge, solution: { counter: 1, derivedKey: "0".repeat(64) } }));
-    assert.equal(await verifyWork(proof, secret, keyId, device, scope), null);
+    assert.equal(await verifyWork(proof, secret, keyId, device, scope, extraDigest), null);
     assert.equal(derive.mock.callCount(), 1);
     assert.equal(derive.mock.calls[0].arguments[0].iterations, 32);
     derive.mock.resetCalls();
@@ -764,11 +781,11 @@ test("both signed prefixes require a single fixed-cost verification", async t =>
 });
 
 test("only initial enrollment can use the shorter prefix", () => {
-  assert.equal(workPrefix("enroll", 14), "000");
+  assert.equal(workPrefix("enroll", 14), "00");
   assert.equal(workPrefix("enroll", 15), "0000");
-  for (const op of ["versions", "books", "renew", "chapter", "search"]) {
-    assert.equal(workPrefix(op, 0), "0000");
-    assert.equal(workPrefix(op, 1000), "0000");
+  for (const op of ["versions", "books", "renew", "chapter", "search", "devices", "devices/remove"]) {
+    assert.equal(workPrefix(op, 0), "000");
+    assert.equal(workPrefix(op, 1000), "000");
   }
 });
 

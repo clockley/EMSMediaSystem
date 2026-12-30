@@ -100,7 +100,7 @@ internal sealed class ProofOfWork : IDisposable
             var nonce = p.GetProperty("nonce").GetString();
             var salt = p.GetProperty("salt").GetString();
             // Never let response data select arbitrary algorithms or resource limits.
-            var validPrefix = prefix == "0000" || (scope == "enroll" && prefix == "000");
+            var validPrefix = prefix is "000" or "0000" || (scope == "enroll" && prefix == "00");
             if (p.GetProperty("algorithm").GetString() != "PBKDF2/SHA-256" ||
                 cost != WorkCost || !validPrefix ||
                 p.GetProperty("keyLength").GetInt32() != 32 ||

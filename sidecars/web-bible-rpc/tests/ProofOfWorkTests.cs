@@ -12,14 +12,14 @@ public sealed class ProofOfWorkTests
     private const string Device = "123e4567-e89b-42d3-a456-426614174000";
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
 
-    private static HttpResponseMessage Challenge(string scope, string keyId = "key")
+    private static HttpResponseMessage Challenge(string scope, string keyId = "key", string keyPrefix = "000")
     {
         var response = new HttpResponseMessage(HttpStatusCode.OK);
         var challenge = new
         {
             parameters = new
             {
-                algorithm = "PBKDF2/SHA-256", cost = 32, keyPrefix = "0000", keyLength = 32,
+                algorithm = "PBKDF2/SHA-256", cost = 32, keyPrefix, keyLength = 32,
                 nonce = new string(scope == "chapter" ? 'a' : 'b', 32), salt = new string('c', 32),
                 expiresAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 120,
                 data = new { keyId, scope, device = Device }
@@ -49,6 +49,32 @@ public sealed class ProofOfWorkTests
         public Alarm Latest { get; private set; } = null!;
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
             Latest = new Alarm(callback, state);
+    }
+
+    [Theory]
+    [InlineData("enroll", "00", true)]
+    [InlineData("enroll", "000", true)]
+    [InlineData("enroll", "0000", true)]
+    [InlineData("versions", "00", false)]
+    [InlineData("versions", "000", true)]
+    [InlineData("versions", "0000", true)]
+    [InlineData("renew", "00", false)]
+    [InlineData("renew", "000", true)]
+    [InlineData("renew", "0000", true)]
+    [InlineData("chapter", "00", false)]
+    [InlineData("chapter", "000", true)]
+    [InlineData("chapter", "0000", true)]
+    [InlineData("search", "00", false)]
+    [InlineData("search", "000", true)]
+    [InlineData("search", "0000", true)]
+    [InlineData("enroll", "0", false)]
+    [InlineData("enroll", "00000", false)]
+    [InlineData("chapter", "0f", false)]
+    public void PrepareAcceptsExpectedPrefixesPerScope(string scope, string prefix, bool expected)
+    {
+        using var work = new ProofOfWork((_, _) => Result());
+        using var response = Challenge(scope, keyPrefix: prefix);
+        Assert.Equal(expected, work.Prepare(response, Origin, "key", Device, scope));
     }
 
     [Fact]

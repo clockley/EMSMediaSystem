@@ -470,8 +470,9 @@ test("a shared search never forwards one device's pressure challenge or request 
   ]);
   assert.deepEqual(responses.map(r => r.status).sort(), [200, 428]);
   for (const [i, response] of responses.entries()) {
-    const { data } = challengeFrom(response).parameters;
+    const { data, keyPrefix } = challengeFrom(response).parameters;
     assert.equal(data.device, [DEVICE_A, DEVICE_B][i]);
+    assert.equal(keyPrefix, response.status === 428 ? "0000" : "000");
     const digest = createHash("sha256").update(JSON.stringify(bodies[i])).digest("base64");
     assert.equal(data.extraDigest, response.status === 428 ? "sha-256=:" + digest + ":" : undefined);
   }
@@ -1759,7 +1760,8 @@ test("expired, malformed, tampered and misdirected ALTCHA proofs never reach con
     edit(p => { p.challenge.signature = "0".repeat(64); }),
     edit(p => { p.challenge.parameters.cost++; }),
     edit(p => { p.challenge.parameters.cost = 99999999; }),
-    edit(p => { p.challenge.parameters.keyPrefix = "000"; }),
+    edit(p => { p.challenge.parameters.keyPrefix = "00"; }),
+    edit(p => { p.challenge.parameters.keyPrefix = "0000"; }),
     edit(p => { p.challenge.parameters.keyPrefix = "00000"; }),
     edit(p => { p.challenge.parameters.keyPrefix = ["00"]; }),
     edit(p => { p.challenge.parameters.keyPrefix = "0f"; }),

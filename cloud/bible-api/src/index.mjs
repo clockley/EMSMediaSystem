@@ -846,7 +846,7 @@ async function handle(request, env, { fetch, cache, openCache, now, signatureNow
       // Use the verified signing key across countries, device IDs and renewals.
       installation ??= (await sha256Hex("EMS:upstream:" + proof.keyId)).slice(0, 32);
       const reserve = slot => reserveMiss(env, kind, installation, ticket?.extraWork === true, () =>
-        challengeHeader(secret, proof.keyId, device, operation, { extraDigest: request.headers.get("Content-Digest") }), slot);
+        challengeHeader(secret, proof.keyId, device, operation, { pressure: true, extraDigest: request.headers.get("Content-Digest") }), slot);
       let decision = await reserve(shared ? hash : null);
       if (decision.status === "hit") {
         const cached = decision.bytes;

@@ -176,10 +176,10 @@ other operations remain available until consumed, evicted or expired.
 
 The sidecar requires exactly 32 PBKDF2 iterations per trial and passes
 the full signed hex prefix to ALTCHA. Only initial enrollment accepts
-`000` with a six-second solve budget. Enrollment under pressure and all
-proofs after enrollment require `0000` with a 30-second budget.
-The enrollment response prepares a proof
-for versions. A matching request waits for any remaining work. The solve
+`00` with a six-second solve budget. Normal proofs after enrollment
+accept `000` with a six-second solve budget. Enrollment under pressure
+and extra proofs under upstream pressure use `0000` with a 30-second
+budget. The enrollment response prepares a proof for versions. A matching request waits for any remaining work. The solve
 timer starts when the job reaches the solver.
 Challenge expiry and cancellation still apply while a job is waiting.
 The sidecar queues at most three single-use jobs, one per operation,
