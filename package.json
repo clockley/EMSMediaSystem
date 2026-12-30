@@ -69,7 +69,6 @@
     "youtubei.js": "^18.3.0"
   },
   "build": {
-    "extends": "file:derived/windows-installer.json",
     "appId": "church.ems.app",
     "productName": "EMS Media System",
     "directories": {
@@ -89,7 +88,6 @@
       "index.prod.html",
       "derived/**/*",
       "!derived/bin/**/*",
-      "!derived/windows-installer.json",
       "!derived/bible/**/*",
       "!derived/**/*.wasm",
       "!derived/src/Bible.min.mjs",
@@ -110,6 +108,15 @@
       "!dist"
     ],
     "win": {
+      "executableName": "EMS Media System",
+      "fileAssociations": [
+        {
+          "ext": "emproj",
+          "name": "EMS.MediaSystem.Project",
+          "description": "EMS Media System Project",
+          "role": "Editor"
+        }
+      ],
       "extraResources": [
         {
           "from": "derived/bin",
@@ -149,7 +156,7 @@
       }
     },
     "nsis": {
-      "include": "build-scripts/versioned-windows-installer.nsh",
+      "script": "build-scripts/windows-installer.nsi",
       "oneClick": false,
       "perMachine": false,
       "allowElevation": true,
