@@ -124,6 +124,7 @@ async function electronTest() {
   assert.equal(app.isReady(), false, "ESM entry must hold Electron ready");
   app.setPath("userData", profile);
   app.setPath("sessionData", chromium);
+  app.setPath("temp", temporary);
   app.setPath("logs", path.join(temporary, "logs"));
   // Keep app resources and sidecars rooted as in a normal `electron .` launch.
   app.setAppPath(root);
@@ -369,6 +370,16 @@ async function electronTest() {
     try {
     control = await until(() => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith("/control-window/index.prod.html")), "real control window");
     await until(() => evaluate(control, () => Boolean(window.electron?.ipcRenderer && document.getElementById("preview") && document.getElementById("confidenceStagePreview"))), "production control bootstrap");
+    // Exercise the bundled main's atomic write on a cache miss, then verify a hit.
+    const imageRequest = { kind: "image", path: files.image, revision: "1" };
+    const thumbnail = await invoke("stage-item-thumbnail", imageRequest);
+    check(thumbnail?.thumbnailUrl?.startsWith("file:"), "stage image thumbnail returned a local URL");
+    const cached = fileURLToPath(thumbnail.thumbnailUrl);
+    assert.equal(path.dirname(cached), path.join(temporary, "ems-stage-thumbnails"));
+    assert.equal((await fsp.readFile(cached)).readUInt16BE(0), 0xffd8);
+    await fsp.utimes(cached, 1_700_000_000, 1_700_000_000);
+    assert.deepEqual(await invoke("stage-item-thumbnail", imageRequest), thumbnail);
+    check((await fsp.stat(cached)).mtimeMs === 1_700_000_000_000, "stage reuses the cached JPEG without rewriting it");
     // The control page runs a bundled IIFE. Importing its unbundled modules
     // would create a second renderer state graph, so use only its real UI.
     await until(() => evaluate(control, () => document.getElementById("bibleVersionSelect")?.dataset.bibleBound === "1"), "real bundled control event handlers");

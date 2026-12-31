@@ -922,6 +922,8 @@ endif
 		--entry-names=app.min \
 		--chunk-names=app-chunks/[name]-[hash]
 
+# Load write-file-atomic through Node so it gets its CommonJS __filename
+# and shares its per-file write queue with settings.min.mjs.
 $(MAIN_BUNDLE_OUT): $(NODE_BUNDLE_DEPS) | $(DERIVED_DIR) $(DERIVED_DIR)/src/main-process/settings.min.mjs $(DERIVED_DIR)/src/main-process/mp4-sync-fix.min.mjs $(DERIVED_DIR)/src/main-process/emproj.min.mjs
 ifeq ($(WINDOWS), 1)
 	@powershell -NoProfile -c "New-Item -ItemType Directory -Force -Path '$(dir $@)'" >nul 2>&1
@@ -936,6 +938,7 @@ endif
 		--out "$@" \
 		--external electron \
 		--external electron/main \
+		--external write-file-atomic \
 		--external ./settings.min.mjs \
 		--external ./mp4-sync-fix.min.mjs \
 		--external ./emproj.min.mjs
