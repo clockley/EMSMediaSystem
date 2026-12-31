@@ -27,8 +27,6 @@ import {
 import {
   configureMediaFileHasher,
   hashMediaFile,
-  storedFileHashFromRecord,
-  baselineFileHashFields,
   MEDIA_FILE_HASH_ALG,
 } from "../shared/media-file-hash.mjs";
 import { MediaLibraryRpcClient } from "./media-library-rpc-client.mjs";
@@ -122,7 +120,6 @@ process.once("disconnect", () => {
   closeFallbackHasherClient();
 });
 
-const activeTasks = new Map(); // taskId -> cancelFlag { canceled: false }
 const workerSnapshotsById = new Map(); // snapshotSessionId -> snapshot object owning extracted temp media
 const inFlightOperations = new Set();
 
@@ -131,27 +128,6 @@ function projectGuidFromSnapshot(snapshot) {
     normalizeProjectGuid(snapshot?.projectGuid) ||
     normalizeProjectGuid(snapshot?.project?.guid)
   );
-}
-
-// Helper for bounded concurrency
-async function mapLimit(items, limit, fn) {
-  const results = [];
-  const promises = [];
-  let index = 0;
-
-  async function runNext() {
-    if (index >= items.length) return;
-    const curIndex = index++;
-    const item = items[curIndex];
-    results[curIndex] = await fn(item);
-    await runNext();
-  }
-
-  for (let i = 0; i < Math.min(limit, items.length); i++) {
-    promises.push(runNext());
-  }
-  await Promise.all(promises);
-  return results;
 }
 
 // Helpers for paths and classifiers
@@ -188,36 +164,6 @@ async function computeMediaVersion(fsPath) {
     sizeBytes: info.size,
     modifiedTime: mediaFileMtimeIso(info),
     mtimeMs: info.mtimeMs,
-  };
-}
-
-async function computeMediaBaseline(p, resolvedFsPath = "") {
-  if (isRemoteMediaPath(p) || isVirtualMediaPath(p)) return null;
-  let fsPath;
-  let info;
-  try {
-    fsPath =
-      typeof resolvedFsPath === "string" && resolvedFsPath.length > 0
-        ? resolvedFsPath
-        : localFileSystemPathFromMediaPath(p);
-    info = await stat(fsPath);
-    if (!info.isFile()) return null;
-  } catch {
-    return null;
-  }
-  let fileHash;
-  try {
-    fileHash = await hashMediaFile(fsPath);
-  } catch {
-    return {
-      sizeBytes: info.size,
-      modifiedTime: mediaFileMtimeIso(info),
-    };
-  }
-  return {
-    sizeBytes: info.size,
-    modifiedTime: mediaFileMtimeIso(info),
-    ...baselineFileHashFields(fileHash),
   };
 }
 
@@ -336,329 +282,7 @@ async function cleanupExtractedMediaForProject(payload = {}) {
   return { ok: true };
 }
 
-// 2. Media actions
-async function computeMediaBaselines(payload = {}) {
-  const { paths, entries } = payload;
-  if (Array.isArray(entries)) {
-    return await mapLimit(entries, 2, async (entry) => {
-      const p = entry?.path;
-      const baseline = await computeMediaBaseline(p, entry?.fsPath);
-      return { path: p, baseline: baseline?.fileHash ? baseline : null };
-    });
-  }
-  if (!Array.isArray(paths)) return [];
-
-  return await mapLimit(paths, 2, async (p) => {
-    const baseline = await computeMediaBaseline(p);
-    return { path: p, baseline: baseline?.fileHash ? baseline : null };
-  });
-}
-
-async function preflightCheckMedia(payload = {}) {
-  const { items } = payload;
-  if (!Array.isArray(items)) return [];
-
-  return await mapLimit(items, 2, async (raw) => {
-    const p = typeof raw?.path === "string" ? raw.path : "";
-    if (!p) {
-      return { path: p, status: "missing" };
-    }
-    if (isRemoteMediaPath(p)) {
-      return { path: p, status: "ok" };
-    }
-    let fsPath;
-    let info;
-    try {
-      fsPath =
-        typeof raw?.resolvedFsPath === "string" && raw.resolvedFsPath.length > 0
-          ? raw.resolvedFsPath
-          : localFileSystemPathFromMediaPath(p);
-      info = await stat(fsPath);
-      if (!info.isFile()) throw new Error("Not a file");
-    } catch {
-      return { path: p, status: "missing" };
-    }
-    const currentSizeBytes = info.size;
-    const currentModifiedTime = mediaFileMtimeIso(info);
-    const currentMtimeMs = info.mtimeMs;
-    const baseSize = Number.isFinite(raw?.sizeBytes) ? raw.sizeBytes : null;
-    const baseMtime = typeof raw?.modifiedTime === "string" ? raw.modifiedTime : "";
-    const storedHash = storedFileHashFromRecord(raw);
-    const hasBaseline =
-      baseSize !== null || Boolean(baseMtime) || storedHash !== null;
-    if (!hasBaseline) {
-      return {
-        path: p,
-        status: "unverifiable",
-        currentSizeBytes,
-        currentModifiedTime,
-        currentMtimeMs,
-      };
-    }
-    if (baseSize !== null && currentSizeBytes !== baseSize) {
-      return {
-        path: p,
-        status: "changed",
-        confirmedByHash: false,
-        currentSizeBytes,
-        currentModifiedTime,
-        currentMtimeMs,
-      };
-    }
-    let needConfirm;
-    if (baseMtime) {
-      if (currentModifiedTime === baseMtime) {
-        return { path: p, status: "ok", currentSizeBytes, currentModifiedTime, currentMtimeMs };
-      }
-      needConfirm = true;
-    } else {
-      needConfirm = storedHash !== null;
-    }
-    if (!needConfirm) {
-      return { path: p, status: "ok", currentSizeBytes, currentModifiedTime, currentMtimeMs };
-    }
-    if (storedHash) {
-      let computedHash = "";
-      try {
-        computedHash = await hashMediaFile(fsPath);
-      } catch {
-        computedHash = "";
-      }
-      if (computedHash && computedHash === storedHash) {
-        return {
-          path: p,
-          status: "ok",
-          currentSizeBytes,
-          currentModifiedTime,
-          currentMtimeMs,
-          currentFileHash: computedHash,
-          currentFileHashAlg: MEDIA_FILE_HASH_ALG,
-        };
-      } else {
-        return {
-          path: p,
-          status: "changed",
-          confirmedByHash: true,
-          currentSizeBytes,
-          currentModifiedTime,
-          currentMtimeMs,
-          currentFileHash: computedHash || undefined,
-          currentFileHashAlg: computedHash ? MEDIA_FILE_HASH_ALG : undefined,
-        };
-      }
-    }
-    return {
-      path: p,
-      status: "changed",
-      confirmedByHash: false,
-      currentSizeBytes,
-      currentModifiedTime,
-      currentMtimeMs,
-    };
-  });
-}
-
-// 3. Relink scan
-function relinkOriginalName(item) {
-  const candidates = [
-    item?.originalName,
-    item?.originalPath,
-    item?.path,
-    item?.name,
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate !== "string" || candidate.length === 0) continue;
-    const parts = candidate.split(/[/\\]/);
-    return parts[parts.length - 1] || candidate;
-  }
-  return "";
-}
-
-async function scoreRelinkCandidate(item, candidatePath, expectedName) {
-  let info;
-  try {
-    info = await stat(candidatePath);
-    if (!info.isFile()) return null;
-  } catch {
-    return null;
-  }
-
-  const expectedSize = Number.isFinite(item?.sizeBytes) ? item.sizeBytes : null;
-  if (expectedSize !== null && info.size !== expectedSize) {
-    return null;
-  }
-
-  let score = 100;
-  if (path.basename(candidatePath) === expectedName) score += 20;
-  if (expectedSize !== null) score += 80;
-
-  const storedHash = storedFileHashFromRecord(item);
-  if (storedHash) {
-    let computedHash = "";
-    try {
-      computedHash = await hashMediaFile(candidatePath);
-    } catch {
-      return null;
-    }
-    if (computedHash !== storedHash) return null;
-    score += 500;
-    return {
-      path: candidatePath,
-      score,
-      sizeBytes: info.size,
-      modifiedTime:
-        info.mtime instanceof Date && Number.isFinite(info.mtime.getTime())
-          ? info.mtime.toISOString()
-          : undefined,
-      ...baselineFileHashFields(computedHash),
-    };
-  }
-
-  return {
-    path: candidatePath,
-    score,
-    sizeBytes: info.size,
-    modifiedTime:
-      info.mtime instanceof Date && Number.isFinite(info.mtime.getTime())
-        ? info.mtime.toISOString()
-        : undefined,
-  };
-}
-
-async function findRelinkMatches(id, payload = {}) {
-  const searchRoot = typeof payload?.searchRoot === "string" ? payload.searchRoot : "";
-  const missingItems = Array.isArray(payload?.missingItems) ? payload.missingItems : [];
-  if (!searchRoot || missingItems.length === 0) {
-    return { matches: [], unresolved: [] };
-  }
-  const wantedNames = new Set();
-  const itemNames = new Map();
-  for (const item of missingItems) {
-    const originalName = relinkOriginalName(item);
-    if (!originalName) continue;
-    const lowerName = originalName.toLowerCase();
-    wantedNames.add(lowerName);
-    itemNames.set(item.index, originalName);
-  }
-
-  const cancelToken = { canceled: false };
-  activeTasks.set(id, cancelToken);
-
-  try {
-    const candidatesByName = new Map();
-    const stack = [searchRoot];
-    let scannedFiles = 0;
-    const skipDirs = new Set([
-      ".git",
-      "node_modules",
-      "derived",
-      "dist",
-      "build",
-      ".cache",
-      ".config",
-    ]);
-
-    while (stack.length > 0) {
-      if (cancelToken.canceled) {
-        throw new Error("Task cancelled");
-      }
-      const dir = stack.pop();
-      let entries = [];
-      try {
-        entries = await readdir(dir, { withFileTypes: true });
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (cancelToken.canceled) {
-          throw new Error("Task cancelled");
-        }
-        const fullPath = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          if (!skipDirs.has(entry.name)) stack.push(fullPath);
-          continue;
-        }
-        if (!entry.isFile()) continue;
-        scannedFiles += 1;
-
-        if (scannedFiles % 100 === 0) {
-          postToHost({ id, type: "progress", progress: { scannedFiles } });
-        }
-
-        const lowerName = entry.name.toLowerCase();
-        if (!wantedNames.has(lowerName)) continue;
-        const list = candidatesByName.get(lowerName) || [];
-        list.push(fullPath);
-        candidatesByName.set(lowerName, list);
-      }
-    }
-
-    postToHost({ id, type: "progress", progress: { scannedFiles } });
-
-    const matches = [];
-    const unresolved = [];
-
-    for (const item of missingItems) {
-      if (cancelToken.canceled) {
-        throw new Error("Task cancelled");
-      }
-      const originalName = itemNames.get(item.index) || relinkOriginalName(item);
-      const candidatePaths = candidatesByName.get(originalName.toLowerCase()) || [];
-      if (candidatePaths.length === 0) {
-        unresolved.push({
-          index: item.index,
-          name: originalName || item.name || item.path || "Unknown file",
-          reason: "not-found",
-        });
-        continue;
-      }
-
-      const scored = [];
-      for (const candidatePath of candidatePaths) {
-        if (cancelToken.canceled) {
-          throw new Error("Task cancelled");
-        }
-        const score = await scoreRelinkCandidate(item, candidatePath, originalName);
-        if (score) scored.push(score);
-      }
-      scored.sort((a, b) => b.score - a.score);
-
-      if (scored.length === 0) {
-        unresolved.push({
-          index: item.index,
-          name: originalName,
-          reason: "metadata-mismatch",
-        });
-        continue;
-      }
-      if (scored.length > 1 && scored[0].score === scored[1].score) {
-        unresolved.push({
-          index: item.index,
-          name: originalName,
-          reason: "ambiguous",
-          candidateCount: scored.length,
-        });
-        continue;
-      }
-
-      matches.push({
-        index: item.index,
-        path: scored[0].path,
-        originalPath: item.originalPath,
-        sizeBytes: scored[0].sizeBytes,
-        modifiedTime: scored[0].modifiedTime,
-        fileHash: scored[0].fileHash,
-        fileHashAlg: scored[0].fileHashAlg,
-      });
-    }
-
-    return { matches, unresolved };
-  } finally {
-    activeTasks.delete(id);
-  }
-}
-
-// 4. Staging Index & Reconciliation
+// 2. Staging Index & Reconciliation
 let stagingIndexInstance = null;
 let stagingIndexDir = "";
 function getStagingIndex(stagingDir) {
@@ -1061,9 +685,6 @@ async function shutdownWorker() {
     entry.reject(new Error("Worker is shutting down"));
   }
   pendingHostRequests.clear();
-  for (const token of activeTasks.values()) {
-    token.canceled = true;
-  }
   if (inFlightOperations.size > 0) {
     await Promise.allSettled([...inFlightOperations]);
   }
@@ -1098,13 +719,7 @@ hostPort?.on("message", async (rawEvent) => {
   }
   const { id, action, payload } = message || {};
 
-  if (action === "cancel") {
-    const cancelToken = activeTasks.get(payload?.id);
-    if (cancelToken) {
-      cancelToken.canceled = true;
-    }
-    return;
-  }
+  if (action === "cancel") return;
 
   if (action === "shutdown") {
     await shutdownWorker().catch(() => {});
@@ -1165,15 +780,6 @@ hostPort?.on("message", async (rawEvent) => {
           break;
         case "hashMediaFile":
           result = await hashMediaFile(payload.filePath);
-          break;
-        case "computeMediaBaselines":
-          result = await computeMediaBaselines(payload);
-          break;
-        case "preflightCheckMedia":
-          result = await preflightCheckMedia(payload);
-          break;
-        case "findRelinkMatches":
-          result = await findRelinkMatches(id, payload);
           break;
         case "maintainMediaStagingIndexOnStartup":
           result = await enqueueStagingMutation(() => maintainMediaStagingIndexOnStartup(payload));

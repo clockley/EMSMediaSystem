@@ -23,6 +23,8 @@
     <Compile Include="src/Posters.fs" />
     <Compile Include="src/Watches.fs" />
     <Compile Include="src/Library.fs" />
+    <Compile Include="src/MediaChecks.fs" />
+    <Compile Include="src/Relink.fs" />
     <Compile Include="src/Thumbnails.fs" />
     <Compile Include="src/Program.fs" />
   </ItemGroup>

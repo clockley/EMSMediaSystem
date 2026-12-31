@@ -1,6 +1,6 @@
 # Media library RPC
 
-Electron starts one self-contained F# service for the local library, queue watches, file hashes and posters. The project worker delegates hashes through the main process. Existing SQLite databases, item IDs and XXH3-64 digests remain compatible. The first rescan refreshes old thumbnail keys. New keys include the file's change time when available so edits that preserve size and modification time can invalidate cached images.
+Electron starts one self-contained F# service for the local library, queue watches, media checks, file hashes and posters. The main process sends media checks directly to the service. Project saving and staging still use the project worker's host hash requests. Existing SQLite databases, item IDs and XXH3-64 digests remain compatible. The first rescan refreshes old thumbnail keys. New keys include the file's change time when available so edits that preserve size and modification time can invalidate cached images.
 
 ## Build and test
 
@@ -13,6 +13,12 @@ node --test sidecars/media-library-rpc/tests/*.test.mjs
 ```
 
 `make test-dotnet` includes the media integration suite. The full application build also installs the platform video poster provider next to the executable. Linux uses GJS and GNOME Desktop. Windows uses the Windows Shell through `video-poster-win32-x64.exe`.
+
+## Media checks
+
+- `media.baselines` and `media.preflight` take a batch of entries or items and return results in input order. Electron resolves `ems-media://` and `file://` URLs and keeps the original path in the result. These calls work without initializing SQLite. Repeated cues for the same file version share a hash within a batch.
+- `media.relink` checks SQLite for matching filenames when a complete source scan covers the chosen folder. Directory timestamps and watch events guard against missing new duplicates. A partial index, hidden subtree, unsupported extension or name outside SQLite's ASCII case folding triggers a parallel walk. Both routes verify live metadata and any required hash. Ties remain unresolved.
+- A caller that sets `reportProgress` receives `media.relink.progress` notifications with the request ID and `scannedFiles`. An indexed search reports zero files walked. The client sends `$/cancelRequest` for the same ID if the requesting window closes.
 
 ## Scheduling and overload
 

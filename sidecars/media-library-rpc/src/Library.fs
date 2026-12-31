@@ -9,6 +9,12 @@ open System.Threading.Tasks
 open Store
 
 module Index =
+    let relinkSkipDirs = set [ ".git"; "node_modules"; "derived"; "dist"; "build"; ".cache"; ".config" ]
+
+    type Coverage =
+        { Root: string
+          Directories: (string * DateTime) array }
+
     type File =
         { Path: string
           Key: string
@@ -49,6 +55,7 @@ module Index =
     // lock. Walk sibling directories concurrently and bound the metadata work.
     let walk root excluded (ct: CancellationToken) =
         let files = ConcurrentQueue<string>()
+        let directories = ConcurrentQueue<string * DateTime>()
         let mutable issue = ""
 
         let problem msg =
@@ -66,16 +73,21 @@ module Index =
                 ct
                 (fun dir ->
                     try
+                        // Record before enumeration. A later change to the directory
+                        // invalidates this scan for finding duplicate relink candidates.
+                        directories.Enqueue(dir, Directory.GetLastWriteTimeUtc dir)
                         use entries = Directory.EnumerateFileSystemEntries(dir).GetEnumerator()
 
                         while total <= 100000 && entries.MoveNext() do
                             ct.ThrowIfCancellationRequested()
                             let path = entries.Current
 
-                            if
-                                not ((Path.GetFileName path).StartsWith("."))
-                                && not (Set.contains (pathKey path) excluded)
-                            then
+                            let name = Path.GetFileName path
+                            if name.StartsWith(".") || Set.contains (pathKey path) excluded then
+                                // Relink also searches hidden folders the library skips.
+                                if not (relinkSkipDirs.Contains name) && Directory.Exists path then
+                                    directories.Enqueue(path, DateTime.MinValue)
+                            else
                                 try
                                     let attrs = System.IO.File.GetAttributes path
 
@@ -114,7 +126,11 @@ module Index =
                     None)
             |> Array.choose id
 
-        found, issue
+        let coverage =
+            if issue = "" then Some { Root = root; Directories = directories.ToArray() }
+            else None
+
+        found, issue, coverage
 
     let upsert (w: Write) sourceId transient id (file: File) =
         let name = Path.GetFileNameWithoutExtension file.Name
@@ -410,6 +426,7 @@ module Index =
 type private ScanState() =
     member val Pending: Task<J> option = None with get, set
     member val Sequence = 0L with get, set
+    member val Coverage: Index.Coverage option = None with get, set
     member val Serial = new SemaphoreSlim(1, 1)
     member val Watch: IDisposable option = None with get, set
     member val Timer: Timer option = None with get, set
@@ -448,6 +465,7 @@ type Library(db: Database, hub: WatchHub, stop: CancellationToken) as this =
                 lock s (fun () ->
                     if not s.Removed then
                         s.Sequence <- s.Sequence + 1L
+                        s.Coverage <- None
 
                         match s.Timer with
                         | Some timer -> timer.Change(350, -1) |> ignore
@@ -518,6 +536,7 @@ type Library(db: Database, hub: WatchHub, stop: CancellationToken) as this =
                         return! Index.refreshAdded db ct
                     elif not (Directory.Exists root) then
                         lock s (fun () ->
+                            s.Coverage <- None
                             s.Watch |> Option.iter (fun w -> w.Dispose())
                             s.Watch <- None)
 
@@ -537,13 +556,17 @@ type Library(db: Database, hub: WatchHub, stop: CancellationToken) as this =
                         let before = lock s (fun () -> s.Sequence)
                         let first = Index.walk root excluded ct
 
-                        let found, issue =
-                            if lock s (fun () -> before <> s.Sequence) then
+                        let current = lock s (fun () -> s.Sequence)
+                        let found, issue, coverage =
+                            if before <> current then
                                 Index.walk root excluded ct
                             else
                                 first
 
-                        return! db.Write (Index.publishScan id found issue ct) ct
+                        let! result = db.Write (Index.publishScan id found issue ct) ct
+                        lock s (fun () ->
+                            if current = s.Sequence then s.Coverage <- coverage)
+                        return result
                 finally
                     scanSlots.Release() |> ignore
             with
@@ -552,6 +575,7 @@ type Library(db: Database, hub: WatchHub, stop: CancellationToken) as this =
                 return raise e
             | :? OperationCanceledException as e -> return raise e
             | e ->
+                lock s (fun () -> s.Coverage <- None)
                 do!
                     db.Write
                         (fun w ->
@@ -561,6 +585,34 @@ type Library(db: Database, hub: WatchHub, stop: CancellationToken) as this =
 
                 return raise e
         }
+
+    // Only a complete folder scan can rule out unindexed ties. Added Files,
+    // incomplete sources and unscanned subtrees must use the filesystem.
+    member _.TryRelinkPaths(root, names, ct) =
+        scans
+        |> Seq.tryPick (fun (KeyValue(sourceId, s)) ->
+            match lock s (fun () -> s.Coverage) with
+            | Some coverage when inside coverage.Root root ->
+                let paths = db.Read(fun d -> relinkPaths d sourceId names)
+                let dirs = coverage.Directories |> Array.filter (fst >> inside root)
+
+                let unchanged (dir, modified) =
+                    let info = DirectoryInfo dir
+                    modified <> DateTime.MinValue
+                    && info.Exists
+                    && info.LastWriteTimeUtc = modified
+                    && not (info.Attributes.HasFlag FileAttributes.ReparsePoint)
+
+                if
+                    dirs.Length > 0
+                    && (dirs |> parallelMap 4 ct unchanged |> Array.forall id)
+                    && lock s (fun () ->
+                        not s.Removed && (s.Coverage |> Option.exists (fun c -> obj.ReferenceEquals(c, coverage))))
+                then
+                    Some paths
+                else
+                    None
+            | _ -> None)
 
     member _.Refresh(ct: CancellationToken) =
         task {

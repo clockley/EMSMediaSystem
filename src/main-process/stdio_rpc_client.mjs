@@ -369,7 +369,8 @@ export class StdioRpcClient {
     return this.requestSession(sessionOrMethod, rest[0], rest[1], rest[2]);
   }
 
-  requestSession(session, method, params = [], timeoutMs = this.defaultTimeoutMs) {
+  requestSession(session, method, params = [], timeoutMs = this.defaultTimeoutMs, { signal, onProgress } = {}) {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.closed) {
       return Promise.reject(this.closedError());
     }
@@ -403,23 +404,39 @@ export class StdioRpcClient {
     }
 
     const key = String(id);
-    return new Promise((resolve, reject) => {
+    let onAbort;
+    const result = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         session.pending.delete(key);
         reject(new Error(`${this.label} RPC timed out: ${method}`));
       }, timeoutMs);
-      session.pending.set(key, { resolve, reject, timer });
+      session.pending.set(key, { resolve, reject, timer, onProgress });
 
       const onWrite = (err) => {
         if (!err) return;
         this.retireSession(session, err);
       };
+      if (signal) {
+        onAbort = () => {
+          if (!session.pending.delete(key)) return;
+          clearTimeout(timer);
+          reject(signal.reason);
+          const cancel = { jsonrpc: "2.0", method: "$/cancelRequest", params: { id } };
+          try {
+            session.child.stdin.write(`${JSON.stringify(cancel)}\n`, onWrite);
+          } catch (err) {
+            this.retireSession(session, err);
+          }
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
       try {
         session.child.stdin.write(`${payload}\n`, onWrite);
       } catch (err) {
         this.retireSession(session, err);
       }
     });
+    return signal ? result.finally(() => signal.removeEventListener("abort", onAbort)) : result;
   }
 
   onSessionRetired(_session, _err) {}

@@ -61,6 +61,9 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
   thumbnailCachePath() { return path.join(this.storageRoot(), "thumbnails"); }
 
   handleNotification(method, params) {
+    if (method === "media.relink.progress") {
+      return this.pending.get(String(params?.id))?.onProgress?.({ scannedFiles: params.scannedFiles });
+    }
     if (method === "media-library.changed") {
       return this.notify?.("media-library:changed", params);
     }
@@ -201,6 +204,44 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
       throw new Error("Media Library returned an invalid XXH3-64 digest");
     }
     return digest.toLowerCase();
+  }
+
+  computeMediaBaselines(entries) {
+    return this.callRaw("media.baselines", [{ entries }], HASH_RPC_TIMEOUT_MS);
+  }
+
+  preflightCheckMedia(items) {
+    return this.callRaw("media.preflight", [{ items }], HASH_RPC_TIMEOUT_MS);
+  }
+
+  async findRelinkMatches({ searchRoot, missingItems }, { signal, onProgress } = {}) {
+    signal?.throwIfAborted();
+    const opening = this.app?.getPath && !this.initialized
+      ? this.ready({ snapshot: false })
+      : this.ensureStarted();
+    const session = this.session;
+    let onAbort;
+    try {
+      if (signal) {
+        // Stop waiting for shared initialization without cancelling it for other callers.
+        const aborted = new Promise((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+        await Promise.race([opening, aborted]);
+      } else {
+        await opening;
+      }
+    } catch (error) {
+      // A database error still permits a disk scan on the same live service.
+      if (signal?.aborted || !this.isSessionAlive(session) || this.closed) throw error;
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+    if (session !== this.session) throw new Error("Media Library sidecar restarted");
+    return this.requestSession(session, "media.relink", [{
+      searchRoot, missingItems, reportProgress: typeof onProgress === "function",
+    }], HASH_RPC_TIMEOUT_MS, { signal, onProgress });
   }
 
   generateVideoPoster(filePath, { size = 512, timeoutMs = POSTER_RPC_TIMEOUT_MS } = {}) {

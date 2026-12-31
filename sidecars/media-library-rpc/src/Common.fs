@@ -114,6 +114,7 @@ module Common =
     type Stamp =
         { Size: int64
           Modified: DateTime
+          MtimeMs: double
           Change: string }
 
         member s.Millis = DateTimeOffset(s.Modified).ToUnixTimeMilliseconds()
@@ -190,11 +191,13 @@ module Common =
         if OperatingSystem.IsLinux() then
             let data = linuxRegular -100 path 0
 
-            let modified =
-                DateTimeOffset.FromUnixTimeSeconds(BitConverter.ToInt64(data, 112)).UtcDateTime
+            let seconds = BitConverter.ToInt64(data, 112)
+            let nanos = BitConverter.ToUInt32(data, 120)
+            let modified = DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
 
             { Size = BitConverter.ToInt64(data, 40)
-              Modified = modified.AddTicks(int64 (BitConverter.ToUInt32(data, 120) / 100u))
+              Modified = modified.AddTicks(int64 (nanos / 100u))
+              MtimeMs = float seconds * 1000.0 + float nanos / 1e6
               Change =
                 $"{BitConverter.ToInt64(data, 32)}:{BitConverter.ToInt64(data, 96)}:{BitConverter.ToUInt32(data, 104)}" }
         else
@@ -205,6 +208,7 @@ module Common =
 
             { Size = file.Length
               Modified = file.LastWriteTimeUtc
+              MtimeMs = (file.LastWriteTimeUtc - DateTime.UnixEpoch).TotalMilliseconds
               Change =
                 if OperatingSystem.IsWindows() then
                     windowsChange path

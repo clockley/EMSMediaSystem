@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, getEventListeners } from "node:events";
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -30,7 +30,7 @@ function createThreadBackedMainWorkerClient() {
   });
 }
 
-test("worker.mjs handles off-thread project save/load, background audio import, cleanup, baselines, preflight, relink, and staging", async (t) => {
+test("worker.mjs handles off-thread project save/load, background audio import, cleanup, and staging", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-main-worker-test-"));
   const client = createThreadBackedMainWorkerClient();
   t.after(async () => {
@@ -45,83 +45,9 @@ test("worker.mjs handles off-thread project save/load, background audio import, 
   await writeFile(clipPath, "intro-video-bytes", "utf8");
   await writeFile(audioPath, "ambient-pad-bytes", "utf8");
 
-  // 1. Baselines + preflight (including metadata-only drift without hash)
-  const baselines = await client.call("computeMediaBaselines", {
-    entries: [
-      { path: "ems-media://token/1", fsPath: clipPath },
-      { path: "https://example.com/live.m3u8" },
-    ],
-  });
-  assert.equal(baselines.length, 2);
-  assert.equal(baselines[0].path, "ems-media://token/1");
-  assert.ok(baselines[0].baseline?.fileHash);
-  assert.equal(baselines[1].baseline, null);
+  const clipHash = await client.call("hashMediaFile", { filePath: clipPath });
 
-  const preflightOk = await client.call("preflightCheckMedia", {
-    items: [
-      {
-        path: "ems-media://token/1",
-        resolvedFsPath: clipPath,
-        ...baselines[0].baseline,
-      },
-    ],
-  });
-  assert.equal(preflightOk[0].status, "ok");
-
-  // Metadata-only baseline with drifted mtime and no stored hash must report "changed"
-  const preflightDriftedNoHash = await client.call("preflightCheckMedia", {
-    items: [
-      {
-        path: clipPath,
-        sizeBytes: baselines[0].baseline.sizeBytes,
-        modifiedTime: "2000-01-01T00:00:00.000Z",
-      },
-    ],
-  });
-  assert.equal(preflightDriftedNoHash[0].status, "changed");
-  assert.equal(preflightDriftedNoHash[0].confirmedByHash, false);
-
-  // Touch mtime without changing contents; stored hash confirms "ok"
-  const later = new Date(Date.now() + 5000);
-  await utimes(clipPath, later, later);
-  const preflightHashConfirmed = await client.call("preflightCheckMedia", {
-    items: [
-      {
-        path: clipPath,
-        ...baselines[0].baseline,
-      },
-    ],
-  });
-  assert.equal(preflightHashConfirmed[0].status, "ok");
-  assert.equal(preflightHashConfirmed[0].currentFileHash, baselines[0].baseline.fileHash);
-
-  // 2. Relink scan preserves originalPath and reports progress
-  const progressUpdates = [];
-  const relink = await client.call(
-    "findRelinkMatches",
-    {
-      searchRoot: root,
-      missingItems: [
-        {
-          index: 3,
-          originalPath: "/old/folder/intro.mp4",
-          sizeBytes: baselines[0].baseline.sizeBytes,
-          fileHash: baselines[0].baseline.fileHash,
-          fileHashAlg: baselines[0].baseline.fileHashAlg,
-        },
-      ],
-    },
-    {
-      onProgress: (p) => progressUpdates.push(p),
-    },
-  );
-  assert.ok(progressUpdates.length >= 1);
-  assert.equal(relink.matches.length, 1);
-  assert.equal(relink.matches[0].index, 3);
-  assert.equal(relink.matches[0].path, clipPath);
-  assert.equal(relink.matches[0].originalPath, "/old/folder/intro.mp4");
-
-  // 3. Save packed .emproj from serialized JSON string (JSON.parse off main thread)
+  // Save packed .emproj from serialized JSON string (JSON.parse off main thread)
   await assert.rejects(
     client.call("saveEmprojSnapshot", {
       projectPath,
@@ -144,7 +70,7 @@ test("worker.mjs handles off-thread project save/load, background audio import, 
   assert.equal(saved.projectGuid, PROJECT_GUID);
   assert.equal(saved.mediaQueue.length, 1);
 
-  // 4. Load packed .emproj with serialized JSON string (JSON.stringify off main thread)
+  // Load packed .emproj with serialized JSON string (JSON.stringify off main thread)
   const loaded = await client.call("loadEmprojSnapshot", {
     projectPath,
     includeSerialized: true,
@@ -168,11 +94,11 @@ test("worker.mjs handles off-thread project save/load, background audio import, 
   });
   await assert.rejects(stat(extractedRoot), { code: "ENOENT" });
 
-  // 5. Staging lifecycle (startup maintenance, ensureStagedMediaFile, reconcile, quit cleanup)
+  // Staging lifecycle (startup maintenance, ensureStagedMediaFile, reconcile, quit cleanup)
   await client.call("maintainMediaStagingIndexOnStartup", { stagingDir });
   const stagedPath = await client.call("ensureStagedMediaFile", {
     sourcePath: clipPath,
-    snapshotId: baselines[0].baseline.fileHash,
+    snapshotId: clipHash,
     stagingDir,
     projectPath,
     projectGuid: PROJECT_GUID,
@@ -373,7 +299,7 @@ test("worker cancellation settles locally and ignores late progress and results"
   const client = createMainWorkerClient({ spawnWorker: () => child });
   const controller = new AbortController();
   const updates = [];
-  const operation = client.call("findRelinkMatches", {}, {
+  const operation = client.call("saveEmprojSnapshot", {}, {
     signal: controller.signal, onProgress: value => updates.push(value),
   });
   const { id } = messages[0];

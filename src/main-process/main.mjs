@@ -5073,12 +5073,8 @@ async function handleRelinkMissingMedia(event, payload = {}) {
   const onSenderDestroyed = () => controller.abort();
   sender?.once?.("destroyed", onSenderDestroyed);
   try {
-    return await mainWorker.call(
-      "findRelinkMatches",
-      {
-        searchRoot,
-        missingItems,
-      },
+    return await mediaLibrary.findRelinkMatches(
+      { searchRoot, missingItems },
       { signal: controller.signal },
     );
   } finally {
@@ -6370,41 +6366,32 @@ function isVirtualMediaPath(p) {
   return typeof p === "string" && /^(bible|song):\/\//i.test(p);
 }
 
-async function handleComputeMediaBaselines(_, paths) {
-  if (!Array.isArray(paths)) return [];
-  const entries = paths.map((p) => {
-    if (typeof p === "string" && isEmsMediaUrl(p.trim())) {
-      try {
-        return { path: p, fsPath: localFileSystemPathFromMediaPath(p) };
-      } catch {
-        return { path: p };
-      }
-    }
-    return { path: p };
-  });
-  return mainWorker.call("computeMediaBaselines", { entries });
+// Resolve registry tokens and file URLs here, keeping the original queue path
+// for the result. An invalid URL must never be treated as a native path.
+function mediaCheckPath(p) {
+  if (typeof p !== "string" || !/^(?:file|ems-media):\/\//i.test(p.trim())) return undefined;
+  try {
+    return localFileSystemPathFromMediaPath(p);
+  } catch {
+    return "";
+  }
 }
 
-// Classify each item against its stored baseline {sizeBytes, modifiedTime, fileHash}.
-// Status is one of: ok | missing | changed | unverifiable.
-// Strategy: compare size+mtime first (cheap); hash with XXH3 only when metadata
-// drifted and a baseline fingerprint exists.
+async function handleComputeMediaBaselines(_, paths) {
+  if (!Array.isArray(paths) || !paths.length) return [];
+  return mediaLibrary.computeMediaBaselines(paths.map(path => ({ path, fsPath: mediaCheckPath(path) })));
+}
+
 async function handlePreflightCheckMedia(_, items) {
-  if (!Array.isArray(items)) return [];
-  const normalizedItems = items.map((raw) => {
-    if (!raw || typeof raw !== "object") return raw;
-    const p = typeof raw.path === "string" ? raw.path : "";
-    if (!p || !isEmsMediaUrl(p.trim())) return raw;
-    try {
-      return {
-        ...raw,
-        resolvedFsPath: localFileSystemPathFromMediaPath(p),
-      };
-    } catch {
-      return raw;
-    }
-  });
-  return mainWorker.call("preflightCheckMedia", { items: normalizedItems });
+  if (!Array.isArray(items) || !items.length) return [];
+  return mediaLibrary.preflightCheckMedia(items.map(item => ({
+    path: item?.path,
+    resolvedFsPath: mediaCheckPath(item?.path),
+    sizeBytes: item?.sizeBytes,
+    modifiedTime: item?.modifiedTime,
+    fileHash: item?.fileHash,
+    fileHashAlg: item?.fileHashAlg,
+  })));
 }
 
 function wireMainWindowCloseAutosave(mainWindow) {

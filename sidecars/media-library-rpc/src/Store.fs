@@ -70,6 +70,8 @@ module Store =
         );
         CREATE UNIQUE INDEX IF NOT EXISTS items_source_path ON items(source_id, path_key);
         CREATE INDEX IF NOT EXISTS items_source_parent ON items(source_id, parent_id);
+        CREATE INDEX IF NOT EXISTS items_relink ON items(source_id, file_name COLLATE NOCASE)
+            WHERE availability='available';
         CREATE INDEX IF NOT EXISTS items_kind ON items(kind);
         CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(item_id UNINDEXED, display_name, file_name, parent_id, tokenize='unicode61');
         CREATE TABLE IF NOT EXISTS recent_activity (
@@ -193,6 +195,15 @@ module Store =
         rows db (select + join + "WHERE i.id=$0") [ id ] itemRow
         |> Array.tryHead
         |> Option.defaultValue null
+
+    let relinkPaths db sourceId names =
+        rows
+            db
+            """SELECT local_path FROM items
+               WHERE source_id=$0 AND availability='available'
+               AND file_name COLLATE NOCASE IN (SELECT value FROM json_each($1))"""
+            [ sourceId; (strings names).ToJsonString() ]
+            (fun r -> r.GetString 0)
 
     let query db input =
         let sourceId, parent, sort =

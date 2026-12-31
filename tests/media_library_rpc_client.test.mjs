@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import childProcess from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -131,4 +131,60 @@ test("shutdown cancels a snapshot awaiting its RPC reply", async () => {
   client.close();
   assert.equal(await snapshot, null);
   assert.equal(client.pending.size, 0);
+});
+
+test("relink progress and cancellation stay with their request on a shared media service", async t => {
+  const client = new MediaLibraryRpcClient();
+  t.after(() => client.close());
+  const frames = [];
+  client.child = { stdin: { write: data => frames.push(JSON.parse(data)) }, kill() {} };
+  const input = { searchRoot: "/media", missingItems: [{ index: 0, name: "clip.mp4" }] };
+  const controller = new AbortController();
+  const first = [], second = [];
+  const cancelled = client.findRelinkMatches(input, {
+    signal: controller.signal, onProgress: p => first.push(p.scannedFiles),
+  });
+  const other = client.findRelinkMatches({ ...input, searchRoot: "/other" }, {
+    onProgress: p => second.push(p.scannedFiles),
+  });
+  await new Promise(setImmediate);
+  const a = frames.find(frame => frame.params[0].searchRoot === "/media");
+  const b = frames.find(frame => frame.params[0].searchRoot === "/other");
+  assert.equal(a.method, "media.relink");
+  const send = message => client.handleData(JSON.stringify(message) + "\n");
+  const progress = (id, scannedFiles) => send({ method: "media.relink.progress", params: { id, scannedFiles } });
+  progress(a.id, 100);
+  controller.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  assert.deepEqual(frames[2], { jsonrpc: "2.0", method: "$/cancelRequest", params: { id: a.id } });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  progress(a.id, 200);
+  send({ id: a.id, result: "late" });
+  progress(b.id, 75);
+  send({ id: b.id, result: "ok" });
+  assert.equal(await other, "ok");
+  assert.deepEqual(first, [100]);
+  assert.deepEqual(second, [75]);
+  assert.equal(client.pending.size, 0);
+  await assert.rejects(client.findRelinkMatches(input, { signal: controller.signal }), { name: "AbortError" });
+  assert.equal(frames.length, 3);
+});
+
+test("cancelling relink during startup leaves the shared library initialization running", async t => {
+  const client = new MediaLibraryRpcClient({ app: { getPath: () => "/profile" } });
+  t.after(() => client.close());
+  const frames = [];
+  client.child = { stdin: { write: data => frames.push(JSON.parse(data)) }, kill() {} };
+  const controller = new AbortController();
+  const request = client.findRelinkMatches({
+    searchRoot: "/media", missingItems: [{ index: 0, name: "clip.mp4" }],
+  }, { signal: controller.signal });
+  const snapshot = client.snapshot();
+  await new Promise(setImmediate);
+  controller.abort();
+  await assert.rejects(request, { name: "AbortError" });
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  client.handleData(JSON.stringify({ id: frames[0].id, result: { revision: 7 } }) + "\n");
+  assert.deepEqual(await snapshot, { revision: 7 });
+  assert.deepEqual(frames.map(frame => frame.method), ["library.ready"]);
 });

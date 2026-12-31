@@ -31,7 +31,7 @@ EMS isolates database, media indexing, rendering, credential storage, and remote
 
 ### Electron utility processes
 
-The project worker imports and exports theme packs and delegates media hashes to the main process over a request and response channel. Main forwards each hash to the shared media library sidecar.
+The project worker imports and exports theme packs. When project saving or staging needs a media hash, the worker requests it through the main process. Main sends baseline, preflight and relink batches directly to the shared media library sidecar, which hashes files locally.
 
 The YouTube worker owns network requests. It runs each extracted player script in a fresh QuickJS WebAssembly runtime without host bindings. Main validates playback URLs and reconstructs segment redirects from the original Google Video URL and the returned token.
 
@@ -44,7 +44,7 @@ The YouTube worker owns network requests. It runs each extracted player script i
 - **`pptx-thumbnail-rpc`**: Renders high-quality thumbnails for `.pptx` and legacy `.ppt` decks out of process for reuse across the library, sidebar, stage, and Mobile Remote.
 
 ### .NET 8 Sidecars & Helpers
-- **[`media-library-rpc`](../sidecars/media-library-rpc/README.md)** (F#) indexes local media in SQLite with FTS5 search. Queue and library watches share `FileSystemWatcher` subscriptions. Folder scans, XXH3-64 hashing, queries and thumbnail generation run concurrently. A pool of persistent video poster helpers serves the library, queue and remote through one cache.
+- **[`media-library-rpc`](../sidecars/media-library-rpc/README.md)** (F#) indexes local media in SQLite with FTS5 search. Queue and library watches share `FileSystemWatcher` subscriptions. Relink looks up filenames in SQLite when a current scan covers the selected folder and walks the folder in parallel otherwise. Folder scans, XXH3-64 hashing, queries and thumbnail generation run concurrently. A pool of persistent video poster helpers serves the library, queue and remote through one cache.
 - **`auth-rpc`** (F#): Performs Clerk device authorization and manages short-lived `ems.church` access grants.
 - **`web-bible-rpc`** (C#): Communicates with `bible-api.ems.church` using ECDSA P-256 HTTP Message Signatures, ALTCHA v2 proofs, and FUMS v3 view reporting.
 - **`native-keyring`** (C#): Shared OS credential storage backed by GNOME Keyring / Secret Service (`libsecret-1.so.0`) on Linux and Credential Manager on Windows.

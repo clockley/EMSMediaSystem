@@ -18,7 +18,7 @@ type Service(notify, stop: CancellationToken) =
     let initialize = new SemaphoreSlim(1)
     let mutable library: (Database * Library) option = None
 
-    member _.Dispatch methodName args (ct: CancellationToken) =
+    member _.Dispatch methodName args requestId (ct: CancellationToken) =
         task {
             let first = at 0 args
 
@@ -34,6 +34,20 @@ type Service(notify, stop: CancellationToken) =
                 let file = canonical (field "filePath" first)
                 let! digest = hashFile file ct
                 return str digest
+            | "media.baselines" -> return! MediaChecks.baselines first ct
+            | "media.preflight" -> return! MediaChecks.preflight first ct
+            | "media.relink" ->
+                let report = field "reportProgress" first = "true"
+                let gate = obj ()
+                let mutable last = -1
+                let progress count =
+                    if report then
+                        lock gate (fun () ->
+                            if count > last && not ct.IsCancellationRequested then
+                                last <- count
+                                notify "media.relink.progress" (objJ [ "id", str requestId; "scannedFiles", num count ]))
+
+                return! Relink.find (Volatile.Read(&library) |> Option.map snd) first progress ct
             | "poster.generate" ->
                 return!
                     posters.Generate (field "path" first) (Thumbnails.size first) (asInt64 (get "deadlineMs" first)) ct
@@ -221,6 +235,8 @@ let main _ =
     use service = new Service(notify, shutdown.Token)
     use outstanding = new CountdownEvent(1)
     let hashes, images, posters = Lane(6, 128, 590), Lane(16, 64, 18), Lane(32, 0, 16)
+    let checks, relinks = Lane(2, 32, 590), Lane(2, 8, 590)
+    let activeRelinks = Dictionary<string, unit -> unit>()
     let reads, mutations, scans = Lane(12, 256, 30), Lane(5, 128, 110), Lane(8, 64, 110)
     let watches, control = Lane(1, 64, 9), Lane(4, 32, 10)
     let mutable ordered = Task.CompletedTask
@@ -240,6 +256,9 @@ let main _ =
             | "watch.clear" -> watches
             | "library.ready" -> control
             | "hash.file" -> hashes
+            | "media.baselines"
+            | "media.preflight" -> checks
+            | "media.relink" -> relinks
             | "poster.generate" -> posters
             | "library.thumbnail" -> images
             | "library.query"
@@ -258,6 +277,11 @@ let main _ =
 
         if String.IsNullOrWhiteSpace methodName then
             invalid -32600 "Invalid request"
+        elif methodName = "$/cancelRequest" then
+            lock activeRelinks (fun () ->
+                match activeRelinks.TryGetValue(field "id" args) with
+                | true, cancel -> cancel ()
+                | _ -> ())
         elif methodName = "watch.ready" then
             // Static capabilities need no disk access or worker slot.
             reply id "result" (Watch.ready ())
@@ -271,12 +295,21 @@ let main _ =
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token)
             deadline.CancelAfter(lane.Seconds * 1000)
             let ct = deadline.Token
+            let requestId = text id
+            let mutable cancelled = false
+            // Register before scheduling so cancellation also reaches queued scans.
+            if lane = relinks then
+                let cancel () =
+                    Volatile.Write(&cancelled, true)
+                    deadline.CancelAsync() |> ignore
+
+                lock activeRelinks (fun () -> activeRelinks[requestId] <- cancel)
             outstanding.AddCount()
 
             let running =
                 Task.Run<J>(
                     Func<Task<J>>(fun () ->
-                        lane.Run(group, previous, (fun () -> service.Dispatch methodName args ct), ct))
+                        lane.Run(group, previous, (fun () -> service.Dispatch methodName args requestId ct), ct))
                 )
 
             let settled =
@@ -285,6 +318,8 @@ let main _ =
                         if t.IsFaulted then
                             t.Exception |> ignore
 
+                        if lane = relinks then
+                            lock activeRelinks (fun () -> activeRelinks.Remove requestId |> ignore)
                         deadline.Dispose())
                 )
 
@@ -297,6 +332,7 @@ let main _ =
                         let! value = running.WaitAsync(ct)
                         reply id "result" value
                     with
+                    | :? OperationCanceledException when Volatile.Read(&cancelled) -> fail id -32800 "Relink cancelled"
                     | :? OperationCanceledException -> fail id -32002 "Media request timed out"
                     | :? MissingMethodException -> fail id -32601 "Method not found"
                     | :? ArgumentException as e -> fail id -32602 e.Message

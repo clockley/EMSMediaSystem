@@ -14,6 +14,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -865,3 +866,178 @@ test(
     }
   },
 );
+
+test("media batches retain queue order, Node timestamps and XXH3 preflight decisions without opening SQLite", async t => {
+  const { client, root } = await fixture(t);
+  const clip = path.join(root, "intro.mp4");
+  const token = "ems-media://token/1";
+  const missing = path.join(root, "missing.mp4");
+  const remote = "https://example.com/live.m3u8";
+  await writeFile(clip, "hello");
+  await utimes(clip, 1_600_000_000, 1_600_000_000.0008);
+  const info = await stat(clip);
+  const baseline = {
+    sizeBytes: 5, modifiedTime: info.mtime.toISOString(), fileHash: "9555e8555c62dcfd", fileHashAlg: "xxh3-64",
+  };
+  const skipped = [remote, "bible://1", "song://1", missing, root];
+  assert.deepEqual(await client.computeMediaBaselines([
+    { path: token, fsPath: clip },
+    ...skipped.map(path => ({ path })),
+    { path: clip },
+  ]), [
+    { path: token, baseline },
+    ...skipped.map(path => ({ path, baseline: null })),
+    { path: clip, baseline },
+  ]);
+
+  const saved = { path: clip, ...baseline };
+  const checks = await client.preflightCheckMedia([
+    { ...saved, path: token, resolvedFsPath: clip },
+    { path: remote },
+    { path: "blob:video" },
+    { path: missing },
+    { path: root },
+    null,
+    { path: clip, fileHashAlg: "other", fileHash: baseline.fileHash },
+    { path: clip, fileHashAlg: "xxh3-64", fileHash: "invalid" },
+    { path: clip, sizeBytes: 5 },
+    { ...saved, sizeBytes: 4 },
+    { path: clip, modifiedTime: "2000-01-01T00:00:00.000Z", sizeBytes: 5 },
+    { ...saved, fileHash: baseline.fileHash.toUpperCase(), modifiedTime: "" },
+  ]);
+  const current = {
+    currentSizeBytes: 5, currentModifiedTime: baseline.modifiedTime, currentMtimeMs: info.mtimeMs,
+  };
+  assert.deepEqual(checks, [
+    { path: token, status: "ok", ...current },
+    { path: remote, status: "ok" },
+    { path: "blob:video", status: "ok" },
+    { path: missing, status: "missing" },
+    { path: root, status: "missing" },
+    { path: "", status: "missing" },
+    { path: clip, status: "unverifiable", ...current },
+    { path: clip, status: "unverifiable", ...current },
+    { path: clip, status: "ok", ...current },
+    { path: clip, status: "changed", confirmedByHash: false, ...current },
+    { path: clip, status: "changed", confirmedByHash: false, ...current },
+    { path: clip, status: "ok", ...current, currentFileHash: baseline.fileHash, currentFileHashAlg: "xxh3-64" },
+  ]);
+  await utimes(clip, 1_700_000_000, 1_700_000_000);
+  const [touched] = await client.preflightCheckMedia([saved]);
+  assert.equal(touched.status, "ok");
+  assert.equal(touched.currentFileHash, baseline.fileHash);
+  await writeFile(clip, "world");
+  const [changed] = await client.preflightCheckMedia([saved]);
+  assert.equal(changed.status, "changed");
+  assert.equal(changed.confirmedByHash, true);
+  assert.equal(changed.currentFileHash, await client.hashFile(clip));
+  assert.equal(existsSync(client.databasePath()), false);
+});
+
+test("indexed relink searches only the selected subtree, verifies live files and preserves ties", async t => {
+  const { client, root } = await fixture(t);
+  const folder = path.join(root, "gallery");
+  const searchRoot = path.join(folder, "set");
+  const file = path.join(searchRoot, "one", "Intro.mp4");
+  for (const dir of ["one", "two", "three", "build", "node_modules"]) {
+    await mkdir(path.join(searchRoot, dir), { recursive: true });
+    await writeFile(path.join(searchRoot, dir, dir === "three" ? "INTRO.mp4" : "Intro.mp4"),
+      dir === "two" ? "world" : "hello");
+  }
+  await writeFile(path.join(folder, "Intro.mp4"), "hello");
+  await client.addFiles([file]);
+  const source = await client.addSource(folder);
+  await client.scanSource(source.id);
+  const progress = [];
+  const originalPath = "C:\\old\\Intro.mp4";
+  const item = { originalPath, sizeBytes: 5, fileHash: "9555E8555C62DCFD", fileHashAlg: "xxh3-64" };
+  const result = await client.findRelinkMatches({
+    searchRoot,
+    missingItems: [
+      { index: 7, ...item },
+      { index: 4, originalPath },
+      { index: 5, originalName: "Intro.mp4", sizeBytes: 6 },
+      { index: 2, path: "/old/not-here.mp4" },
+      { index: 1, ...item, fileHash: "0000000000000000" },
+    ],
+  }, { onProgress: p => progress.push(p.scannedFiles) });
+  assert.deepEqual(progress, [0], "complete indexed folder needs no directory walk");
+  assert.deepEqual(result.matches, [{
+    index: 7, path: file, originalPath, sizeBytes: 5, modifiedTime: (await stat(file)).mtime.toISOString(),
+    fileHash: "9555e8555c62dcfd", fileHashAlg: "xxh3-64",
+  }]);
+  assert.deepEqual(result.unresolved, [
+    { index: 4, name: "Intro.mp4", reason: "ambiguous", candidateCount: 3 },
+    { index: 5, name: "Intro.mp4", reason: "metadata-mismatch" },
+    { index: 2, name: "not-here.mp4", reason: "not-found" },
+    { index: 1, name: "Intro.mp4", reason: "metadata-mismatch" },
+  ]);
+
+  // The old rows still point at the old files before the watcher's rescan.
+  const moved = path.join(searchRoot, "new", "Intro.mp4");
+  await mkdir(path.dirname(moved));
+  await rename(file, moved);
+  await writeFile(file, "world");
+  const after = await client.findRelinkMatches({ searchRoot, missingItems: [{ index: 7, ...item }] });
+  assert.equal(after.matches[0].path, moved);
+});
+
+test("relink walks unindexed and hidden folders, ignores links and excluded directories and reports progress", async t => {
+  const { client, root } = await fixture(t);
+  const searchRoot = path.join(root, "search");
+  const hidden = path.join(searchRoot, ".slides");
+  await mkdir(hidden, { recursive: true });
+  const file = path.join(hidden, "Hymn.custom");
+  await writeFile(file, "hello");
+  for (const name of [".git", "node_modules", "derived", "dist", "build", ".cache", ".config"]) {
+    await mkdir(path.join(searchRoot, name));
+    await writeFile(path.join(searchRoot, name, "Hymn.custom"), "hello");
+  }
+  if (process.platform !== "win32") {
+    await symlink(searchRoot, path.join(hidden, "loop"));
+    await symlink(file, path.join(searchRoot, "Hymn.custom"));
+  }
+  const added = path.join(searchRoot, "song.mp3");
+  await writeFile(added, "hello");
+  await client.addFiles([added]);
+  await writeFile(path.join(hidden, "song.mp3"), "hello");
+  const song = { index: 0, name: "song.mp3" };
+  const partial = await client.findRelinkMatches({ searchRoot, missingItems: [song] });
+  assert.equal(partial.unresolved[0].reason, "ambiguous", "Added Files cannot rule out an unindexed duplicate");
+  const source = await client.addSource(searchRoot);
+  await client.scanSource(source.id);
+  const indexed = await client.findRelinkMatches({ searchRoot, missingItems: [song] });
+  assert.deepEqual(indexed, partial, "a hidden directory also requires a full search");
+
+  for (let i = 0; i < 4; i++) {
+    const dir = path.join(searchRoot, String(i));
+    await mkdir(dir);
+    await Promise.all(Array.from({ length: 51 }, (_, j) => writeFile(path.join(dir, String(j)), "")));
+  }
+  const progress = [];
+  const result = await client.findRelinkMatches({
+    searchRoot, missingItems: [{ index: 1, path: "/old/hymn.CUSTOM" }, song],
+  }, { onProgress: p => progress.push(p.scannedFiles) });
+  assert.deepEqual(result.matches, [{
+    index: 1, path: file, sizeBytes: 5, modifiedTime: (await stat(file)).mtime.toISOString(),
+  }]);
+  assert.deepEqual(result.unresolved, [{ index: 0, name: "song.mp3", reason: "ambiguous", candidateCount: 2 }]);
+  assert.equal(progress.at(-1), 207);
+  assert.ok(progress.length >= 2 && progress.every((n, i) => !i || n > progress[i - 1]));
+});
+
+test("the service accepts relink cancellation immediately and continues serving other requests", async t => {
+  const { client, root } = await fixture(t);
+  const clip = path.join(root, "clip.mp4");
+  await writeFile(clip, "");
+  await truncate(clip, 64 * 1024 * 1024);
+  await client.ensureStarted();
+  const request = client.request("media.relink", [{
+    searchRoot: root,
+    missingItems: [{ index: 0, name: "clip.mp4", fileHash: "9555e8555c62dcfd", fileHashAlg: "xxh3-64" }],
+  }], 5000);
+  const [id] = client.pending.keys();
+  client.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "$/cancelRequest", params: { id } }) + "\n");
+  await assert.rejects(request, { code: -32800 });
+  assert.equal((await client.preflightCheckMedia([{ path: clip }]))[0].status, "unverifiable");
+});
