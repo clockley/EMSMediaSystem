@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 
+import { MediaLibraryRpcClient } from "../src/main-process/media-library-rpc-client.mjs";
 import { MediaWatcher } from "../src/main-process/media-watcher.mjs";
 import { createMediaWatchIdentityRegistry } from "../src/shared/media-watch-identity.mjs";
 import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
@@ -28,8 +29,7 @@ function functionSource(source, startMarker, endMarker) {
 test("MediaWatcher notifies renderer when stabilizing check settles unchanged and clears Updating state", () => {
   const sent = [];
   const watcher = new MediaWatcher({
-    app: { isPackaged: false },
-    devRoot: "/tmp",
+    client: new MediaLibraryRpcClient(),
     sendToRenderer: (channel, payload) => sent.push([channel, payload]),
   });
   const registry = createMediaWatchIdentityRegistry();
@@ -127,8 +127,7 @@ test("MediaWatcher notifies renderer when stabilizing check settles unchanged an
 test("MediaWatcher truncates fractional fs.stat mtimeMs values for sidecar watch.set and metadata comparison", async () => {
   const sent = [];
   const watcher = new MediaWatcher({
-    app: { isPackaged: false },
-    devRoot: "/tmp",
+    client: new MediaLibraryRpcClient(),
     sendToRenderer: (channel, payload) => sent.push([channel, payload]),
   });
   let recordedCalls = [];
@@ -386,7 +385,7 @@ test("media-playback-ended overlapping a failed slipstream still closes or advan
 });
 
 test("watcher ready waits for the first handshake even after the child is assigned", async () => {
-  const client = new MediaWatcher({}).sidecar;
+  const client = new MediaLibraryRpcClient();
   const gate = Promise.withResolvers();
   client.start = async () => {
     client.child = { exitCode: null };

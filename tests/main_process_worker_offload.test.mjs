@@ -16,41 +16,23 @@ import {
 } from "../src/main-process/mp4-sync-fix.mjs";
 import settings from "../src/main-process/settings.mjs";
 import { createMainWorkerClient } from "../src/main-process/worker-client.mjs";
+import { hostedWorker } from "./fixtures/project-worker.mjs";
 import { buildMp4 } from "./fixtures/synthetic-mp4.mjs";
 
 const PROJECT_GUID = "11111111-1111-4111-8111-111111111111";
 
-function createThreadBackedMainWorkerClient(themesRootDir, drafts = []) {
-  const workerPath = new URL("../src/main-process/worker.mjs", import.meta.url);
-  return createMainWorkerClient({
-    spawnWorker: ({ env }) => new Worker(workerPath, { env }),
-    getEnv: () => ({
-      ...process.env,
-      EMS_IS_PACKAGED: "0",
-    }),
-    onHostRequest(action) {
-      assert.equal(action, "themeLibraryContext");
-      return { rootDir: themesRootDir, drafts };
-    },
-  });
-}
-
 test("worker.mjs handles off-thread project save/load, background audio import, cleanup, and staging", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-main-worker-test-"));
-  const client = createThreadBackedMainWorkerClient();
-  t.after(async () => {
-    await client.close();
-    await rm(root, { recursive: true, force: true });
-  });
-
   const clipPath = path.join(root, "intro.mp4");
   const audioPath = path.join(root, "pad.ogg");
   const projectPath = path.join(root, "service.emproj");
   const stagingDir = path.join(root, "staging");
+  const { client, mediaLibrary } = hostedWorker(t, stagingDir);
+  t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(clipPath, "intro-video-bytes", "utf8");
   await writeFile(audioPath, "ambient-pad-bytes", "utf8");
 
-  const clipHash = await client.call("hashMediaFile", { filePath: clipPath });
+  const clipHash = await mediaLibrary.hashFile(clipPath);
 
   // Save packed .emproj from serialized JSON string (JSON.parse off main thread)
   await assert.rejects(
@@ -61,6 +43,7 @@ test("worker.mjs handles off-thread project save/load, background audio import, 
     /Project data is invalid JSON/,
   );
 
+  const hashes = t.mock.method(mediaLibrary, "hashFile");
   const saved = await client.call("saveEmprojSnapshot", {
     projectPath,
     serializedSnapshot: JSON.stringify({
@@ -72,6 +55,8 @@ test("worker.mjs handles off-thread project save/load, background audio import, 
     options: { packMedia: true, stagingDir },
   });
   assert.equal(saved.ok, true);
+  assert.equal(hashes.mock.callCount(), 1);
+  assert.equal(await hashes.mock.calls[0].result, clipHash);
   assert.equal(saved.projectGuid, PROJECT_GUID);
   assert.equal(saved.mediaQueue.length, 1);
 
@@ -199,23 +184,14 @@ test("settings.flush serializes concurrent async writes without losing in-flight
 test("worker crash recovery preserves packed extracted roots, unsaved staging cleanup, and session isolation", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-worker-recovery-"));
   let currentThread = null;
-  const workerPath = new URL("../src/main-process/worker.mjs", import.meta.url);
-  const client = createMainWorkerClient({
-    spawnWorker: ({ env }) => {
-      currentThread = new Worker(workerPath, { env });
-      return currentThread;
-    },
-    getEnv: () => ({ ...process.env, EMS_IS_PACKAGED: "0" }),
-  });
-  t.after(async () => {
-    await client.close();
-    await rm(root, { recursive: true, force: true });
-  });
-
   const clipPath = path.join(root, "clip.mp4");
   const audioPath = path.join(root, "music.ogg");
   const projectPath = path.join(root, "packed.emproj");
   const stagingDir = path.join(root, "staging");
+  const { client, mediaLibrary } = hostedWorker(t, stagingDir, {
+    onWorker(worker) { currentThread = worker; },
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
   const unsavedGuid = "22222222-2222-4222-8222-222222222222";
   await writeFile(clipPath, "video-bytes", "utf8");
   await writeFile(audioPath, "audio-bytes", "utf8");
@@ -231,7 +207,7 @@ test("worker crash recovery preserves packed extracted roots, unsaved staging cl
   assert.equal((await stat(loaded.extractedRoot)).isDirectory(), true);
 
   // Stage an unsaved project's media snapshot in worker #1
-  const clipHash = await client.call("hashMediaFile", { filePath: clipPath });
+  const clipHash = await mediaLibrary.hashFile(clipPath);
   const stagedPath = await client.call("ensureStagedMediaFile", {
     sourcePath: clipPath,
     snapshotId: clipHash,
@@ -427,11 +403,8 @@ test("permanent worker shutdown blocks late calls even after the worker exits", 
 
 test("the autosave worker retains session identity and selection across omitted cues", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-navigation-test-"));
-  const client = createThreadBackedMainWorkerClient();
-  t.after(async () => {
-    await client.close();
-    await rm(root, { recursive: true, force: true });
-  });
+  const { client } = hostedWorker(t, path.join(root, "staging"));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const token = "navigation";
   const filePath = path.join(root, "autosave.emproj");
   const state = {
@@ -460,11 +433,8 @@ async function themeWorkerFixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-theme-worker-"));
   const themesDir = path.join(root, "themes");
   const drafts = [];
-  const client = createThreadBackedMainWorkerClient(themesDir, drafts);
-  t.after(async () => {
-    await client.close();
-    await rm(root, { recursive: true, force: true });
-  });
+  const { client } = hostedWorker(t, path.join(root, "staging"), { themesDir, drafts });
+  t.after(() => rm(root, { recursive: true, force: true }));
   const sourcePath = path.join(root, "bg.png");
   await writeFile(sourcePath, "theme-asset-bytes");
   const theme = { schema: "ems.theme.v1", id: "worker_theme", name: "Worker Theme", profiles: {}, assets: [] };
@@ -565,33 +535,33 @@ test("the worker keeps the built-in theme immutable and supports making an edita
   assert.equal((await client.call("listThemes"))[0].id, copy.id);
 });
 
-test("production worker routes hashes to its host and drains blocked requests on shutdown", { timeout: 5000 }, async t => {
+test("worker routes staging to its host and drains blocked requests on shutdown", { timeout: 5000 }, async t => {
   const entered = Promise.withResolvers();
   const never = new Promise(() => {});
   const calls = [];
   let exit;
   const client = createMainWorkerClient({
     spawnWorker() {
-      const worker = new Worker(new URL("../src/main-process/worker.mjs", import.meta.url), {
-        env: { ...process.env, EMS_HOST_HASHER: "1" },
-      });
+      const worker = new Worker(new URL("../src/main-process/worker.mjs", import.meta.url));
       worker.once("exit", code => { exit = code; });
       return worker;
     },
     onHostRequest(action, payload) {
-      calls.push([action, payload.filePath]);
-      if (calls.length === 1) return "1234567890abcdef";
+      calls.push([action, payload]);
+      if (calls.length === 1) return "/staging/1234567890abcdef.mp4";
       if (calls.length === 2) throw Object.assign(new Error("read failed"), { code: "ENOENT" });
       entered.resolve();
       return never;
     },
   });
   t.after(() => client.close());
-  const hash = () => client.call("hashMediaFile", { filePath: "/example.mp4" });
-  assert.equal(await hash(), "1234567890abcdef");
-  assert.deepEqual(calls, [["hashMediaFile", "/example.mp4"]]);
-  await assert.rejects(hash(), { code: "ENOENT" });
-  const rejected = assert.rejects(hash(), /shutting down/);
+  const sourcePath = "/example.mp4";
+  const snapshotId = "1234567890abcdef";
+  const stage = () => client.call("ensureStagedMediaFile", { sourcePath, snapshotId, stagingDir: "/staging" });
+  assert.equal(await stage(), "/staging/1234567890abcdef.mp4");
+  assert.deepEqual(calls, [["ensureStagedMediaFile", { sourcePath, snapshotId }]]);
+  await assert.rejects(stage(), { code: "ENOENT" });
+  const rejected = assert.rejects(stage(), /shutting down/);
   await entered.promise;
   await client.close({ permanent: true });
   await rejected;

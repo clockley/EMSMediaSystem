@@ -9,17 +9,12 @@ the Free Software Foundation, either version 3 of the License, or
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { MediaLibraryRpcClient, mediaLibraryBinaryName } from "./media-library-rpc-client.mjs";
 
 const WATCH_DEBOUNCE_MS = 300;
 const WATCH_STABILITY_INTERVAL_MS = 500;
 const WATCH_STABILITY_SAMPLES = 3;
 const WATCH_MAX_STABILITY_POLLS = 20;
 const WATCH_POLL_INTERVAL_MS = 5000;
-
-export function mediaWatcherBinaryName(platform = process.platform, arch = process.arch) {
-  return mediaLibraryBinaryName(platform, arch);
-}
 
 function normalizeLocalPath(filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) return "";
@@ -56,7 +51,7 @@ function sidecarWatchOptions() {
 }
 
 export class MediaWatcher {
-  constructor({ app, devRoot, sendToRenderer, client = null }) {
+  constructor({ client, sendToRenderer }) {
     this.sendToRenderer =
       typeof sendToRenderer === "function" ? sendToRenderer : () => {};
     this.itemsByPath = new Map();
@@ -64,23 +59,13 @@ export class MediaWatcher {
     this.syncRevision = 0;
     this.syncChain = Promise.resolve();
     this.closed = false;
-    this.sharedClient = Boolean(client);
+    this.sidecar = client;
     const onEvent = (payload) => this.handleSidecarChanged(payload);
     const onError = (payload) => {
       const detail = payload?.dir ? `${payload.dir}: ${payload.error}` : payload?.error;
       console.error(`[media-watcher] Sidecar watch error: ${detail || "unknown error"}`);
     };
-    if (client) {
-      this.sidecar = client;
-      this.sidecar.setWatchHandlers?.({ onEvent, onError });
-    } else {
-      this.sidecar = new MediaLibraryRpcClient({
-        app,
-        devRoot,
-        onWatchEvent: onEvent,
-        onWatchError: onError,
-      });
-    }
+    client.setWatchHandlers({ onEvent, onError });
   }
 
   async sync(items) {
@@ -142,21 +127,13 @@ export class MediaWatcher {
     }
   }
 
-  async hashFile(filePath) {
-    if (this.closed) throw new Error("Media watcher closed");
-    return this.sidecar.hashFile(filePath);
-  }
-
   closeAll() {
+    if (this.closed) return;
     this.closed = true;
     this.syncRevision++;
     this.resetLocalState();
-    if (this.sharedClient) {
-      this.sidecar.setWatchHandlers?.({ onEvent: null, onError: null });
-      void this.sidecar.clearWatches?.().catch(() => {});
-    } else {
-      this.sidecar.close?.();
-    }
+    this.sidecar.setWatchHandlers({});
+    void this.sidecar.clearWatches().catch(() => {});
   }
 
   resetLocalState() {

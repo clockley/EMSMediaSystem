@@ -56,12 +56,12 @@ async function fixture(t) {
   return { client, root, events, changes };
 }
 
-async function until(check, timeout = 5000) {
+async function until(check, timeout = 5000, interval = 15) {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     const result = await check();
     if (result) return result;
-    await delay(15);
+    await delay(interval);
   }
   assert.fail("condition did not become true");
 }
@@ -230,9 +230,13 @@ test(
     execFileSync("mkfifo", [pipe]);
     await Promise.all([
       assert.rejects(client.hashFile(pipe), /regular file/),
+      assert.rejects(client.ensureStagedMediaFile({
+        stagingDir: root, sourcePath: pipe, snapshotId: "0123456789abcdef",
+      }), /regular file/),
       client.watchReady(),
       client.ready(),
     ]);
+    assert.deepEqual(await client.checkMediaPathsExist([pipe]), [false]);
   },
 );
 
@@ -807,6 +811,24 @@ test(
   },
 );
 
+test("thumbnail requests cannot mix a stale library identity with new bytes", async t => {
+  const { client, root } = await fixture(t);
+  const file = path.join(root, "preview.svg");
+  await writeFile(file, "<svg>before</svg>");
+  const [item] = await client.addFiles([file]);
+  const request = { itemId: item.id, contentIdentity: item.contentIdentity };
+  await writeFile(file, "<svg>after</svg>");
+  assert.equal((await client.thumbnail(request)).code, "unavailable");
+  assert.deepEqual(await readdir(client.thumbnailCachePath()), []);
+  await client.scanSource("added-files");
+  assert.equal((await client.thumbnail(request)).code, "unavailable");
+  const current = await client.getItem(item.id);
+  const thumb = await client.thumbnail({ ...request, contentIdentity: current.contentIdentity });
+  assert.equal(await readFile(thumb.output, "utf8"), "<svg>after</svg>");
+  await writeFile(file, "<svg>new version</svg>");
+  assert.equal((await client.thumbnail({ itemId: item.id })).code, "unavailable");
+});
+
 test("a rescan invalidates same-length image edits with restored write times", async (t) => {
   const { client, root } = await fixture(t);
   const dir = path.join(root, "images");
@@ -867,6 +889,135 @@ test(
   },
 );
 
+test("path batches check live regular files in order without hashing or opening SQLite", async t => {
+  const { client, root } = await fixture(t);
+  const file = path.join(root, "unindexed");
+  const other = path.join(root, "next.mp4");
+  await writeFile(file, "");
+  const paths = [file, root, other, "", null, file + "\0suffix", file];
+  assert.deepEqual(await client.checkMediaPathsExist(paths), [true, false, false, false, false, false, true]);
+  await rename(file, other);
+  assert.deepEqual(await client.checkMediaPathsExist(paths), [false, false, true, false, false, false, false]);
+  assert.deepEqual(await client.checkMediaPathsExist([]), []);
+  const invalid = { path: other + "\0suffix" };
+  assert.deepEqual(await client.computeMediaBaselines([invalid]), [{ ...invalid, baseline: null }]);
+  assert.deepEqual(await client.preflightCheckMedia([invalid]), [{ ...invalid, status: "missing" }]);
+  assert.equal(existsSync(client.databasePath()), false);
+});
+
+// Observe the actual read instead of sleeping for an assumed disk speed.
+async function waitForOpenFile(client, file) {
+  const fds = "/proc/" + client.child.pid + "/fd";
+  await until(async () => {
+    const files = await Promise.all((await readdir(fds)).map(fd => readlink(path.join(fds, fd)).catch(() => "")));
+    return files.includes(file);
+  }, 5000, 1);
+}
+
+test("preflight retries a path replaced while its previous inode is open", { skip: process.platform !== "linux" }, async t => {
+  const { client, root } = await fixture(t);
+  const file = path.join(root, "clip.mp4");
+  const replacement = file + ".new";
+  await writeFile(file, "");
+  await truncate(file, 256 * 1024 * 1024);
+  await writeFile(replacement, "changed");
+  const fileHash = await client.hashFile(file);
+  const pending = client.preflightCheckMedia([{
+    path: file, modifiedTime: "drift", fileHash, fileHashAlg: "xxh3-64",
+  }]);
+  await waitForOpenFile(client, file);
+  await rename(replacement, file);
+  const [result] = await pending;
+  assert.equal(result.status, "changed");
+  assert.equal(result.currentSizeBytes, 7);
+  assert.equal(result.currentFileHash, await client.hashFile(file));
+});
+
+test("staged lookup reports a miss if the file disappears during verification", { skip: process.platform !== "linux" }, async t => {
+  const { client, root } = await fixture(t);
+  const snapshotId = "0123456789abcdef";
+  const file = path.join(root, snapshotId + ".mp4");
+  await writeFile(file, "");
+  await truncate(file, 128 * 1024 * 1024);
+  await client.ensureStarted();
+  const lookup = client.statStagedMediaFile({ sourcePath: "song.mp4", stagingDir: root, snapshotId });
+  await waitForOpenFile(client, file);
+  await rm(file);
+  assert.equal(await lookup, null);
+});
+
+test("a competing publisher cannot win a staged filename with different bytes", { skip: process.platform !== "linux" }, async t => {
+  const { client, root } = await fixture(t);
+  const sourcePath = path.join(root, "source.mp4");
+  await writeFile(sourcePath, "");
+  await truncate(sourcePath, 128 * 1024 * 1024);
+  const snapshotId = await client.hashFile(sourcePath);
+  const destination = path.join(root, snapshotId + ".mp4");
+  const request = { sourcePath, snapshotId, stagingDir: root };
+  const staging = client.ensureStagedMediaFile(request);
+  await until(async () => (await readdir(root)).some(name => name.startsWith(".ems-stage-")), 5000, 1);
+  await writeFile(destination, "different", { flag: "wx" });
+  await assert.rejects(staging, /Conflicting staged snapshot/);
+  assert.equal(await client.statStagedMediaFile(request), null);
+  await assert.rejects(client.ensureStagedMediaFile(request), /Conflicting staged snapshot/);
+  assert.equal(await readFile(destination, "utf8"), "different");
+  assert.ok(!(await readdir(root)).some(name => name.startsWith(".ems-stage-")));
+});
+
+test("staging verifies new copies before publication and reuses pins without the original", async t => {
+  const { client, root } = await fixture(t);
+  const stagingDir = path.join(root, "staging");
+  const sourcePath = path.join(root, "clip.Final.MP4");
+  const snapshotId = "9555e8555c62dcfd";
+  const request = { stagingDir, sourcePath, snapshotId };
+  const staged = path.join(stagingDir, snapshotId + ".mp4");
+  await writeFile(sourcePath, "wrong");
+  await assert.rejects(client.ensureStagedMediaFile(request), /source changed/);
+  assert.equal(await client.statStagedMediaFile(request), null);
+  assert.equal(await client.probeMediaStaging(stagingDir), true);
+  assert.deepEqual(await readdir(stagingDir), []);
+
+  await writeFile(sourcePath, "hello");
+  assert.equal(await client.ensureStagedMediaFile({ ...request, snapshotId: snapshotId.toUpperCase() }), staged);
+  await writeFile(sourcePath, "world");
+  assert.equal(await readFile(staged, "utf8"), "hello");
+  await rm(sourcePath);
+  assert.equal(await client.ensureStagedMediaFile(request), staged);
+  const info = await stat(staged);
+  assert.deepEqual(await client.statStagedMediaFile(request), {
+    stagedPath: staged, info: { size: 5, mtimeMs: info.mtimeMs },
+  });
+  assert.deepEqual(await readdir(stagingDir), [path.basename(staged)]);
+  await writeFile(staged, "wrong");
+  await utimes(staged, info.atime, info.mtime);
+  assert.equal(await client.statStagedMediaFile(request), null);
+  assert.equal(existsSync(client.databasePath()), false);
+});
+
+test("staging deletes only eligible snapshot names in the staging directory", async t => {
+  const { client, root } = await fixture(t);
+  const stagingDir = path.join(root, "staging");
+  const first = "9555e8555c62dcfd";
+  const second = "0123456789abcdef";
+  const names = [first, first.toUpperCase() + ".mp4", first + ".wav", second + ".mp3"];
+  const keep = ["staging-index.json", first + ".mp4.tmp", "1111111111111111.mp4", "notes"];
+  const probe = ".ems-reflink-probe-abandoned";
+  const folder = path.join(stagingDir, second + ".folder");
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(folder, first), "nested");
+  for (const name of [...names, ...keep, probe]) await writeFile(path.join(stagingDir, name), "file");
+  await assert.rejects(client.callRaw("staging.ensure", [{
+    stagingDir, fileName: first + ".x/escape", sourcePath: path.join(stagingDir, first),
+  }]), /Invalid staged snapshot name/);
+  await assert.rejects(client.deleteStagedSnapshots({ stagingDir, snapshotIds: [first, "../notes"] }), /Invalid/);
+  assert.equal(await readFile(path.join(stagingDir, first), "utf8"), "file");
+  await client.deleteStagedSnapshots({ stagingDir, snapshotIds: [first, second, first] });
+  assert.deepEqual((await readdir(stagingDir)).sort(), [...keep, probe, path.basename(folder)].sort());
+  await client.deleteStagedSnapshots({ stagingDir, snapshotIds: [], removeProbes: true });
+  assert.deepEqual((await readdir(stagingDir)).sort(), [...keep, path.basename(folder)].sort());
+  assert.equal(await readFile(path.join(folder, first), "utf8"), "nested");
+});
+
 test("media batches retain queue order, Node timestamps and XXH3 preflight decisions without opening SQLite", async t => {
   const { client, root } = await fixture(t);
   const clip = path.join(root, "intro.mp4");
@@ -879,6 +1030,7 @@ test("media batches retain queue order, Node timestamps and XXH3 preflight decis
   const baseline = {
     sizeBytes: 5, modifiedTime: info.mtime.toISOString(), fileHash: "9555e8555c62dcfd", fileHashAlg: "xxh3-64",
   };
+  assert.deepEqual(await client.computeMediaVersion(clip), { ...baseline, mtimeMs: info.mtimeMs });
   const skipped = [remote, "bible://1", "song://1", missing, root];
   assert.deepEqual(await client.computeMediaBaselines([
     { path: token, fsPath: clip },

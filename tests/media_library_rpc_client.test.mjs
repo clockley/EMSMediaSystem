@@ -16,6 +16,21 @@ test("media library sidecar names are platform-specific", () => {
   assert.throws(() => mediaLibraryBinaryName("darwin", "x64"), /Unsupported/);
 });
 
+test("the worker can only request approved media operations in the host staging directory", async t => {
+  const client = new MediaLibraryRpcClient();
+  const request = t.mock.method(client, "callRaw", async method =>
+    method === "hash.file" ? "9555e8555c62dcfd" : true);
+  const root = () => "/profile/staging";
+  assert.equal(await client.handleWorkerRequest("hashMediaFile", { filePath: "/media.mp4" }, root), "9555e8555c62dcfd");
+  assert.deepEqual(request.mock.calls[0].arguments.slice(0, 2), ["hash.file", [{ filePath: "/media.mp4" }]]);
+  const snapshotIds = ["9555e8555c62dcfd"];
+  await client.handleWorkerRequest("deleteStagedSnapshots", { stagingDir: "/elsewhere", snapshotIds }, root);
+  assert.deepEqual(request.mock.calls[1].arguments.slice(0, 2), [
+    "staging.delete", [{ stagingDir: root(), snapshotIds, removeProbes: false }],
+  ]);
+  assert.throws(() => client.handleWorkerRequest("close", {}, root), /Unknown worker host request/);
+});
+
 for (const Client of [SongsRpcClient, MediaLibraryRpcClient]) {
   test(`${Client.name} preserves multibyte characters split across stdout chunks`, async t => {
     const root = await mkdtemp(path.join(tmpdir(), "ems-rpc-chunks-"));

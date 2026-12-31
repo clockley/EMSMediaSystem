@@ -31,7 +31,7 @@ EMS isolates database, media indexing, rendering, credential storage, and remote
 
 ### Electron utility processes
 
-The project worker imports and exports theme packs. When project saving or staging needs a media hash, the worker requests it through the main process. Main sends baseline, preflight and relink batches directly to the shared media library sidecar, which hashes files locally.
+The project worker imports and exports theme packs and serializes staging index changes. It requests project hashes and staging file operations through the main process. Main sends path checks, baseline, preflight and relink batches directly to the shared media library sidecar.
 
 The YouTube worker owns network requests. It runs each extracted player script in a fresh QuickJS WebAssembly runtime without host bindings. Main validates playback URLs and reconstructs segment redirects from the original Google Video URL and the returned token.
 
@@ -79,7 +79,8 @@ The `staging-index.json` file is a registry that tracks media assets staged in a
 - **Structure**:
   - `projects`: Maps project GUIDs to an array of snapshot IDs (hashes of the media files they use).
   - `snapshots`: Maps each snapshot ID (XXH3 hash) to a reference count (`refCount`) and the projects protecting it.
-- When an asset's reference count drops to zero, the staging index marks it as an orphan, and it is safely deleted from disk to reclaim space.
+- The worker tracks the autosave slot separately from the saved project. It registers a new snapshot after the F# sidecar verifies the copy's XXH3-64 digest and publishes it in the staging directory.
+- The JavaScript index determines which IDs have no references, protection or recovery holds. Once the index is saved, the worker sends those IDs to the sidecar for deletion in one directory scan.
 
 ## 6. Cloud Services (`cloud/`)
 Cloudflare Workers and static sites supporting the `ems.church` ecosystem:

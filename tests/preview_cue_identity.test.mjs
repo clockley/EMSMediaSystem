@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { normalizeSnapshotId } from "../src/main-process/staging-index.mjs";
+import { baselineFileHashFields } from "../src/shared/media-file-hash.mjs";
 import { mediaSourceAsLocalPath, pathToMediaUrl } from "../src/shared/app-media-utils.mjs";
 
 const presentationPlayback = await readFile(
@@ -663,54 +665,41 @@ test("resolveQueueItemMediaPath and mediaReadPayloadForPath avoid full-file re-p
   );
 });
 
-test("pinMediaSource reuses intact staged snapshot before hashing the full source file", async () => {
+function pinFixture(overrides) {
   const pinFn = functionSource(
     mainProcess,
-    "async function pinMediaSource(",
+    "function activePinnedSnapshotId(",
     "async function resolveStagedMediaPath(",
   );
-  let hashCalls = 0;
-  const registered = [];
-  const context = vm.createContext({
+  const full = { tier: "full", reason: null, filesystem: "btrfs", stagingDir: "/staging" };
+  return vm.runInNewContext(`${pinFn}\npinMediaSource`, {
     activeProjectPath: "/proj/show.emproj",
     activeProjectGuid: "guid-1",
     startMediaStagingMaintenanceOnStartup: () => Promise.resolve(),
     isRemoteMediaPath: () => false,
     isVirtualMediaPath: () => false,
     localFileSystemPathFromMediaPath: (p) => p,
-    liveSourceModeForPin: (ls) => (ls?.mode === "packaged" ? "packaged" : "linked"),
-    requestedLiveSourceStrategy: (_p, _t, ls) => (ls?.mode === "packaged" ? "reference" : "snapshot"),
     normalizeProjectGuid: (g) => g || "",
-    activePinnedSnapshotId: (ls) => (ls?.snapshotId || "").toLowerCase(),
-    getSessionMediaStagingCapability: async () => ({
-      tier: "full",
-      reason: null,
-      filesystem: "btrfs",
-      stagingDir: "/staging",
-    }),
-    stagedSnapshotFileExists: async (_dir, _src, snapshotId) => ({
-      stagedPath: `/staging/${snapshotId}.pptx`,
-      info: { mtimeMs: 1234, size: 999999999 },
-    }),
-    registerSessionStagedSnapshot: async (guid, path, id) => registered.push({ guid, path, id }),
+    normalizeSnapshotId,
+    baselineFileHashFields,
+    getSessionMediaStagingCapability: async () => full,
+    getItemMediaStagingCapability: async () => full,
+    ...overrides,
+  });
+}
+
+test("pinMediaSource reuses intact staged snapshot before hashing the full source file", async () => {
+  const registered = [];
+  const pinMediaSource = pinFixture({
     verifyAndRegisterStagedSnapshot: async (guid, path, _src, snapshotId) => {
       registered.push({ guid, path, id: snapshotId });
       return {
         stagedPath: `/staging/${snapshotId}.pptx`,
-        info: { mtimeMs: 1234, size: 999999999 },
+        info: { mtimeMs: 4321, size: 999999999 },
       };
     },
-    buildLinkedSnapshotPinResult: (rawPath, _src, snapshotId, _cap, opts) => ({
-      path: rawPath,
-      resolvedPath: opts.resolvedPath,
-      liveSource: { snapshotId, stagingTier: "full", strategy: "snapshot" },
-    }),
-    computeMediaVersion: async () => {
-      hashCalls += 1;
-      throw new Error("computeMediaVersion should not run when staged snapshot is intact");
-    },
+    mediaLibrary: { computeMediaVersion() { assert.fail("original is offline"); } },
   });
-  const pinMediaSource = vm.runInContext(`${pinFn}\npinMediaSource`, context);
   const result = await pinMediaSource({
     path: "/decks/huge.pptx",
     type: "pptx",
@@ -721,12 +710,54 @@ test("pinMediaSource reuses intact staged snapshot before hashing the full sourc
       stagingTier: "full",
       snapshotId: "abcdef0123456789",
       pinnedMtimeMs: 1234,
-      pinnedSizeBytes: 999999999,
     },
   });
-  assert.equal(hashCalls, 0);
   assert.equal(result.resolvedPath, "/staging/abcdef0123456789.pptx");
+  assert.equal(result.sizeBytes, 999999999);
+  assert.equal(result.modifiedTime, new Date(1234).toISOString());
   assert.deepEqual(registered, [{ guid: "guid-1", path: "/proj/show.emproj", id: "abcdef0123456789" }]);
+});
+
+test("a missing pin is checked once, then restaged from the current file version", async () => {
+  const snapshotId = "abcdef0123456789";
+  const previousSnapshotId = "1234567890abcdef";
+  const liveSource = { stagingTier: "full", snapshotId, previousSnapshotId };
+  for (const fileHash of [snapshotId, "aaaaaaaaaaaaaaaa"]) {
+    const calls = [];
+    const pin = pinFixture({
+      verifyAndRegisterStagedSnapshot: async () => { calls.push("verify"); return null; },
+      mediaLibrary: {
+        async computeMediaVersion() {
+          calls.push("hash");
+          return { fileHash, sizeBytes: 42, mtimeMs: 1234, modifiedTime: new Date(1234).toISOString() };
+        },
+      },
+      async ensureStagedMediaFile(_path, id) {
+        calls.push("stage:" + id);
+        return "/staging/" + id + ".mp4";
+      },
+    });
+    const result = await pin({ path: "/clip.mp4", liveSource, verifyStagedPin: true });
+    assert.deepEqual(calls, ["verify", "hash", "stage:" + fileHash]);
+    assert.equal(result.liveSource.snapshotId, fileHash);
+    assert.equal(result.liveSource.previousSnapshotId, fileHash === snapshotId ? previousSnapshotId : null);
+    assert.equal(result.resolvedPath, "/staging/" + fileHash + ".mp4");
+  }
+});
+
+test("a failed restage leaves the cue linked without claiming a snapshot", async () => {
+  const snapshotId = "abcdef0123456789";
+  const pin = pinFixture({
+    verifyAndRegisterStagedSnapshot: async () => null,
+    mediaLibrary: { computeMediaVersion: async () => ({ fileHash: snapshotId, sizeBytes: 123, mtimeMs: 42 }) },
+    ensureStagedMediaFile: async () => { throw Object.assign(new Error("no space"), { code: "ENOSPC" }); },
+  });
+  const result = await pin({ path: "/clip.mp4", liveSource: { stagingTier: "full", snapshotId } });
+  assert.equal(result.resolvedPath, "/clip.mp4");
+  assert.equal(result.liveSource.strategy, "reference");
+  assert.equal(result.liveSource.stagingTier, "warn-only");
+  assert.equal(result.liveSource.reason, "ENOSPC");
+  assert.equal(result.liveSource.snapshotId, null);
 });
 
 test("live detection distinguishes YouTube videos and duplicate PowerPoint cues", () => {

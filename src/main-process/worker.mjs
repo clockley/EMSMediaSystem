@@ -1,7 +1,4 @@
-import { readdir, rm, stat, mkdir, copyFile, rename } from "fs/promises";
-import { constants as fsConstants } from "fs";
 import { randomUUID } from "crypto";
-import path from "path";
 import { fileURLToPath } from "url";
 import { parentPort as threadParentPort } from "node:worker_threads";
 
@@ -22,16 +19,12 @@ import {
   autosaveStagingGuid,
   normalizeProjectGuid,
   normalizeSnapshotId,
-  snapshotIdFromStagedFilename,
-  stagedMediaPathForSnapshot,
 } from "./staging-index.mjs";
 
 import {
   configureMediaFileHasher,
-  hashMediaFile,
-  MEDIA_FILE_HASH_ALG,
+  storedFileHashFromRecord,
 } from "../shared/media-file-hash.mjs";
-import { MediaLibraryRpcClient } from "./media-library-rpc-client.mjs";
 
 import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
@@ -45,26 +38,8 @@ function postToHost(message) {
   hostPort?.postMessage(message);
 }
 
-function resolveDerivedRoot() {
-  if (typeof process.env.EMS_DERIVED_ROOT === "string" && process.env.EMS_DERIVED_ROOT.length > 0) {
-    return process.env.EMS_DERIVED_ROOT;
-  }
-  const candidate = path.resolve(import.meta.dirname, "../..");
-  if (path.basename(candidate) === "derived") {
-    return candidate;
-  }
-  return path.join(candidate, "derived");
-}
-
-const isPackaged =
-  process.env.EMS_IS_PACKAGED !== undefined
-    ? process.env.EMS_IS_PACKAGED === "1"
-    : !process.defaultApp &&
-      !import.meta.dirname.includes(`${path.sep}derived${path.sep}`) &&
-      !import.meta.dirname.includes(`${path.sep}src${path.sep}`);
-
 const pendingHostRequests = new Map();
-// Allow the media sidecar's ten-minute hash deadline to fire first.
+// Allow the media sidecar's ten-minute deadline to fire first.
 const HOST_REQUEST_TIMEOUT_MS = 610_000;
 let shuttingDown = false;
 function requestHost(action, payload) {
@@ -90,36 +65,7 @@ function requestHost(action, payload) {
   });
 }
 
-let fallbackHasherClient = null;
-function getFallbackHasherClient() {
-  if (!fallbackHasherClient) {
-    fallbackHasherClient = new MediaLibraryRpcClient({
-      app: { isPackaged },
-      devRoot: resolveDerivedRoot(),
-    });
-  }
-  return fallbackHasherClient;
-}
-function closeFallbackHasherClient() {
-  if (fallbackHasherClient) {
-    fallbackHasherClient.close();
-    fallbackHasherClient = null;
-  }
-}
-
-if (process.env.EMS_HOST_HASHER === "1") {
-  configureMediaFileHasher((filePath) => requestHost("hashMediaFile", { filePath }));
-} else {
-  configureMediaFileHasher((filePath) => getFallbackHasherClient().hashFile(filePath));
-}
-process.once("exit", () => closeFallbackHasherClient());
-process.once("SIGTERM", () => {
-  closeFallbackHasherClient();
-  process.exit(0);
-});
-process.once("disconnect", () => {
-  closeFallbackHasherClient();
-});
+configureMediaFileHasher((filePath) => requestHost("hashMediaFile", { filePath }));
 
 const workerSnapshotsById = new Map(); // snapshotSessionId -> snapshot object owning extracted temp media
 const inFlightOperations = new Set();
@@ -147,25 +93,6 @@ function localFileSystemPathFromMediaPath(filePath) {
   }
   const trimmed = filePath.trim();
   return /^file:\/\//i.test(trimmed) ? fileURLToPath(trimmed) : trimmed;
-}
-
-function mediaFileMtimeIso(info) {
-  return info.mtime instanceof Date && Number.isFinite(info.mtime.getTime())
-    ? info.mtime.toISOString()
-    : undefined;
-}
-
-async function computeMediaVersion(fsPath) {
-  const info = await stat(fsPath);
-  if (!info.isFile()) throw new Error("Media source is not a file");
-  const fileHash = await hashMediaFile(fsPath);
-  return {
-    fileHash,
-    fileHashAlg: MEDIA_FILE_HASH_ALG,
-    sizeBytes: info.size,
-    modifiedTime: mediaFileMtimeIso(info),
-    mtimeMs: info.mtimeMs,
-  };
 }
 
 // Only the control frame owns the recovery slot. Starting another upload or
@@ -294,7 +221,6 @@ function getStagingIndex(stagingDir) {
   return stagingIndexInstance;
 }
 
-const sessionStagingByProject = new Map();
 const sessionProjectPaths = new Map();
 let stagingMutationQueue = Promise.resolve();
 
@@ -318,55 +244,15 @@ function rememberSessionProject(projectGuid, projectPath) {
   sessionProjectPaths.set(guid, projectPathForStaging(projectPath));
 }
 
-async function deleteStagedSnapshotsById(stagingDir, snapshotId) {
-  const normalizedId = normalizeSnapshotId(snapshotId);
-  if (!normalizedId) return;
-  let entries = [];
+async function deleteStagedSnapshots(snapshotIds, removeProbes = false) {
+  const ids = [...new Set(snapshotIds.map(normalizeSnapshotId).filter(Boolean))];
+  if (!ids.length && !removeProbes) return;
   try {
-    entries = await readdir(stagingDir);
+    await requestHost("deleteStagedSnapshots", { snapshotIds: ids, removeProbes });
   } catch (err) {
-    if (err?.code !== "ENOENT") {
-      console.error("Failed to read media staging dir:", err);
-    }
-    return;
+    // The index is already committed. Orphan cleanup can retry on startup.
+    console.error("Failed to remove staged media files:", err);
   }
-  await Promise.all(
-    entries.map(async (entry) => {
-      if (snapshotIdFromStagedFilename(entry) !== normalizedId) return;
-      try {
-        await rm(path.join(stagingDir, entry), { force: true });
-      } catch (err) {
-        if (err?.code !== "ENOENT") {
-          console.error(`Failed to remove staged media file ${entry}:`, err);
-        }
-      }
-    }),
-  );
-}
-
-async function deleteStagedSnapshots(stagingDir, snapshotIds) {
-  const uniqueIds = new Set(
-    (Array.isArray(snapshotIds) ? snapshotIds : [])
-      .map((snapshotId) => normalizeSnapshotId(snapshotId))
-      .filter(Boolean),
-  );
-  for (const snapshotId of uniqueIds) {
-    await deleteStagedSnapshotsById(stagingDir, snapshotId);
-  }
-}
-
-async function removeReflinkProbeFiles(stagingDir) {
-  let entries = [];
-  try {
-    entries = await readdir(stagingDir);
-  } catch {
-    return;
-  }
-  await Promise.all(
-    entries
-      .filter((entry) => entry.startsWith(".ems-reflink-probe"))
-      .map((entry) => rm(path.join(stagingDir, entry), { force: true }).catch(() => {})),
-  );
 }
 
 async function maintainMediaStagingIndexOnStartup(payload) {
@@ -377,14 +263,11 @@ async function maintainMediaStagingIndexOnStartup(payload) {
   } catch (err) {
     console.error("Failed to sweep stale project extraction roots:", err);
   }
-  await mkdir(stagingDir, { recursive: true });
   const index = getStagingIndex(stagingDir);
   await index.load();
   const ghostSnapshotIds = await index.sweepGhostProjects(readEmprojProjectGuid);
-  await deleteStagedSnapshots(stagingDir, ghostSnapshotIds);
   const orphanSnapshotIds = await index.orphanSnapshotIdsOnDisk();
-  await deleteStagedSnapshots(stagingDir, orphanSnapshotIds);
-  await removeReflinkProbeFiles(stagingDir);
+  await deleteStagedSnapshots([...ghostSnapshotIds, ...orphanSnapshotIds], true);
   return { ok: true };
 }
 
@@ -402,114 +285,77 @@ function queueItemOriginalPathForStaging(item) {
   return typeof item?.path === "string" ? item.path : "";
 }
 
-async function collectProtectedStagingSnapshotIds(queue) {
-  const protectedIds = new Set();
-  if (!Array.isArray(queue)) return protectedIds;
-
+async function stagingReferences(queue, protectedSnapshotIds, detectProtected) {
+  const snapshotIds = new Set();
+  const checkOriginals = detectProtected && !Array.isArray(protectedSnapshotIds);
+  const originals = new Set();
+  const pins = [];
   for (const item of queue) {
-    const liveSource = item?.liveSource;
-    if (
-      !liveSource ||
-      liveSource.mode !== "linked" ||
-      liveSource.strategy !== "snapshot" ||
-      liveSource.stagingTier !== "full"
-    ) {
-      continue;
-    }
-    const pinnedSnapshotId = normalizeSnapshotId(
-      liveSource.pinnedFileHash || liveSource.snapshotId,
-    );
-    if (!pinnedSnapshotId) continue;
+    const live = item?.liveSource;
+    if (live?.mode !== "linked" || live.strategy !== "snapshot" || live.stagingTier !== "full") continue;
+
+    // Protect the same snapshot that playback and the index use, even if
+    // an older project's pinnedFileHash disagrees with its snapshotId.
+    const snapshotId = normalizeSnapshotId(live.snapshotId || live.pinnedFileHash);
+    const previousSnapshotId = normalizeSnapshotId(live.previousSnapshotId);
+    if (snapshotId) snapshotIds.add(snapshotId);
+    if (previousSnapshotId) snapshotIds.add(previousSnapshotId);
+    if (!checkOriginals || !snapshotId) continue;
 
     const rawPath = queueItemOriginalPathForStaging(item);
     if (!rawPath || isRemoteMediaPath(rawPath) || isVirtualMediaPath(rawPath)) continue;
+    let sourcePath = "";
+    try { sourcePath = localFileSystemPathFromMediaPath(rawPath); } catch {}
+    if (sourcePath) originals.add(sourcePath);
+    pins.push({ sourcePath, snapshotId, previousSnapshotId });
+  }
+  if (!checkOriginals) return { snapshotIds: [...snapshotIds], protectedSnapshotIds };
 
-    let sourcePath;
+  // Hash each distinct original once with the service's bounded batch workers.
+  // Only the index owner decides which current and rollback pins to protect.
+  const digests = new Map();
+  if (originals.size) {
+    const entries = Array.from(originals, path => ({ path, fsPath: path }));
     try {
-      sourcePath = localFileSystemPathFromMediaPath(rawPath);
-    } catch {
-      protectedIds.add(pinnedSnapshotId);
-      const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-      if (previousSnapshotId) protectedIds.add(previousSnapshotId);
-      continue;
-    }
-    try {
-      const version = await computeMediaVersion(sourcePath);
-      if (version.fileHash.toLowerCase() !== pinnedSnapshotId) {
-        protectedIds.add(pinnedSnapshotId);
-        const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-        if (previousSnapshotId) {
-          protectedIds.add(previousSnapshotId);
-        }
-      }
-    } catch {
-      protectedIds.add(pinnedSnapshotId);
-      const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-      if (previousSnapshotId) {
-        protectedIds.add(previousSnapshotId);
-      }
+      const results = await requestHost("computeMediaBaselines", entries);
+      for (const result of results) digests.set(result.path, storedFileHashFromRecord(result.baseline));
+    } catch (err) {
+      // A failed check cannot prove that a pin is replaceable.
+      digests.clear();
+      console.error("Failed to check staging originals:", err);
     }
   }
-  return protectedIds;
-}
-
-function collectSnapshotIdsFromQueue(queue) {
-  const ids = new Set();
-  if (!Array.isArray(queue)) return ids;
-  for (const item of queue) {
-    const liveSource = item?.liveSource;
-    if (
-      !liveSource ||
-      liveSource.mode !== "linked" ||
-      liveSource.strategy !== "snapshot" ||
-      liveSource.stagingTier !== "full"
-    ) {
-      continue;
-    }
-    const snapshotId = normalizeSnapshotId(liveSource.snapshotId || liveSource.pinnedFileHash);
-    const previousSnapshotId = normalizeSnapshotId(liveSource.previousSnapshotId);
-    if (snapshotId) ids.add(snapshotId);
-    if (previousSnapshotId) ids.add(previousSnapshotId);
+  const protectedIds = new Set();
+  for (const { sourcePath, snapshotId, previousSnapshotId } of pins) {
+    if (digests.get(sourcePath) === snapshotId) continue;
+    protectedIds.add(snapshotId);
+    if (previousSnapshotId) protectedIds.add(previousSnapshotId);
   }
-  return ids;
+  return { snapshotIds: [...snapshotIds], protectedSnapshotIds: [...protectedIds] };
 }
 
 async function reconcileStagingForProject(payload) {
   const { projectGuid, projectPath, queue, protectedSnapshotIds, detectProtected, stagingDir, activeProjectGuid, autosave = false } = payload;
   const archiveGuid = projectGuidForStaging(projectGuid, activeProjectGuid);
   if (!archiveGuid) {
-    await removeReflinkProbeFiles(stagingDir);
+    await deleteStagedSnapshots([], true);
     return { ok: true };
   }
   const resolvedPath = projectPathForStaging(projectPath);
   const guid = autosave ? autosaveStagingGuid(resolvedPath) : archiveGuid;
   const mediaQueue = Array.isArray(queue) ? queue : [];
-  const snapshotIds = collectSnapshotIdsFromQueue(mediaQueue);
-  let protectedIds = protectedSnapshotIds;
-  if (!Array.isArray(protectedIds) && detectProtected) {
-    protectedIds = [...(await collectProtectedStagingSnapshotIds(mediaQueue))];
-  }
+  const refs = await stagingReferences(mediaQueue, protectedSnapshotIds, detectProtected);
 
   if (!autosave) rememberSessionProject(guid, resolvedPath);
   const result = await getStagingIndex(stagingDir).reconcileProject({
     projectGuid: guid,
     projectPath: resolvedPath,
-    snapshotIds: [...snapshotIds],
-    protectedSnapshotIds: Array.isArray(protectedIds) ? protectedIds : undefined,
+    ...refs,
     unsaved: resolvedPath.length === 0,
     archiveGuid: autosave ? archiveGuid : undefined,
   });
 
-  if (snapshotIds.size > 0) {
-    sessionStagingByProject.set(guid, new Set(snapshotIds));
-  } else {
-    sessionStagingByProject.delete(guid);
-  }
-  if (Array.isArray(result?.eligibleSnapshotIds)) {
-    for (const snapshotId of result.eligibleSnapshotIds) {
-      await deleteStagedSnapshotsById(stagingDir, snapshotId);
-    }
-  }
+  await deleteStagedSnapshots(result.eligibleSnapshotIds);
   return { ok: true };
 }
 
@@ -555,73 +401,32 @@ async function cleanupMediaStagingDir(payload) {
   for (const guid of unsavedGuids) {
     try {
       const result = await index.removeProject(guid);
-      for (const snapshotId of result.eligibleSnapshotIds || []) {
-        await deleteStagedSnapshotsById(stagingDir, snapshotId);
-      }
+      await deleteStagedSnapshots(result.eligibleSnapshotIds);
     } catch (err) {
       console.error("Failed to remove unsaved staging refs:", guid, err);
     }
   }
-  sessionStagingByProject.clear();
   sessionProjectPaths.clear();
   return { ok: true };
 }
 
 async function ensureStagedMediaFile(payload) {
-  const { sourcePath, snapshotId, stagingDir, projectPath, projectGuid, activeProjectGuid } = payload;
-  const stagedPath = stagedMediaPathForSnapshot(
-    stagingDir,
-    sourcePath,
-    snapshotId,
-  );
-  try {
-    const existing = await stat(stagedPath);
-    if (existing.isFile()) {
-      await registerSessionStagedSnapshot({ projectGuid, projectPath, snapshotId, stagingDir, activeProjectGuid });
-      return stagedPath;
-    }
-  } catch {}
-  await mkdir(path.dirname(stagedPath), { recursive: true });
-  const tmpPath = `${stagedPath}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    await copyFile(sourcePath, tmpPath, fsConstants.COPYFILE_FICLONE);
-    const copiedHash = (await hashMediaFile(tmpPath)).toLowerCase();
-    if (copiedHash !== snapshotId.toLowerCase()) {
-      throw new Error("Media source changed while its staged snapshot was being created");
-    }
-    await rename(tmpPath, stagedPath).catch(async (err) => {
-      if (err?.code !== "EEXIST") throw err;
-    });
-  } finally {
-    await rm(tmpPath, { force: true }).catch(() => {});
-  }
-  await registerSessionStagedSnapshot({ projectGuid, projectPath, snapshotId, stagingDir, activeProjectGuid });
+  const { sourcePath } = payload;
+  const snapshotId = normalizeSnapshotId(payload.snapshotId);
+  if (!snapshotId) throw new Error("Invalid staged snapshot ID");
+  const stagedPath = await requestHost("ensureStagedMediaFile", { sourcePath, snapshotId });
+  await registerSessionStagedSnapshot(payload);
   return stagedPath;
 }
 
 async function verifyAndRegisterStagedSnapshot(payload) {
-  const { sourcePath, snapshotId, stagingDir, projectPath, projectGuid, activeProjectGuid } = payload;
-  const id = normalizeSnapshotId(snapshotId);
-  if (!id || !sourcePath || !stagingDir) return null;
-  const stagedPath = stagedMediaPathForSnapshot(stagingDir, sourcePath, id);
-  let info;
-  try {
-    info = await stat(stagedPath);
-    if (!info.isFile()) return null;
-  } catch {
-    return null;
-  }
-  await registerSessionStagedSnapshot({
-    projectGuid,
-    projectPath,
-    snapshotId: id,
-    stagingDir,
-    activeProjectGuid,
-  });
-  return {
-    stagedPath,
-    info: { size: info.size, mtimeMs: info.mtimeMs },
-  };
+  const { sourcePath, stagingDir } = payload;
+  const snapshotId = normalizeSnapshotId(payload.snapshotId);
+  if (!snapshotId || !sourcePath || !stagingDir) return null;
+  const staged = await requestHost("statStagedMediaFile", { sourcePath, snapshotId });
+  if (!staged) return null;
+  await registerSessionStagedSnapshot(payload);
+  return staged;
 }
 
 async function registerSessionStagedSnapshot(payload) {
@@ -632,12 +437,6 @@ async function registerSessionStagedSnapshot(payload) {
   if (!guid) return;
   const resolvedPath = projectPathForStaging(projectPath);
   rememberSessionProject(guid, resolvedPath);
-  let ids = sessionStagingByProject.get(guid);
-  if (!ids) {
-    ids = new Set();
-    sessionStagingByProject.set(guid, ids);
-  }
-  ids.add(id);
   await getStagingIndex(stagingDir).registerSnapshot({
     projectGuid: guid,
     projectPath: resolvedPath,
@@ -663,7 +462,6 @@ async function shutdownWorker() {
   await Promise.allSettled(
     remainingSnapshots.map((snapshot) => cleanupExtractedProjectMedia(snapshot)),
   );
-  closeFallbackHasherClient();
 }
 
 hostPort?.on("message", async (rawEvent) => {
@@ -741,9 +539,6 @@ hostPort?.on("message", async (rawEvent) => {
         case "cleanupExtractedProjectMedia":
           result = await cleanupExtractedMediaForProject(payload);
           break;
-        case "hashMediaFile":
-          result = await hashMediaFile(payload.filePath);
-          break;
         case "maintainMediaStagingIndexOnStartup":
           result = await enqueueStagingMutation(() => maintainMediaStagingIndexOnStartup(payload));
           break;
@@ -762,14 +557,6 @@ hostPort?.on("message", async (rawEvent) => {
         case "verifyAndRegisterStagedSnapshot":
           result = await enqueueStagingMutation(() => verifyAndRegisterStagedSnapshot(payload));
           break;
-        case "rememberSessionProject": {
-          const { projectGuid, projectPath } = payload;
-          result = await enqueueStagingMutation(() => {
-            rememberSessionProject(projectGuid, projectPath);
-            return { ok: true };
-          });
-          break;
-        }
         case "removeProjectsAtPathExcept": {
           const { projectPath, activeProjectGuid, stagingDir } = payload;
           result = await enqueueStagingMutation(async () => {
@@ -777,9 +564,7 @@ hostPort?.on("message", async (rawEvent) => {
               projectPath,
               activeProjectGuid,
             );
-            for (const snapshotId of indexResult.eligibleSnapshotIds || []) {
-              await deleteStagedSnapshotsById(stagingDir, snapshotId);
-            }
+            await deleteStagedSnapshots(indexResult.eligibleSnapshotIds);
             return { ok: true };
           });
           break;

@@ -161,7 +161,7 @@ let find library input progress (ct: CancellationToken) =
                         else
                             let info = stamp path
                             let needsHash = groups[key name] |> Array.exists (fun t -> t.Hash.IsSome && sizeMatches t info)
-                            let! digest = if needsHash then tryHash path ct else Task.FromResult None
+                            let! digest = if needsHash then tryHash path info ct else Task.FromResult None
                             return Some { Path = path; Name = name; Info = info; Hash = digest }
                     with
                     | :? OperationCanceledException as e -> return raise e

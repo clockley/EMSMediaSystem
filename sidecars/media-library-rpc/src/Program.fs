@@ -32,10 +32,19 @@ type Service(notify, stop: CancellationToken) =
             | "watch.set" -> return queue.Set args (methodName = "watch.clear") ct
             | "hash.file" ->
                 let file = canonical (field "filePath" first)
-                let! digest = hashFile file ct
-                return str digest
+                let info = stamp file
+                let! digest = hashVersion file info ct
+                if field "includeMetadata" first = "true" then
+                    return objJ (MediaChecks.metadata info @ MediaChecks.hashFields digest @ [ "mtimeMs", JsonValue.Create(info.MtimeMs) ])
+                else
+                    return str digest
+            | "media.pathsExist" -> return MediaChecks.pathsExist first ct
             | "media.baselines" -> return! MediaChecks.baselines first ct
             | "media.preflight" -> return! MediaChecks.preflight first ct
+            | "staging.probe" -> return! Staging.probe first ct
+            | "staging.stat" -> return! Staging.stat first ct
+            | "staging.ensure" -> return! Staging.ensure first ct
+            | "staging.delete" -> return Staging.delete first ct
             | "media.relink" ->
                 let report = field "reportProgress" first = "true"
                 let gate = obj ()
@@ -236,10 +245,12 @@ let main _ =
     use outstanding = new CountdownEvent(1)
     let hashes, images, posters = Lane(6, 128, 590), Lane(16, 64, 18), Lane(32, 0, 16)
     let checks, relinks = Lane(2, 32, 590), Lane(2, 8, 590)
+    let paths, staging = Lane(4, 32, 110), Lane(1, 64, 590)
     let activeRelinks = Dictionary<string, unit -> unit>()
     let reads, mutations, scans = Lane(12, 256, 30), Lane(5, 128, 110), Lane(8, 64, 110)
     let watches, control = Lane(1, 64, 9), Lane(4, 32, 10)
-    let mutable ordered = Task.CompletedTask
+    let mutable watchOrder = Task.CompletedTask
+    let mutable stagingOrder = Task.CompletedTask
 
     let accept (frame: J) =
         let methodName = field "method" frame
@@ -256,6 +267,11 @@ let main _ =
             | "watch.clear" -> watches
             | "library.ready" -> control
             | "hash.file" -> hashes
+            | "media.pathsExist" -> paths
+            | "staging.probe"
+            | "staging.stat"
+            | "staging.ensure"
+            | "staging.delete" -> staging
             | "media.baselines"
             | "media.preflight" -> checks
             | "media.relink" -> relinks
@@ -291,7 +307,12 @@ let main _ =
             else
                 fail id -32001 "Media service busy"
         else
-            let previous = if lane = watches then ordered else Task.CompletedTask
+            // Preserve arrival order even if Task.Run schedules a later lookup
+            // before an earlier delete from a retiring project worker.
+            let previous =
+                if lane = watches then watchOrder
+                elif lane = staging then stagingOrder
+                else Task.CompletedTask
             let deadline = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token)
             deadline.CancelAfter(lane.Seconds * 1000)
             let ct = deadline.Token
@@ -323,8 +344,8 @@ let main _ =
                         deadline.Dispose())
                 )
 
-            if lane = watches then
-                ordered <- settled
+            if lane = watches then watchOrder <- settled
+            elif lane = staging then stagingOrder <- settled
 
             task {
                 try

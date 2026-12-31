@@ -37,10 +37,8 @@ import {
   shell,
   utilityProcess,
 } from "electron/main";
-import { constants as fsConstants } from "fs";
 import {
   appendFile,
-  copyFile,
   mkdir,
   readdir,
   readFile,
@@ -48,7 +46,6 @@ import {
   rename,
   rm,
   stat,
-  writeFile,
 } from "fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -56,13 +53,7 @@ import { randomUUID } from "crypto";
 import { isIP } from "net";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import {
-  baselineFileHashFields,
-  configureMediaFileHasher,
-  hashMediaFile,
-  MEDIA_FILE_HASH_ALG,
-  storedFileHashFromRecord,
-} from "../shared/media-file-hash.min.mjs";
+import { baselineFileHashFields } from "../shared/media-file-hash.min.mjs";
 import { BibleRpcClient } from "./bible_rpc_client.min.mjs";
 import { AuthService } from "./auth_service.min.mjs";
 import { WebBibleRpcClient } from "./web_bible_rpc_client.min.mjs";
@@ -113,11 +104,8 @@ import {
 import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.min.mjs";
 import { createOutputStatus, mergeOutputStatus } from "../shared/output-status.min.mjs";
 import {
-  StagingIndex,
   normalizeProjectGuid,
   normalizeSnapshotId,
-  snapshotIdFromStagedFilename,
-  stagedMediaPathForSnapshot,
 } from "./staging-index.min.mjs";
 import {
   sanitizeStageContentPayload,
@@ -174,9 +162,6 @@ const mainWorker = createMainWorkerClient({
   workerPath: path.join(derivedSrcDir, "main-process", "worker-bootstrap.min.mjs"),
   getEnv: () => ({
     ...process.env,
-    EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
-    EMS_DERIVED_ROOT: derivedRoot,
-    EMS_HOST_HASHER: "1",
     // Extraction roots belong to this app session, not to one worker
     // instance, so a later launch can sweep only abandoned workspaces.
     EMS_EXTRACT_OWNER_PID: String(process.pid),
@@ -185,19 +170,19 @@ const mainWorker = createMainWorkerClient({
       ? ""
       : path.join(app.getPath("userData"), "compile-cache"),
   }),
-  onHostRequest(action, payload) {
-    if (action === "themeLibraryContext") {
-      return {
-        rootDir: path.join(app.getPath("userData"), "themes"),
-        drafts: [...themeDrafts.values()],
-      };
-    }
-    if (action === "hashMediaFile") {
-      return mediaLibrary.hashFile(payload?.filePath);
-    }
-    throw new Error(`Unknown worker host request: ${action}`);
-  },
+  onHostRequest: handleWorkerHostRequest,
 });
+
+function handleWorkerHostRequest(action, payload) {
+  if (action === "themeLibraryContext") {
+    return {
+      rootDir: path.join(app.getPath("userData"), "themes"),
+      drafts: [...themeDrafts.values()],
+    };
+  }
+  return mediaLibrary.handleWorkerRequest(action, payload, mediaStagingDir);
+}
+
 const YOUTUBE_WORKER_ALLOWED_ENV_KEYS = [
   "PATH",
   "EMS_YOUTUBE_PO_TOKEN",
@@ -818,8 +803,6 @@ const mediaLibrary = new MediaLibraryRpcClient({
   },
 });
 const mediaWatcher = new MediaWatcher({
-  app,
-  devRoot: derivedRoot,
   client: mediaLibrary,
   sendToRenderer(channel, payload) {
     if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -827,7 +810,6 @@ const mediaWatcher = new MediaWatcher({
     }
   },
 });
-configureMediaFileHasher((filePath) => mediaLibrary.hashFile(filePath));
 const videoPosterOptions = { mediaLibrary };
 
 function isProjectFilePath(filePath) {
@@ -4463,24 +4445,19 @@ function autosaveProjectPathFromSettings() {
   return typeof savedPath === "string" && savedPath.length > 0 ? savedPath : "";
 }
 
-function isExtractedProjectTempPath(filePath) {
-  if (typeof filePath !== "string" || filePath.length === 0) return false;
-  return localFileSystemPathFromMediaPath(filePath).includes(`${path.sep}ems-emproj-`);
-}
-
 async function autosaveSnapshotHasMissingExtractedMedia(snapshot) {
   const queue = Array.isArray(snapshot?.mediaQueue) ? snapshot.mediaQueue : [];
+  const extracted = new Set();
   for (const item of queue) {
-    const itemPath = typeof item?.path === "string" ? item.path : "";
-    if (!isExtractedProjectTempPath(itemPath)) continue;
-    try {
-      const info = await stat(localFileSystemPathFromMediaPath(itemPath));
-      if (!info.isFile()) return true;
-    } catch {
-      return true;
-    }
+    const source = item?.path;
+    if (typeof source !== "string" || !source || isRemoteMediaPath(source) || isVirtualMediaPath(source)) continue;
+    const file = localFileSystemPathFromMediaPath(source);
+    if (file.includes(`${path.sep}ems-emproj-`)) extracted.add(file);
   }
-  return false;
+  if (!extracted.size) return false;
+  // An RPC failure isn't evidence that recovery media has disappeared.
+  const flags = await mediaLibrary.checkMediaPathsExist([...extracted]);
+  return flags.includes(false);
 }
 
 function isMissingArchiveMemberError(err) {
@@ -5462,15 +5439,6 @@ function normalizeQueueForWorkerStaging(queue) {
   return pins;
 }
 
-async function rememberSessionProject(projectGuid, projectPath) {
-  const guid = normalizeProjectGuid(projectGuid);
-  if (!guid) return;
-  await mainWorker.call("rememberSessionProject", {
-    projectGuid: guid,
-    projectPath: typeof projectPath === "string" ? projectPath : "",
-  });
-}
-
 async function registerSessionStagedSnapshot(projectGuid, projectPath, snapshotId) {
   const id = normalizeSnapshotId(snapshotId);
   if (!id) return;
@@ -5640,30 +5608,6 @@ function stagingCapabilityPayload(tier, reason, filesystem, stagingDir) {
   };
 }
 
-const stagingCapabilityProbes = new Map();
-
-async function canReflinkOnMount(stagingDir) {
-  const probeId = `${process.pid}-${randomUUID()}`;
-  const probeSrc = path.join(stagingDir, `.ems-reflink-probe-${probeId}-src`);
-  const probeDst = path.join(stagingDir, `.ems-reflink-probe-${probeId}-dst`);
-  await writeFile(probeSrc, "x");
-  try {
-    // Match ensureStagedMediaFile: FICLONE works on ZFS/XFS/Btrfs/APFS but
-    // FICLONE_FORCE returns ENOTSUP on some CoW filesystems (notably ZFS).
-    await copyFile(
-      probeSrc,
-      probeDst,
-      fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE,
-    );
-    return true;
-  } catch {
-    return false;
-  } finally {
-    await rm(probeSrc, { force: true }).catch(() => {});
-    await rm(probeDst, { force: true }).catch(() => {});
-  }
-}
-
 async function getSessionMediaStagingCapability() {
   const stagingDir = mediaStagingDir();
   if (process.platform === "win32") {
@@ -5684,20 +5628,16 @@ async function getSessionMediaStagingCapability() {
   }
   const cacheKey = `${stagingInfo.dev}:${filesystem}`;
   await startMediaStagingMaintenanceOnStartup();
-  if (!stagingCapabilityCache.has(cacheKey)) {
-    let probe = stagingCapabilityProbes.get(cacheKey);
-    if (!probe) {
-      probe = canReflinkOnMount(stagingDir).then((result) => {
-        stagingCapabilityCache.set(cacheKey, result);
-        return result;
-      }).finally(() => {
-        stagingCapabilityProbes.delete(cacheKey);
-      });
-      stagingCapabilityProbes.set(cacheKey, probe);
-    }
-    await probe;
+  let probe = stagingCapabilityCache.get(cacheKey);
+  if (!probe) {
+    probe = mediaLibrary.probeMediaStaging(stagingDir).catch(() => {
+      // A service restart must not disable staging for the rest of the session.
+      if (stagingCapabilityCache.get(cacheKey) === probe) stagingCapabilityCache.delete(cacheKey);
+      return false;
+    });
+    stagingCapabilityCache.set(cacheKey, probe);
   }
-  if (!stagingCapabilityCache.get(cacheKey)) {
+  if (!await probe) {
     return stagingCapabilityPayload(
       "warn-only",
       "reflink-unsupported",
@@ -5708,8 +5648,8 @@ async function getSessionMediaStagingCapability() {
   return stagingCapabilityPayload("full", null, filesystem, stagingDir);
 }
 
-async function getItemMediaStagingCapability(sourcePath) {
-  const sessionCapability = await getSessionMediaStagingCapability();
+async function getItemMediaStagingCapability(sourcePath, sessionCapability) {
+  sessionCapability ??= await getSessionMediaStagingCapability();
   if (sessionCapability.tier !== "full") return sessionCapability;
   let sourceRealPath;
   let stagingRealPath;
@@ -5754,25 +5694,6 @@ async function getItemMediaStagingCapability(sourcePath) {
   );
 }
 
-function mediaFileMtimeIso(info) {
-  return info.mtime instanceof Date && Number.isFinite(info.mtime.getTime())
-    ? info.mtime.toISOString()
-    : undefined;
-}
-
-async function computeMediaVersion(fsPath) {
-  const info = await stat(fsPath);
-  if (!info.isFile()) throw new Error("Media source is not a file");
-  const fileHash = await hashMediaFile(fsPath);
-  return {
-    fileHash,
-    fileHashAlg: MEDIA_FILE_HASH_ALG,
-    sizeBytes: info.size,
-    modifiedTime: mediaFileMtimeIso(info),
-    mtimeMs: info.mtimeMs,
-  };
-}
-
 async function ensureStagedMediaFile(
   sourcePath,
   snapshotId,
@@ -5790,119 +5711,8 @@ async function ensureStagedMediaFile(
   });
 }
 
-function requestedLiveSourceStrategy(filePath, type, liveSource) {
-  if (liveSource?.mode === "packaged") return "reference";
-  return filePath || type ? "snapshot" : "reference";
-}
-
-function liveSourceModeForPin(liveSource) {
-  return liveSource?.mode === "packaged" ? "packaged" : "linked";
-}
-
 function activePinnedSnapshotId(liveSource) {
   return normalizeSnapshotId(liveSource?.snapshotId || liveSource?.pinnedFileHash);
-}
-
-function pinnedModifiedTimeIso(liveSource, stagedStat = null) {
-  if (Number.isFinite(liveSource?.pinnedMtimeMs)) {
-    return new Date(liveSource.pinnedMtimeMs).toISOString();
-  }
-  if (stagedStat) return mediaFileMtimeIso(stagedStat);
-  return undefined;
-}
-
-async function stagedSnapshotFileExists(stagingDir, sourcePath, snapshotId) {
-  const stagedPath = stagedMediaPathForSnapshot(stagingDir, sourcePath, snapshotId);
-  try {
-    const info = await stat(stagedPath);
-    return info.isFile() ? { stagedPath, info } : null;
-  } catch {
-    return null;
-  }
-}
-
-function buildLinkedSnapshotPinResult(
-  rawPath,
-  sourcePath,
-  snapshotId,
-  capability,
-  opts = {},
-) {
-  const previousLiveSource =
-    opts.previousLiveSource && typeof opts.previousLiveSource === "object"
-      ? opts.previousLiveSource
-      : {};
-  const stagedStat = opts.stagedStat || null;
-  const pinnedMtimeMs = Number.isFinite(opts.pinnedMtimeMs)
-    ? opts.pinnedMtimeMs
-    : stagedStat?.mtimeMs ?? null;
-  const pinnedSizeBytes = Number.isFinite(opts.pinnedSizeBytes)
-    ? opts.pinnedSizeBytes
-    : stagedStat?.size ?? null;
-  const resolvedPath =
-    typeof opts.resolvedPath === "string" && opts.resolvedPath.length > 0
-      ? opts.resolvedPath
-      : stagedMediaPathForSnapshot(capability.stagingDir, sourcePath, snapshotId);
-  return {
-    path: rawPath,
-    ...baselineFileHashFields(snapshotId),
-    sizeBytes: pinnedSizeBytes,
-    modifiedTime: pinnedModifiedTimeIso({ pinnedMtimeMs }, stagedStat),
-    liveSource: {
-      mode: "linked",
-      strategy: "snapshot",
-      stagingTier: capability.tier,
-      originalPath: previousLiveSource.originalPath || rawPath,
-      snapshotId,
-      pinnedMtimeMs,
-      pinnedSizeBytes,
-      pinnedFileHash: snapshotId,
-      previousSnapshotId:
-        normalizeSnapshotId(opts.previousSnapshotId) ||
-        normalizeSnapshotId(previousLiveSource.previousSnapshotId) ||
-        null,
-      reason: typeof opts.reason === "string" ? opts.reason : null,
-    },
-    resolvedPath,
-  };
-}
-
-/** Reuse an existing staged clone when the operator kept an older pinned version. */
-async function tryResolvePreservedStagedPin({
-  sourcePath,
-  rawPath,
-  previousLiveSource,
-  capability,
-  diskVersion,
-  forceRefresh,
-  projectPath = activeProjectPath,
-  projectGuid = activeProjectGuid,
-}) {
-  if (forceRefresh) return null;
-  const pinnedSnapshotId = activePinnedSnapshotId(previousLiveSource);
-  if (!pinnedSnapshotId || capability.tier !== "full") return null;
-  if (diskVersion.fileHash.toLowerCase() === pinnedSnapshotId) return null;
-
-  const staged = await verifyAndRegisterStagedSnapshot(
-    projectGuid,
-    projectPath,
-    sourcePath,
-    pinnedSnapshotId,
-    capability.stagingDir,
-  );
-  if (!staged) return null;
-
-  return buildLinkedSnapshotPinResult(rawPath, sourcePath, pinnedSnapshotId, capability, {
-    previousLiveSource,
-    stagedStat: staged.info,
-    resolvedPath: staged.stagedPath,
-    pinnedMtimeMs: Number.isFinite(previousLiveSource.pinnedMtimeMs)
-      ? previousLiveSource.pinnedMtimeMs
-      : staged.info.mtimeMs,
-    pinnedSizeBytes: Number.isFinite(previousLiveSource.pinnedSizeBytes)
-      ? previousLiveSource.pinnedSizeBytes
-      : staged.info.size,
-  });
 }
 
 async function pinMediaSource(payload = {}) {
@@ -5917,66 +5727,65 @@ async function pinMediaSource(payload = {}) {
     return null;
   }
   const sourcePath = localFileSystemPathFromMediaPath(rawPath);
-  const type = typeof payload?.type === "string" ? payload.type : "";
   const previousLiveSource =
     payload?.liveSource && typeof payload.liveSource === "object"
       ? payload.liveSource
       : {};
-  const mode = liveSourceModeForPin(previousLiveSource);
-  const requestedStrategy = requestedLiveSourceStrategy(
-    sourcePath,
-    type,
-    previousLiveSource,
-  );
-  let forceRefresh = payload?.forceRefresh === true;
+  const packaged = previousLiveSource.mode === "packaged";
   const preservePreviousSnapshot = payload?.preservePreviousSnapshot === true;
   const verifyStagedPin = payload?.verifyStagedPin === true;
   const projectPath =
     typeof payload?.projectPath === "string" ? payload.projectPath : activeProjectPath;
   const projectGuid = normalizeProjectGuid(payload?.projectGuid) || activeProjectGuid;
 
-  const existingSnapshotId = activePinnedSnapshotId(previousLiveSource);
-  if (
-    mode === "linked" &&
-    requestedStrategy === "snapshot" &&
-    !forceRefresh &&
-    existingSnapshotId &&
-    previousLiveSource.stagingTier === "full"
-  ) {
-    const sessionCapability = await getSessionMediaStagingCapability();
+  const existingSnapshotId = !packaged && payload?.forceRefresh !== true
+    ? activePinnedSnapshotId(previousLiveSource)
+    : "";
+
+  async function restorePin(stagingDir) {
+    const staged = await verifyAndRegisterStagedSnapshot(
+      projectGuid, projectPath, sourcePath, existingSnapshotId, stagingDir,
+    );
+    if (!staged) return null;
+    const pinnedMtimeMs = Number.isFinite(previousLiveSource.pinnedMtimeMs)
+      ? previousLiveSource.pinnedMtimeMs : staged.info.mtimeMs;
+    const pinnedSizeBytes = Number.isFinite(previousLiveSource.pinnedSizeBytes)
+      ? previousLiveSource.pinnedSizeBytes : staged.info.size;
+    return {
+      path: rawPath,
+      ...baselineFileHashFields(existingSnapshotId),
+      sizeBytes: pinnedSizeBytes,
+      modifiedTime: new Date(pinnedMtimeMs).toISOString(),
+      liveSource: {
+        mode: "linked",
+        strategy: "snapshot",
+        stagingTier: "full",
+        originalPath: previousLiveSource.originalPath || rawPath,
+        snapshotId: existingSnapshotId,
+        pinnedMtimeMs,
+        pinnedSizeBytes,
+        pinnedFileHash: existingSnapshotId,
+        previousSnapshotId: normalizeSnapshotId(previousLiveSource.previousSnapshotId) || null,
+        reason: null,
+      },
+      resolvedPath: staged.stagedPath,
+    };
+  }
+
+  // A full pin can play even if its original is offline. Verification and
+  // registration share the worker's staging queue with cleanup.
+  let sessionCapability;
+  if (existingSnapshotId && previousLiveSource.stagingTier === "full") {
+    sessionCapability = await getSessionMediaStagingCapability();
     if (sessionCapability.tier === "full") {
-      const staged = await verifyAndRegisterStagedSnapshot(
-        projectGuid,
-        projectPath,
-        sourcePath,
-        existingSnapshotId,
-        sessionCapability.stagingDir,
-      );
-      if (staged) {
-        return buildLinkedSnapshotPinResult(
-          rawPath,
-          sourcePath,
-          existingSnapshotId,
-          sessionCapability,
-          {
-            previousLiveSource,
-            stagedStat: staged.info,
-            resolvedPath: staged.stagedPath,
-            pinnedMtimeMs: Number.isFinite(previousLiveSource.pinnedMtimeMs)
-              ? previousLiveSource.pinnedMtimeMs
-              : staged.info.mtimeMs,
-            pinnedSizeBytes: Number.isFinite(previousLiveSource.pinnedSizeBytes)
-              ? previousLiveSource.pinnedSizeBytes
-              : staged.info.size,
-          },
-        );
-      }
+      const restored = await restorePin(sessionCapability.stagingDir);
+      if (restored) return restored;
     }
   }
 
-  const version = await computeMediaVersion(sourcePath);
+  const version = await mediaLibrary.computeMediaVersion(sourcePath);
 
-  if (mode === "packaged") {
+  if (packaged) {
     return {
       path: rawPath,
       ...baselineFileHashFields(version.fileHash),
@@ -5998,8 +5807,7 @@ async function pinMediaSource(payload = {}) {
     };
   }
 
-  let capability = await getItemMediaStagingCapability(sourcePath);
-  let strategy = requestedStrategy;
+  let capability = await getItemMediaStagingCapability(sourcePath, sessionCapability);
   let snapshotId = null;
   let resolvedPath = sourcePath;
   let previousSnapshotId =
@@ -6007,58 +5815,16 @@ async function pinMediaSource(payload = {}) {
       ? previousLiveSource.previousSnapshotId
       : null;
 
-  if (requestedStrategy === "snapshot" && capability.tier === "full") {
-    const preservedPin = await tryResolvePreservedStagedPin({
-      sourcePath,
-      rawPath,
-      previousLiveSource,
-      capability,
-      diskVersion: version,
-      forceRefresh,
-      projectPath,
-      projectGuid,
-    });
-    if (preservedPin) {
-      return preservedPin;
-    }
-
-    const pinnedSnapshotId = activePinnedSnapshotId(previousLiveSource);
-    if (!forceRefresh && pinnedSnapshotId) {
-      const staged = await stagedSnapshotFileExists(
-        capability.stagingDir,
-        sourcePath,
-        pinnedSnapshotId,
-      );
-      if (!staged) {
-        if (pinnedSnapshotId === version.fileHash.toLowerCase()) {
-          resolvedPath = await ensureStagedMediaFile(
-            sourcePath,
-            pinnedSnapshotId,
-            capability,
-            projectPath,
-            projectGuid,
-          );
-          return buildLinkedSnapshotPinResult(
-            rawPath,
-            sourcePath,
-            pinnedSnapshotId,
-            capability,
-            {
-              previousLiveSource,
-              resolvedPath,
-              pinnedMtimeMs: version.mtimeMs,
-              pinnedSizeBytes: version.sizeBytes,
-            },
-          );
-        }
-        if (verifyStagedPin) {
-          console.warn(
-            "Staged keep-old pin missing on restore; reloading linked source:",
-            rawPath,
-          );
-          forceRefresh = true;
-          previousSnapshotId = preservePreviousSnapshot ? pinnedSnapshotId : null;
-        }
+  if (capability.tier === "full") {
+    if (existingSnapshotId && existingSnapshotId !== version.fileHash) {
+      // Older projects can carry a pin without a recorded staging tier.
+      if (!sessionCapability) {
+        const restored = await restorePin(capability.stagingDir);
+        if (restored) return restored;
+      }
+      if (verifyStagedPin) {
+        console.warn("Staged keep-old pin missing on restore; reloading linked source:", rawPath);
+        previousSnapshotId = preservePreviousSnapshot ? existingSnapshotId : null;
       }
     }
 
@@ -6071,7 +5837,9 @@ async function pinMediaSource(payload = {}) {
         projectGuid,
       );
       snapshotId = version.fileHash;
-      if (
+      if (existingSnapshotId === snapshotId) {
+        previousSnapshotId = normalizeSnapshotId(previousLiveSource.previousSnapshotId) || null;
+      } else if (
         typeof previousLiveSource.snapshotId === "string" &&
         previousLiveSource.snapshotId.length > 0 &&
         previousLiveSource.snapshotId !== snapshotId &&
@@ -6087,12 +5855,9 @@ async function pinMediaSource(payload = {}) {
         tier: "warn-only",
         reason: err?.code || "reflink-unsupported",
       };
-      strategy = "reference";
       snapshotId = null;
       resolvedPath = sourcePath;
     }
-  } else if (capability.tier !== "full") {
-    strategy = "reference";
   }
 
   return {
@@ -6102,7 +5867,7 @@ async function pinMediaSource(payload = {}) {
     modifiedTime: version.modifiedTime,
     liveSource: {
       mode: "linked",
-      strategy,
+      strategy: snapshotId ? "snapshot" : "reference",
       stagingTier: capability.tier,
       originalPath: previousLiveSource.originalPath || rawPath,
       snapshotId,
@@ -6159,7 +5924,7 @@ async function resolveStagedMediaPath(payload = {}) {
 
     let diskVersion = null;
     try {
-      diskVersion = await computeMediaVersion(sourcePath);
+      diskVersion = await mediaLibrary.computeMediaVersion(sourcePath);
     } catch {
       return sourcePath;
     }
@@ -6265,32 +6030,21 @@ async function handleGenerateVideoPoster(_, filePath) {
 }
 
 async function handleCheckMediaPathsExist(_, paths) {
-  if (!Array.isArray(paths)) return [];
-  const out = [];
-  for (const p of paths) {
-    if (typeof p !== "string" || p.length === 0) {
-      out.push({ path: p, exists: false });
-      continue;
-    }
-    if (/^(https?|m3u8|mpd|blob):/i.test(p)) {
-      out.push({ path: p, exists: true });
-      continue;
-    }
-    let fsPath;
+  if (!Array.isArray(paths) || !paths.length) return [];
+  // A remote path (null) is available without probing. An invalid path ("")
+  // is missing. Multiple queue entries can resolve to the same local file.
+  const localPaths = Array.from(paths, p => {
+    if (isRemoteMediaPath(p)) return null;
     try {
-      fsPath = localFileSystemPathFromMediaPath(p);
+      return localFileSystemPathFromMediaPath(p);
     } catch {
-      out.push({ path: p, exists: false });
-      continue;
+      return "";
     }
-    try {
-      const info = await stat(fsPath);
-      out.push({ path: p, exists: info.isFile() });
-    } catch {
-      out.push({ path: p, exists: false });
-    }
-  }
-  return out;
+  });
+  const files = [...new Set(localPaths.filter(Boolean))];
+  const flags = files.length ? await mediaLibrary.checkMediaPathsExist(files) : [];
+  const existing = new Set(files.filter((_, i) => flags[i]));
+  return localPaths.map((file, i) => ({ path: paths[i], exists: file === null || existing.has(file) }));
 }
 
 function isRemoteMediaPath(p) {

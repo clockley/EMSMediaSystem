@@ -40,12 +40,27 @@ test("media IPC resolves URLs and sends whole batches directly to the shared ser
     AbortController, fileURLToPath, isEmsMediaUrl, mediaLibrary,
     emsMediaPathRegistry: { pathForUrl: value => value === token ? clip : null },
   });
-  for (const name of ["localFileSystemPathFromMediaPath", "mediaCheckPath", "handleComputeMediaBaselines",
-    "handlePreflightCheckMedia", "handleRelinkMissingMedia"]) {
+  for (const name of ["localFileSystemPathFromMediaPath", "isRemoteMediaPath", "handleCheckMediaPathsExist",
+    "mediaCheckPath", "handleComputeMediaBaselines", "handlePreflightCheckMedia", "handleRelinkMissingMedia"]) {
     const source = mainSource.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`));
     vm.runInContext(source[0], context);
   }
   const requests = t.mock.method(mediaLibrary, "requestSession");
+  const remote = ["https://example.com/live", "HTTP:stream", "mpd:live", "m3u8:list", "blob:clip"];
+  const invalid = [null, 123, "", " ", "file:///%ZZ", urls[2]];
+  const checkPaths = async paths => structuredClone(await context.handleCheckMediaPathsExist(null, paths));
+  assert.deepEqual(await checkPaths(null), []);
+  assert.deepEqual(await checkPaths([...remote, ...invalid]), [
+    ...remote.map(path => ({ path, exists: true })),
+    ...invalid.map(path => ({ path, exists: false })),
+  ]);
+  assert.equal(requests.mock.callCount(), 0);
+  const missing = path.join(root, "gone.mp4");
+  const paths = [token, missing, urls[1], root, remote[0], null, clip, missing, urls[2], `  ${clip}  `];
+  assert.deepEqual(await checkPaths(paths), paths.map((path, i) => ({
+    path, exists: [0, 2, 4, 6, 9].includes(i),
+  })));
+  assert.deepEqual(structuredClone(requests.mock.calls[0].arguments[2]), [{ paths: [clip, missing, root] }]);
   const baselines = await context.handleComputeMediaBaselines(null, urls);
   assert.deepEqual(baselines.map(item => item.path), urls);
   assert.equal(baselines[0].baseline.fileHash, "9555e8555c62dcfd");
@@ -62,6 +77,43 @@ test("media IPC resolves URLs and sends whole batches directly to the shared ser
   assert.equal(result.matches[0].path, clip);
   assert.equal(sender.listenerCount("destroyed"), 0);
   assert.deepEqual(requests.mock.calls.map(call => call.arguments[1]), [
-    "media.baselines", "media.preflight", "library.ready", "media.relink",
+    "media.pathsExist", "media.baselines", "media.preflight", "library.ready", "media.relink",
   ]);
+});
+
+test("autosave recovery batches extracted media and retains its slot if the service fails", async t => {
+  const clip = path.resolve("ems-emproj-temp", "a.mp4");
+  const other = path.resolve("ems-emproj-temp", "b.mp4");
+  const snapshot = { mediaQueue: [] };
+  const saves = [];
+  const check = t.mock.fn(async () => [true, true]);
+  const context = vm.createContext({
+    fileURLToPath, isEmsMediaUrl, path,
+    mediaLibrary: { checkMediaPathsExist: check },
+    autosaveProjectPathFromSettings: () => "recovery.emproj",
+    loadEmprojSnapshotOffThread: async () => snapshot,
+    cleanupExtractedProjectMediaOffThread: async () => {},
+    AUTOSAVE_PROJECT_PATH_KEY: "recovery",
+    writeSettings: async data => saves.push(data.recovery),
+  });
+  for (const name of ["localFileSystemPathFromMediaPath", "isRemoteMediaPath", "isVirtualMediaPath",
+    "autosaveSnapshotHasMissingExtractedMedia", "isMissingArchiveMemberError", "loadAutosaveProjectSnapshotFromSettings"]) {
+    const source = mainSource.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`));
+    vm.runInContext(source[0], context);
+  }
+
+  snapshot.mediaQueue.push({ path: "/linked.mp4" }, { path: "https://example.com/ems-emproj-a/live" });
+  assert.equal(await context.loadAutosaveProjectSnapshotFromSettings(), snapshot);
+  assert.equal(check.mock.callCount(), 0);
+  snapshot.mediaQueue.push({ path: clip }, { path: pathToFileURL(clip).href }, { path: other });
+  assert.equal(await context.loadAutosaveProjectSnapshotFromSettings(), snapshot);
+  assert.equal(check.mock.callCount(), 1);
+  assert.deepEqual([...check.mock.calls[0].arguments[0]], [clip, other]);
+
+  check.mock.mockImplementationOnce(async () => { throw new Error("unavailable"); });
+  assert.equal(await context.loadAutosaveProjectSnapshotFromSettings(), null);
+  assert.deepEqual(saves, []);
+  check.mock.mockImplementationOnce(async () => [true, false]);
+  assert.equal(await context.loadAutosaveProjectSnapshotFromSettings(), null);
+  assert.deepEqual(saves, [""]);
 });

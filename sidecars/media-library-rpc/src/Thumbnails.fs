@@ -117,6 +117,12 @@ module Thumbnails =
             use data = image.Encode(SKEncodedImageFormat.Jpeg, 88)
             data.SaveTo file
 
+    // The index may still describe the previous file until a watcher or
+    // rescan publishes new metadata. Keep disk I/O outside SQLite.
+    let private sameSource path version =
+        try (stamp path).Identity = version
+        with _ -> false
+
     let generate (database: Database) (posters: Posters) input (ct: CancellationToken) =
         task {
             let id, width = field "itemId" input, size input
@@ -135,13 +141,16 @@ module Thumbnails =
                     [ id; version ] = 1L
 
             let path = field "localPath" original
+            let requested = field "contentIdentity" input
 
-            if field "availability" original <> "available" then
+            if field "availability" original <> "available"
+               || (requested <> "" && requested <> version)
+               || not (sameSource path version) then
                 return unavailable ()
             elif field "kind" original = "video" then
                 let! result = posters.Generate path width (asInt64 (get "deadlineMs" input)) ct
 
-                if not (database.Read current) then
+                if not (sameSource path version) || not (database.Read current) then
                     return unavailable ()
                 else
                     return result
@@ -177,9 +186,10 @@ module Thumbnails =
                             finally
                                 decoders.Release() |> ignore
 
+                        let valid = sameSource path version
                         let! ok =
-                            if cached then
-                                System.Threading.Tasks.Task.FromResult(true)
+                            if cached || not valid then
+                                System.Threading.Tasks.Task.FromResult(valid)
                             else
                                 database.Write
                                     (fun w ->

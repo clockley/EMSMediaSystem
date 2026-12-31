@@ -2,6 +2,7 @@
 
 import path from "node:path";
 import { StdioRpcClient } from "./stdio_rpc_client.mjs";
+import { normalizeSnapshotId, stagedMediaPathForSnapshot } from "./staging-index.mjs";
 
 const WATCH_RPC_TIMEOUT_MS = 10_000;
 const HASH_RPC_TIMEOUT_MS = 10 * 60 * 1000;
@@ -19,6 +20,13 @@ export function mediaLibraryBinaryName(platform = process.platform, arch = proce
 
 function normalizeWatchInteger(value) {
   return Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
+function stagedFileParams({ stagingDir, sourcePath, snapshotId }) {
+  const id = normalizeSnapshotId(snapshotId);
+  if (!id) throw new Error("Invalid staged snapshot ID");
+  const fileName = path.basename(stagedMediaPathForSnapshot(stagingDir, sourcePath, id));
+  return { stagingDir, fileName };
 }
 
 class MediaLibraryClosedError extends Error {
@@ -42,8 +50,7 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
       closedErrorFactory: () => new MediaLibraryClosedError(),
     });
     this.notify = notify;
-    this.onWatchEvent = typeof onWatchEvent === "function" ? onWatchEvent : () => {};
-    this.onWatchError = typeof onWatchError === "function" ? onWatchError : () => {};
+    this.setWatchHandlers({ onEvent: onWatchEvent, onError: onWatchError });
     this.initialized = false;
     this.initializing = null;
     this.watchParams = null;
@@ -198,12 +205,73 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
     return this.callRaw("watch.clear", [], WATCH_RPC_TIMEOUT_MS);
   }
 
+  handleWorkerRequest(action, payload, mediaStagingDir) {
+    switch (action) {
+      case "hashMediaFile":
+        return this.hashFile(payload?.filePath);
+      case "computeMediaBaselines":
+        return this.computeMediaBaselines(payload);
+      case "ensureStagedMediaFile":
+      case "statStagedMediaFile":
+      case "deleteStagedSnapshots":
+        // Only the app chooses the directory where the sidecar can stage and delete.
+        return this[action]({ ...payload, stagingDir: mediaStagingDir() });
+      default:
+        throw new Error(`Unknown worker host request: ${action}`);
+    }
+  }
+
   async hashFile(filePath) {
     const digest = await this.callRaw("hash.file", [{ filePath }], HASH_RPC_TIMEOUT_MS);
     if (typeof digest !== "string" || !/^[a-f0-9]{16}$/i.test(digest)) {
       throw new Error("Media Library returned an invalid XXH3-64 digest");
     }
     return digest.toLowerCase();
+  }
+
+  async computeMediaVersion(filePath) {
+    const version = await this.callRaw("hash.file", [{ filePath, includeMetadata: true }], HASH_RPC_TIMEOUT_MS);
+    if (version?.fileHashAlg !== "xxh3-64" || !/^[a-f0-9]{16}$/.test(version.fileHash) ||
+        !Number.isFinite(version.sizeBytes) || !Number.isFinite(version.mtimeMs)) {
+      throw new Error("Media Library returned an invalid media version");
+    }
+    return version;
+  }
+
+  async checkMediaPathsExist(paths) {
+    const flags = await this.callRaw("media.pathsExist", [{ paths }]);
+    if (!Array.isArray(flags) || flags.length !== paths.length || flags.some(flag => typeof flag !== "boolean")) {
+      throw new Error("Media Library returned invalid path checks");
+    }
+    return flags;
+  }
+
+  probeMediaStaging(stagingDir) {
+    return this.callRaw("staging.probe", [{ stagingDir }], HASH_RPC_TIMEOUT_MS);
+  }
+
+  async statStagedMediaFile(request) {
+    const params = stagedFileParams(request);
+    const result = await this.callRaw("staging.stat", [params], HASH_RPC_TIMEOUT_MS);
+    if (result === null) return null;
+    if (result?.stagedPath !== path.resolve(params.stagingDir, params.fileName) ||
+        !Number.isFinite(result.info?.size) || !Number.isFinite(result.info?.mtimeMs)) {
+      throw new Error("Media Library returned invalid staged file metadata");
+    }
+    return result;
+  }
+
+  async ensureStagedMediaFile(request) {
+    const params = { ...stagedFileParams(request), sourcePath: request.sourcePath };
+    const stagedPath = await this.callRaw("staging.ensure", [params], HASH_RPC_TIMEOUT_MS);
+    if (stagedPath !== path.resolve(params.stagingDir, params.fileName)) {
+      throw new Error("Media Library returned an unexpected staged path");
+    }
+    return stagedPath;
+  }
+
+  deleteStagedSnapshots({ stagingDir, snapshotIds, removeProbes = false }) {
+    return this.callRaw("staging.delete", [{ stagingDir, snapshotIds, removeProbes }], HASH_RPC_TIMEOUT_MS);
   }
 
   computeMediaBaselines(entries) {

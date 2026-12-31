@@ -5,6 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 import test from "node:test";
 
+import { MediaLibraryRpcClient } from "../src/main-process/media-library-rpc-client.mjs";
 import { MediaWatcher } from "../src/main-process/media-watcher.mjs";
 import {
   createYouTubeLiveSessionRegistry,
@@ -77,8 +78,7 @@ test("YouTube live header state is isolated by Electron session", () => {
 test("media watcher routes merged notifications by queue item ID, independent of path case", () => {
   const notifications = [];
   const watcher = new MediaWatcher({
-    app: {},
-    devRoot: "/tmp",
+    client: new MediaLibraryRpcClient(),
     sendToRenderer: (channel, payload) => notifications.push({ channel, payload }),
   });
   const upperPath = path.resolve("/tmp/Media.mp4");
@@ -95,22 +95,6 @@ test("media watcher routes merged notifications by queue item ID, independent of
   assert.equal(notifications.length, 1);
   assert.equal(notifications[0].channel, "media-source-changed");
   assert.deepEqual(notifications[0].payload.queueItemIds, ["upper", "lower"]);
-});
-
-test("media watcher delegates on-demand XXH3 hashing to its sidecar", async () => {
-  const watcher = new MediaWatcher({
-    app: {},
-    devRoot: "/tmp",
-    sendToRenderer() {},
-  });
-  watcher.sidecar = {
-    async hashFile(filePath) {
-      assert.equal(filePath, "/tmp/media.mp4");
-      return "9555e8555c62dcfd";
-    },
-  };
-
-  assert.equal(await watcher.hashFile("/tmp/media.mp4"), "9555e8555c62dcfd");
 });
 
 test("media-library thumbnails no longer reference the removed KDE backend", () => {

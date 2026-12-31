@@ -48,10 +48,10 @@ let metadata (info: Stamp) =
 let hashFields digest =
     [ "fileHash", str digest; "fileHashAlg", str algorithm ]
 
-let tryHash path ct =
+let tryHash path info ct =
     task {
         try
-            let! digest = hashFile path ct
+            let! digest = hashVersion path info ct
             return Some digest
         with
         | :? OperationCanceledException as e -> return raise e
@@ -62,7 +62,7 @@ let tryHash path ct =
 // Never cache a digest across requests.
 let private batchHasher (ct: CancellationToken) =
     let hashes = ConcurrentDictionary<string * Stamp, Lazy<Task<string option>>>()
-    fun path info -> hashes.GetOrAdd((pathKey path, info), fun _ -> lazy (tryHash path ct)).Value
+    fun path info -> hashes.GetOrAdd((pathKey path, info), fun _ -> lazy (tryHash path info ct)).Value
 
 let mapBatch (ct: CancellationToken) (work: 'a -> Task<'b>) (items: 'a array) =
     task {
@@ -89,6 +89,22 @@ let private hasPrefix prefixes (path: string) =
     prefixes |> List.exists (fun p -> path.StartsWith(p, StringComparison.OrdinalIgnoreCase))
 
 let private remote = hasPrefix [ "http:"; "https:"; "m3u8:"; "mpd:"; "blob:" ]
+
+// Electron resolves URLs and keeps the original queue entries. Only check
+// the current filesystem, even for paths outside the indexed library.
+let pathsExist input ct =
+    let check (value: J) =
+        try
+            let file = value.GetValue<string>()
+            if String.IsNullOrWhiteSpace file then
+                flag false
+            else
+                stamp file |> ignore
+                flag true
+        with _ ->
+            flag false
+
+    get "paths" input |> nodes |> parallelMap 3 ct check |> arrayJ
 
 let private localFile key item (path: string) =
     try
@@ -139,7 +155,7 @@ let baselines input ct =
 let preflight input ct =
     let hash = batchHasher ct
 
-    let check item =
+    let rec check retry item =
         let path = stringField "path" item
         let result status = objJ [ "path", str path; "status", str status ]
 
@@ -166,24 +182,26 @@ let preflight input ct =
                 match expectedSize item, stringField "modifiedTime" item, storedHash item with
                 | None, "", None -> Task.FromResult(report "unverifiable")
                 | Some n, _, _ when n <> float info.Size -> Task.FromResult(changed false)
-                | _, time, _ when time = modified -> Task.FromResult(report "ok")
+                | _, time, _ when retry && time = modified -> Task.FromResult(report "ok")
                 | _, "", None -> Task.FromResult(report "ok")
                 | _, _, None -> Task.FromResult(changed false)
                 | _, _, Some expected ->
                     task {
                         let! digest = hash file info
-                        let value = if digest = Some expected then report "ok" else changed true
 
                         match digest with
+                        // Re-read the path once after a replacement or removal.
+                        // An unreadable file cannot confirm a mismatch by hash.
+                        | None when retry -> return! check false item
+                        | None -> return changed false
                         | Some computed ->
+                            let value = if computed = expected then report "ok" else changed true
                             value["currentFileHash"] <- str computed
                             value["currentFileHashAlg"] <- str algorithm
-                        | None -> ()
-
-                        return value
+                            return value
                     }
 
     task {
-        let! results = get "items" input |> nodes |> mapBatch ct check
+        let! results = get "items" input |> nodes |> mapBatch ct (check true)
         return arrayJ results
     }

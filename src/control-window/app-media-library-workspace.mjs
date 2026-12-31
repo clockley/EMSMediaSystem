@@ -112,7 +112,9 @@ function pumpPosterQueue() {
         });
       continue;
     }
-    void bridge.invoke("media-library:thumbnail", { itemId: job.item.id, size: 512 })
+    void bridge.invoke("media-library:thumbnail", {
+      itemId: job.item.id, contentIdentity: job.item.contentIdentity, size: 512,
+    })
       .then((poster) => {
         if (!poster?.ok || !poster.output || !job.thumbnail.isConnected) return;
         const url = bridge.pathToMediaUrl(poster.output, Number.isFinite(poster.mtime) ? String(poster.mtime) : undefined);

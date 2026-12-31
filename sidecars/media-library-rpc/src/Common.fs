@@ -188,6 +188,8 @@ module Common =
             Directory.GetCreationTimeUtc(path).Ticks
 
     let stamp (path: string) =
+        // Native APIs otherwise truncate a path at an embedded NUL.
+        if path.Contains('\000') then invalidArg "path" "Invalid file path"
         if OperatingSystem.IsLinux() then
             let data = linuxRegular -100 path 0
 
@@ -216,6 +218,7 @@ module Common =
                     "" }
 
     let readFile (path: string) =
+        if path.Contains('\000') then invalidArg "path" "Invalid file path"
         if OperatingSystem.IsLinux() then
             let fd = openReadNative (path, 0x80800)
 
@@ -247,6 +250,16 @@ module Common =
             let hash = XxHash3()
             do! hash.AppendAsync(file, ct)
             return hash.GetCurrentHashAsUInt64().ToString("x16")
+        }
+
+    // A rename can leave the open stream reading the old inode. Only bind
+    // the digest to a pathname if it still has the version we observed.
+    let hashVersion path expected ct =
+        task {
+            let! digest = hashFile path ct
+            if stamp path <> expected then
+                raise (IOException("Media source changed while hashing"))
+            return digest
         }
 
     let classify (path: string) =
