@@ -32,15 +32,30 @@ async function hydrateThemeAssetUrls(library, theme) {
 
 // One queue covers entire library operations, including rollback and pruning.
 // Even list() can rebuild the index, and exports need a consistent asset set.
-export function createThemeLibraryWorker(rootDir) {
+export function createThemeLibraryWorker(getContext) {
   let library;
   const queue = createSerializedAsyncQueue();
   const pendingAssets = new Map();
 
   async function execute(action, payload) {
     if (!library) {
+      const { rootDir, drafts = [] } = (await getContext()) ?? {};
       if (!rootDir) throw new Error("Theme library root is unavailable");
-      library = await new ThemeLibrary(rootDir).init();
+      const store = new ThemeLibrary(rootDir);
+      const recovering = new Map(drafts.map(draft => [
+        path.resolve(store.themeDir(draft.themeId), draft.path), draft,
+      ]));
+      library = await store.init({
+        // Only recover orphans. A save may have committed just before the
+        // previous worker exited, without its reply reaching the editor.
+        keepDraft(themeId, file) {
+          const resolved = path.resolve(file);
+          const draft = recovering.get(resolved);
+          if (draft?.themeId !== themeId) return false;
+          pendingAssets.set(resolved, draft);
+          return true;
+        },
+      });
     }
     const { id, senderId } = payload;
     switch (action) {
@@ -53,11 +68,12 @@ export function createThemeLibraryWorker(rootDir) {
       case "saveTheme": {
         const theme = stripThemeRuntimeAssetUrls(payload.theme);
         if (theme.id === EMS_SAFE_DEFAULT_THEME.id) throw new Error("Built-in themes cannot be modified");
-        const preserve = new Set();
-        for (const [file, pending] of pendingAssets) {
-          if (pending.themeId === theme.id && pending.senderId !== senderId) preserve.add(file);
-        }
-        const saved = await library.save(theme, { preserve });
+        const saved = await library.save(theme, {
+          keepDraft(themeId, file) {
+            const pending = pendingAssets.get(file);
+            return pending?.themeId === themeId && pending.senderId !== senderId;
+          },
+        });
         // save() has pruned discarded assets. A committed asset no longer
         // belongs to a window, even if another editor made the save.
         const committed = new Set(saved.theme.assets.map(asset => asset.path));

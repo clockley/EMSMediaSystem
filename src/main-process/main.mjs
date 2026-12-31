@@ -177,13 +177,18 @@ const mainWorker = createMainWorkerClient({
     EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
     EMS_DERIVED_ROOT: derivedRoot,
     EMS_HOST_HASHER: "1",
-    EMS_THEMES_ROOT_DIR: path.join(app.getPath("userData"), "themes"),
     // enableCompileCache adds the Node version suffix in each process.
     EMS_COMPILE_CACHE_DIR: process.env.APPIMAGE
       ? ""
       : path.join(app.getPath("userData"), "compile-cache"),
   }),
   onHostRequest(action, payload) {
+    if (action === "themeLibraryContext") {
+      return {
+        rootDir: path.join(app.getPath("userData"), "themes"),
+        drafts: [...themeDrafts.values()],
+      };
+    }
     if (action === "hashMediaFile") {
       return mediaLibrary.hashFile(payload?.filePath);
     }
@@ -490,13 +495,24 @@ const atemService = new AtemService({
 });
 let themeActivationRevision = 0;
 let themeActivationQueue = Promise.resolve();
+// Keep window ownership across worker restarts. The worker alone decides
+// which files are still uncommitted and can be removed.
+const themeDrafts = new Map();
 const themeAssetSenders = new WeakSet();
+
+function forgetThemeDrafts({ senderId, themeId }) {
+  for (const [assetId, draft] of themeDrafts) {
+    if ((senderId === undefined || draft.senderId === senderId)
+      && (themeId === undefined || draft.themeId === themeId)) themeDrafts.delete(assetId);
+  }
+}
 
 function watchThemeAssetSender(sender) {
   if (themeAssetSenders.has(sender)) return;
   themeAssetSenders.add(sender);
   const senderId = sender.id;
   sender.once("destroyed", () => {
+    forgetThemeDrafts({ senderId });
     void mainWorker.call("discardThemeAssets", { senderId }).catch(error => {
       console.error("Failed to discard pending theme assets:", error);
     });
@@ -7425,7 +7441,10 @@ function setIPC() {
   });
   ipcMain.handle("themes:save", async (event, theme) => {
     assertControlOrThemeManagerSender(event);
-    return mainWorker.call("saveTheme", { theme, senderId: event.sender.id });
+    const senderId = event.sender.id;
+    const saved = await mainWorker.call("saveTheme", { theme, senderId });
+    forgetThemeDrafts({ senderId, themeId: saved.theme.id });
+    return saved;
   });
   ipcMain.handle("themes:chooseBackgroundAsset", async (event, id, rawContext = {}) => {
     assertControlOrThemeManagerSender(event);
@@ -7456,10 +7475,14 @@ function setIPC() {
       };
     }
     if (event.sender.isDestroyed()) return { canceled: true };
+    const senderId = event.sender.id;
     watchThemeAssetSender(event.sender);
     const asset = await mainWorker.call("importThemeAsset", {
-      id, senderId: event.sender.id, sourcePath: selected.filePaths[0],
+      id, senderId, sourcePath: selected.filePaths[0],
     });
+    if (!event.sender.isDestroyed()) {
+      themeDrafts.set(asset.id, { themeId: id, senderId, path: asset.path });
+    }
     return { canceled: false, asset };
   });
   // Saving a draft only persists edits. Applying is a separate, always-available
@@ -7547,6 +7570,7 @@ function setIPC() {
       : await dialog.showMessageBox(boxOptions);
     if (result.response !== 1) return { deleted: false };
     await mainWorker.call("deleteTheme", { id });
+    forgetThemeDrafts({ themeId: id });
     // Active-theme writes share one serial queue. Without this, deleting the
     // active theme can race a concurrent apply and let the fallback settings
     // write land after the newer selection.

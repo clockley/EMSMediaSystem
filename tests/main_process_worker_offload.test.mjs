@@ -20,15 +20,18 @@ import { buildMp4 } from "./fixtures/synthetic-mp4.mjs";
 
 const PROJECT_GUID = "11111111-1111-4111-8111-111111111111";
 
-function createThreadBackedMainWorkerClient(themesRootDir = "") {
+function createThreadBackedMainWorkerClient(themesRootDir, drafts = []) {
   const workerPath = new URL("../src/main-process/worker.mjs", import.meta.url);
   return createMainWorkerClient({
     spawnWorker: ({ env }) => new Worker(workerPath, { env }),
     getEnv: () => ({
       ...process.env,
       EMS_IS_PACKAGED: "0",
-      EMS_THEMES_ROOT_DIR: themesRootDir,
     }),
+    onHostRequest(action) {
+      assert.equal(action, "themeLibraryContext");
+      return { rootDir: themesRootDir, drafts };
+    },
   });
 }
 
@@ -388,7 +391,8 @@ test("the autosave worker retains session identity and selection across omitted 
 async function themeWorkerFixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-theme-worker-"));
   const themesDir = path.join(root, "themes");
-  const client = createThreadBackedMainWorkerClient(themesDir);
+  const drafts = [];
+  const client = createThreadBackedMainWorkerClient(themesDir, drafts);
   t.after(async () => {
     await client.close();
     await rm(root, { recursive: true, force: true });
@@ -396,7 +400,7 @@ async function themeWorkerFixture(t) {
   const sourcePath = path.join(root, "bg.png");
   await writeFile(sourcePath, "theme-asset-bytes");
   const theme = { schema: "ems.theme.v1", id: "worker_theme", name: "Worker Theme", profiles: {}, assets: [] };
-  return { client, themesDir, sourcePath, theme, packPath: path.join(root, "portable.emtheme") };
+  return { client, themesDir, sourcePath, theme, drafts, packPath: path.join(root, "portable.emtheme") };
 }
 
 test("worker serializes theme saves, pack imports, duplication, deletion and index reads", async t => {
@@ -465,6 +469,22 @@ test("theme draft cleanup respects other senders and waits for earlier saves and
     await assert.rejects(stat(fileURLToPath(asset.assetUrl)), { code: "ENOENT" });
   }
   assert.equal((await client.call("getTheme", { id })).assets[0].assetUrl, first.assetUrl);
+});
+
+test("worker restart preserves open drafts and recognizes a save committed before its reply", async t => {
+  const { client, theme, sourcePath, drafts } = await themeWorkerFixture(t);
+  const id = theme.id;
+  const senderId = 7;
+  const committed = await client.call("importThemeAsset", { id, sourcePath, senderId });
+  await client.call("saveTheme", { theme: { ...theme, assets: [committed] }, senderId });
+  const pending = await client.call("importThemeAsset", { id, sourcePath, senderId });
+  for (const asset of [pending, committed]) drafts.push({ themeId: id, senderId, path: asset.path });
+  await client.close();
+  await client.call("listThemes");
+  assert.equal(await readFile(new URL(pending.assetUrl), "utf8"), "theme-asset-bytes");
+  await client.call("discardThemeAssets", { senderId });
+  await assert.rejects(stat(new URL(pending.assetUrl)), { code: "ENOENT" });
+  assert.equal(await readFile(new URL(committed.assetUrl), "utf8"), "theme-asset-bytes");
 });
 
 test("the worker keeps the built-in theme immutable and supports making an editable copy", async t => {

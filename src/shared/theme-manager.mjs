@@ -14,10 +14,10 @@ const safeId = id => {
 export class ThemeLibrary {
   constructor(rootDir) { this.rootDir = rootDir; }
   themeDir(id) { return path.join(this.rootDir, safeId(id)); }
-  async init() {
+  async init({ keepDraft } = {}) {
     await mkdir(this.rootDir, { recursive: true });
     await this.rebuildIndex();
-    await this.pruneOrphanedAssetFiles().catch(error => {
+    await this.pruneOrphanedAssetFiles(null, keepDraft).catch(error => {
       console.error("Failed to prune orphaned theme assets:", error);
     });
     return this;
@@ -27,7 +27,7 @@ export class ThemeLibrary {
     catch { return this.rebuildIndex(); }
   }
   async get(id) { return normalizeTheme(JSON.parse(await readFile(path.join(this.themeDir(id), "theme.json"), "utf8"))); }
-  async save(theme, { preserve } = {}) {
+  async save(theme, { keepDraft } = {}) {
     const normalized = normalizeTheme(theme); const dir = this.themeDir(normalized.id);
     await mkdir(path.join(dir, "assets"), { recursive: true });
     const temporary = path.join(dir, `theme.${randomUUID()}.tmp`);
@@ -41,7 +41,7 @@ export class ThemeLibrary {
       await rename(temporary, themePath);
       committed = true;
       await this.rebuildIndex();
-      await this.pruneOrphanedAssetFiles(normalized.id, preserve).catch(error => {
+      await this.pruneOrphanedAssetFiles(normalized.id, keepDraft).catch(error => {
         console.error("Failed to prune orphaned theme assets:", error);
       });
       return { theme: normalized, revision: themeRevision(normalized) };
@@ -127,7 +127,7 @@ export class ThemeLibrary {
       throw error;
     }
   }
-  async pruneOrphanedAssetFiles(themeId = null, preserve = []) {
+  async pruneOrphanedAssetFiles(themeId = null, keepDraft) {
     for (const entry of await readdir(this.rootDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       if (themeId && entry.name !== themeId) continue;
@@ -138,7 +138,7 @@ export class ThemeLibrary {
         theme = await this.get(entry.name);
       } catch { continue; }
       if (theme.id !== entry.name) continue;
-      const keep = new Set(preserve);
+      const keep = new Set();
       for (const asset of theme.assets || []) {
         const managedPath = await resolveManagedThemeAsset(dir, asset);
         if (managedPath) keep.add(path.resolve(managedPath));
@@ -154,7 +154,7 @@ export class ThemeLibrary {
             await visit(candidate);
             const remaining = await readdir(candidate).catch(() => ["unreadable"]);
             if (remaining.length === 0) await rm(candidate, { recursive: true, force: true });
-          } else if (!keep.has(path.resolve(candidate))) {
+          } else if (!keep.has(path.resolve(candidate)) && !keepDraft?.(theme.id, candidate)) {
             await rm(candidate, { force: true });
           }
         }

@@ -37,7 +37,7 @@ import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { normalizeSlideDeck } from "../shared/app-slide-utils.mjs";
 import { createThemeLibraryWorker } from "./theme-library-worker.mjs";
 
-const runThemeOperation = createThemeLibraryWorker(process.env.EMS_THEMES_ROOT_DIR);
+const runThemeOperation = createThemeLibraryWorker(() => requestHost("themeLibraryContext"));
 const hostPort = process.parentPort ?? threadParentPort;
 
 function postToHost(message) {
