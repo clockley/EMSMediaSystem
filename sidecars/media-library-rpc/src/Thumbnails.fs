@@ -1,6 +1,7 @@
 namespace Media
 
 open System
+open System.Collections.Generic
 open System.IO
 open System.Runtime.InteropServices
 open System.Security.Cryptography
@@ -14,6 +15,45 @@ module Thumbnails =
     // Bound native raster memory independently of cache lookups and video work.
     let private decoders =
         new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount, 2, 4))
+
+    // A duplicate image request waits for the same output before using
+    // a decoder. Other keys, including cache hits, remain independent.
+    let private images = Dictionary<string, SemaphoreSlim * int>()
+
+    let private acquire output (ct: CancellationToken) =
+        task {
+            let sem =
+                lock images (fun () ->
+                    let sem, count =
+                        match images.TryGetValue output with
+                        | true, entry -> entry
+                        | _ -> new SemaphoreSlim(1, 1), 0
+
+                    images[output] <- sem, count + 1
+                    sem)
+
+            let release () =
+                lock images (fun () ->
+                    let _, count = images[output]
+
+                    if count = 1 then
+                        images.Remove output |> ignore
+                        sem.Dispose()
+                    else
+                        images[output] <- sem, count - 1)
+
+            try
+                do! sem.WaitAsync ct
+
+                return
+                    { new IDisposable with
+                        member _.Dispose() =
+                            sem.Release() |> ignore
+                            release () }
+            with e ->
+                release ()
+                return raise e
+        }
 
     let size input =
         let n = integer "size" 512 input
@@ -113,6 +153,7 @@ module Thumbnails =
                 let digest = Encoding.UTF8.GetBytes key |> SHA256.HashData |> Convert.ToHexString
                 let suffix = if mime = "image/svg+xml" then ".svg" else ".jpg"
                 let output = Path.Combine(database.Cache, digest.ToLowerInvariant() + suffix)
+                use! _lock = acquire output ct
                 let temp = output + "." + uid ()
 
                 try
@@ -128,12 +169,11 @@ module Thumbnails =
                                     "SELECT cache_path FROM thumbnails WHERE item_id=$0 AND size_class=$1 AND source_fingerprint=$2"
                                     [ id; width; version ] = output)
 
-                        if not existing then
+                        if not cached then
                             do! decoders.WaitAsync ct
 
                             try
-                                if not (File.Exists output) then
-                                    render path mime width temp
+                                render path mime width temp
                             finally
                                 decoders.Release() |> ignore
 
@@ -146,8 +186,7 @@ module Thumbnails =
                                         if not (current w.Db) then
                                             false
                                         else
-                                            if File.Exists temp then
-                                                File.Move(temp, output, true)
+                                            w.Publish(temp, output)
 
                                             w.Invalidate
                                                 "item_id=$0 AND size_class=$1 AND cache_path<>$2"
@@ -155,7 +194,7 @@ module Thumbnails =
 
                                             exec
                                                 w.Db
-                                                """INSERT OR IGNORE INTO thumbnails(item_id,size_class,cache_path,generation_version,source_fingerprint,created_at)
+                                                """INSERT OR REPLACE INTO thumbnails(item_id,size_class,cache_path,generation_version,source_fingerprint,created_at)
                                           VALUES($0,$1,$2,1,$3,$4)"""
                                                 [ id; width; output; version; now () ]
 
@@ -166,8 +205,9 @@ module Thumbnails =
                             return objJ [ "ok", flag true; "output", str output; "mtime", big (stamp output).Millis ]
                         else
                             return unavailable ()
-                    with e ->
-                        return error "decode_failed" e.Message
+                    with
+                    | :? Microsoft.Data.Sqlite.SqliteException as e -> return error "cache_write_failed" e.Message
+                    | e -> return error "decode_failed" e.Message
                 finally
                     try
                         File.Delete temp

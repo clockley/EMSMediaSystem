@@ -218,16 +218,11 @@ module Store =
                 filters.Add("i.source_id=" + bind sourceId)
 
         if parent <> "" then
-            let escaped =
-                parent.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "/%"
-
-            filters.Add(
-                "(i.parent_id="
-                + bind parent
-                + " OR i.parent_id LIKE "
-                + bind escaped
-                + " ESCAPE '\\')"
-            )
+            // SQLite LIKE folds ASCII case even on case-sensitive filesystems.
+            // Compare the directory and the literal subtree prefix as text.
+            let exact = bind parent
+            let prefix = bind (parent + "/")
+            filters.Add($"(i.parent_id={exact} OR substr(i.parent_id,1,length({prefix}))={prefix})")
 
         let kinds = nodes (get "kinds" input) |> Array.map (text >> box >> bind)
 
@@ -307,10 +302,24 @@ module Store =
     // Accumulate notifications and files to unlink only after COMMIT.
     type Write(db: Db) =
         let obsolete = ResizeArray<string>()
+        let published = ResizeArray<string>()
         let events = ResizeArray<J>()
         member _.Db = db
         member _.Events = events
         member _.Obsolete = obsolete
+
+        // A file rename and a SQLite commit are separate operations. Record
+        // only files installed by this transaction, never another writer's hit.
+        member _.Publish(temp, output) =
+            File.Move(temp, output, true)
+            published.Add output
+
+        member _.RollbackFiles() =
+            for file in published do
+                try
+                    File.Delete file
+                with _ ->
+                    ()
 
         member _.Change kind ids =
             let values = strings ids
@@ -371,9 +380,18 @@ module Store =
                     use db = connect ()
                     use tx = db.BeginTransaction()
                     let w = Write { Conn = db; Tx = tx }
-                    let result = work w
-                    ct.ThrowIfCancellationRequested()
-                    tx.Commit()
+
+                    let result =
+                        try
+                            let value = work w
+                            ct.ThrowIfCancellationRequested()
+                            tx.Commit()
+                            value
+                        with _ ->
+                            // Still under the writer semaphore, so another
+                            // request cannot republish the same path mid-cleanup.
+                            w.RollbackFiles()
+                            reraise ()
 
                     for change in w.Events do
                         notify "media-library.changed" change

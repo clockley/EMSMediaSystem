@@ -10,17 +10,17 @@ open System.Text.Json.Nodes
 
 /// Use one native subscription per root. A queue listener filters recursive
 /// events from a library watcher to the directory containing its targets.
-type WatchHub() =
+type private NativeWatches() =
     let gate = obj ()
 
     let active =
-        Dictionary<string, FileSystemWatcher * ConcurrentDictionary<string, string -> string -> unit>>()
+        Dictionary<string * bool, FileSystemWatcher * ConcurrentDictionary<string, string -> string -> unit>>()
 
-    let identities = ConcurrentDictionary<string, int64>()
+    let identities = ConcurrentDictionary<string * bool, int64>()
     // An OS watch follows the old directory when a new one takes its name.
     // Re-arm the shared subscription on the next poll or explicit scan.
-    member _.Repair(path: string) =
-        let key = pathKey path
+    member _.Repair(path: string, recursive: bool) =
+        let key = pathKey path, recursive
         let existing = lock gate (fun () -> active.TryGetValue key)
 
         match existing with
@@ -38,7 +38,7 @@ type WatchHub() =
         | _ -> ()
 
     member this.Subscribe (path: string) recursive (callback: string -> string -> unit) =
-        let key, id = pathKey path, uid ()
+        let key, id = (pathKey path, recursive), uid ()
 
         let watcher, listeners =
             lock gate (fun () ->
@@ -97,7 +97,7 @@ type WatchHub() =
 
                 watcher.EnableRaisingEvents <- true)
 
-            this.Repair path
+            this.Repair(path, recursive)
 
             { new IDisposable with
                 member _.Dispose() = release () }
@@ -113,17 +113,178 @@ type WatchHub() =
 
                 active.Clear())
 
+type private Subscription =
+    { Id: string
+      Path: string
+      Recursive: bool
+      Changed: string -> string -> unit
+      mutable Binding: (string * bool * IDisposable) option
+      mutable Removed: bool }
+
+/// Keep logical listeners separate from the native roots. The outermost
+/// recursive source covers any library and queue listeners below it.
+type WatchHub() =
+    let native = new NativeWatches()
+    let gate = obj ()
+    let listeners = Dictionary<string, Subscription>()
+    let recursiveRoots = Dictionary<string, int>()
+    let retryBindings = ConcurrentDictionary<string, Subscription>()
+
+    let owner path recursive =
+        let mutable dir = pathKey path
+        let mutable result = dir, recursive
+
+        while not (String.IsNullOrEmpty dir) do
+            if recursiveRoots.ContainsKey dir then
+                result <- dir, true
+
+            dir <- Path.GetDirectoryName dir
+
+        result
+
+    let release (s: Subscription) =
+        s.Binding |> Option.iter (fun (_, _, registration) -> registration.Dispose())
+        s.Binding <- None
+
+    let bind (s: Subscription) =
+        // Starting a native watcher can touch a remote directory. Serialize
+        // only changes to this listener while that happens.
+        lock s (fun () ->
+            if not s.Removed then
+                let root, recursive = lock gate (fun () -> owner s.Path s.Recursive)
+
+                match s.Binding with
+                | Some(old, mode, _) when old = root && mode = recursive -> ()
+                | _ ->
+                    try
+                        let next = native.Subscribe root recursive s.Changed
+                        release s
+                        s.Binding <- Some(root, recursive, next)
+                    with e when s.Binding.IsSome ->
+                        // A child may be offline when its parent is removed.
+                        // Drop the recursive handle and retry on the next poll.
+                        release s
+                        retryBindings[s.Id] <- s
+                        raise e
+
+                retryBindings.TryRemove s.Id |> ignore)
+
+    let descendants path =
+        listeners.Values |> Seq.filter (fun s -> inside path s.Path) |> Seq.toArray
+
+    let rebind targets =
+        parallelMap
+            4
+            CancellationToken.None
+            (fun s ->
+                try
+                    bind s
+                with e ->
+                    eprintfn "Watch reassignment: %s" e.Message)
+            targets
+        |> ignore
+
+    member _.Repair path =
+        if not retryBindings.IsEmpty then
+            let key = pathKey path
+
+            for s in retryBindings.Values do
+                if s.Path = key then
+                    try
+                        bind s
+                    with _ ->
+                        ()
+
+        let root, recursive = lock gate (fun () -> owner path false)
+        native.Repair(root, recursive)
+
+    member _.Subscribe path recursive callback =
+        let key = pathKey path
+        let id = uid ()
+
+        let dispatch file op =
+            if
+                op = "Overflow"
+                || (if recursive then
+                        inside key (pathKey file)
+                    else
+                        pathKey (Path.GetDirectoryName file) = key)
+            then
+                callback file op
+
+        let sub =
+            { Id = id
+              Path = key
+              Recursive = recursive
+              Changed = dispatch
+              Binding = None
+              Removed = false }
+        // Establish coverage first. Publishing the root before it exists
+        // could leave its children without native events if setup fails.
+        bind sub
+
+        let affected =
+            lock gate (fun () ->
+                listeners.Add(id, sub)
+
+                if recursive then
+                    recursiveRoots[key] <- recursiveRoots.GetValueOrDefault(key) + 1
+                    descendants key
+                else
+                    [| sub |])
+
+        rebind affected
+
+        { new IDisposable with
+            member _.Dispose() =
+                let affected =
+                    lock gate (fun () ->
+                        if listeners.Remove id && recursive then
+                            if recursiveRoots[key] = 1 then
+                                recursiveRoots.Remove key |> ignore
+                                descendants key
+                            else
+                                recursiveRoots[key] <- recursiveRoots[key] - 1
+                                [||]
+                        else
+                            [||])
+                // Install replacement watchers before removing the old one.
+                rebind affected
+
+                lock sub (fun () ->
+                    sub.Removed <- true
+                    retryBindings.TryRemove id |> ignore
+                    release sub) }
+
+    interface IDisposable with
+        member _.Dispose() = (native :> IDisposable).Dispose()
+
 module Watch =
     type Observation =
         { Size: int64
           Ms: int64
+          Identity: string
           Digest: string }
+
+    let private missing =
+        { Size = -1L
+          Ms = 0L
+          Identity = ""
+          Digest = "" }
+
+    let private observe (s: Stamp) digest =
+        { Size = s.Size
+          Ms = s.Millis
+          Identity = s.Identity
+          Digest = digest }
 
     type Target =
         { Path: string
           Ids: string array
           Pin: string
           PinSize: int64 option
+          PinTime: int64 option
+          Conflicts: bool
           mutable Seen: Observation option
           mutable Active: CancellationTokenSource option }
 
@@ -190,16 +351,22 @@ module Watch =
 
                 let baseline =
                     match size, ms with
-                    | Some n, Some m -> Some { Size = n; Ms = m; Digest = pin }
+                    | Some n, Some m ->
+                        Some
+                            { Size = n
+                              Ms = m
+                              Identity = ""
+                              Digest = pin }
                     | _ -> None
 
                 { Path = fst group[0]
                   Ids = ids
                   Pin = pin
                   PinSize = size
+                  PinTime = ms
+                  Conflicts = pins.Length > 1
                   Seen = baseline
-                  Active = None },
-                pins.Length > 1)
+                  Active = None })
 
         items.Length, targets, options
 
@@ -320,16 +487,18 @@ module Watch =
                                 let! after, digest, samples = inspect t opts ct
 
                                 finish (fun () ->
-                                    let observed =
-                                        { Size = after.Size
-                                          Ms = after.Millis
-                                          Digest = digest }
+                                    let observed = observe after digest
 
+                                    // Identity determines when to hash. A metadata-only
+                                    // change must not invalidate a matching queue pin.
                                     let matched =
-                                        t.Seen = Some observed
-                                        || (t.Seen.IsNone
-                                            && t.Pin = digest
-                                            && Option.forall ((=) after.Size) t.PinSize)
+                                        not t.Conflicts
+                                        && (match t.Seen with
+                                            | Some old ->
+                                                old.Size = observed.Size
+                                                && old.Ms = observed.Ms
+                                                && old.Digest = digest
+                                            | None -> t.Pin = digest && Option.forall ((=) after.Size) t.PinSize)
 
                                     t.Seen <- Some observed
 
@@ -351,7 +520,7 @@ module Watch =
                             | :? FileNotFoundException
                             | :? DirectoryNotFoundException ->
                                 finish (fun () ->
-                                    t.Seen <- Some { Size = -1L; Ms = 0L; Digest = "" }
+                                    t.Seen <- Some missing
                                     emit t via "missing" [ "errorReason", str "missing" ])
                             | e -> finish (fun () -> emit t via "error" [ "errorReason", str e.Message ])
                         }))
@@ -372,21 +541,22 @@ module Watch =
                             (fun t ->
                                 let sample =
                                     try
-                                        let s = stamp t.Path
-
-                                        Some
-                                            { Size = s.Size
-                                              Ms = s.Millis
-                                              Digest = "" }
+                                        Some(observe (stamp t.Path) "")
                                     with
                                     | :? FileNotFoundException
-                                    | :? DirectoryNotFoundException -> Some { Size = -1L; Ms = 0L; Digest = "" }
+                                    | :? DirectoryNotFoundException -> Some missing
                                     | _ -> None
 
                                 lock gate (fun () ->
                                     if gen = epoch && t.Active.IsNone then
                                         match t.Seen, sample with
-                                        | Some old, Some value when old.Size = value.Size && old.Ms = value.Ms -> ()
+                                        | Some old, Some value when
+                                            old.Size = value.Size
+                                            && old.Ms = value.Ms
+                                            && (old.Identity = "" || old.Identity = value.Identity)
+                                            ->
+                                            if old.Identity = "" && value.Identity <> "" then
+                                                t.Seen <- Some { old with Identity = value.Identity }
                                         | None, Some value when
                                             value.Size >= 0L
                                             && t.Pin = ""
@@ -401,10 +571,13 @@ module Watch =
                 })
 
         member _.Set args clear (ct: CancellationToken) =
-            let count, entries, opts = if clear then 0, [||], options else parse args
+            let count, targets, opts = if clear then 0, [||], options else parse args
             let interval = max 0 (integer "pollIntervalMs" 0 opts)
             let next = epoch + 1L
-            let targets = Array.map fst entries
+            // Incoming listeners can fire while the other directories are
+            // still being installed. Remember those paths until publication.
+            let mutable installing = true
+            let dirty = HashSet<string>()
             let errors = ConcurrentQueue<J>()
 
             let subscribe reportError (dir: string, group: Target array) =
@@ -428,7 +601,11 @@ module Watch =
                                                 || Path.GetFileNameWithoutExtension(name) = Path
                                                     .GetFileNameWithoutExtension(target)))
                                     then
-                                        arm next t "fsnotify" [ "eventPath", str path; "op", str op ])
+                                        lock gate (fun () ->
+                                            if installing then
+                                                dirty.Add t.Path |> ignore
+                                            else
+                                                arm next t "fsnotify" [ "eventPath", str path; "op", str op ]))
                     )
                 with e ->
                     if reportError then
@@ -479,6 +656,7 @@ module Watch =
             let old =
                 lock gate (fun () ->
                     let old = registrations
+                    installing <- false
                     epoch <- next
                     generation.Cancel()
                     generation.Dispose()
@@ -488,21 +666,34 @@ module Watch =
                     let previous = current
                     current <- Dictionary()
 
-                    for t, conflicts in entries do
+                    for t in targets do
                         let key = pathKey t.Path
                         current[key] <- t
 
-                        let resume =
+                        let pending, samePins =
                             match previous.TryGetValue key with
                             | true, old ->
-                                if old.Seen.IsSome then
+                                let same =
+                                    not (old.Conflicts || t.Conflicts)
+                                    && old.Ids = t.Ids
+                                    && old.Pin = t.Pin
+                                    && old.PinSize = t.PinSize
+                                    && old.PinTime = t.PinTime
+
+                                if same && old.Seen.IsSome then
                                     t.Seen <- old.Seen
 
-                                old.Active.IsSome
-                            | _ -> false
+                                old.Active.IsSome, same
+                            | _ -> false, false
 
-                        if resume || conflicts || (t.Seen.IsNone && t.Pin <> "") then
+                        // With conflicting pins send the observed digest so
+                        // the client can compare each queue item separately.
+                        if dirty.Contains t.Path then
+                            arm next t "fsnotify" []
+                        elif pending || t.Conflicts || (not samePins && t.Pin <> "") then
                             arm next t "resumed" []
+
+                    dirty.Clear()
 
                     if interval > 0 && targets.Length > 0 then
                         poll next targets interval generation.Token recover

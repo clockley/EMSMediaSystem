@@ -1,6 +1,7 @@
 module Media.Program
 
 open System
+open System.Collections.Generic
 open System.IO
 open System.Text
 open System.Text.Json
@@ -87,6 +88,8 @@ type Service(notify, stop: CancellationToken) =
                 | _ -> return raise (MissingMethodException methodName)
         }
 
+    member _.StopPosters() = posters.Stop()
+
     interface IDisposable with
         member _.Dispose() =
             (posters :> IDisposable).Dispose()
@@ -97,22 +100,62 @@ type Service(notify, stop: CancellationToken) =
 type Lane(concurrency: int, backlog: int, seconds: int) =
     let admission = new SemaphoreSlim(concurrency + backlog)
     let slots = new SemaphoreSlim(concurrency)
-    member _.TryEnter() = admission.Wait(0)
+    // Count distinct media requests against admission. A popular clip can
+    // have many callers with different deadlines, but holds only one permit.
+    let groups = Dictionary<string, int>()
+
+    member _.TryEnter key =
+        match key with
+        | None -> admission.Wait(0)
+        | Some name ->
+            lock groups (fun () ->
+                match groups.TryGetValue name with
+                | true, count when count >= 128 -> false
+                | true, count ->
+                    groups[name] <- count + 1
+                    true
+                | _ when admission.Wait(0) ->
+                    groups[name] <- 1
+                    true
+                | _ -> false)
+
     member _.Seconds = seconds
 
-    member _.Run(previous: Task, work: unit -> Task<J>, ct: CancellationToken) =
+    member _.Run(key, previous: Task, work: unit -> Task<J>, ct: CancellationToken) =
         task {
             try
                 do! previous
                 do! slots.WaitAsync(ct)
 
-                try
-                    ct.ThrowIfCancellationRequested()
-                    return! work ()
-                finally
-                    slots.Release() |> ignore
+                match key with
+                | Some _ ->
+                    // Only limit the initial metadata lookup. Poster rendering
+                    // and image decoding have their own worker limits, so waiting
+                    // on either must leave room for another cache lookup.
+                    let operation =
+                        try
+                            ct.ThrowIfCancellationRequested()
+                            work ()
+                        finally
+                            slots.Release() |> ignore
+
+                    return! operation
+                | None ->
+                    try
+                        ct.ThrowIfCancellationRequested()
+                        return! work ()
+                    finally
+                        slots.Release() |> ignore
             finally
-                admission.Release() |> ignore
+                match key with
+                | None -> admission.Release() |> ignore
+                | Some name ->
+                    lock groups (fun () ->
+                        if groups[name] = 1 then
+                            groups.Remove name |> ignore
+                            admission.Release() |> ignore
+                        else
+                            groups[name] <- groups[name] - 1)
         }
 
 [<EntryPoint>]
@@ -207,12 +250,18 @@ let main _ =
             | "library.source.rescan" -> scans
             | _ -> mutations
 
+        let group =
+            match methodName with
+            | "poster.generate" -> Some(pathKey (field "path" (at 0 args)))
+            | "library.thumbnail" -> Some(field "itemId" (at 0 args))
+            | _ -> None
+
         if String.IsNullOrWhiteSpace methodName then
             invalid -32600 "Invalid request"
         elif methodName = "watch.ready" then
             // Static capabilities need no disk access or worker slot.
             reply id "result" (Watch.ready ())
-        elif not (lane.TryEnter()) then
+        elif not (lane.TryEnter group) then
             if lane = posters then
                 reply id "result" (error "busy" "Too many poster requests")
             else
@@ -226,7 +275,8 @@ let main _ =
 
             let running =
                 Task.Run<J>(
-                    Func<Task<J>>(fun () -> lane.Run(previous, (fun () -> service.Dispatch methodName args ct), ct))
+                    Func<Task<J>>(fun () ->
+                        lane.Run(group, previous, (fun () -> service.Dispatch methodName args ct), ct))
                 )
 
             let settled =
@@ -276,8 +326,12 @@ let main _ =
 
         line <- input.ReadLine()
 
+    // Start terminating helper trees immediately on EOF, while other
+    // outstanding requests still have their grace period to flush.
+    let helpers = service.StopPosters()
     outstanding.Signal() |> ignore
     outstanding.Wait(1000) |> ignore
+    helpers.Wait(500) |> ignore
     shutdown.Cancel()
     output.Writer.TryComplete() |> ignore
     writer.Wait(1000) |> ignore

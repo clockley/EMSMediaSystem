@@ -4,8 +4,32 @@ open System
 open System.Collections.Generic
 open System.Diagnostics
 open System.IO
+open System.Runtime.InteropServices
 open System.Threading
 open System.Threading.Tasks
+
+module private HelperProcess =
+    // On Linux, give each helper and its thumbnailer children a process group.
+    // Process.Kill(true) can leave the group stopped if the parent exits while
+    // .NET is enumerating /proc. A single signal avoids that race.
+    let grouped = OperatingSystem.IsLinux() && File.Exists("/usr/bin/setsid")
+
+    [<DllImport("libc", EntryPoint = "kill", SetLastError = true)>]
+    extern int signal(int pid, int signum)
+
+    let terminate (p: Process) =
+        try
+            if not p.HasExited then
+                if grouped then
+                    if signal (-p.Id, 9) <> 0 then
+                        p.Kill()
+                else
+                    p.Kill(true)
+        with _ ->
+            try
+                p.Kill()
+            with _ ->
+                ()
 
 type private PosterJob(stop: CancellationToken) =
     let lease = CancellationTokenSource.CreateLinkedTokenSource(stop)
@@ -23,14 +47,16 @@ type Posters(stop: CancellationToken) =
     let cache = Dictionary<string, J * int64>()
     let pending = Dictionary<string, PosterJob>()
     let mutable nextId = 0L
+    let mutable stopping = false
 
     let timeout () =
         error "timeout" "Video poster request timed out"
 
     let kill (p: Process) =
+        HelperProcess.terminate p
+
         try
-            if not p.HasExited then
-                p.Kill(true)
+            p.WaitForExit(250) |> ignore
         with _ ->
             ()
 
@@ -48,8 +74,10 @@ type Posters(stop: CancellationToken) =
                       else
                           idle.Push(p, last) ])
 
-        for p in killList do
-            kill p
+        killList
+        |> List.toArray
+        |> parallelMap capacity CancellationToken.None kill
+        |> ignore
 
     let timer = new Timer((fun _ -> reap false), null, 10000, 10000)
 
@@ -67,15 +95,22 @@ type Posters(stop: CancellationToken) =
         if OperatingSystem.IsWindows() then
             info.FileName <- Path.Combine(bin, "video-poster-win32-x64.exe")
         elif OperatingSystem.IsLinux() then
-            info.FileName <- "gjs"
+            if HelperProcess.grouped then
+                info.FileName <- "/usr/bin/setsid"
+                info.ArgumentList.Add("gjs")
+            else
+                info.FileName <- "gjs"
+
             info.ArgumentList.Add(Path.Combine(bin, "gnome-video-poster.js"))
         else
             raise (PlatformNotSupportedException())
 
         Process.Start info
 
-    let render path size (ct: CancellationToken) =
+    let render path size version (ct: CancellationToken) =
         task {
+            ct.ThrowIfCancellationRequested()
+
             let old =
                 lock gate (fun () -> if idle.Count > 0 then Some(fst (idle.Pop())) else None)
 
@@ -91,7 +126,9 @@ type Posters(stop: CancellationToken) =
 
             try
                 let id = Interlocked.Increment(&nextId)
-                let input = objJ [ "path", str path; "size", num size ]
+
+                let input =
+                    objJ [ "path", str path; "size", num size; "sourceVersion", str version ]
 
                 let request =
                     objJ
@@ -100,12 +137,7 @@ type Posters(stop: CancellationToken) =
                           "method", str "poster.generate"
                           "params", arrayJ [ input ] ]
 
-                use abort =
-                    ct.Register(fun () ->
-                        try
-                            p.Kill(true)
-                        with _ ->
-                            ())
+                use abort = ct.Register(fun () -> HelperProcess.terminate p)
 
                 do! p.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(), ct)
                 do! p.StandardInput.FlushAsync(ct)
@@ -125,7 +157,12 @@ type Posters(stop: CancellationToken) =
             finally
                 let reused =
                     lock gate (fun () ->
-                        if keep && not ct.IsCancellationRequested && not stop.IsCancellationRequested then
+                        if
+                            keep
+                            && not stopping
+                            && not ct.IsCancellationRequested
+                            && not stop.IsCancellationRequested
+                        then
                             idle.Push(p, Environment.TickCount64)
                             true
                         else
@@ -135,7 +172,7 @@ type Posters(stop: CancellationToken) =
                     kill p
         }
 
-    let launch key path size (job: PosterJob) =
+    let launch key path size version (job: PosterJob) =
         background (fun () ->
             task {
                 use lease = job.Lease
@@ -143,12 +180,14 @@ type Posters(stop: CancellationToken) =
                 let! result =
                     task {
                         try
-                            let! value = render path size lease.Token
+                            let! value = render path size version lease.Token
 
                             if lease.IsCancellationRequested then
                                 return timeout ()
                             elif field "ok" value = "true" && not (File.Exists(field "output" value)) then
                                 return error "invalid_response" "Poster file is unavailable"
+                            elif field "ok" value = "true" && (stamp path).Identity <> version then
+                                return error "source_changed" "Video changed during rendering"
                             else
                                 return value
                         with
@@ -184,62 +223,87 @@ type Posters(stop: CancellationToken) =
             else
                 try
                     let path = canonical path
-                    let version = stamp path
-                    let key = $"{pathKey path}|{size}|{version.Size}|{version.Modified.Ticks}"
+                    let version = (stamp path).Identity
+                    let key = $"{pathKey path}|{size}|{version}"
 
-                    let cached =
-                        lock gate (fun () ->
-                            match cache.TryGetValue key with
-                            | true, (value, _) ->
-                                cache[key] <- value, Environment.TickCount64
-                                Some(value.DeepClone())
-                            | _ -> None)
+                    // Decide between joining and starting under the same lock
+                    // that publishes results. Validate disk hits outside it.
+                    let mutable hit: J = null
+                    let mutable selected = None
+                    let mutable checking = true
 
-                    match cached with
-                    | Some value when File.Exists(field "output" value) ->
-                        value["cached"] <- flag true
-                        return value
-                    | _ ->
-                        let budget = remaining ()
+                    while checking && remaining () > 0 && not ct.IsCancellationRequested do
+                        let cached =
+                            lock gate (fun () ->
+                                match cache.TryGetValue key with
+                                | true, (value, _) ->
+                                    cache[key] <- value, Environment.TickCount64
+                                    Some value
+                                | _ ->
+                                    checking <- false
 
-                        if budget = 0 then
-                            return timeout ()
-                        else
-                            let job =
-                                lock gate (fun () ->
                                     match pending.TryGetValue key with
+                                    | _ when stopping -> ()
                                     | true, running when running.Waiters > 0 ->
                                         running.Waiters <- running.Waiters + 1
-                                        Some running
-                                    | true, _ -> None
-                                    | _ when pending.Count >= capacity -> None
-                                    | _ ->
+                                        selected <- Some running
+                                    | false, _ when pending.Count < capacity ->
                                         let job = PosterJob(stop)
                                         job.Waiters <- 1
                                         pending[key] <- job
-                                        launch key path size job
-                                        Some job)
+                                        launch key path size version job
+                                        selected <- Some job
+                                    | _ -> ()
 
-                            match job with
-                            | None -> return error "busy" "All video poster helpers are occupied"
-                            | Some job ->
-                                try
-                                    let! result = job.Reply.Task.WaitAsync(TimeSpan.FromMilliseconds(float budget), ct)
-                                    return result.DeepClone()
-                                finally
-                                    // Callers sharing a render have independent deadlines.
-                                    // Kill a stranded helper only when the last waiter leaves.
-                                    lock gate (fun () ->
-                                        job.Waiters <- job.Waiters - 1
+                                    None)
 
-                                        if job.Waiters = 0 && not job.Reply.Task.IsCompleted then
-                                            job.Lease.CancelAsync() |> ignore)
+                        match cached with
+                        | Some value when File.Exists(field "output" value) ->
+                            hit <- value.DeepClone()
+                            hit["cached"] <- flag true
+                            checking <- false
+                        | Some stale ->
+                            lock gate (fun () ->
+                                match cache.TryGetValue key with
+                                | true, (value, _) when Object.ReferenceEquals(value, stale) ->
+                                    cache.Remove key |> ignore
+                                | _ -> ())
+                        | _ -> ()
+
+                    match selected with
+                    | None when ct.IsCancellationRequested || remaining () = 0 -> return timeout ()
+                    | None when not (isNull hit) -> return hit
+                    | None -> return error "busy" "All video poster helpers are occupied"
+                    | Some job ->
+                        try
+                            let! result = job.Reply.Task.WaitAsync(TimeSpan.FromMilliseconds(float (remaining ())), ct)
+                            return result.DeepClone()
+                        finally
+                            // Each waiter has its own deadline.
+                            lock gate (fun () ->
+                                job.Waiters <- job.Waiters - 1
+
+                                if job.Waiters = 0 && not job.Reply.Task.IsCompleted then
+                                    job.Lease.CancelAsync() |> ignore)
                 with
                 | :? TimeoutException
                 | :? OperationCanceledException -> return timeout ()
                 | :? FileNotFoundException -> return error "not_found" "Video file does not exist"
                 | ex -> return error "poster_failed" ex.Message
         }
+
+    member _.Stop() =
+        timer.Dispose()
+
+        let jobs =
+            lock gate (fun () ->
+                stopping <- true
+
+                [| for job in pending.Values do
+                       yield job.Lease.CancelAsync()
+                       yield job.Reply.Task :> Task |])
+
+        Task.WhenAll(Array.append jobs [| Task.Run(fun () -> reap true) |])
 
     interface IDisposable with
         member _.Dispose() =

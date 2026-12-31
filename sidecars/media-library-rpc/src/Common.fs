@@ -113,10 +113,11 @@ module Common =
 
     type Stamp =
         { Size: int64
-          Modified: DateTime }
+          Modified: DateTime
+          Change: string }
 
         member s.Millis = DateTimeOffset(s.Modified).ToUnixTimeMilliseconds()
-        member s.Identity = $"{s.Size}:{s.Millis}"
+        member s.Identity = $"{s.Size}:{s.Modified.Ticks}:{s.Change}"
         member s.Iso = s.Modified.ToString("O")
 
     // A FIFO has no distinct FileAttributes value on Linux. Check the file
@@ -127,19 +128,52 @@ module Common =
     [<DllImport("libc", SetLastError = true, EntryPoint = "open")>]
     extern int private openReadNative(string path, int flags)
 
-    let private regular fd path flags =
-        if not (OperatingSystem.IsLinux()) then
-            true
+    // On Windows, LastWriteTime can be restored by a copy operation.
+    // FILE_BASIC_INFO also exposes ChangeTime. Request metadata access only,
+    // so the handle is compatible with files currently open in an editor.
+    [<DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)>]
+    extern SafeFileHandle private CreateFileW(
+        string name,
+        uint32 access,
+        uint32 share,
+        nativeint security,
+        uint32 operation,
+        uint32 attributes,
+        nativeint templateFile
+    )
+
+    [<DllImport("kernel32.dll", SetLastError = true)>]
+    extern bool private GetFileInformationByHandleEx(
+        SafeFileHandle file,
+        int infoClass,
+        [<Out>] byte[] info,
+        uint32 length
+    )
+
+    let private windowsChange path =
+        use handle = CreateFileW(path, 0u, 7u, 0n, 3u, 0u, 0n)
+        let info = Array.zeroCreate<byte> 40
+
+        if not handle.IsInvalid && GetFileInformationByHandleEx(handle, 0, info, 40u) then
+            $"{BitConverter.ToInt64(info, 0)}:{BitConverter.ToInt64(info, 24)}"
         else
-            let data = Array.zeroCreate<byte> 256
+            ""
 
-            if statx (fd, path, flags, 1u, data) <> 0 then
-                match Marshal.GetLastPInvokeError() with
-                | 2
-                | 20 -> raise (FileNotFoundException(path))
-                | e -> raise (IOException($"Cannot stat {path} (errno {e})"))
+    // Check file type before opening and again on the open descriptor.
+    // Neither a FIFO nor a replacement FIFO may strand a reader.
+    let private linuxRegular fd path flags =
+        let data = Array.zeroCreate<byte> 256
+        // STATX_BASIC_STATS includes mode, inode and nanosecond change time.
+        if statx (fd, path, flags, 0x7ffu, data) <> 0 then
+            match Marshal.GetLastPInvokeError() with
+            | 2
+            | 20 -> raise (FileNotFoundException(path))
+            | e -> raise (IOException($"Cannot stat {path} (errno {e})"))
 
-            (BitConverter.ToUInt16(data, 28) &&& 0xf000us) = 0x8000us
+        if (BitConverter.ToUInt16(data, 28) &&& 0xf000us) <> 0x8000us then
+            raise (FileNotFoundException("Not a regular file", path))
+
+        data
 
     let directoryId (path: string) =
         if OperatingSystem.IsLinux() then
@@ -153,13 +187,29 @@ module Common =
             Directory.GetCreationTimeUtc(path).Ticks
 
     let stamp (path: string) =
-        let file = FileInfo path
+        if OperatingSystem.IsLinux() then
+            let data = linuxRegular -100 path 0
 
-        if not (regular -100 path 0) || file.Attributes.HasFlag(FileAttributes.Directory) then
-            raise (FileNotFoundException("Not a regular file", path))
+            let modified =
+                DateTimeOffset.FromUnixTimeSeconds(BitConverter.ToInt64(data, 112)).UtcDateTime
 
-        { Size = file.Length
-          Modified = file.LastWriteTimeUtc }
+            { Size = BitConverter.ToInt64(data, 40)
+              Modified = modified.AddTicks(int64 (BitConverter.ToUInt32(data, 120) / 100u))
+              Change =
+                $"{BitConverter.ToInt64(data, 32)}:{BitConverter.ToInt64(data, 96)}:{BitConverter.ToUInt32(data, 104)}" }
+        else
+            let file = FileInfo path
+
+            if file.Attributes.HasFlag(FileAttributes.Directory) then
+                raise (FileNotFoundException("Not a regular file", path))
+
+            { Size = file.Length
+              Modified = file.LastWriteTimeUtc
+              Change =
+                if OperatingSystem.IsWindows() then
+                    windowsChange path
+                else
+                    "" }
 
     let readFile (path: string) =
         if OperatingSystem.IsLinux() then
@@ -171,8 +221,7 @@ module Common =
             let handle = new SafeFileHandle(nativeint fd, true)
 
             try
-                if not (regular fd "" 0x1000) then
-                    raise (IOException("Not a regular file"))
+                linuxRegular fd "" 0x1000 |> ignore
 
                 new FileStream(handle, FileAccess.Read, 65536, false)
             with _ ->

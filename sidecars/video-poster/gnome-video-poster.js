@@ -4,7 +4,7 @@
 
 "use strict";
 
-const { GLib } = imports.gi;
+const { Gio, GLib } = imports.gi;
 let loadedGnomeDesktop = null;
 
 function loadGnomeDesktop() {
@@ -28,11 +28,21 @@ function callWithOptionalCancellable(method, receiver, args) {
     : method.call(receiver, ...args);
 }
 
+function timestampUs(info, name) {
+  return info.get_attribute_uint64(name) * 1e6 + info.get_attribute_uint32(name + "-usec");
+}
+
+function posterTimeUs(output) {
+  const png = Gio.File.new_for_path(output).query_info(
+    "time::modified,time::modified-usec", Gio.FileQueryInfoFlags.NONE, null,
+  );
+  return timestampUs(png, "time::modified");
+}
+
 function createPoster(inputPath, requestedSize = 512) {
   if (typeof inputPath !== "string" || inputPath.length === 0) {
     return { ok: false, code: "invalid_request", message: "Missing video path" };
   }
-  const { Gio } = imports.gi;
   const loaded = loadGnomeDesktop();
   const GnomeDesktop = loaded.module;
   const file = Gio.File.new_for_commandline_arg(inputPath);
@@ -40,7 +50,7 @@ function createPoster(inputPath, requestedSize = 512) {
     return { ok: false, code: "not_found", message: "Video file does not exist" };
   }
   const info = file.query_info(
-    "standard::content-type,standard::type,time::modified",
+    "standard::content-type,standard::type,time::modified,time::changed,time::changed-usec",
     Gio.FileQueryInfoFlags.NONE,
     null,
   );
@@ -59,11 +69,21 @@ function createPoster(inputPath, requestedSize = 512) {
       : GnomeDesktop.DesktopThumbnailSize.LARGE,
   );
   let output = factory.lookup(uri, mtime);
+  // GNOME validates only whole-second mtimes. Files edited in place or
+  // copied with preserved timestamps can be newer than a matching PNG.
+  // The preview URL also needs a new version when GNOME rewrites the same path.
   if (output !== null) {
-    return {
-      ok: true, cached: true, output, mtime, mimeType,
-      provider: "gnome-desktop", providerVersion: loaded.version,
-    };
+    try {
+      const writtenUs = posterTimeUs(output);
+      if (!info.has_attribute("time::changed") || timestampUs(info, "time::changed") <= writtenUs) {
+        return {
+          ok: true, cached: true, output, mtime: Math.trunc(writtenUs / 1000), mimeType,
+          provider: "gnome-desktop", providerVersion: loaded.version,
+        };
+      }
+    } catch {
+      // The cached file disappeared between lookup and stat. Recreate it.
+    }
   }
   if (factory.has_valid_failed_thumbnail(uri, mtime)) {
     return { ok: false, code: "previous_failure", provider: "gnome-desktop" };
@@ -92,7 +112,7 @@ function createPoster(inputPath, requestedSize = 512) {
     };
   }
   return {
-    ok: true, cached: false, output, mtime, mimeType,
+    ok: true, cached: false, output, mtime: Math.trunc(posterTimeUs(output) / 1000), mimeType,
     provider: "gnome-desktop", providerVersion: loaded.version,
   };
 }

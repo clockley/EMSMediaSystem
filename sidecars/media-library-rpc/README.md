@@ -1,6 +1,6 @@
 # Media library RPC
 
-Electron starts one self-contained F# service for the local library, queue watches, file hashes and posters. The project worker delegates hashes through the main process. Existing SQLite databases, thumbnail keys and XXH3-64 digests work with this service.
+Electron starts one self-contained F# service for the local library, queue watches, file hashes and posters. The project worker delegates hashes through the main process. Existing SQLite databases, item IDs and XXH3-64 digests remain compatible. The first rescan refreshes old thumbnail keys. New keys include the file's change time when available so edits that preserve size and modification time can invalidate cached images.
 
 ## Build and test
 
@@ -19,9 +19,11 @@ node --test sidecars/media-library-rpc/tests/*.test.mjs
 Each UTF-8 line on stdin is a JSON-RPC request. A dedicated reader dispatches tasks without waiting for earlier handlers. A single writer batches replies and notifications on stdout. Match replies by ID because they can finish out of order. If 4,096 messages accumulate, the reader pauses intake while workers continue to finish. If the backlog stays above that threshold for 15 seconds the sidecar exits.
 
 - `Program.fs` gives reads, writes, folder scans, hashes, thumbnails, poster requests and watch commands separate concurrency limits. Admission is immediate. Each request has a deadline that includes time spent waiting for a worker. A full queue returns RPC error `-32001` and expired calls return `-32002`. Poster calls return structured `busy` and `timeout` results.
-- Up to four sources scan at once. Each scan walks sibling folders and reads file metadata in parallel. A second pass reconciles events during a scan. Further scans for the same source share a pending pass. An incomplete walk preserves unseen entries.
-- SQLite uses WAL and separate read transactions. A single writer publishes each set of index, search and journal updates atomically. Notifications and removal of obsolete cache files follow commit.
-- Queue mutations apply in input order. Checks for separate files run concurrently. Replacing the watch list cancels the old generation and transfers pending checks to current queue IDs. Periodic polling can recover missed events and remounted directories.
-- The library, queue and remote share a poster cache and a pool of four to eight persistent helpers, started on demand. Duplicate requests share work with independent deadlines. Helpers are terminated if the last caller leaves, rendering exceeds ten seconds, or they have been idle for a minute. A full pool still serves cache hits and joins existing renders. New renders return `busy` immediately.
+- Up to four sources scan at once. Each scan walks sibling folders and reads file metadata in parallel. A second pass reconciles events during a scan. Further scans for the same source share a pending pass. An incomplete walk preserves unseen entries. Added Files keeps unreadable entries, updates healthy files and reports the error.
+- SQLite uses WAL and separate read transactions. A single writer publishes each set of index, search and journal updates atomically. Notifications and removal of obsolete cache files follow commit. Rollback removes newly published thumbnails before the next writer starts.
+- Queue mutations apply in input order. Checks for separate files run concurrently. Replacing the watch list retains events received during setup, rechecks changed pins and transfers pending checks to current queue IDs. Nested directories share a recursive library watcher while covered. Removing that source restores individual watches. Periodic polling can recover missed events and remounted directories.
+- Admission counts distinct poster paths and thumbnail item IDs, with up to 128 callers per key. Waiting for a render or decoder frees the lookup slot. Requests for the same image output share a single decode.
+- The library, queue and remote share a poster cache and a pool of four to eight persistent helpers, started on demand. Duplicate requests share work with independent deadlines. A full pool still serves cache hits and joins existing renders. New renders return `busy` immediately.
+- Helpers are terminated if the last caller leaves, rendering exceeds ten seconds, or they have been idle for a minute. Closing stdin cancels all active renders together. Linux uses `/usr/bin/setsid` when available to terminate each helper and its children as a group.
 
 Disk access and native codecs can take time to return after cancellation. A deadline bounds the caller's wait. The worker stays accounted for until it exits, so a stuck operation cannot create an unbounded stream of replacement workers.

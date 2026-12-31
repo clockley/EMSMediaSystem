@@ -280,54 +280,74 @@ module Index =
             db.Read(fun d ->
                 rows
                     d
-                    "SELECT id,local_path,modified_at,availability,size_bytes FROM items WHERE source_id='added-files'"
+                    "SELECT id,local_path,content_identity,availability FROM items WHERE source_id='added-files'"
                     []
-                    (fun r -> r.GetString 0, r.GetString 1, r.GetString 2, r.GetString 3, r.GetInt64 4))
+                    (fun r -> r.GetString 0, r.GetString 1, r.GetString 2, r.GetString 3))
+
+        let mutable issue = ""
 
         let updates =
             parallelMap
                 6
                 ct
-                (fun (id, path, old, status, size) ->
-                    let info =
-                        try
-                            Some(stamp path)
-                        with
-                        | :? FileNotFoundException
-                        | :? DirectoryNotFoundException -> None
+                (fun (id, path, identity, status) ->
+                    try
+                        let info = stamp path
 
-                    match info with
-                    | None when status = "missing" -> None
-                    | Some v when v.Iso = old && v.Size = size && status = "available" -> None
-                    | _ -> Some(id, old, status, size, info))
+                        if info.Identity = identity && status = "available" then
+                            None
+                        else
+                            Some(id, identity, status, Some info)
+                    with
+                    | :? FileNotFoundException
+                    | :? DirectoryNotFoundException ->
+                        if status = "missing" then
+                            None
+                        else
+                            Some(id, identity, status, None)
+                    | :? IOException as e ->
+                        Interlocked.CompareExchange(&issue, e.Message, "") |> ignore
+                        None
+                    | :? UnauthorizedAccessException as e ->
+                        Interlocked.CompareExchange(&issue, e.Message, "") |> ignore
+                        None)
                 files
             |> Array.choose id
 
+        // An unreadable entry retains its previous availability and thumbnail.
+        // Publish the rest, guarding against a newer add during the file walk.
         db.Write
             (fun w ->
                 let ids = ResizeArray<string>()
 
-                for id, old, status, size, info in updates do
-                    let sql = " WHERE id=$0 AND modified_at=$1 AND availability=$2 AND size_bytes=$3"
+                for id, identity, status, info in updates do
+                    let sql = " WHERE id=$0 AND content_identity=$1 AND availability=$2"
 
                     match info with
-                    | None -> exec w.Db ("UPDATE items SET availability='missing'" + sql) [ id; old; status; size ]
+                    | None -> exec w.Db ("UPDATE items SET availability='missing'" + sql) [ id; identity; status ]
                     | Some v ->
                         exec
                             w.Db
-                            ("UPDATE items SET availability='available',size_bytes=$4,modified_at=$5,content_identity=$6"
+                            ("UPDATE items SET availability='available',size_bytes=$3,modified_at=$4,content_identity=$5"
                              + sql)
-                            [ id; old; status; size; v.Size; v.Iso; v.Identity ]
+                            [ id; identity; status; v.Size; v.Iso; v.Identity ]
 
                     if count w.Db "SELECT changes()" [] > 0L then
                         ids.Add id
                         w.Invalidate "item_id=$0" [ id ]
 
-                w.Recount "added-files"
-                exec w.Db "UPDATE sources SET status='ready',error='' WHERE id='added-files'" []
+                let status, kind =
+                    if issue = "" then
+                        "ready", "source-scanned"
+                    else
+                        "error", "source-scan-incomplete"
 
-                if ids.Count > 0 then
-                    w.Change "source-scanned" (Seq.append [ "added-files" ] ids)
+                let previous = lookup w.Db "SELECT status FROM sources WHERE id='added-files'" []
+                w.Recount "added-files"
+                exec w.Db "UPDATE sources SET status=$0,error=$1 WHERE id='added-files'" [ status; issue ]
+
+                if ids.Count > 0 || previous <> status then
+                    w.Change kind (Seq.append [ "added-files" ] ids)
 
                 source w.Db "added-files")
             ct
@@ -557,8 +577,10 @@ type Library(db: Database, hub: WatchHub, stop: CancellationToken) as this =
                         ValueTask(
                             task {
                                 try
-                                    let! _ = this.Scan(id, token)
-                                    ()
+                                    let! result = this.Scan(id, token)
+
+                                    if id = "added-files" && field "status" result = "error" then
+                                        errors.Enqueue(id + ": " + field "error" result)
                                 with
                                 | :? KeyNotFoundException -> ()
                                 | e -> errors.Enqueue(id + ": " + e.Message)

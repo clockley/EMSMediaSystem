@@ -60,7 +60,8 @@ internal static class Program
             int size = options?["size"]?.GetValue<int>() ?? 512;
             if (string.IsNullOrWhiteSpace(path))
                 return RpcError(id, -32602, "Invalid params");
-            return RpcResult(id, Generate(path, size, gdipReady));
+            string version = options?["sourceVersion"]?.GetValue<string>() ?? "";
+            return RpcResult(id, Generate(path, size, gdipReady, version));
         }
         catch (JsonException)
         {
@@ -72,7 +73,7 @@ internal static class Program
         }
     }
 
-    private static JsonObject Generate(string inputPath, int requestedSize, bool gdipReady)
+    private static JsonObject Generate(string inputPath, int requestedSize, bool gdipReady, string version)
     {
         if (!gdipReady) return Failure("encoder_unavailable", "Windows GDI+ could not be initialized");
         string path;
@@ -88,7 +89,7 @@ internal static class Program
             "EMS Media System", "thumbnails");
         Directory.CreateDirectory(cacheRoot);
         string cacheKey = Convert.ToHexString(SHA256.HashData(
-            Encoding.UTF8.GetBytes($"{path.ToUpperInvariant()}|{modified.Ticks}|{size}"))).ToLowerInvariant();
+            Encoding.UTF8.GetBytes($"{path.ToUpperInvariant()}|{modified.Ticks}|{size}|{version}"))).ToLowerInvariant();
         string output = Path.Combine(cacheRoot, cacheKey + ".png");
         if (File.Exists(output)) return Success(output, mtime, true);
 

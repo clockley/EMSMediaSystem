@@ -8,6 +8,8 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
+  readlink,
   rename,
   rm,
   stat,
@@ -15,7 +17,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -249,14 +251,15 @@ test(
       `
     const fs = require('node:fs');
     require('node:readline').createInterface({input:process.stdin}).on('line', line=>{
-      const {id,params:[{path}]}=JSON.parse(line);
+      const {id,params:[{path,sourceVersion}]}=JSON.parse(line);
       fs.appendFileSync(path+'.started','x');
       fs.writeFileSync(path+'.pid',String(process.pid));
+      if(path.includes('hang-shutdown-')) setTimeout(()=>process.exit(0),6500);
       if(path.includes('hang-')) return;
       if(path.endsWith('crash.mp4')) process.exit(1);
       setTimeout(()=>{
         fs.writeFileSync(path+'.png','test');
-        console.log(JSON.stringify({id,result:{ok:true,output:path+'.png',mtime:process.pid}}));
+        console.log(JSON.stringify({id,result:{ok:true,output:path+'.png',mtime:process.pid,sourceVersion}}));
       },path.endsWith('shared.mp4') ? 600 : 250);
     });`,
     );
@@ -266,6 +269,8 @@ test(
     });
     const files = ["hang-a.mp4", "hang-b.mp4", "normal.mp4", "next.mp4"].map((name) => path.join(root, name));
     await Promise.all(files.map((f) => writeFile(f, "hello")));
+    const fixed = new Date("2025-03-04T00:00:00Z");
+    await utimes(files[2], fixed, fixed);
     const [item] = await client.addFiles([files[2]]);
     const blocked = files.slice(0, 2).map((file) => client.generateVideoPoster(file, { timeoutMs: 3000 }));
     await until(() => files.slice(0, 2).every((f) => existsSync(f + ".started")));
@@ -294,6 +299,12 @@ test(
     await rm(normal.output);
     assert.ok((await client.generateVideoPoster(files[2])).ok);
     assert.equal((await stat(files[2] + ".started")).size, 2);
+    await writeFile(files[2], "world");
+    await utimes(files[2], fixed, fixed);
+    const edited = await client.generateVideoPoster(files[2]);
+    assert.ok(edited.ok && edited.sourceVersion);
+    assert.notEqual(edited.sourceVersion, normal.sourceVersion);
+    assert.equal((await stat(files[2] + ".started")).size, 3);
     assert.deepEqual(
       (await Promise.all(blocked)).map((r) => r.code),
       ["timeout", "timeout"],
@@ -353,22 +364,82 @@ test(
     t.diagnostic("A new helper handled the crash fixture after " + (Date.now() - recovery) + " ms");
     assert.equal(failed.code, "sidecar_unavailable");
     assert.ok((await client.generateVideoPoster(overflow)).ok);
-    const shutdown = path.join(root, "hang-shutdown.mp4");
-    await writeFile(shutdown, "hello");
-    const pending = assert.rejects(client.generateVideoPoster(shutdown), /closed/);
-    await until(() => existsSync(shutdown + ".pid"));
-    const pid = Number(await readFile(shutdown + ".pid", "utf8"));
-    assert.ok(pid > 0);
-    await client.closeGracefully();
-    await pending;
-    await until(() => {
-      try {
-        process.kill(pid, 0);
-        return false;
-      } catch (e) {
-        return e.code === "ESRCH";
+    // Many callers joining one hung render must leave the other workers and
+    // warm images available, including when every old RPC slot would be held.
+    const blockedClip = path.join(root, "hang-duplicates.mp4");
+    const still = path.join(root, "still.png");
+    await writeFile(blockedClip, "hello");
+    await writeFile(still, png);
+    const [blockedItem, stillItem] = await client.addFiles([blockedClip, still]);
+    const warm = await client.thumbnail({ itemId: stillItem.id });
+    assert.ok(warm.ok);
+    const duplicateCallers = [
+      ...Array.from({ length: 48 }, () => client.generateVideoPoster(blockedClip, { timeoutMs: 1800 })),
+      ...Array.from({ length: 24 }, () =>
+        client.thumbnail({ itemId: blockedItem.id, deadlineMs: Date.now() + 1800 }),
+      ),
+    ];
+    await until(() => existsSync(blockedClip + ".started"));
+    await delay(80);
+    const checkStart = Date.now();
+    const [warmImage, warmPoster, normalPoster] = await Promise.all([
+      client.thumbnail({ itemId: stillItem.id }),
+      client.generateVideoPoster(shared),
+      client.generateVideoPoster(overflow, { size: 128 }),
+    ]);
+    const latency = Date.now() - checkStart;
+    t.diagnostic(
+      "With 72 waiters on one hung helper, two cache hits and a fresh 250 ms render took " + latency + " ms",
+    );
+    assert.ok(latency < 1200);
+    assert.equal(warmImage.output, warm.output);
+    assert.equal(warmPoster.cached, true);
+    assert.ok(normalPoster.ok);
+    assert.ok((await Promise.all(duplicateCallers)).every((r) => r.code === "timeout"));
+    assert.equal((await stat(blockedClip + ".started")).size, 1);
+    await delay(150);
+
+    // Stall all helpers even if stdin closes. Verify EOF terminates all
+    // processes before the host has to kill the sidecar.
+    const shutdown = Array.from({ length: 8 }, (_, i) => path.join(root, "hang-shutdown-" + i + ".mp4"));
+    await Promise.all(shutdown.map((file) => writeFile(file, "hello")));
+    let rejected = 0;
+    const pending = shutdown.map((file) =>
+      client.generateVideoPoster(file).then(
+        (result) => {
+          assert.equal(result.code, "busy");
+          rejected++;
+        },
+        (err) => assert.match(err.message, /closed/),
+      ),
+    );
+    await until(() => shutdown.filter((file) => existsSync(file + ".pid")).length + rejected === 8);
+    const pids = await Promise.all(
+      shutdown
+        .filter((file) => existsSync(file + ".pid"))
+        .map(async (file) => Number(await readFile(file + ".pid", "utf8"))),
+    );
+    assert.ok(pids.length >= 4 && pids.every((pid) => pid > 0));
+    const child = client.child;
+    const shutdownStart = Date.now();
+    try {
+      await client.closeGracefully();
+      await Promise.all(pending);
+      t.diagnostic(
+        "Shutdown with " + pids.length + " hung helpers took " + (Date.now() - shutdownStart) + " ms",
+      );
+      assert.equal(child.killed, false);
+      await until(() => pids.every((pid) => !existsSync("/proc/" + pid + "/exe")), 1000);
+    } finally {
+      for (const pid of pids) {
+        const cmdline = await readFile("/proc/" + pid + "/cmdline", "utf8").catch(() => "");
+        if (cmdline.includes(bin + "/gnome-video-poster.js")) {
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch {}
+        }
       }
-    }, 1500);
+    }
   },
 );
 
@@ -452,6 +523,31 @@ test("same-size writes with preserved timestamps are rehashed and a clear cancel
   assert.deepEqual(events, []);
 });
 
+test(
+  "polling detects same-size edits outside the watched directory through a symlink",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { client, root, events } = await fixture(t);
+    const dir = path.join(root, "links");
+    await mkdir(dir);
+    const originalPath = path.join(dir, "link.mp4");
+    const target = path.join(root, "target.mp4");
+    const fixed = new Date("2025-02-01T04:30:20Z");
+    await writeFile(target, "hello");
+    await utimes(target, fixed, fixed);
+    await symlink(target, originalPath);
+    const pin = { originalPath, pinnedFileHash: await client.hashFile(target) };
+    await client.setWatches([pin], { debounceMs: 10, stabilitySamples: 1, pollIntervalMs: 50 });
+    await until(() => events.some((e) => e.status === "unchanged"));
+    await writeFile(target + ".replacement", "world");
+    await utimes(target + ".replacement", fixed, fixed);
+    await rename(target + ".replacement", target);
+    const changed = await until(() => events.find((e) => e.status === "ready"));
+    assert.equal(changed.detectedBy, "poll");
+    assert.equal(changed.fileHash, await client.hashFile(target));
+  },
+);
+
 test("parallel scans commit complete sources while repeated reads and streamed hashes stay live", async (t) => {
   const { client, root } = await fixture(t);
   const dirs = await Promise.all(
@@ -524,7 +620,11 @@ test(
     const { client, root } = await fixture(t);
     const file = path.join(root, "added.png");
     await writeFile(file, png);
-    const [added] = await client.addFiles([file]);
+    const gone = path.join(root, "gone.png");
+    const modified = path.join(root, "modified.png");
+    await writeFile(gone, png);
+    await writeFile(modified, png);
+    const [added, deleted, changed] = await client.addFiles([file, gone, modified]);
     const thumb = await client.thumbnail({ itemId: added.id });
     const dir = path.join(root, "healthy");
     await mkdir(dir);
@@ -532,12 +632,16 @@ test(
     await client.scanSource(id);
     await rename(file, file + ".saved");
     await symlink(file, file);
+    await rm(gone);
+    await writeFile(modified, Buffer.concat([png, Buffer.of(0)]));
     await writeFile(path.join(dir, "added.png"), png);
     await assert.rejects(client.refreshAll(), /added-files/);
     const all = await client.snapshot();
     assert.equal(all.sources.find((s) => s.id === "added-files").status, "error");
     assert.equal(all.sources.find((s) => s.id === id).itemCount, 1);
     assert.ok(existsSync(thumb.output));
+    assert.equal((await client.getItem(deleted.id)).availability, "missing");
+    assert.equal((await client.getItem(changed.id)).size, png.length + 1);
     await rename(file + ".saved", file);
     assert.equal((await client.scanSource("added-files")).status, "ready");
   },
@@ -585,3 +689,179 @@ test("stdio survives a malformed frame and a burst larger than the output buffer
   }
   assert.ok(hashed > 0);
 });
+
+test("replacement queue pins and conflicting pins are compared with actual bytes", async (t) => {
+  const { client, root, events } = await fixture(t);
+  const file = path.join(root, "current.mp4");
+  await writeFile(file, "hello");
+  const pin = { queueItemId: "a", originalPath: file, pinnedFileHash: await client.hashFile(file) };
+  const stale = { ...pin, queueItemId: "b", pinnedFileHash: "123456789abcdef0" };
+  const options = { debounceMs: 10, stabilitySamples: 1, pollIntervalMs: 50 };
+  await client.setWatches([pin], options);
+  await until(() => events.find((e) => e.status === "unchanged"));
+  events.length = 0;
+  await client.setWatches([stale], options);
+  const actual = await until(() => events.find((e) => e.status === "ready"));
+  assert.deepEqual(actual.queueItemIds, ["b"]);
+  assert.equal(actual.fileHash, pin.pinnedFileHash);
+  events.length = 0;
+  await client.setWatches([pin, stale], options);
+  const both = await until(() => events.find((e) => e.status === "ready"));
+  assert.deepEqual(both.queueItemIds, ["a", "b"]);
+  assert.equal(both.fileHash, pin.pinnedFileHash);
+  assert.equal(
+    events.some((e) => e.status === "unchanged"),
+    false,
+  );
+});
+
+test("a write while installing watches is delivered to the incoming queue", async (t) => {
+  const { client, root, events } = await fixture(t);
+  const file = path.join(root, "install.mp4");
+  const mtime = new Date("2025-02-01T04:30:20Z");
+  await writeFile(file, "hello");
+  await utimes(file, mtime, mtime);
+  // The first failed subscription supplies an observable point during setup.
+  // No pinned digest or polling can mask a dropped filesystem event here.
+  const item = { queueItemId: "new", originalPath: file, pinnedSizeBytes: 5, pinnedMtimeMs: mtime.getTime() };
+  let errors = 0;
+  client.onWatchError = () => {
+    if (++errors === 40) {
+      writeFileSync(file, "world");
+      utimesSync(file, mtime, mtime);
+    }
+  };
+  const offline = Array.from({ length: 900 }, (_, i) => ({
+    originalPath: path.join(root, "offline" + i, "other.mp4"),
+  }));
+  await client.setWatches([item, ...offline], { debounceMs: 15, stabilitySamples: 1 });
+  assert.equal(errors, offline.length);
+  const changed = await until(() => events.find((e) => e.status === "ready" && e.originalPath === file));
+  assert.deepEqual(changed.queueItemIds, ["new"]);
+  assert.equal(changed.fileHash, await client.hashFile(file));
+});
+
+test(
+  "nested queue and library roots share native watches and downgrade on removal",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { client, root, events } = await fixture(t);
+    const dir = path.join(root, "collection");
+    const paths = Array.from({ length: 6 }, (_, i) => path.join(dir, "sub" + i, "file.mp4"));
+    for (const file of paths) await mkdir(path.dirname(file), { recursive: true });
+    const top = path.join(dir, "root.mp4");
+    const options = { stabilitySamples: 1, debounceMs: 10 };
+    const items = [top, ...paths].map((originalPath) => ({ originalPath }));
+    await client.setWatches(items, options);
+    async function watches() {
+      const proc = "/proc/" + client.child.pid;
+      let instances = 0,
+        entries = 0;
+      for (const fd of await readdir(proc + "/fd")) {
+        if ((await readlink(proc + "/fd/" + fd).catch(() => "")) !== "anon_inode:inotify") continue;
+        instances++;
+        const info = await readFile(proc + "/fdinfo/" + fd, "utf8").catch(() => "");
+        entries += (info.match(/inotify wd:/g) || []).length;
+      }
+      return [instances, entries];
+    }
+    const { id } = await client.addSource(dir);
+    await client.scanSource(id);
+    await until(async () => (await watches())[0] === 1);
+    assert.deepEqual(await watches(), [1, 7]);
+    await writeFile(paths[1], "first");
+    await until(() => events.some((e) => e.originalPath === paths[1] && e.status === "ready"));
+    await client.setWatches([items[0], items[2]], options);
+    await client.removeSource(id);
+    await until(async () => (await watches()).join() === "2,2");
+    events.length = 0;
+    await writeFile(paths[1], "second");
+    await writeFile(top, "hello");
+    await until(() => events.filter((e) => e.status === "ready").length >= 2);
+    await client.clearWatches();
+    await until(async () => (await watches())[0] === 0);
+  },
+);
+
+test(
+  "subtree filters distinguish folders whose names differ only by case",
+  { skip: process.platform !== "linux" },
+  async (t) => {
+    const { client, root } = await fixture(t);
+    const dir = path.join(root, "gallery");
+    for (const name of ["A", "a"]) {
+      await mkdir(path.join(dir, name, "child"), { recursive: true });
+      await writeFile(path.join(dir, name, "child", "pic.png"), png);
+    }
+    const { id } = await client.addSource(dir);
+    await client.scanSource(id);
+    assert.equal((await client.listFolders(id)).length, 2);
+    for (const parentId of ["A", "a"]) {
+      const result = await client.query({ sourceId: id, parentId });
+      assert.deepEqual(
+        result.items.map((i) => i.parentId),
+        [parentId + "/child"],
+      );
+    }
+  },
+);
+
+test("a rescan invalidates same-length image edits with restored write times", async (t) => {
+  const { client, root } = await fixture(t);
+  const dir = path.join(root, "images");
+  const fixed = new Date("2025-03-04T00:00:00Z");
+  await mkdir(dir);
+  const file = path.join(dir, "sample.svg");
+  const write = async (color) => {
+    await writeFile(file, "<svg>" + color + "</svg>");
+    await utimes(file, fixed, fixed);
+  };
+  await write("blue");
+  const { id } = await client.addSource(dir);
+  await client.scanSource(id);
+  await client.addFiles([file]);
+  const { items } = await client.query({});
+  assert.equal(items.length, 2);
+  const thumbs = await Promise.all(items.map((i) => client.thumbnail({ itemId: i.id })));
+  await delay(20);
+  await write("pink");
+  await client.refreshAll();
+  for (const [index, item] of items.entries()) {
+    assert.notEqual((await client.getItem(item.id)).contentIdentity, item.contentIdentity);
+    assert.equal(existsSync(thumbs[index].output), false);
+    const next = await client.thumbnail({ itemId: item.id });
+    assert.equal(await readFile(next.output, "utf8"), "<svg>pink</svg>");
+  }
+});
+
+test(
+  "thumbnail rollback cleans published files and concurrent requests share a single output",
+  { skip: !DatabaseSync },
+  async (t) => {
+    const { client, root } = await fixture(t);
+    const file = path.join(root, "image.png");
+    await writeFile(file, png);
+    const [item] = await client.addFiles([file]);
+    const sql = new DatabaseSync(client.databasePath());
+    try {
+      sql.exec(
+        "CREATE TRIGGER fail_thumb BEFORE INSERT ON thumbnails BEGIN SELECT RAISE(ABORT,'forced failure'); END",
+      );
+      const result = await client.thumbnail({ itemId: item.id });
+      assert.equal(result.code, "cache_write_failed");
+      assert.deepEqual(await readdir(client.thumbnailCachePath()), []);
+      assert.equal(sql.prepare("SELECT count(*) as n FROM thumbnails").get().n, 0);
+      sql.exec("DROP TRIGGER fail_thumb");
+      const results = await Promise.all(
+        Array.from({ length: 30 }, () => client.thumbnail({ itemId: item.id })),
+      );
+      assert.ok(results.every((r) => r.ok && r.output === results[0].output));
+      assert.equal((await readdir(client.thumbnailCachePath())).length, 1);
+      assert.equal(sql.prepare("SELECT count(*) as n FROM thumbnails").get().n, 1);
+      await client.removeAddedItems([item.id]);
+      assert.deepEqual(await readdir(client.thumbnailCachePath()), []);
+    } finally {
+      sql.close();
+    }
+  },
+);
