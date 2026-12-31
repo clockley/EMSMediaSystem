@@ -205,6 +205,52 @@ test("a rejected local audio play reports failure and clears live state", async 
   assert.deepEqual(harness.sends.at(-1), ["localMediaState", 0, "stop"]);
 });
 
+for (const scenario of ["failed", "updated", "loading"]) {
+  test(`a reused ${scenario} audio element waits for the selected file revision before playing`, async () => {
+    const metadata = deferred();
+    const played = [];
+    const { audio, context, start } = audioHarness({
+      fileBacked: false,
+      play: async () => { played.push(audio.src); },
+    });
+    const url = "file:///media/clip.wav?v=current";
+    audio.src = scenario === "updated" ? "file:///media/clip.wav?v=previous" : url;
+    audio.error = scenario === "failed" ? { code: 4 } : null;
+    context.pathToMediaUrl = () => url;
+    context.normalizeMediaPathForCompare = source => source.split("?")[0];
+    context.waitForLoadedMetadata = () => metadata.promise;
+    const taking = start();
+    assert.equal(audio.src, url);
+    assert.deepEqual(played, []);
+    metadata.resolve();
+    assert.equal(await taking, true);
+    assert.deepEqual(played, [url]);
+  });
+}
+
+test("cancelling a take during metadata loading cannot play even if the same cue stays selected", async () => {
+  const metadata = deferred();
+  let owns = true;
+  const { context, start } = audioHarness({ fileBacked: false, play: assert.fail });
+  context.waitForLoadedMetadata = () => metadata.promise;
+  const taking = start(0, () => owns);
+  owns = false;
+  metadata.resolve();
+  assert.equal(await taking, false);
+});
+
+test("a delayed ended event cannot stop a replacement or advance after Stop", async () => {
+  const code = functionSource(runtimeSource, "async function endLiveAudioPresentation(", "async function playAudioOnlyLocally(");
+  const liveAudio = { ended: false };
+  const context = { liveAudio, playingMediaAudioOnly: true, setSharedRendererState: assert.fail };
+  const ended = vm.runInNewContext(`${code}\nendLiveAudioPresentation`, context);
+  await ended({ target: liveAudio });
+  liveAudio.ended = true;
+  await ended({ target: { ended: true } });
+  context.playingMediaAudioOnly = false;
+  await ended({ target: liveAudio });
+});
+
 test("an obsolete queue start failure leaves a newer take's state alone", async () => {
   const loading = deferred();
   const item = { path: "/media/old.mp4" };
@@ -447,6 +493,60 @@ test("a late preflight cannot clear a newer missing result", async () => {
   first.resolve([{ path: item.path, status: "ok" }]);
   await older;
   assert.equal(item.missing, true);
+});
+
+for (const action of ["pin-media-source", "resolve-staged-media-path"]) {
+  test(`a late ${action} reply cannot restore the previous audio source`, async () => {
+    const first = deferred();
+    const item = {
+      path: "/music/original.wav",
+      liveSource: { mode: "linked", snapshotId: action === "pin-media-source" ? null : "old" },
+    };
+    const calls = [];
+    const context = vm.createContext({
+      isQueueItemBible: () => false, isQueueItemSong: () => false,
+      mediaPinPayloadForItem: item => ({ path: item.path, liveSource: { ...item.liveSource } }),
+      queueItemLiveSource: item => item.liveSource,
+      queueItemNeedsDefaultSnapshotPin: item => !item.liveSource.snapshotId,
+      applyPinnedMediaSource: assert.fail,
+      invoke(channel, payload) {
+        calls.push(channel);
+        if (calls.length === 1) return first.promise;
+        return `/staged/${payload.liveSource.snapshotId}.wav`;
+      },
+    });
+    vm.runInContext(functionSource(mediaLoopSource, "async function resolveQueueItemMediaPath(", "async function resolveQueueMediaPathByPath("), context);
+    const resolving = context.resolveQueueItemMediaPath(item);
+    if (action === "pin-media-source") item.path = "/music/relinked.wav";
+    item.liveSource.snapshotId = "new";
+    first.resolve(action === "pin-media-source" ? { resolvedPath: "/staged/old.wav" } : "/staged/old.wav");
+    assert.equal(await resolving, "/staged/new.wav");
+    assert.deepEqual(calls, [action, "resolve-staged-media-path"]);
+  });
+}
+
+test("repinning invalidates old preflight results and warning acknowledgements", () => {
+  const item = {
+    path: "/music/source.m4a", lastPreflightWarningFingerprint: "acknowledged",
+    liveSource: { mode: "linked", snapshotId: "old" },
+  };
+  const latestPreflightByItem = new WeakMap([[item, {}]]);
+  const context = vm.createContext({
+    latestPreflightByItem, classifyQueueMediaType: () => "audio",
+    normalizeLiveSource: (_path, source) => source,
+  });
+  vm.runInContext(
+    functionSource(mediaLoopSource, "function applyPinnedMediaSource(", "function mediaPinPayloadForItem(") +
+    functionSource(mediaLoopSource, "function mediaPinStillCurrent(", "async function resolveQueueMediaPathByPath("),
+    context,
+  );
+  const request = { path: item.path, liveSource: { ...item.liveSource } };
+  const newPin = { liveSource: { mode: "linked", snapshotId: "new" } };
+  assert.equal(context.applyPinnedMediaSource(item, newPin, { request }), true);
+  assert.equal(item.lastPreflightWarningFingerprint, undefined);
+  assert.equal(latestPreflightByItem.has(item), false);
+  assert.equal(context.applyPinnedMediaSource(item, request, { request }), false);
+  assert.equal(item.liveSource.snapshotId, "new");
 });
 
 test("taking another item or stopping while a missing file is checked supersedes the old take", async () => {

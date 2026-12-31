@@ -14,9 +14,14 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
+import { classifyQueueMediaType } from "./app-media-utils.mjs";
+
 export const HAVE_NOTHING = 0;
 export const HAVE_METADATA = 1;
 export const WAIT_FOR_METADATA_TIMEOUT_MS = 4000;
+const NETWORK_EMPTY = 0;
+const NETWORK_IDLE = 1;
+const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 
 function mediaMetadataError(mediaEl, fallbackMessage) {
   const mediaError = mediaEl?.error;
@@ -26,130 +31,122 @@ function mediaMetadataError(mediaEl, fallbackMessage) {
     typeof mediaError.message === "string" && mediaError.message.length > 0
       ? `: ${mediaError.message}`
       : "";
-  const error = new Error(`${fallbackMessage}${code}${message}`);
+  const audioLoadFailed = mediaError.code === MEDIA_ERR_SRC_NOT_SUPPORTED &&
+    /^file:\/\//i.test(mediaEl.src) && classifyQueueMediaType(mediaEl.src) === "audio";
+  const unsupportedEncoding = /DEMUXER_ERROR_NO_SUPPORTED_STREAMS/.test(message);
+  let detail = `${fallbackMessage}${code}${message}`;
+  if (audioLoadFailed) {
+    detail = unsupportedEncoding
+      ? "Unsupported audio encoding. Try a PCM WAV or AAC M4A copy."
+      : "Could not open the audio file (code 4). Check that the file is available and playable on this computer.";
+  }
+  const error = new Error(detail);
   error.name = "MediaMetadataError";
   error.mediaErrorCode = mediaError.code;
+  error.mediaErrorMessage = mediaError.message;
+  error.retryable = audioLoadFailed && !unsupportedEncoding;
   return error;
 }
 
-export function waitForLoadedMetadata(mediaEl) {
-  if (!mediaEl || !mediaEl.src || mediaEl.src === "") {
+export function waitForLoadedMetadata(mediaEl, isCurrent) {
+  if (!mediaEl?.src) {
     return Promise.reject(new Error("Invalid media element source."));
   }
-  if (mediaEl.readyState >= HAVE_METADATA) {
-    return Promise.resolve();
-  }
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer = null;
-
-    const cleanup = () => {
-      mediaEl.removeEventListener("loadedmetadata", onLoaded);
-      mediaEl.removeEventListener("error", onError);
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    };
-    const finishOk = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve();
-    };
-    const onLoaded = () => finishOk();
-    const onError = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(mediaMetadataError(mediaEl, "Failed to load media metadata"));
-    };
-
-    mediaEl.addEventListener("loadedmetadata", onLoaded, { once: true });
-    mediaEl.addEventListener("error", onError, { once: true });
-    if (mediaEl.readyState === HAVE_NOTHING) {
-      mediaEl.load();
-    }
-    timer = window.setTimeout(finishOk, WAIT_FOR_METADATA_TIMEOUT_MS);
-  });
+  return waitForMetadata(mediaEl, { isCurrent });
 }
 
 export function waitForMetadata(mediaEl, callbacks = {}) {
-  const isLiveStream = callbacks.isLiveStream || (() => false);
-  const isImg = callbacks.isImg || (() => false);
-  const onResolved = callbacks.onResolved || (() => {});
-  const onRejected = callbacks.onRejected || (() => {});
-
-  const invalidSourceError = new Error("Invalid source or live stream.");
-  if (
-    !mediaEl ||
-    !mediaEl.src ||
-    mediaEl.src === "" ||
-    isLiveStream(mediaEl.src) ||
-    isImg(mediaEl.src)
-  ) {
-    try {
-      onRejected({}, invalidSourceError, mediaEl);
-    } catch (callbackError) {
-      return Promise.reject(callbackError);
-    }
-    return Promise.reject(invalidSourceError);
-  }
+  const { isLiveStream, isImg, isCurrent, onResolved, onRejected } = callbacks;
+  const source = mediaEl?.src;
+  const ownsSource = () => mediaEl?.src === source && (!isCurrent || isCurrent());
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let retryError = null;
     let timer = null;
 
     const cleanup = () => {
+      settled = true;
+      if (timer === null) return;
+      window.clearTimeout(timer);
       mediaEl.removeEventListener("loadedmetadata", onMetadata);
-      mediaEl.removeEventListener("canplaythrough", onCanPlayThrough);
+      mediaEl.removeEventListener("canplaythrough", onMetadata);
       mediaEl.removeEventListener("error", onError);
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
+      mediaEl.removeEventListener("emptied", checkOwner);
     };
-    const finishOk = (event) => {
-      if (settled) return;
-      settled = true;
+    // The same element can be reassigned while the previous load is pending.
+    // Neither completion callback may update playback state for the next cue.
+    const checkOwner = () => {
+      if (settled) return false;
+      if (ownsSource()) return true;
       cleanup();
-      onResolved(event || {}, resolve, mediaEl);
+      resolve(false);
+      return false;
     };
-    const finishError = (event, error) => {
-      if (settled) return;
-      settled = true;
+    const onMetadata = (event = {}) => {
+      if (!checkOwner()) return;
       cleanup();
       try {
-        onRejected(event || {}, error, mediaEl);
+        if (onResolved) onResolved(event, resolve, mediaEl);
+        else resolve();
+      } catch (error) {
+        reject(error);
+      }
+    };
+    const finishError = (event, error) => {
+      if (!checkOwner()) return;
+      cleanup();
+      try {
+        onRejected?.(event, error, mediaEl);
       } catch (callbackError) {
         reject(callbackError);
         return;
       }
       reject(error);
     };
-    const onMetadata = () => finishOk();
-    const onCanPlayThrough = (event) => finishOk(event);
+    const load = () => {
+      try {
+        mediaEl.load();
+      } catch (error) {
+        finishError({}, error);
+      }
+    };
     const onError = (event) => {
-      finishError(
-        event,
-        mediaMetadataError(mediaEl, "Failed to load media metadata"),
-      );
+      if (!checkOwner()) return;
+      // Chromium can report a failed first local read as MEDIA_ERR_SRC_NOT_SUPPORTED.
+      // Reopen the same versioned file once, never a different or remote source.
+      const error = mediaMetadataError(mediaEl, "Failed to load media metadata");
+      if (!retryError && error.retryable) {
+        retryError = error;
+        load();
+        return;
+      }
+      finishError(event, error);
     };
 
-    if (mediaEl.readyState >= HAVE_METADATA) {
-      finishOk();
+    if (!source || isLiveStream?.(source) || isImg?.(source)) {
+      finishError({}, new Error("Invalid source or live stream."));
+      return;
+    }
+    if (!checkOwner()) return;
+    if (mediaEl.readyState >= HAVE_METADATA && !mediaEl.error) {
+      onMetadata();
       return;
     }
 
-    mediaEl.addEventListener("loadedmetadata", onMetadata, { once: true });
-    mediaEl.addEventListener("canplaythrough", onCanPlayThrough, { once: true });
-    mediaEl.addEventListener("error", onError, { once: true });
-
-    if (mediaEl.readyState === HAVE_NOTHING) {
-      mediaEl.load();
+    mediaEl.addEventListener("loadedmetadata", onMetadata);
+    mediaEl.addEventListener("canplaythrough", onMetadata);
+    mediaEl.addEventListener("error", onError);
+    mediaEl.addEventListener("emptied", checkOwner);
+    timer = window.setTimeout(() => {
+      if (retryError && mediaEl.readyState < HAVE_METADATA) finishError({}, retryError);
+      else onMetadata();
+    }, WAIT_FOR_METADATA_TIMEOUT_MS);
+    // Chromium reports NETWORK_NO_SOURCE during source selection immediately
+    // after assigning src. Let that selection or an in-flight read continue.
+    const idle = mediaEl.networkState === NETWORK_EMPTY || mediaEl.networkState === NETWORK_IDLE;
+    if (mediaEl.error || (mediaEl.readyState === HAVE_NOTHING && (idle || mediaEl.preload === "none"))) {
+      load();
     }
-
-    timer = window.setTimeout(() => finishOk(), WAIT_FOR_METADATA_TIMEOUT_MS);
   });
 }

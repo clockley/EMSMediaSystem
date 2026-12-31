@@ -715,9 +715,11 @@ async function loadAudioQueueItemIntoPreviewCue(index, item, startTime, loadToke
   syncPreviewAudioCueAudibility();
 
   try {
-    await waitForLoadedMetadata(audio);
+    const loaded = await waitForLoadedMetadata(audio, () => previewCueIndexForItem(item, token) >= 0);
+    if (loaded === false) return;
   } catch (error) {
     if (previewCueIndexForItem(item, token) < 0) return;
+    setSharedRendererState({ previewAudioCueIndex: -1 });
     throw error;
   }
   committedIndex = previewCueIndexForItem(item, token);
@@ -1472,15 +1474,13 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   }
 
   if (!isImgFile && localVideo && !itemIsLiveStream && !skipNetworkPreviewLoad) {
-    if (!itemIsNetworkVideo) {
-      localVideo.load();
-    }
     const previousAudioOnlyFile = audioOnlyFile;
     const previousPlayingMediaAudioOnly = playingMediaAudioOnly;
     if (itemIsNetworkVideo) {
       await waitForCueVideoMetadata(localVideo, true);
     } else {
-      await waitForMetadata(localVideo);
+      const loaded = await waitForMetadata(localVideo, previewRequestStillOwnsMainSurface);
+      if (loaded === false) return false;
     }
     if (!previewRequestStillOwnsMainSurface()) return false;
     if (cueOnly) {
@@ -1605,6 +1605,7 @@ async function playCurrentQueueItem(opts) {
     }
     const loaded = await loadQueueItemIntoControlWindow(item, {
       ...(opts || {}),
+      isCurrent: () => transitionStillOwnsItem() && (!opts?.isCurrent || opts.isCurrent()),
       skipNetworkPreviewLoad: itemIsNetworkPresentationVideo,
     });
     if (!transitionStillOwnsItem()) return false;
@@ -1769,7 +1770,7 @@ async function playCurrentQueueItem(opts) {
       await closeActiveMediaWindowNow();
       if (!transitionStillOwnsItem()) return false;
     }
-    const started = await playAudioOnlyLocally(opts?.startTime);
+    const started = await playAudioOnlyLocally(opts?.startTime, transitionStillOwnsItem);
     if (!transitionStillOwnsItem()) return false;
     if (!started) return failPlaybackStart("");
     return true;
@@ -2426,6 +2427,8 @@ async function handleMediaWindowClosed(event, id) {
     const item = pendingSwitch.item;
     const transitionToken = pendingSwitch.token;
     const switchStartTime = pendingSwitch.startTime;
+    const ownsSwitch = () => audiencePlaybackCoordinator.owns(transitionToken) &&
+      mediaQueue[currentQueueIndex] === item;
 
     try {
       setSharedRendererState({
@@ -2439,11 +2442,13 @@ async function handleMediaWindowClosed(event, id) {
       // for transitions slipstream cannot do in place, so it needs the same
       // lower-third handling the slipstream and direct-play paths perform.
       await clearLowerThirdForUnsupportedMediaSource(item);
-      await loadQueueItemIntoControlWindow(item, {
+      if (!ownsSwitch()) return;
+      const loaded = await loadQueueItemIntoControlWindow(item, {
         preservePreviewSeek: false,
         startTime: switchStartTime,
+        isCurrent: ownsSwitch,
       });
-      if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
+      if (!ownsSwitch() || loaded === false) return;
       idx = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
       if (idx < 0) return;
       setSharedRendererState({ currentQueueIndex: idx });
@@ -2546,7 +2551,7 @@ async function handleMediaWindowClosed(event, id) {
         audioOnlyFile ||
         classifyQueueMediaType(item.path) === "audio"
       ) {
-        if (!(await playAudioOnlyLocally(switchStartTime))) {
+        if (!(await playAudioOnlyLocally(switchStartTime, ownsSwitch))) {
           throw new Error("Could not start the scheduled audio");
         }
       } else {

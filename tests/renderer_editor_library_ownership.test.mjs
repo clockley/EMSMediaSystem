@@ -274,6 +274,42 @@ function mediaHarness() {
 
 const image = { id: "image", localPath: "/image.png", displayName: "Image", kind: "image", availability: "available" };
 
+test("library scrubbers release outside the slider without retaining discarded players on window", () => {
+  const controls = new Map();
+  let captured;
+  function node() {
+    return Object.assign(new EventTarget(), {
+      appendChild() {}, setAttribute() {},
+      querySelector(selector) {
+        if (!controls.has(selector)) controls.set(selector, node());
+        return controls.get(selector);
+      },
+      setPointerCapture(id) { captured = id; },
+    });
+  }
+  const h = mediaHarness();
+  const window = new EventTarget();
+  Object.assign(h.context, {
+    window, document: { createElement: node },
+    LIBRARY_PREVIEW_PLAY_ICON: "", LIBRARY_PREVIEW_PAUSE_ICON: "",
+    LIBRARY_PREVIEW_MUTE_ICON: "", LIBRARY_PREVIEW_VOLUME_ICON: "",
+    applyDefaultLibraryPreviewAudibility() {}, bindTransportTimeDisplay() {}, paintTransportTimeDisplay() {},
+  });
+  vm.runInContext(functionSource(media, "bindLibraryPreviewTransport"), h.context);
+  const player = Object.assign(node(), { volume: 1, duration: 100, currentTime: 25 });
+  h.context.bindLibraryPreviewTransport(player);
+  const timeline = controls.get("[data-library-preview-timeline]");
+  timeline.dispatchEvent(Object.assign(new Event("pointerdown"), { pointerId: 17 }));
+  assert.equal(captured, 17);
+  player.currentTime = 50;
+  player.dispatchEvent(new Event("timeupdate"));
+  assert.equal(timeline.value, "25");
+  timeline.dispatchEvent(new Event("lostpointercapture"));
+  assert.equal(timeline.value, "50");
+  assert.equal(getEventListeners(window, "pointerup").length, 0);
+  assert.equal(getEventListeners(window, "pointercancel").length, 0);
+});
+
 test("replacing or closing a preview unloads its media, including a switch to the schedule", () => {
   const h = mediaHarness();
   const preview = h.element("mediaLibraryPreview");

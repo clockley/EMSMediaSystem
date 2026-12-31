@@ -273,6 +273,7 @@ async function pinQueueMediaSources(items, opts = {}) {
     if (projectSessionRevision !== sessionRevision) return false;
     const payload = mediaPinPayloadForItem(item);
     if (!payload) continue;
+    const pendingUpdate = item.pendingMediaUpdate;
     try {
       const pinned = await invoke("pin-media-source", {
         ...payload,
@@ -281,13 +282,17 @@ async function pinQueueMediaSources(items, opts = {}) {
       });
       if (projectSessionRevision !== sessionRevision) return false;
       if (!opts.pendingProject && !mediaQueue.includes(item)) continue;
+      if (item.path !== payload.path || item.pendingMediaUpdate !== pendingUpdate) continue;
+      const applied = applyPinnedMediaSource(item, pinned, {
+        request: payload,
+        clearPendingMediaUpdate: opts.clearPendingMediaUpdate === true,
+      });
+      if (!applied) continue;
+      changed = true;
       pinnedTargets.push(item);
       if (typeof pinned?.resolvedPath === "string" && pinned.resolvedPath.length > 0) {
         resolvedPaths.push(pinned.resolvedPath);
       }
-      changed = applyPinnedMediaSource(item, pinned, {
-        clearPendingMediaUpdate: opts.clearPendingMediaUpdate === true,
-      }) || changed;
     } catch (err) {
       console.error(`Failed to pin media source ${item.path}:`, err);
     }

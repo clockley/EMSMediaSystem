@@ -258,6 +258,8 @@ function syncMediaLoopState({ notify = true } = {}) {
 
 function applyPinnedMediaSource(item, pinned, opts = {}) {
   if (!item || !pinned) return false;
+  if (opts.request && !mediaPinStillCurrent(item, opts.request)) return false;
+  const previousSnapshotId = item.liveSource?.snapshotId;
   const clearPendingMediaUpdate = opts.clearPendingMediaUpdate === true;
   if (item.pendingMediaUpdate && !clearPendingMediaUpdate) {
     return false;
@@ -303,8 +305,6 @@ function applyPinnedMediaSource(item, pinned, opts = {}) {
     changed = true;
   }
   if (item.lastPreflightWarningFingerprint) {
-    const previousSnapshotId =
-      typeof item.liveSource?.snapshotId === "string" ? item.liveSource.snapshotId : "";
     const nextSnapshotId =
       typeof pinned?.liveSource?.snapshotId === "string"
         ? pinned.liveSource.snapshotId
@@ -314,6 +314,7 @@ function applyPinnedMediaSource(item, pinned, opts = {}) {
       changed = true;
     }
   }
+  if (changed) latestPreflightByItem.delete(item);
   return changed;
 }
 
@@ -394,7 +395,7 @@ async function resolveQueueItemMediaPath(item) {
     return item?.path || "";
   }
   try {
-    const payload = mediaPinPayloadForItem(item);
+    let payload = mediaPinPayloadForItem(item);
     if (!payload) return item?.path || "";
     const liveSource = queueItemLiveSource(item);
     if (liveSource?.mode === "packaged") {
@@ -402,16 +403,28 @@ async function resolveQueueItemMediaPath(item) {
     }
     if (!liveSource || queueItemNeedsDefaultSnapshotPin(item)) {
       const pinned = await invoke("pin-media-source", payload);
-      applyPinnedMediaSource(item, pinned);
-      if (typeof pinned?.resolvedPath === "string" && pinned.resolvedPath.length > 0) {
+      if (!mediaPinStillCurrent(item, payload)) return resolveQueueItemMediaPath(item);
+      if (applyPinnedMediaSource(item, pinned) &&
+          typeof pinned?.resolvedPath === "string" && pinned.resolvedPath.length > 0) {
         return pinned.resolvedPath;
       }
+      payload = mediaPinPayloadForItem(item);
     }
-    return await invoke("resolve-staged-media-path", mediaPinPayloadForItem(item));
+    const resolved = await invoke("resolve-staged-media-path", payload);
+    return mediaPinStillCurrent(item, payload) ? resolved : resolveQueueItemMediaPath(item);
   } catch (err) {
     console.error(`Failed to resolve staged media path ${item.path}:`, err);
     return item.path;
   }
+}
+
+// Relinking or approving a new revision keeps the queue item object. The
+// liveSource object itself is normalized on reads, so compare its values.
+function mediaPinStillCurrent(item, request) {
+  return item.path === request.path &&
+    item.liveSource?.mode === request.liveSource?.mode &&
+    item.liveSource?.snapshotId === request.liveSource?.snapshotId &&
+    item.liveSource?.pinnedFileHash === request.liveSource?.pinnedFileHash;
 }
 
 async function resolveQueueMediaPathByPath(filePath) {

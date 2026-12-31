@@ -356,6 +356,50 @@ test("the latest drag works immediately with autoplay off and no saved cue", asy
   assert.equal(liveAudio.currentTime, 48);
 });
 
+test("releasing an unchanged audio slider resumes only the track it paused, once", () => {
+  const { state, elements, controlMedia } = harness({ audio: true, paused: false });
+  const timeline = elements.get("timeline");
+  let plays = 0;
+  controlMedia.play = async () => { controlMedia.paused = false; plays++; };
+  timeline.emit("mousedown");
+  assert.equal(controlMedia.paused, true);
+  state.document.emit("mouseup");
+  assert.equal(controlMedia.paused, false);
+  timeline.emit("change");
+  assert.equal(plays, 1);
+});
+
+test("changing cues mid-drag cannot seek or start the new audio on release", () => {
+  const { state, elements, controlMedia, item } = harness({ audio: true, cue: true, paused: false });
+  const timeline = elements.get("timeline");
+  timeline.emit("touchstart");
+  assert.equal(controlMedia.paused, true);
+  state.mediaQueue = [{ ...item, name: "Another use of the same track" }];
+  controlMedia.currentTime = 13;
+  timeline.value = 50;
+  timeline.emit("input");
+  timeline.emit("change");
+  state.document.emit("touchend");
+  assert.equal(controlMedia.currentTime, 13);
+  assert.equal(controlMedia.paused, true);
+});
+
+test("a pending seek ignores the target time and older seeked events until the player settles", async () => {
+  const { state, controlMedia } = harness({ audio: true });
+  const listenerCount = controlMedia.listeners.get("seeked")?.length ?? 0;
+  controlMedia.seeking = true;
+  let finished = false;
+  const pending = state.seekMedia(controlMedia, 37).then(time => { finished = true; return time; });
+  assert.equal(controlMedia.currentTime, 37);
+  controlMedia.emit("seeked");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  controlMedia.seeking = false;
+  controlMedia.emit("seeked");
+  assert.equal(await pending, 37);
+  assert.equal(controlMedia.listeners.get("seeked").length, listenerCount);
+});
+
 test("Set Start and Reset Start supersede a temporary audio position", async () => {
   for (const start of [0, 14]) {
     const { state, elements, liveAudio } = harness({ audio: true });

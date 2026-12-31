@@ -719,7 +719,7 @@ function handleMediaPlayback(isImgFile, sourcePath = mediaFile, cacheBust) {
   if (!video) return;
   if (isNonVideoPresentationItem(mediaFile)) return;
   if (!isImgFile) {
-    if (isNetworkStreamSource(sourcePath)) clearVideoPoster(video);
+    if (isNetworkStreamSource(sourcePath) || isLikelyAudioItem(sourcePath)) clearVideoPoster(video);
     else void applyVideoPoster(video, sourcePath);
     video.src = pathToMediaUrl(sourcePath, cacheBust);
   } else {
@@ -976,10 +976,11 @@ function handleCanPlayThrough(e, resolve, mediaEl = video) {
   resolve(mediaEl);
 }
 
-function waitForMetadata(mediaEl = video) {
+function waitForMetadata(mediaEl = video, isCurrent) {
   return waitForMediaMetadata(mediaEl, {
     isLiveStream,
     isImg,
+    isCurrent,
     onResolved: (event, resolve, targetMediaEl) => {
       handleCanPlayThrough(event || {}, resolve, targetMediaEl);
     },
@@ -1279,8 +1280,8 @@ async function playMedia(e) {
     updateDynUI();
     setSharedRendererState({ localTimeStampUpdateIsRunning: false });
     if (!previewElementSourceMatchesMediaFile(normalizedPathname, mediaFile)) {
-      waitForMetadata()
-        .then(() => { if (ownsStop()) saveMediaFile(); })
+      waitForMetadata(video, ownsStop)
+        .then((loaded) => { if (loaded !== false && ownsStop()) saveMediaFile(); })
         .catch(function (rej) {
           console.log(rej);
         });
@@ -1990,7 +1991,9 @@ function isLiveStream(mediaFile) {
   );
 }
 
-async function endLiveAudioPresentation() {
+async function endLiveAudioPresentation(event) {
+  // An ended task can arrive after Stop or after this element has been reused.
+  if (event && (event.target !== liveAudio || !liveAudio?.ended || !playingMediaAudioOnly)) return;
   tracePlayback(
     "endLiveAudioPresentation (liveAudio ended)",
     "handling=" + isHandlingLiveEnded,
@@ -2041,7 +2044,7 @@ async function endLiveAudioPresentation() {
   }
 }
 
-async function playAudioOnlyLocally(startOverride = null) {
+async function playAudioOnlyLocally(startOverride = null, isCurrent) {
   resolveQueuePresentationVideo();
   hidePptxPreview();
   const localVideo = video;
@@ -2054,6 +2057,7 @@ async function playAudioOnlyLocally(startOverride = null) {
       : null;
   const stillOwnsStart = () =>
     token === liveStartToken &&
+    (!isCurrent || isCurrent()) &&
     (!queueItem || mediaQueue[currentQueueIndex] === queueItem);
   let source = mediaFile || removeFileProtocol(localVideo.src || "");
   try {
@@ -2091,15 +2095,14 @@ async function playAudioOnlyLocally(startOverride = null) {
   syncPreviewAudioTrackState();
   updateDynUI();
   try {
-    if (normalizeMediaPathForCompare(audio.src) !== normalizeMediaPathForCompare(audioUrl)) {
+    // The query identifies the approved file revision, even when the path
+    // hasn't changed. An errored element must also restart source selection.
+    if (audio.src !== audioUrl || audio.error) {
       audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
       audio.src = audioUrl;
-      audio.load();
-      await waitForLoadedMetadata(audio);
     }
-    if (!stillOwnsStart()) return false;
+    const loaded = await waitForLoadedMetadata(audio, stillOwnsStart);
+    if (loaded === false || !stillOwnsStart()) return false;
     if (startAt > 0 || audio.currentTime > 0) {
       await seekMedia(audio, startAt);
     }
@@ -2119,11 +2122,12 @@ async function playAudioOnlyLocally(startOverride = null) {
     refreshLiveAudioControls();
     return true;
   } catch (err) {
-    console.error("Audio-only local playback failed:", err);
     // Playback failed — undo the live-audio state flags so that guards in
     // endLocalMedia and pauseLocalMedia don't treat this as an active
     // presentation and permanently block subsequent queue advances.
     if (stillOwnsStart()) {
+      console.error("Audio-only local playback failed:", err);
+      if (err?.mediaErrorCode === 4) showGnomeToast(err.message);
       setSharedRendererState({ liveAudioQueueIndex: -1 });
       setSharedRendererState({ playingMediaAudioOnly: false });
       setSharedRendererState({ isPlaying: false });

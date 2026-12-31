@@ -26,6 +26,16 @@ function functionSource(source, startMarker, endMarker) {
   return source.slice(start, end);
 }
 
+test("renderer waits when the preload IPC bridge appears before window controls", async () => {
+  const code = functionSource(rendererSource, "async function waitForPreloadBridge(", "function attachElectronBridge(");
+  const window = { electron: { ipcRenderer: {} } };
+  const wait = vm.runInNewContext(`${code}\nwaitForPreloadBridge`, {
+    window, setTimeout(callback) { window.windowControls = {}; callback(); },
+  });
+  await wait();
+  assert.ok(window.windowControls);
+});
+
 test("MediaWatcher notifies renderer when stabilizing check settles unchanged and clears Updating state", () => {
   const sent = [];
   const watcher = new MediaWatcher({

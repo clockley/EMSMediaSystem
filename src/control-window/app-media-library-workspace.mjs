@@ -1087,6 +1087,7 @@ function bindLibraryPreviewTransport(media, { audio = false } = {}) {
   };
   timeline.addEventListener("pointerdown", (event) => {
     event.stopPropagation();
+    timeline.setPointerCapture(event.pointerId);
     dragging = true;
   });
   timeline.addEventListener("input", () => {
@@ -1096,8 +1097,9 @@ function bindLibraryPreviewTransport(media, { audio = false } = {}) {
     paintTransportTimeDisplay(currentEl, media.currentTime);
   });
   timeline.addEventListener("change", stopDragging);
-  window.addEventListener("pointerup", stopDragging);
-  window.addEventListener("pointercancel", stopDragging);
+  // Capture keeps the drag local, including releases outside the slider.
+  // Window listeners would retain every discarded player and media element.
+  timeline.addEventListener("lostpointercapture", stopDragging);
   media.addEventListener("timeupdate", paint);
   media.addEventListener("loadedmetadata", paint);
   media.addEventListener("durationchange", paint);

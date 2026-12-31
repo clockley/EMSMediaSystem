@@ -18,6 +18,24 @@ registerEmsMediaSchemePrivileges(protocol, [{
   scheme: EMS_APP_SCHEME, privileges: { ...EMS_APP_SCHEME_PRIVILEGES },
 }]);
 
+function silentWav() {
+  // One second of mono 8-bit PCM at 8 kHz.
+  const wav = Buffer.alloc(44 + 8000, 0x80);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(8000, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(8000, 40);
+  return wav;
+}
+
 async function findLargeCacheFiles(dir) {
   const results = [];
   let entries;
@@ -66,7 +84,17 @@ async function main() {
     await archiveFile.json();
 
     const handler = createEmsAppProtocolHandler({ appRoot: path.join(__dirname, "../.."), nativeFileFetch });
-    await installEmsAppProtocol(session.defaultSession, handler);
+    const wavPath = path.join(tmpDir, "Audio #1 100%.wav");
+    await writeFile(wavPath, silentWav());
+    const wavUrl = pathToFileURL(wavPath).href + "?v=test";
+    let interrupted = false;
+    await installEmsAppProtocol(session.defaultSession, request => {
+      if (!interrupted && request.url === toAppLocalUrl(wavUrl)) {
+        interrupted = true;
+        return Response.error();
+      }
+      return handler(request);
+    });
     const registry = createEmsMediaPathRegistry();
     await installEmsMediaProtocol(session.defaultSession, createEmsMediaProtocolHandler({
       accessToken: registry.accessToken, pathForMediaId: registry.pathForId,
@@ -123,6 +151,22 @@ async function main() {
     assert.equal(result.rangeStatus, 206);
     assert.equal(result.contentRange, `bytes 0-7/${pngBytes.length}`);
     assert.equal(result.rangeBytes, 8);
+
+    // Fail a real Chromium media request before any bytes arrive. A successful
+    // retry must reach playback through the app bridge with the revision intact.
+    const playback = await win.webContents.executeJavaScript(`(async () => {
+      const { waitForLoadedMetadata } = await import("/src/shared/app-media-loading-utils.mjs");
+      const audio = new Audio();
+      const errors = [];
+      audio.addEventListener("error", () => errors.push(audio.error.code));
+      audio.src = ${JSON.stringify(wavUrl)};
+      await waitForLoadedMetadata(audio);
+      await audio.play();
+      audio.pause();
+      return { errors, src: audio.currentSrc, duration: audio.duration };
+    })()`, true);
+    assert.equal(interrupted, true);
+    assert.deepEqual(playback, { errors: [4], src: wavUrl, duration: 1 });
 
     // Reload to ensure Chromium persists the V8 code cache entry.
     await win.loadURL(pageUrl);

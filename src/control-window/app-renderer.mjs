@@ -952,7 +952,7 @@ async function waitForPreloadBridge(maxWaitTime = 30000) {
   while (
     !window.electron ||
     !window.electron.ipcRenderer ||
-    !windowControls
+    !window.windowControls
   ) {
     if (Date.now() - bridgeStartTime > maxWaitTime) {
       throw new Error("Timeout waiting for preload context");
@@ -1745,12 +1745,13 @@ async function reconcileStalePlaybackSync(generation) {
 function seekMedia(mediaEl, requestedTime) {
   if (!mediaEl) return Promise.resolve(0);
   const target = clampMediaTime(requestedTime, mediaEl.duration);
+  if (!mediaEl.seeking && mediaEl.currentTime === target) return Promise.resolve(target);
 
   return new Promise((resolve) => {
     let settled = false;
     let timer = null;
     const cleanup = () => {
-      mediaEl.removeEventListener("seeked", finish);
+      mediaEl.removeEventListener("seeked", onSeeked);
       mediaEl.removeEventListener("error", finish);
       if (timer !== null) {
         window.clearTimeout(timer);
@@ -1764,7 +1765,12 @@ function seekMedia(mediaEl, requestedTime) {
       resolve(Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : target);
     };
 
-    mediaEl.addEventListener("seeked", finish, { once: true });
+    // currentTime can already report the requested target while a decoder
+    // is seeking. An earlier seeked task may also still be queued.
+    const onSeeked = () => {
+      if (!mediaEl.seeking) finish();
+    };
+    mediaEl.addEventListener("seeked", onSeeked);
     mediaEl.addEventListener("error", finish, { once: true });
 
     try {
@@ -1775,8 +1781,9 @@ function seekMedia(mediaEl, requestedTime) {
       return;
     }
 
-    if (Math.abs(mediaEl.currentTime - target) < 0.05) {
-      queueMicrotask(finish);
+    if (settled) return;
+    if (!mediaEl.seeking && Math.abs(mediaEl.currentTime - target) < 0.05) {
+      queueMicrotask(onSeeked);
     }
     timer = window.setTimeout(finish, 800);
   });

@@ -546,8 +546,7 @@ function setupCustomMediaControls() {
   // before any audio-only playback begins.
   const la = ensureLiveAudioElement();
 
-  let isDragging = false; // Track drag interaction
-  let wasPlayingBeforeDrag = false;
+  let timelineDrag = null;
   let timelineSeekToken = 0;
 
   bindTransportTimeDisplay(currentTimeDisplay);
@@ -566,7 +565,7 @@ function setupCustomMediaControls() {
     if (overlay.style.visibility === "hidden") {
       return false;
     }
-    if (isDragging) {
+    if (timelineDrag) {
       return true;
     }
     return overlay.dataset.audio === "true" || Boolean(videoWrapper?.matches(":hover, :focus-within"));
@@ -845,7 +844,7 @@ function setupCustomMediaControls() {
       paintCountdownFor(mediaEl);
     }
 
-    if (!isDragging && duration > 0) {
+    if (!timelineDrag && duration > 0) {
       timeline.value = (currentTime / duration) * 100;
     }
     updateCueLiveReadout();
@@ -1011,36 +1010,28 @@ function setupCustomMediaControls() {
   }
 
   // --- DRAGGING THE TIMELINE (HYBRID LIVE SCRUBBING) ---
-  timeline.addEventListener(
-    "mousedown",
-    () => {
-      const mediaEl = currentControlMedia();
-      if (!controlMediaTimelineSeekable(mediaEl)) return;
-      wasPlayingBeforeDrag = !controlMediaPaused(mediaEl);
-      isDragging = true;
-      // Pause playback for stable seeking
-      void pauseControlMedia(mediaEl);
-    },
-    sig,
-  );
-  timeline.addEventListener(
-    "touchstart",
-    () => {
-      const mediaEl = currentControlMedia();
-      if (!controlMediaTimelineSeekable(mediaEl)) return;
-      wasPlayingBeforeDrag = !controlMediaPaused(mediaEl);
-      isDragging = true;
-      // Pause playback for stable seeking
-      void pauseControlMedia(mediaEl);
-    },
-    { passive: true, signal: controller.signal },
-  );
+  const timelineItem = () => mediaQueue[previewCueIndex >= 0 ? previewCueIndex : currentQueueIndex];
+  const ownsTimeline = (drag, mediaEl) =>
+    drag.mediaEl === mediaEl && drag.src === mediaEl?.src &&
+    drag.item === timelineItem() && drag.token === previewLoadToken;
+  const beginTimelineDrag = () => {
+    const mediaEl = currentControlMedia();
+    if (timelineDrag || !controlMediaTimelineSeekable(mediaEl)) return;
+    timelineDrag = {
+      mediaEl, src: mediaEl.src, item: timelineItem(), token: previewLoadToken,
+      resume: !controlMediaPaused(mediaEl),
+    };
+    void pauseControlMedia(mediaEl);
+  };
+  timeline.addEventListener("mousedown", beginTimelineDrag, sig);
+  timeline.addEventListener("touchstart", beginTimelineDrag, { passive: true, signal: controller.signal });
 
   // Seek immediately on 'input' for live frame updates
   timeline.addEventListener(
     "input",
     () => {
       const mediaEl = currentControlMedia();
+      if (timelineDrag && !ownsTimeline(timelineDrag, mediaEl)) return;
       if (!controlMediaTimelineSeekable(mediaEl)) return;
       const duration = controlMediaDuration(mediaEl);
       if (duration <= 0) return;
@@ -1094,29 +1085,27 @@ function setupCustomMediaControls() {
     sig,
   );
 
-  timeline.addEventListener(
-    "change",
-    () => {
-      isDragging = false;
-
-      if (wasPlayingBeforeDrag) {
-        const mediaEl = currentControlMedia();
-        if (mediaIsNetworkTransport(mediaEl)) {
-          void playControlMedia(mediaEl, "custom controls network scrub resume");
-          return;
-        }
-        // Use .catch() for promise errors if browser auto-play is blocked (common with video.play())
-        mediaEl?.play().catch((e) => {
-          if (isPlayInterruptedError(e)) return;
-          modeChangeFixups(e);
-        });
-      }
-    },
-    sig,
-  );
-
-  document.addEventListener("mouseup", () => (isDragging = false), sig);
-  document.addEventListener("touchend", () => (isDragging = false), sig);
+  // A click without movement can pause the player without firing change.
+  // Consume the drag once, and never seek or restart a replacement cue.
+  const endTimelineDrag = () => {
+    const drag = timelineDrag;
+    timelineDrag = null;
+    if (!drag?.resume) return;
+    const mediaEl = currentControlMedia();
+    if (!ownsTimeline(drag, mediaEl) || !controlMediaTimelineSeekable(mediaEl)) return;
+    if (mediaIsNetworkTransport(mediaEl)) {
+      void playControlMedia(mediaEl, "custom controls network scrub resume");
+      return;
+    }
+    mediaEl.play().catch((error) => {
+      if (!ownsTimeline(drag, currentControlMedia()) || isPlayInterruptedError(error)) return;
+      modeChangeFixups(error);
+    });
+  };
+  timeline.addEventListener("change", endTimelineDrag, sig);
+  document.addEventListener("mouseup", endTimelineDrag, sig);
+  document.addEventListener("touchend", endTimelineDrag, sig);
+  document.addEventListener("touchcancel", endTimelineDrag, sig);
 
   // --- TIMEUPDATE ---
   video.addEventListener(
