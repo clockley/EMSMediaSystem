@@ -23,10 +23,23 @@ export function createMainWorkerClient({
   getEnv = () => process.env,
   spawnWorker = null,
   onHostRequest = null,
+  // A failed worker may still be inside a filesystem mutation (theme index
+  // rebuild, staging index write). Its replacement starts only after it has
+  // exited: first politely, then forcibly.
+  retireGraceMs = 2000,
+  retireForceMs = 2000,
 } = {}) {
   let activeSession = null;
   let closePromise = null;
   let closed = false;
+  let retiring = null;
+
+  function delay(ms) {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, ms);
+      timer.unref?.();
+    });
+  }
 
   function normalizeIncomingMessage(raw) {
     if (raw && typeof raw === "object" && ("id" in raw || raw.type === "host-request")) return raw;
@@ -55,6 +68,33 @@ export function createMainWorkerClient({
     } catch {}
   }
 
+  function forceKillSession(session) {
+    const pid = session.child?.pid;
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+
+  // Block new sessions until a failed one has exited, so two workers never
+  // own the same on-disk state at once.
+  function retireSession(session) {
+    terminateSession(session);
+    if (session.exited || session.retired) return;
+    session.retired = true;
+    const settled = (async () => {
+      const exited = session.exitPromise.then(() => true);
+      if (await Promise.race([exited, delay(retireGraceMs).then(() => false)])) return;
+      forceKillSession(session);
+      if (await Promise.race([exited, delay(retireForceMs).then(() => false)])) return;
+      console.error("Main worker did not exit after a failure; starting a replacement anyway");
+    })();
+    const gate = settled.finally(() => {
+      if (retiring === gate) retiring = null;
+    });
+    retiring = gate;
+  }
+
   function ensureSession() {
     if (activeSession) return activeSession;
     if (closed || closePromise) {
@@ -72,7 +112,10 @@ export function createMainWorkerClient({
       child: instance,
       pending: new Map(),
       closing: false,
+      exited: false,
     };
+    let resolveExit;
+    session.exitPromise = new Promise(resolve => { resolveExit = resolve; });
 
     const detachListeners = () => {
       instance.removeListener?.("message", handleMessage);
@@ -132,6 +175,8 @@ export function createMainWorkerClient({
     };
 
     const handleExit = (code) => {
+      session.exited = true;
+      resolveExit();
       detachListeners();
       if (activeSession === session) {
         activeSession = null;
@@ -154,7 +199,7 @@ export function createMainWorkerClient({
       }
       instance.removeListener?.("message", handleMessage);
       rejectSessionPending(session, err instanceof Error ? err : new Error(String(err)));
-      terminateSession(session);
+      retireSession(session);
     };
 
     instance.on("message", handleMessage);
@@ -172,6 +217,25 @@ export function createMainWorkerClient({
   }
 
   function call(action, payload = {}, options = {}) {
+    // Requests made while a failed worker is still exiting wait in order.
+    if (retiring) {
+      const gate = retiring;
+      const signal = options?.signal || null;
+      if (!signal) return gate.then(() => call(action, payload, options));
+      return new Promise((resolve, reject) => {
+        const onAbort = () =>
+          reject(signal.reason instanceof Error ? signal.reason : new Error("Task cancelled"));
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        gate.then(() => {
+          signal.removeEventListener("abort", onAbort);
+          if (!signal.aborted) call(action, payload, options).then(resolve, reject);
+        });
+      });
+    }
     return new Promise((resolve, reject) => {
       const signal = options?.signal || null;
       if (signal?.aborted) {
@@ -219,7 +283,7 @@ export function createMainWorkerClient({
     if (permanent) closed = true;
     if (closePromise) return closePromise;
     const session = activeSession;
-    if (!session) return Promise.resolve();
+    if (!session) return retiring ?? Promise.resolve();
     session.closing = true;
     activeSession = null;
     const active = session.child;

@@ -2,8 +2,10 @@ import { createHash, randomUUID } from "crypto";
 import { constants, createReadStream, createWriteStream } from "fs";
 import {
   copyFile,
+  lstat,
   mkdir,
   mkdtemp,
+  readdir,
   rename,
   rm,
   stat,
@@ -53,6 +55,17 @@ const MAX_PROJECT_ARCHIVE_ENTRY_BYTES = 128 * 1024 * 1024 * 1024;
 const MAX_PROJECT_ARCHIVE_TOTAL_BYTES = 256 * 1024 * 1024 * 1024;
 const activeExtractedProjectRoots = new Set();
 const extractedProjectRootBySnapshot = new WeakMap();
+// Extraction roots carry the PID of the app session that owns them, so a
+// later session can tell abandoned workspaces from ones still in use. The
+// owner is the Electron main process: renderers keep extracted paths across
+// worker restarts, and a replacement worker adopts the same root.
+const EXTRACTED_ROOT_PREFIX = "ems-emproj-";
+const OWNED_EXTRACTED_ROOT_RE = /^ems-emproj-([1-9]\d{0,9})-[A-Za-z0-9]{6}$/;
+const LEGACY_EXTRACTED_ROOT_RE = /^ems-emproj-[A-Za-z0-9]{6}$/;
+const LEGACY_EXTRACTED_ROOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+// os.uptime() has second resolution and clocks drift; only treat a root as
+// predating the boot when it is clearly older.
+const BOOT_TIME_SLACK_MS = 5 * 60 * 1000;
 const DEFAULT_QUEUE_SECTION_LABEL = DEFAULT_SCHEDULE_GROUP_NAME;
 const SHA256_HASH_ALG = "sha256";
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
@@ -1337,7 +1350,7 @@ export async function adoptRecoveredExtractedProjectRoot(extractedRoot) {
   const tmpRoot = path.resolve(os.tmpdir());
   if (
     path.dirname(resolved) !== tmpRoot ||
-    !path.basename(resolved).startsWith("ems-emproj-")
+    !path.basename(resolved).startsWith(EXTRACTED_ROOT_PREFIX)
   ) {
     return null;
   }
@@ -1353,8 +1366,83 @@ export async function adoptRecoveredExtractedProjectRoot(extractedRoot) {
   return handle;
 }
 
+function extractedRootOwnerPid() {
+  const pid = Number(process.env.EMS_EXTRACT_OWNER_PID);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : process.pid;
+}
+
+function processIsAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the PID exists but belongs to another user.
+    return err?.code === "EPERM";
+  }
+}
+
+/**
+ * Remove extraction workspaces abandoned by crashed or killed sessions.
+ * A root is removed only when it is provably stale: it predates the current
+ * boot, its owning process no longer exists, or (for unowned roots from older
+ * releases) it has not changed for a day. Roots owned by this session, by a
+ * live process, or by another user are left alone. A reused PID only delays
+ * cleanup until the PID exits or the machine reboots.
+ */
+export async function sweepStaleExtractedProjectRoots({
+  tmpDir = os.tmpdir(),
+  now = Date.now(),
+  bootTimeMs = now - os.uptime() * 1000,
+  isProcessAlive = processIsAlive,
+} = {}) {
+  const removed = [];
+  let entries;
+  try {
+    entries = await readdir(tmpDir, { withFileTypes: true });
+  } catch (err) {
+    if (err?.code === "ENOENT") return { removed };
+    throw err;
+  }
+  const ownerPid = extractedRootOwnerPid();
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  for (const entry of entries) {
+    // Dirent types come from lstat semantics, so symlinks are never followed.
+    if (!entry.isDirectory() || !entry.name.startsWith(EXTRACTED_ROOT_PREFIX)) continue;
+    const owned = OWNED_EXTRACTED_ROOT_RE.exec(entry.name);
+    if (!owned && !LEGACY_EXTRACTED_ROOT_RE.test(entry.name)) continue;
+    const root = path.resolve(tmpDir, entry.name);
+    if (activeExtractedProjectRoots.has(root)) continue;
+    let info;
+    try {
+      info = await lstat(root);
+    } catch {
+      continue;
+    }
+    if (!info.isDirectory()) continue;
+    if (uid !== null && info.uid !== uid) continue;
+    const predatesBoot = info.mtimeMs < bootTimeMs - BOOT_TIME_SLACK_MS;
+    let stale = predatesBoot;
+    if (!stale && owned) {
+      const pid = Number(owned[1]);
+      stale = pid !== ownerPid && !isProcessAlive(pid);
+    } else if (!stale) {
+      stale = now - info.mtimeMs > LEGACY_EXTRACTED_ROOT_MAX_AGE_MS;
+    }
+    if (!stale) continue;
+    try {
+      await rm(root, { recursive: true, force: true });
+      removed.push(root);
+    } catch (err) {
+      console.error("Failed to remove stale project extraction root:", root, err);
+    }
+  }
+  return { removed };
+}
+
 export async function loadEmprojSnapshot(projectPath) {
-  const extractRoot = await mkdtemp(path.join(os.tmpdir(), "ems-emproj-"));
+  const extractRoot = await mkdtemp(
+    path.join(os.tmpdir(), `${EXTRACTED_ROOT_PREFIX}${extractedRootOwnerPid()}-`),
+  );
   activeExtractedProjectRoots.add(path.resolve(extractRoot));
   try {
     const snapshot = await readEmprojSnapshotInto(projectPath, extractRoot);

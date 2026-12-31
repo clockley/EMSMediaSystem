@@ -177,6 +177,9 @@ const mainWorker = createMainWorkerClient({
     EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
     EMS_DERIVED_ROOT: derivedRoot,
     EMS_HOST_HASHER: "1",
+    // Extraction roots belong to this app session, not to one worker
+    // instance, so a later launch can sweep only abandoned workspaces.
+    EMS_EXTRACT_OWNER_PID: String(process.pid),
     // enableCompileCache adds the Node version suffix in each process.
     EMS_COMPILE_CACHE_DIR: process.env.APPIMAGE
       ? ""

@@ -14,6 +14,7 @@ import {
   saveEmprojSnapshot,
   readEmprojProjectGuid,
   readEmprojStagingMetadata,
+  sweepStaleExtractedProjectRoots,
 } from "./emproj.mjs";
 
 import {
@@ -370,6 +371,12 @@ async function removeReflinkProbeFiles(stagingDir) {
 
 async function maintainMediaStagingIndexOnStartup(payload) {
   const { stagingDir } = payload;
+  // Independent of the staging index: never let a sweep failure block it.
+  try {
+    await sweepStaleExtractedProjectRoots();
+  } catch (err) {
+    console.error("Failed to sweep stale project extraction roots:", err);
+  }
   await mkdir(stagingDir, { recursive: true });
   const index = getStagingIndex(stagingDir);
   await index.load();

@@ -332,12 +332,80 @@ test("a failed main worker is stopped and cannot interfere with its replacement"
   await assert.rejects(first, /worker failed/);
   const second = client.call("second");
   children[0].emit("error", new Error("late"));
+  // The replacement must not start while the failed worker can still write.
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
   children[0].emit("exit", 1);
+  await new Promise(setImmediate);
   assert.equal(children[0].killed, 1);
   assert.ok(client.isRunning());
   children[1].emit("message", { id: children[1].sent.id, result: "fresh" });
   assert.equal(await second, "fresh");
   children[1].emit("exit", 0);
+});
+
+test("a failed worker that ignores termination is force-killed before its replacement starts", async t => {
+  const { spawn } = await import("node:child_process");
+  const spawned = [];
+  const client = createMainWorkerClient({
+    retireGraceMs: 200,
+    retireForceMs: 5000,
+    spawnWorker() {
+      if (spawned.length === 0) {
+        // A real process that survives SIGTERM, like a worker stuck in I/O.
+        const child = spawn(process.execPath, ["-e",
+          "process.on('SIGTERM', () => {}); process.send('ready'); setInterval(() => {}, 1000);",
+        ], { stdio: ["ignore", "ignore", "ignore", "ipc"] });
+        const wrapper = Object.assign(new EventEmitter(), {
+          child, pid: child.pid,
+          kill: () => child.kill("SIGTERM"),
+          postMessage() {},
+        });
+        child.once("exit", (code, signal) => {
+          wrapper.exitSignal = signal;
+          wrapper.emit("exit", code);
+        });
+        wrapper.ready = new Promise(resolve => child.once("message", resolve));
+        spawned.push(wrapper);
+        return wrapper;
+      }
+      const replacement = Object.assign(new EventEmitter(), {
+        startedAfterExit: spawned[0].exitSignal !== undefined,
+        postMessage(message) { queueMicrotask(() => this.emit("message", { id: message.id, result: "ok" })); },
+      });
+      spawned.push(replacement);
+      return replacement;
+    },
+  });
+  t.after(() => {
+    try { spawned[0]?.child.kill("SIGKILL"); } catch {}
+  });
+  const first = client.call("first");
+  await spawned[0].ready;
+  spawned[0].emit("error", new Error("ipc failed"));
+  await assert.rejects(first, /ipc failed/);
+  assert.equal(await client.call("second"), "ok");
+  assert.equal(spawned[0].exitSignal, "SIGKILL");
+  assert.equal(spawned[1].startedAfterExit, true);
+});
+
+test("cancelling a request queued behind a retiring worker rejects promptly", async () => {
+  const children = [];
+  const client = createMainWorkerClient({ spawnWorker() {
+    const child = Object.assign(new EventEmitter(), { kill() {}, postMessage() {} });
+    children.push(child);
+    return child;
+  } });
+  const first = client.call("first");
+  children[0].emit("error", new Error("worker failed"));
+  await assert.rejects(first, /worker failed/);
+  const controller = new AbortController();
+  const queued = client.call("queued", {}, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(queued, { name: "AbortError" });
+  children[0].emit("exit", 1);
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
 });
 
 test("permanent worker shutdown blocks late calls even after the worker exits", async () => {
