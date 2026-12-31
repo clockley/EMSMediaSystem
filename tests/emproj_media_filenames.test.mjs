@@ -16,6 +16,7 @@ import {
   importProjectBackgroundAudio,
   loadEmprojSnapshot,
   readEmprojProjectGuid,
+  readEmprojStagingMetadata,
   saveEmprojSnapshot,
 } from "../src/main-process/emproj.mjs";
 
@@ -58,13 +59,13 @@ async function readZipEntries(zipPath) {
   return entries;
 }
 
-async function writeZipEntries(zipPath, entries) {
+async function writeZipEntries(zipPath, entries, comment) {
   const zipfile = new yazl.ZipFile();
   const writing = pipeline(zipfile.outputStream, createWriteStream(zipPath));
   for (const entry of entries) {
     zipfile.addBuffer(entry.buffer, entry.path);
   }
-  zipfile.end();
+  zipfile.end(comment ? { comment } : undefined);
   await writing;
 }
 
@@ -116,6 +117,53 @@ for (const type of ["song", "deck"]) {
     await assert.rejects(readEmprojProjectGuid(projectPath), /Project integrity mismatch/);
   });
 }
+
+test("staging reads verified metadata without streaming packed media or presentations", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-staging-reader-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectPath = path.join(root, "packed.emproj");
+  const mediaQueue = [];
+  for (const name of ["video.mp4", "presentation.pptx"]) {
+    const source = path.join(root, name);
+    await writeFile(source, Buffer.alloc(1024 * 1024, 42));
+    mediaQueue.push({ path: source });
+  }
+  const { projectGuid } = await saveEmprojSnapshot(projectPath, { mediaQueue }, {}, { packMedia: true });
+  const original = yauzl.ZipFile.prototype.openReadStream;
+  const opened = [];
+  const spy = t.mock.method(yauzl.ZipFile.prototype, "openReadStream", function(entry, ...args) {
+    opened.push(entry.fileName);
+    return original.call(this, entry, ...args);
+  });
+  assert.deepEqual(await readEmprojStagingMetadata(projectPath), { projectGuid, mediaQueue: [] });
+  assert.ok(opened.includes("queue.json"));
+  assert.ok(opened.includes("assets.json"));
+  assert.deepEqual(opened.filter(name => /^(media|presentations)\//.test(name)), []);
+  spy.mock.restore();
+
+  const zip = await openZip(projectPath);
+  const comment = zip.comment;
+  zip.close();
+  assert.ok(comment);
+  const entries = await readZipEntries(projectPath);
+  const media = entries.find(entry => entry.path.startsWith("media/"));
+  assert.ok(entries.some(entry => entry.path.startsWith("presentations/")));
+  await writeZipEntries(projectPath, entries.filter(entry => entry !== media), comment);
+  await assert.rejects(readEmprojStagingMetadata(projectPath), /missing archive member/);
+  for (const name of ["queue.json", "assets.json", "manifest.json"]) {
+    const tampered = entries.map(entry => entry.path === name
+      ? { ...entry, buffer: Buffer.concat([entry.buffer, Buffer.from(" ")]) } : entry);
+    await writeZipEntries(projectPath, tampered, comment);
+    await assert.rejects(readEmprojStagingMetadata(projectPath), /integrity mismatch|manifest hash/);
+  }
+  media.buffer[0] ^= 1;
+  await writeZipEntries(projectPath, entries, comment);
+  await assert.rejects(loadEmprojSnapshot(projectPath), /integrity mismatch/);
+  // Without the manifest hash in the archive comment the legacy reader
+  // still verifies every member, without creating an extraction workspace.
+  await writeZipEntries(projectPath, entries);
+  await assert.rejects(readEmprojStagingMetadata(projectPath), /integrity mismatch/);
+});
 
 test("packed media names stay stable across repeated restore and autosave cycles", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-packed-name-stability-"));

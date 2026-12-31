@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
 
 import {
   Mp4FormatError,
@@ -19,13 +20,14 @@ import { buildMp4 } from "./fixtures/synthetic-mp4.mjs";
 
 const PROJECT_GUID = "11111111-1111-4111-8111-111111111111";
 
-function createThreadBackedMainWorkerClient() {
+function createThreadBackedMainWorkerClient(themesRootDir = "") {
   const workerPath = new URL("../src/main-process/worker.mjs", import.meta.url);
   return createMainWorkerClient({
     spawnWorker: ({ env }) => new Worker(workerPath, { env }),
     getEnv: () => ({
       ...process.env,
       EMS_IS_PACKAGED: "0",
+      EMS_THEMES_ROOT_DIR: themesRootDir,
     }),
   });
 }
@@ -383,54 +385,96 @@ test("the autosave worker retains session identity and selection across omitted 
   assert.equal(snapshot.mediaQueue[snapshot.previewCueIndex].id, "next");
 });
 
-test("worker.mjs offloads exportThemePack and importThemePack from main.mjs", async (t) => {
+async function themeWorkerFixture(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-theme-worker-"));
-  const client = createThreadBackedMainWorkerClient();
+  const themesDir = path.join(root, "themes");
+  const client = createThreadBackedMainWorkerClient(themesDir);
   t.after(async () => {
     await client.close();
     await rm(root, { recursive: true, force: true });
   });
+  const sourcePath = path.join(root, "bg.png");
+  await writeFile(sourcePath, "theme-asset-bytes");
+  const theme = { schema: "ems.theme.v1", id: "worker_theme", name: "Worker Theme", profiles: {}, assets: [] };
+  return { client, themesDir, sourcePath, theme, packPath: path.join(root, "portable.emtheme") };
+}
 
-  const sourceAsset = path.join(root, "bg.png");
-  const packPath = path.join(root, "portable.emtheme");
-  const sourceThemesDir = path.join(root, "source-themes");
-  const destThemesDir = path.join(root, "dest-themes");
-  await writeFile(sourceAsset, Buffer.from("theme-asset-bytes"));
-
-  const asset = await client.call("importThemeAsset", {
-    sourcePath: sourceAsset,
-    assetsDir: path.join(sourceThemesDir, "worker_theme", "assets"),
-    metadata: { id: "bg", name: "Background" },
-  });
-  const theme = {
-    schema: "ems.theme.v1",
-    id: "worker_theme",
-    name: "Worker Theme",
-    profiles: {},
-    assets: [asset],
-  };
-
+test("worker serializes theme saves, pack imports, duplication, deletion and index reads", async t => {
+  const { client, themesDir, sourcePath, theme, packPath } = await themeWorkerFixture(t);
+  const id = theme.id;
+  const asset = await client.call("importThemeAsset", { sourcePath, id, senderId: 1 });
+  const saved = await client.call("saveTheme", { theme: { ...theme, assets: [asset] }, senderId: 1 });
+  assert.equal(saved.theme.assets[0].assetUrl, asset.assetUrl);
+  assert.doesNotMatch(await readFile(path.join(themesDir, id, "theme.json"), "utf8"), /assetUrl/);
   await client.call("exportThemePack", {
-    theme,
-    themeDir: path.join(sourceThemesDir, "worker_theme"),
-    destination: packPath,
-    app: { name: "EMS Media System", version: "test" },
+    id, destination: packPath, app: { name: "EMS Media System", version: "test" },
   });
-  const imported = await client.call("importThemePack", {
-    filePath: packPath,
-    themesRootDir: destThemesDir,
-    options: { conflict: "copy" },
-  });
-  assert.equal(imported.theme.name, "Worker Theme");
-  assert.equal(
-    await readFile(path.join(destThemesDir, imported.theme.id, asset.path), "utf8"),
-    "theme-asset-bytes",
-  );
+  await client.call("deleteTheme", { id });
+
+  // Submit everything before awaiting any result. Later reads must observe
+  // the whole transaction, including the imported assets and rebuilt index.
+  const [, imported, duplicate, listed] = await Promise.all([
+    client.call("saveTheme", { theme: { ...theme, id: "other" } }),
+    client.call("importThemePack", { filePath: packPath }),
+    client.call("duplicateTheme", { id }),
+    client.call("listThemes"),
+  ]);
+  assert.equal(imported.theme.name, theme.name);
+  assert.equal(imported.importedAsCopy, false);
+  const expected = [id, "other", duplicate.theme.id].sort();
+  assert.deepEqual(listed.map(item => item.id).sort(), expected);
+  const index = JSON.parse(await readFile(path.join(themesDir, "index.json"), "utf8"));
+  assert.deepEqual(index.themes.map(item => item.id).sort(), expected);
+  for (const item of listed.filter(item => item.id !== "other")) {
+    assert.equal(item.source, "user");
+    assert.equal(await readFile(new URL(item.theme.assets[0].assetUrl), "utf8"), "theme-asset-bytes");
+  }
+
+  const [copy, , afterDelete] = await Promise.all([
+    client.call("importThemePack", { filePath: packPath }),
+    client.call("deleteTheme", { id }),
+    client.call("listThemes"),
+  ]);
+  assert.equal(copy.importedAsCopy, true);
+  assert.deepEqual(afterDelete.map(item => item.id).sort(), ["other", duplicate.theme.id, copy.theme.id].sort());
+  await assert.rejects(client.call("getTheme", { id }), { code: "ENOENT" });
+  assert.equal((await client.call("getTheme", { id: "other" })).name, theme.name);
 
   const mainSource = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(mainSource, /theme-pack/);
+  assert.doesNotMatch(mainSource, /theme-pack|new ThemeLibrary|themeLibrary\./);
   assert.match(mainSource, /mainWorker\.call\("importThemePack"/);
   assert.match(mainSource, /mainWorker\.call\("exportThemePack"/);
+});
+
+test("theme draft cleanup respects other senders and waits for earlier saves and imports", async t => {
+  const { client, theme, sourcePath } = await themeWorkerFixture(t);
+  const id = theme.id;
+  await client.call("saveTheme", { theme });
+  const pick = senderId => client.call("importThemeAsset", { id, sourcePath, senderId });
+  const discard = senderId => client.call("discardThemeAssets", { senderId });
+  const [first, second, unused] = await Promise.all([pick(1), pick(2), pick(1)]);
+  await Promise.all([
+    client.call("saveTheme", { senderId: 1, theme: { ...theme, assets: [first] } }),
+    discard(1),
+  ]);
+  assert.equal(await readFile(fileURLToPath(first.assetUrl), "utf8"), "theme-asset-bytes");
+  assert.equal(await readFile(fileURLToPath(second.assetUrl), "utf8"), "theme-asset-bytes");
+  await assert.rejects(stat(fileURLToPath(unused.assetUrl)), { code: "ENOENT" });
+  const [late] = await Promise.all([pick(2), discard(2)]);
+  for (const asset of [second, late]) {
+    await assert.rejects(stat(fileURLToPath(asset.assetUrl)), { code: "ENOENT" });
+  }
+  assert.equal((await client.call("getTheme", { id })).assets[0].assetUrl, first.assetUrl);
+});
+
+test("the worker keeps the built-in theme immutable and supports making an editable copy", async t => {
+  const { client, theme } = await themeWorkerFixture(t);
+  const id = "ems_safe_default";
+  await assert.rejects(client.call("saveTheme", { theme: { ...theme, id } }), /Built-in/);
+  await assert.rejects(client.call("deleteTheme", { id }), /Built-in/);
+  const { theme: copy } = await client.call("duplicateTheme", { id });
+  assert.notEqual(copy.id, id);
+  assert.equal((await client.call("listThemes"))[0].id, copy.id);
 });
 
 test("production worker routes hashes to its host and drains blocked requests on shutdown", { timeout: 5000 }, async t => {

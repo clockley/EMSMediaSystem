@@ -892,7 +892,9 @@ async function hashZipEntry(zipfile, entry) {
   return hash.digest("hex");
 }
 
-export async function readEmprojProjectGuid(projectPath) {
+// All readers enforce the same path, entry count, and size limits. Only a
+// normal open needs a workspace or the contents of embedded songs and decks.
+async function readProjectArchive(projectPath, { extractRoot, guidOnly = false } = {}) {
   const zipfile = await openZip(projectPath);
   let archiveComment = null;
   try {
@@ -902,6 +904,10 @@ export async function readEmprojProjectGuid(projectPath) {
     throw err;
   }
   const rootFiles = new Map();
+  const songFiles = new Map();
+  const deckFiles = new Map();
+  const extractedMediaPaths = new Map();
+  const skippedEntries = new Map();
   const entryHashes = new Map();
   const archiveBudget = createProjectArchiveBudget();
   await new Promise((resolve, reject) => {
@@ -925,38 +931,29 @@ export async function readEmprojProjectGuid(projectPath) {
           zipfile.readEntry();
           return;
         }
-        if (
-          inZipPath === "mimetype" ||
-          inZipPath === "manifest.json" ||
-          inZipPath === "queue.json" ||
-          inZipPath === "assets.json" ||
-          inZipPath === "outputs.json" ||
-          inZipPath === "diagnostics.json" ||
-          inZipPath === PROJECT_DOCUMENTS_INDEX_PATH
-        ) {
+        const packed = isPackedArchiveMediaPath(inZipPath);
+        const legacy = isLegacyDocumentArchivePath(inZipPath);
+        const song = inZipPath.startsWith("songs/") && inZipPath.endsWith(".json");
+        const deck = inZipPath.startsWith("slides/") && inZipPath.endsWith(".json");
+        if (!extractRoot && (packed || legacy || song || deck)) {
+          // A verified archive comment binds the manifest to the GUID. Check
+          // the metadata hashes and member inventory without reading payloads.
+          // Older archives lack that binding and still require a streaming hash.
+          if (archiveComment) skippedEntries.set(inZipPath, entry.uncompressedSize);
+          else entryHashes.set(inZipPath, await hashZipEntry(zipfile, entry));
+        } else if (packed) {
+          // Flatten member names so long paths from older autosaves don't
+          // exceed filesystem component limits or become extraction paths.
+          const outPath = extractedArchiveEntryPath(extractRoot, inZipPath);
+          entryHashes.set(inZipPath, await extractEntryToFile(zipfile, entry, outPath));
+          extractedMediaPaths.set(inZipPath, outPath);
+        } else if (legacy) {
+          entryHashes.set(inZipPath, await hashZipEntry(zipfile, entry));
+        } else if (isBufferedProjectArchivePath(inZipPath)) {
           const buffer = await readEntryBuffer(zipfile, entry);
-          rootFiles.set(inZipPath, buffer);
+          const files = song ? songFiles : deck ? deckFiles : rootFiles;
+          files.set(inZipPath, buffer);
           entryHashes.set(inZipPath, await sha256Buffer(buffer));
-          zipfile.readEntry();
-          return;
-        }
-        if (
-          isLegacyDocumentArchivePath(inZipPath) ||
-          (inZipPath.startsWith("songs/") && inZipPath.endsWith(".json")) ||
-          (inZipPath.startsWith("slides/") && inZipPath.endsWith(".json"))
-        ) {
-          if (!archiveComment) {
-            entryHashes.set(inZipPath, await hashZipEntry(zipfile, entry));
-          }
-          zipfile.readEntry();
-          return;
-        }
-        if (inZipPath.startsWith("media/") || inZipPath.startsWith("presentations/")) {
-          if (!archiveComment) {
-            entryHashes.set(inZipPath, await hashZipEntry(zipfile, entry));
-          }
-          zipfile.readEntry();
-          return;
         }
         zipfile.readEntry();
       } catch (err) {
@@ -974,13 +971,52 @@ export async function readEmprojProjectGuid(projectPath) {
   }
   const manifestJsonRaw = rootFiles.get("manifest.json");
   if (!manifestJsonRaw) throw new Error("Project missing manifest.json");
-  const manifestJson = JSON.parse(manifestJsonRaw.toString("utf8"));
-  if (archiveComment) {
-    await verifyProjectArchiveComment(archiveComment, manifestJson, manifestJsonRaw);
-    return normalizeProjectGuid(manifestJson?.project?.guid);
+  const manifestJson = parseProjectJson(rootFiles, "manifest.json");
+  await verifyProjectArchiveComment(archiveComment, manifestJson, manifestJsonRaw);
+  if (!guidOnly || !archiveComment) verifyManifestIntegrity(manifestJson, entryHashes, skippedEntries);
+  return { manifestJson, rootFiles, songFiles, deckFiles, extractedMediaPaths, skippedEntries };
+}
+
+function parseProjectJson(rootFiles, name) {
+  const buffer = rootFiles.get(name);
+  if (!buffer) throw new Error(`Project missing ${name}`);
+  try {
+    return JSON.parse(buffer.toString("utf8"));
+  } catch (err) {
+    throw new Error(`Project ${name} is corrupt: ${err.message}`);
   }
-  verifyManifestIntegrity(manifestJson, entryHashes);
+}
+
+export async function readEmprojProjectGuid(projectPath) {
+  const { manifestJson } = await readProjectArchive(projectPath, { guidOnly: true });
   return normalizeProjectGuid(manifestJson?.project?.guid);
+}
+
+export async function readEmprojStagingMetadata(projectPath) {
+  const { manifestJson, rootFiles, skippedEntries } = await readProjectArchive(projectPath);
+  const projectGuid = normalizeProjectGuid(manifestJson?.project?.guid);
+  if (!projectGuid) throw new Error("Project missing staging identity");
+  const { sequence } = parseProjectJson(rootFiles, "queue.json");
+  if (!Array.isArray(sequence)) throw new Error("Invalid project staging queue");
+  const { assets } = parseProjectJson(rootFiles, "assets.json");
+  verifyAssetIntegrityHashes(assets, manifestJson);
+  for (const asset of Array.isArray(assets) ? assets : []) {
+    if (skippedEntries.has(asset?.path) && Number.isSafeInteger(asset.sizeBytes) &&
+        skippedEntries.get(asset.path) !== asset.sizeBytes) {
+      throw new Error(`Packed asset size mismatch for ${asset.path}`);
+    }
+  }
+  const mediaQueue = [];
+  for (const item of sequence) {
+    if (!item?.liveSource || isLegacySlideQueueItem(item) || item.type === "section" ||
+        item.type === "scripture" || item.scripture || item.type === "song" ||
+        item.type === "deck" || item.songSnapshot || item.deckSnapshot) continue;
+    const filePath = sequenceMediaPath(item);
+    if (!filePath) continue;
+    const liveSource = sequenceLiveSource(item, filePath);
+    if (liveSource?.mode === "linked") mediaQueue.push({ path: filePath, liveSource });
+  }
+  return { projectGuid, mediaQueue };
 }
 
 async function extractEntryToFile(zipfile, entry, outPath) {
@@ -1014,7 +1050,7 @@ function isPackedArchiveMediaPath(archivePath) {
   );
 }
 
-function verifyManifestIntegrity(manifestJson, entryHashes) {
+function verifyManifestIntegrity(manifestJson, entryHashes, skippedEntries) {
   const hashes = manifestIntegrityHashes(manifestJson);
   if (!hashes) {
     throw new Error("Project missing integrity hashes");
@@ -1033,6 +1069,7 @@ function verifyManifestIntegrity(manifestJson, entryHashes) {
     if (archivePath === "mimetype" || archivePath === "manifest.json") {
       throw new Error(`Project integrity must not hash ${archivePath}`);
     }
+    if (skippedEntries.has(archivePath)) continue;
     const actual = entryHashes.get(archivePath);
     if (!actual) {
       throw new Error(`Project integrity references missing archive member ${archivePath}`);
@@ -1109,6 +1146,20 @@ function liveSourceFields(liveSource, filePath, opts = {}) {
   };
 }
 
+function sequenceMediaPath(item) {
+  if (typeof item?.source?.path === "string") return item.source.path;
+  if (typeof item?.presentationPath === "string") return item.presentationPath;
+  return typeof item?.path === "string" ? item.path : "";
+}
+
+function sequenceLiveSource(item, resolvedPath) {
+  const bundled = item?.source?.kind === "bundled";
+  if (!bundled && (!item?.liveSource || typeof item.liveSource !== "object")) return undefined;
+  return liveSourceFields(item.liveSource, resolvedPath, {
+    mode: bundled || item.liveSource?.mode === "packaged" ? "packaged" : "linked",
+  });
+}
+
 function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
   const networkSource = item?.networkSource && typeof item.networkSource === "object"
     ? cloneJsonValue(item.networkSource)
@@ -1121,7 +1172,6 @@ function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
       : isRemoteMediaPath(resolvedPath)
         ? classifyQueueMediaType(resolvedPath)
         : classifyKindFromPath(resolvedPath);
-  const sourceKind = item?.source?.kind;
   const originalPath =
     typeof asset?.originalPath === "string" && asset.originalPath.length > 0
       ? asset.originalPath
@@ -1155,18 +1205,7 @@ function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
     loop: item?.playback?.loop === true && kind !== "presentation",
     pptxSlideIndex: Number.isFinite(item?.startSlide) ? item.startSlide - 1 : -1,
     transition: ["presentation", "image", "video"].includes(kind) ? slideTransitionOverrideSnapshot(item?.transition) : undefined,
-    liveSource:
-      item?.liveSource && typeof item.liveSource === "object"
-        ? liveSourceFields(item.liveSource, resolvedPath, {
-            mode: sourceKind === "bundled"
-              ? "packaged"
-              : item.liveSource.mode === "packaged"
-                ? "packaged"
-                : "linked",
-          })
-        : sourceKind === "bundled"
-          ? liveSourceFields({}, resolvedPath, { mode: "packaged" })
-          : undefined,
+    liveSource: sequenceLiveSource(item, resolvedPath),
   };
 }
 
@@ -1397,132 +1436,11 @@ export async function importProjectBackgroundAudio(snapshot, source) {
 }
 
 async function readEmprojSnapshotInto(projectPath, extractRoot) {
-  const zipfile = await openZip(projectPath);
-  let archiveComment = null;
-  try {
-    archiveComment = parseProjectArchiveComment(zipfile.comment);
-  } catch (err) {
-    zipfile.close();
-    throw err;
-  }
-  const extractedMediaPaths = new Map();
-  const rootFiles = new Map();
-  const songFiles = new Map();
-  const deckFiles = new Map();
-  const entryHashes = new Map();
-  const archiveBudget = createProjectArchiveBudget();
-
-  await new Promise((resolve, reject) => {
-    let settled = false;
-    const fail = (err) => {
-      if (settled) return;
-      settled = true;
-      try { zipfile.close(); } catch {}
-      reject(err);
-    };
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      resolve();
-    };
-    zipfile.on("entry", async (entry) => {
-      try {
-        const inZipPath = assertSafeArchivePath(entry.fileName);
-        accountProjectArchiveEntry(archiveBudget, entry, inZipPath);
-        if (inZipPath.endsWith("/")) {
-          zipfile.readEntry();
-          return;
-        }
-        if (
-          inZipPath === "mimetype" ||
-          inZipPath === "manifest.json" ||
-          inZipPath === "queue.json" ||
-          inZipPath === "assets.json" ||
-          inZipPath === "outputs.json" ||
-          inZipPath === "diagnostics.json" ||
-          inZipPath === PROJECT_DOCUMENTS_INDEX_PATH
-        ) {
-          const buffer = await readEntryBuffer(zipfile, entry);
-          rootFiles.set(inZipPath, buffer);
-          entryHashes.set(inZipPath, await sha256Buffer(buffer));
-          zipfile.readEntry();
-          return;
-        }
-        if (isLegacyDocumentArchivePath(inZipPath)) {
-          entryHashes.set(inZipPath, await hashZipEntry(zipfile, entry));
-          zipfile.readEntry();
-          return;
-        }
-        if (inZipPath.startsWith("songs/") && inZipPath.endsWith(".json")) {
-          const buffer = await readEntryBuffer(zipfile, entry);
-          songFiles.set(inZipPath, buffer);
-          entryHashes.set(inZipPath, await sha256Buffer(buffer));
-          zipfile.readEntry();
-          return;
-        }
-        if (inZipPath.startsWith("slides/") && inZipPath.endsWith(".json")) {
-          const buffer = await readEntryBuffer(zipfile, entry);
-          deckFiles.set(inZipPath, buffer);
-          entryHashes.set(inZipPath, await sha256Buffer(buffer));
-          zipfile.readEntry();
-          return;
-        }
-        if (inZipPath.startsWith("media/") || inZipPath.startsWith("presentations/")) {
-          // Archive member names are metadata, not safe filesystem names. Older
-          // autosaves could repeatedly prefix bundled names until a single path
-          // component exceeded the host filesystem's limit. Flattening to an
-          // archive-path digest recovers those projects and keeps temp
-          // extraction paths comfortably below platform path limits.
-          const outPath = extractedArchiveEntryPath(extractRoot, inZipPath);
-          entryHashes.set(inZipPath, await extractEntryToFile(zipfile, entry, outPath));
-          extractedMediaPaths.set(inZipPath, outPath);
-        }
-        zipfile.readEntry();
-      } catch (err) {
-        fail(err);
-      }
-    });
-    zipfile.once("error", fail);
-    zipfile.once("end", finish);
-    zipfile.readEntry();
-  });
-
-  const mimetype = rootFiles.get("mimetype")?.toString("utf8").trim();
-  if (mimetype !== MIME_TYPE) {
-    throw new Error("Invalid project mimetype");
-  }
-
-  let manifestJson = {};
-  const manifestJsonRaw = rootFiles.get("manifest.json");
-  if (!manifestJsonRaw) {
-    throw new Error("Project missing manifest.json");
-  }
-  try {
-    manifestJson = JSON.parse(manifestJsonRaw.toString("utf8"));
-  } catch (err) {
-    throw new Error(`Project manifest.json is corrupt: ${err.message}`);
-  }
-  await verifyProjectArchiveComment(archiveComment, manifestJson, manifestJsonRaw);
-  verifyManifestIntegrity(manifestJson, entryHashes);
-
-  const queueJsonRaw = rootFiles.get("queue.json");
-  if (!queueJsonRaw) throw new Error("Project missing queue.json");
-  let queueJson;
-  try {
-    queueJson = JSON.parse(queueJsonRaw.toString("utf8"));
-  } catch (err) {
-    throw new Error(`Project queue.json is corrupt: ${err.message}`);
-  }
+  const { manifestJson, rootFiles, songFiles, deckFiles, extractedMediaPaths } =
+    await readProjectArchive(projectPath, { extractRoot });
+  const queueJson = parseProjectJson(rootFiles, "queue.json");
   const sequence = normalizeSequenceServiceGroups(queueJson.sequence);
-  let assetsJson = { assets: [] };
-  const assetsJsonRaw = rootFiles.get("assets.json");
-  if (assetsJsonRaw) {
-    try {
-      assetsJson = JSON.parse(assetsJsonRaw.toString("utf8"));
-    } catch (err) {
-      throw new Error(`Project assets.json is corrupt: ${err.message}`);
-    }
-  }
+  const assetsJson = parseProjectJson(rootFiles, "assets.json");
   const assets = Array.isArray(assetsJson.assets) ? assetsJson.assets : [];
   verifyAssetIntegrityHashes(assets, manifestJson);
   const assetById = new Map();
@@ -1589,15 +1507,7 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
     }
   }
 
-  let outputsJson = { outputs: [] };
-  const outputsJsonRaw = rootFiles.get("outputs.json");
-  if (outputsJsonRaw) {
-    try {
-      outputsJson = JSON.parse(outputsJsonRaw.toString("utf8"));
-    } catch (err) {
-      throw new Error(`Project outputs.json is corrupt: ${err.message}`);
-    }
-  }
+  const outputsJson = parseProjectJson(rootFiles, "outputs.json");
   const outputHoldConfig =
     outputsJson.outputHold && typeof outputsJson.outputHold === "object"
       ? outputsJson.outputHold
@@ -1776,10 +1686,7 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
         }
         return built;
       }
-      let relPath = "";
-      if (typeof item?.source?.path === "string") relPath = item.source.path;
-      else if (typeof item?.presentationPath === "string") relPath = item.presentationPath;
-      else if (typeof item?.path === "string") relPath = item.path;
+      const relPath = sequenceMediaPath(item);
       if (!relPath) return null;
       const extractedPath = extractedMediaPaths.get(relPath);
       const resolvedPath = extractedPath || relPath;

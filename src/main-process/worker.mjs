@@ -13,6 +13,7 @@ import {
   loadEmprojSnapshot,
   saveEmprojSnapshot,
   readEmprojProjectGuid,
+  readEmprojStagingMetadata,
 } from "./emproj.mjs";
 
 import {
@@ -34,10 +35,9 @@ import { MediaLibraryRpcClient } from "./media-library-rpc-client.mjs";
 import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { normalizeSlideDeck } from "../shared/app-slide-utils.mjs";
-import { importThemeAsset } from "../shared/theme-assets.mjs";
-import { ThemeLibrary } from "../shared/theme-manager.mjs";
-import { exportThemePack, importThemePack } from "../shared/theme-pack.mjs";
+import { createThemeLibraryWorker } from "./theme-library-worker.mjs";
 
+const runThemeOperation = createThemeLibraryWorker(process.env.EMS_THEMES_ROOT_DIR);
 const hostPort = process.parentPort ?? threadParentPort;
 
 function postToHost(message) {
@@ -294,7 +294,6 @@ function getStagingIndex(stagingDir) {
 }
 
 const sessionStagingByProject = new Map();
-const sessionProjectQueues = new Map();
 const sessionProjectPaths = new Map();
 let stagingMutationQueue = Promise.resolve();
 
@@ -312,13 +311,10 @@ function projectGuidForStaging(projectGuid, activeProjectGuid) {
   return normalizeProjectGuid(projectGuid) || normalizeProjectGuid(activeProjectGuid);
 }
 
-function rememberSessionProject(projectGuid, projectPath, queue) {
+function rememberSessionProject(projectGuid, projectPath) {
   const guid = normalizeProjectGuid(projectGuid);
   if (!guid) return;
   sessionProjectPaths.set(guid, projectPathForStaging(projectPath));
-  if (Array.isArray(queue)) {
-    sessionProjectQueues.set(guid, queue);
-  }
 }
 
 async function deleteStagedSnapshotsById(stagingDir, snapshotId) {
@@ -487,7 +483,7 @@ async function reconcileStagingForProject(payload) {
     protectedIds = [...(await collectProtectedStagingSnapshotIds(mediaQueue))];
   }
 
-  if (!autosave) rememberSessionProject(guid, resolvedPath, mediaQueue);
+  if (!autosave) rememberSessionProject(guid, resolvedPath);
   const result = await getStagingIndex(stagingDir).reconcileProject({
     projectGuid: guid,
     projectPath: resolvedPath,
@@ -511,66 +507,33 @@ async function reconcileStagingForProject(payload) {
 }
 
 async function cleanupMediaStagingDir(payload) {
-  const {
-    projectGuid: explicitGuid,
-    projectPath: explicitPath,
-    queue: explicitQueue,
-    activeProjectSnapshot,
-    activeProjectPath,
-    activeProjectGuid,
-    stagingDir,
-    autosave = false,
-  } = payload;
+  const { stagingDir, autosave = false, activeProjectGuid } = payload;
+  const targetGuid = projectGuidForStaging(payload.projectGuid, activeProjectGuid);
+  const targetPath = projectPathForStaging(payload.projectPath ?? payload.activeProjectPath);
+  const autosavePath = autosave ? targetPath : payload.autosavePath;
+  const savedPaths = new Map(sessionProjectPaths);
+  if (!autosave && targetGuid && targetPath) savedPaths.set(targetGuid, targetPath);
 
-  const targetGuid = projectGuidForStaging(explicitGuid, activeProjectGuid);
-  const targetPath =
-    typeof explicitPath === "string" ? explicitPath : projectPathForStaging(activeProjectPath);
-  const queue =
-    explicitQueue !== undefined ? explicitQueue : activeProjectSnapshot?.mediaQueue;
-  let targetSnapshot = null;
-  try {
-    if (!autosave && targetPath) {
-      targetSnapshot = await loadEmprojSnapshot(targetPath);
-      if (projectGuidFromSnapshot(targetSnapshot) !== targetGuid) {
+  // Only a verified on-disk queue can release saved pins. Reconcile the
+  // independent recovery slot first, before dropping any session references.
+  async function reconcileArchive(projectPath, expectedGuid, isAutosave) {
+    try {
+      const { projectGuid, mediaQueue } = await readEmprojStagingMetadata(projectPath);
+      if (expectedGuid && projectGuid !== expectedGuid) {
         throw new Error("Saved project identity changed before staging cleanup");
       }
-    }
-    await reconcileStagingForProject({
-      projectGuid: targetGuid,
-      projectPath: targetPath,
-      queue: targetSnapshot?.mediaQueue || queue,
-      detectProtected: true,
-      stagingDir,
-      activeProjectGuid: targetGuid,
-      autosave,
-    });
-  } catch (err) {
-    console.error("Failed to reconcile active media staging files:", err);
-  } finally {
-    if (targetSnapshot) await cleanupExtractedProjectMedia(targetSnapshot).catch(() => {});
-  }
-
-  for (const [guid, projectQueue] of [...sessionProjectQueues.entries()]) {
-    if (guid === targetGuid && !autosave) continue;
-    let savedSnapshot = null;
-    try {
-      const projectPath = sessionProjectPaths.get(guid) || "";
-      // Session edits are not proof that the saved archive released its pins.
-      if (projectPath) savedSnapshot = await loadEmprojSnapshot(projectPath);
-      if (savedSnapshot && projectGuidFromSnapshot(savedSnapshot) !== guid) continue;
       await reconcileStagingForProject({
-        projectGuid: guid,
-        projectPath,
-        queue: savedSnapshot?.mediaQueue || projectQueue,
-        detectProtected: true,
-        stagingDir,
-        activeProjectGuid: targetGuid,
+        projectGuid, projectPath, queue: mediaQueue, detectProtected: true,
+        stagingDir, autosave: isAutosave,
       });
     } catch (err) {
-      console.error("Failed to reconcile media staging for project:", guid, err);
-    } finally {
-      if (savedSnapshot) await cleanupExtractedProjectMedia(savedSnapshot).catch(() => {});
+      console.error("Failed to reconcile media staging for project:", projectPath, err);
     }
+  }
+
+  if (autosavePath) await reconcileArchive(autosavePath, autosave ? targetGuid : "", true);
+  for (const [guid, projectPath] of savedPaths) {
+    if (projectPath && projectPath !== autosavePath) await reconcileArchive(projectPath, guid, false);
   }
 
   const index = getStagingIndex(stagingDir);
@@ -593,7 +556,6 @@ async function cleanupMediaStagingDir(payload) {
     }
   }
   sessionStagingByProject.clear();
-  sessionProjectQueues.clear();
   sessionProjectPaths.clear();
   return { ok: true };
 }
@@ -749,22 +711,16 @@ hostPort?.on("message", async (rawEvent) => {
         case "commitAutosave":
           result = await commitAutosave(payload, id);
           break;
+        case "listThemes":
+        case "getTheme":
+        case "saveTheme":
+        case "duplicateTheme":
+        case "deleteTheme":
         case "importThemeAsset":
-          result = await importThemeAsset(payload.sourcePath, payload.assetsDir, payload.metadata);
-          break;
-        case "importThemePack": {
-          const library = new ThemeLibrary(payload.themesRootDir);
-          result = await importThemePack(payload.filePath, library, payload.options);
-          break;
-        }
+        case "discardThemeAssets":
+        case "importThemePack":
         case "exportThemePack":
-          await exportThemePack({
-            theme: payload.theme,
-            themeDir: payload.themeDir,
-            destination: payload.destination,
-            app: payload.app,
-          });
-          result = { ok: true };
+          result = await runThemeOperation(action, payload);
           break;
         case "loadEmprojSnapshot":
           result = await loadProject(payload);
@@ -800,9 +756,9 @@ hostPort?.on("message", async (rawEvent) => {
           result = await enqueueStagingMutation(() => verifyAndRegisterStagedSnapshot(payload));
           break;
         case "rememberSessionProject": {
-          const { projectGuid, projectPath, queue } = payload;
+          const { projectGuid, projectPath } = payload;
           result = await enqueueStagingMutation(() => {
-            rememberSessionProject(projectGuid, projectPath, queue);
+            rememberSessionProject(projectGuid, projectPath);
             return { ok: true };
           });
           break;

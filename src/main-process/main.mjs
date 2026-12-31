@@ -75,9 +75,7 @@ import { AtemService } from "./atem_service.min.mjs";
 import { RemoteRpcClient } from "./remote_rpc_client.min.mjs";
 import { REMOTE_REQUEST_CHANNEL, RemoteService } from "./remote_service.min.mjs";
 import { createRemoteThumbnailService } from "./remote_thumbnails.min.mjs";
-import { ThemeLibrary } from "../shared/theme-manager.min.mjs";
 import { EMS_SAFE_DEFAULT_THEME } from "../shared/theme-resolver.min.mjs";
-import { resolveManagedThemeAsset } from "../shared/theme-assets.min.mjs";
 import { isWindowOnConnectedDisplay, isWindowTiled } from "../shared/window-layout.min.mjs";
 import settings from "./settings.min.mjs";
 import { MediaWatcher } from "./media-watcher.min.mjs";
@@ -179,6 +177,7 @@ const mainWorker = createMainWorkerClient({
     EMS_IS_PACKAGED: app.isPackaged ? "1" : "0",
     EMS_DERIVED_ROOT: derivedRoot,
     EMS_HOST_HASHER: "1",
+    EMS_THEMES_ROOT_DIR: path.join(app.getPath("userData"), "themes"),
     // enableCompileCache adds the Node version suffix in each process.
     EMS_COMPILE_CACHE_DIR: process.env.APPIMAGE
       ? ""
@@ -489,62 +488,19 @@ const atemService = new AtemService({
   app,
   devRoot: derivedRoot,
 });
-const themeLibrary = new ThemeLibrary(path.join(app.getPath("userData"), "themes"));
-let themeLibraryReady = null;
 let themeActivationRevision = 0;
 let themeActivationQueue = Promise.resolve();
-const pendingThemeAssetsBySender = new Map();
-function readyThemeLibrary() {
-  if (!themeLibraryReady) {
-    themeLibraryReady = themeLibrary.init().catch((err) => {
-      themeLibraryReady = null;
-      throw err;
+const themeAssetSenders = new WeakSet();
+
+function watchThemeAssetSender(sender) {
+  if (themeAssetSenders.has(sender)) return;
+  themeAssetSenders.add(sender);
+  const senderId = sender.id;
+  sender.once("destroyed", () => {
+    void mainWorker.call("discardThemeAssets", { senderId }).catch(error => {
+      console.error("Failed to discard pending theme assets:", error);
     });
-  }
-  return themeLibraryReady;
-}
-
-function trackPendingThemeAsset(senderId, themeId, assetId, assetPath) {
-  if (!Number.isInteger(senderId) || !themeId || !assetId || !assetPath) return;
-  let senderAssets = pendingThemeAssetsBySender.get(senderId);
-  if (!senderAssets) {
-    senderAssets = new Map();
-    pendingThemeAssetsBySender.set(senderId, senderAssets);
-  }
-  let themeAssets = senderAssets.get(themeId);
-  if (!themeAssets) {
-    themeAssets = new Map();
-    senderAssets.set(themeId, themeAssets);
-  }
-  themeAssets.set(assetId, assetPath);
-}
-
-async function settlePendingThemeAssets(senderId, themeId, committedAssetIds = new Set()) {
-  const senderAssets = pendingThemeAssetsBySender.get(senderId);
-  const themeAssets = senderAssets?.get(themeId);
-  if (!themeAssets) return;
-  for (const [assetId, assetPath] of [...themeAssets]) {
-    if (committedAssetIds.has(assetId)) {
-      themeAssets.delete(assetId);
-      continue;
-    }
-    try {
-      await rm(assetPath, { force: true });
-      themeAssets.delete(assetId);
-    } catch (error) {
-      console.error("Failed to remove discarded theme asset:", error);
-    }
-  }
-  if (themeAssets.size === 0) senderAssets.delete(themeId);
-  if (senderAssets.size === 0) pendingThemeAssetsBySender.delete(senderId);
-}
-
-async function cleanupPendingThemeAssetsForSender(senderId) {
-  const senderAssets = pendingThemeAssetsBySender.get(senderId);
-  if (!senderAssets) return;
-  for (const themeId of [...senderAssets.keys()]) {
-    await settlePendingThemeAssets(senderId, themeId);
-  }
+  });
 }
 
 function getActiveThemeId() {
@@ -558,32 +514,7 @@ async function setActiveThemeId(id) {
 
 async function resolveThemeRecordById(id) {
   if (id === EMS_SAFE_DEFAULT_THEME.id) return EMS_SAFE_DEFAULT_THEME;
-  await readyThemeLibrary();
-  return hydrateThemeAssetUrls(await themeLibrary.get(id));
-}
-
-function stripThemeRuntimeAssetUrls(theme) {
-  const copy = structuredClone(theme);
-  for (const asset of copy.assets || []) delete asset.assetUrl;
-  for (const profiles of Object.values(copy.profiles || {})) {
-    for (const profile of Object.values(profiles || {})) {
-      if (profile?.canvas?.background) delete profile.canvas.background.assetUrl;
-    }
-  }
-  return copy;
-}
-
-async function hydrateThemeAssetUrls(theme) {
-  if (!theme || theme.id === EMS_SAFE_DEFAULT_THEME.id) return theme;
-  const copy = structuredClone(theme);
-  const themeDir = themeLibrary.themeDir(copy.id);
-  copy.assets = await Promise.all((copy.assets || []).map(async asset => {
-    const managedPath = await resolveManagedThemeAsset(themeDir, asset);
-    return managedPath
-      ? { ...asset, assetUrl: pathToFileURL(managedPath).href }
-      : { ...asset };
-  }));
-  return copy;
+  return mainWorker.call("getTheme", { id });
 }
 
 async function broadcastThemeApplied(theme) {
@@ -4357,13 +4288,11 @@ function createThemeManagerWindow(parentWindow, requestedContext = {}) {
   });
   themeManagerWindow.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
   const created = themeManagerWindow;
-  const themeManagerSenderId = created.webContents.id;
   created.webContents.ipc.once(THEME_MANAGER_CLOSE_CHANNEL, () => {
     if (!created.isDestroyed()) created.close();
   });
   created.once("closed", () => {
     if (themeManagerWindow === created) themeManagerWindow = null;
-    void cleanupPendingThemeAssetsForSender(themeManagerSenderId);
   });
   bindDialogHelp(themeManagerWindow, "themes-preferences");
   void loadDialogPage(themeManagerWindow, appPageUrl("derived/src/dialogs/theme_manager.prod.html", {
@@ -5514,13 +5443,12 @@ function normalizeQueueForWorkerStaging(queue) {
   return pins;
 }
 
-async function rememberSessionProject(projectGuid, projectPath, queue) {
+async function rememberSessionProject(projectGuid, projectPath) {
   const guid = normalizeProjectGuid(projectGuid);
   if (!guid) return;
   await mainWorker.call("rememberSessionProject", {
     projectGuid: guid,
     projectPath: typeof projectPath === "string" ? projectPath : "",
-    queue: normalizeQueueForWorkerStaging(queue),
   });
 }
 
@@ -5608,29 +5536,17 @@ async function reconcileStagingForProject({
 
 /** Reconcile all touched projects before quit and remove eligible cache files. */
 async function cleanupMediaStagingDir() {
-  const autosaveSnapshot = await loadAutosaveProjectSnapshotFromSettings();
-  const projectPath =
-    typeof autosaveSnapshot?.projectPath === "string"
-      ? autosaveSnapshot.projectPath
-      : activeProjectPath;
-  const projectGuid =
-    projectGuidFromSnapshot(autosaveSnapshot) || activeProjectGuid;
   try {
     await mainWorker.call("cleanupMediaStagingDir", {
-      projectGuid,
-      projectPath,
-      queue: normalizeQueueForWorkerStaging(autosaveSnapshot?.mediaQueue),
-      autosave: Boolean(autosaveSnapshot),
-      activeProjectGuid,
+      projectPath: activeProjectPath,
+      projectGuid: activeProjectGuid,
+      autosavePath: autosaveProjectPathFromSettings(),
       stagingDir: mediaStagingDir(),
     });
   } catch (err) {
     console.error("Failed to reconcile media staging files on quit:", err);
   }
   stagingCapabilityCache.clear();
-  if (autosaveSnapshot && autosaveSnapshot !== activeProjectSnapshot) {
-    await cleanupExtractedProjectMediaOffThread(autosaveSnapshot).catch(() => {});
-  }
 }
 
 async function handleCleanupProjectStaging(_, payload = {}) {
@@ -7503,28 +7419,16 @@ function setIPC() {
   });
   ipcMain.handle("themes:list", async (event) => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary();
-    const userThemes = await Promise.all((await themeLibrary.list()).map(async item => ({
-      ...item, source: "user", theme: await resolveThemeRecordById(item.id),
-    })));
+    const userThemes = await mainWorker.call("listThemes");
     const themes = [{ id: EMS_SAFE_DEFAULT_THEME.id, name: EMS_SAFE_DEFAULT_THEME.name, description: "Built-in fallback theme", source: "built-in", revision: "built-in", theme: EMS_SAFE_DEFAULT_THEME }, ...userThemes];
     return { themes, activeThemeId: getActiveThemeId() };
   });
   ipcMain.handle("themes:save", async (event, theme) => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary();
-    if (theme?.id === EMS_SAFE_DEFAULT_THEME.id) throw new Error("Built-in themes cannot be modified");
-    const saved = await themeLibrary.save(stripThemeRuntimeAssetUrls(theme));
-    await settlePendingThemeAssets(
-      event.sender.id,
-      saved.theme.id,
-      new Set((saved.theme.assets || []).map((asset) => asset?.id).filter(Boolean)),
-    );
-    return { ...saved, theme: await hydrateThemeAssetUrls(saved.theme), source: "user" };
+    return mainWorker.call("saveTheme", { theme, senderId: event.sender.id });
   });
   ipcMain.handle("themes:chooseBackgroundAsset", async (event, id, rawContext = {}) => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary();
     const itemScope = rawContext?.scope === "item";
     if (!itemScope && id === EMS_SAFE_DEFAULT_THEME.id) {
       throw new Error("Duplicate the built-in theme before adding a background graphic");
@@ -7551,19 +7455,12 @@ function setIPC() {
         },
       };
     }
+    if (event.sender.isDestroyed()) return { canceled: true };
+    watchThemeAssetSender(event.sender);
     const asset = await mainWorker.call("importThemeAsset", {
-      sourcePath: selected.filePaths[0],
-      assetsDir: path.join(themeLibrary.themeDir(id), "assets"),
-      metadata: { type: "image" },
+      id, senderId: event.sender.id, sourcePath: selected.filePaths[0],
     });
-    const managedPath = await resolveManagedThemeAsset(themeLibrary.themeDir(id), asset);
-    if (managedPath) {
-      trackPendingThemeAsset(event.sender.id, id, asset.id, managedPath);
-    }
-    return {
-      canceled: false,
-      asset: { ...asset, assetUrl: managedPath ? pathToFileURL(managedPath).href : "" },
-    };
+    return { canceled: false, asset };
   });
   // Saving a draft only persists edits. Applying is a separate, always-available
   // action so the operator can re-select the built-in default (or any theme
@@ -7638,15 +7535,10 @@ function setIPC() {
   });
   ipcMain.handle("themes:duplicate", async (event, id) => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary();
-    if (id === EMS_SAFE_DEFAULT_THEME.id) {
-      return themeLibrary.save({ ...structuredClone(EMS_SAFE_DEFAULT_THEME), id: `theme_${randomUUID().replace(/-/g, "")}`, name: `${EMS_SAFE_DEFAULT_THEME.name} Copy`, baseThemeId: null });
-    }
-    return themeLibrary.duplicate(id);
+    return mainWorker.call("duplicateTheme", { id });
   });
   ipcMain.handle("themes:delete", async (event, id) => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary();
     if (id === EMS_SAFE_DEFAULT_THEME.id) throw new Error("Built-in themes cannot be deleted");
     const parent = BrowserWindow.fromWebContents(event.sender);
     const boxOptions = { type: "warning", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0, title: "Delete Theme?", message: "Delete this theme?", detail: "This cannot be undone. Projects with embedded snapshots will keep their saved appearance." };
@@ -7654,7 +7546,7 @@ function setIPC() {
       ? await dialog.showMessageBox(parent, boxOptions)
       : await dialog.showMessageBox(boxOptions);
     if (result.response !== 1) return { deleted: false };
-    await themeLibrary.delete(id);
+    await mainWorker.call("deleteTheme", { id });
     // Active-theme writes share one serial queue. Without this, deleting the
     // active theme can race a concurrent apply and let the fallback settings
     // write land after the newer selection.
@@ -7670,7 +7562,7 @@ function setIPC() {
   });
   ipcMain.handle("themes:import", async event => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary(); const parent = BrowserWindow.fromWebContents(event.sender);
+    const parent = BrowserWindow.fromWebContents(event.sender);
     const dialogOptions = { title: "Import Theme", properties: ["openFile"], filters: [{ name: "EMS Theme Pack", extensions: ["emtheme"] }] };
     const selected = parent && !parent.isDestroyed()
       ? await dialog.showOpenDialog(parent, dialogOptions)
@@ -7678,24 +7570,20 @@ function setIPC() {
     if (selected.canceled || !selected.filePaths[0]) return { canceled: true };
     const imported = await mainWorker.call("importThemePack", {
       filePath: selected.filePaths[0],
-      themesRootDir: themeLibrary.rootDir,
-      options: { conflict: "copy" },
     });
     return { canceled: false, ...imported };
   });
   ipcMain.handle("themes:export", async (event, id) => {
     assertControlOrThemeManagerSender(event);
-    await readyThemeLibrary(); const parent = BrowserWindow.fromWebContents(event.sender);
-    const theme = id === EMS_SAFE_DEFAULT_THEME.id ? EMS_SAFE_DEFAULT_THEME : await themeLibrary.get(id);
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    const theme = await resolveThemeRecordById(id);
     const dialogOptions = { title: "Export Theme", defaultPath: `${theme.name.replace(/[^A-Za-z0-9._ -]/g, "_")}.emtheme`, filters: [{ name: "EMS Theme Pack", extensions: ["emtheme"] }] };
     const selected = parent && !parent.isDestroyed()
       ? await dialog.showSaveDialog(parent, dialogOptions)
       : await dialog.showSaveDialog(dialogOptions);
     if (selected.canceled || !selected.filePath) return { canceled: true };
-    const themeDir = id === EMS_SAFE_DEFAULT_THEME.id ? path.join(app.getPath("userData"), "themes", id) : themeLibrary.themeDir(id);
     await mainWorker.call("exportThemePack", {
-      theme,
-      themeDir,
+      id,
       destination: selected.filePath,
       app: { name: app.getName(), version: app.getVersion() },
     });

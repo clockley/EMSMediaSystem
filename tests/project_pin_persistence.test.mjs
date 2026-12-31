@@ -158,3 +158,75 @@ test("recovery-only pins survive quit and restart, then release when the autosav
   await client.call("reconcileStagingForProject", { projectPath, projectGuid: replacementGuid, queue: [], stagingDir, autosave: true });
   await assert.rejects(stat(staged), { code: "ENOENT" });
 });
+
+test("quit reconciles the autosave, active and earlier projects without an extraction workspace", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-quit-staging-"));
+  const stagingDir = path.join(root, "staging");
+  const source = path.join(root, "clip.mp4");
+  await writeFile(source, "packed clip");
+  // A file in place of the temp directory makes any full snapshot load fail.
+  const client = createMainWorkerClient({
+    spawnWorker: () => new Worker(new URL("../src/main-process/worker.mjs", import.meta.url), {
+      env: { ...process.env, EMS_IS_PACKAGED: "0", TMPDIR: source, TEMP: source, TMP: source, EMS_HOST_HASHER: "1" },
+    }),
+    onHostRequest: () => "aaaaaaaaaaaaaaaa",
+  });
+  t.after(async () => { await client.close(); await rm(root, { recursive: true, force: true }); });
+
+  const activeProjectGuid = randomUUID();
+  const activeProjectPath = path.join(root, "active.emproj");
+  const autosavePath = path.join(root, "autosave.emproj");
+  const projects = [
+    { projectPath: activeProjectPath, projectGuid: activeProjectGuid },
+    { projectPath: path.join(root, "earlier.emproj"), projectGuid: randomUUID() },
+    { projectPath: autosavePath, projectGuid: activeProjectGuid, autosave: true },
+  ];
+  const pin = "0123456789abcdef";
+  const staged = path.join(stagingDir, pin + ".mp4");
+  const liveSource = { mode: "linked", strategy: "snapshot", stagingTier: "full", snapshotId: pin };
+  for (const project of projects) {
+    await client.call("saveEmprojSnapshot", {
+      projectPath: project.projectPath,
+      snapshot: { projectGuid: project.projectGuid, mediaQueue: [{ path: source }] },
+      options: { packMedia: true, autosave: project.autosave },
+    });
+    // These session pins have all been released by the saved archives.
+    await client.call("reconcileStagingForProject", { ...project, queue: [{ liveSource }], stagingDir });
+  }
+  await writeFile(staged, "staged");
+  await assert.rejects(client.call("loadEmprojSnapshot", { projectPath: activeProjectPath }), /ENOTDIR|ENOENT/);
+  const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
+  const cleanup = main.slice(main.indexOf("async function cleanupMediaStagingDir()"),
+    main.indexOf("async function handleCleanupProjectStaging("));
+  const quit = vm.runInNewContext(cleanup + "\ncleanupMediaStagingDir", {
+    console, mainWorker: client, activeProjectPath, activeProjectGuid,
+    autosaveProjectPathFromSettings: () => autosavePath, mediaStagingDir: () => stagingDir,
+    stagingCapabilityCache: new Map(),
+  });
+  await quit();
+  await assert.rejects(stat(staged), { code: "ENOENT" });
+  assert.deepEqual((await new StagingIndex(stagingDir).load()).projects, {});
+});
+
+test("quit retains pins when a named archive is unreadable or replaced by another project", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-quit-guard-"));
+  const stagingDir = path.join(root, "staging");
+  const client = createMainWorkerClient({
+    spawnWorker: () => new Worker(new URL("../src/main-process/worker.mjs", import.meta.url)),
+  });
+  t.after(async () => { await client.close(); await rm(root, { recursive: true, force: true }); });
+  const pin = "0123456789abcdef";
+  const owners = [randomUUID(), randomUUID()];
+  for (const [index, projectGuid] of owners.entries()) {
+    const projectPath = path.join(root, index + ".emproj");
+    if (index === 0) await writeFile(projectPath, "unreadable");
+    else await client.call("saveEmprojSnapshot", { projectPath, snapshot: { projectGuid: randomUUID(), mediaQueue: [] } });
+    await client.call("reconcileStagingForProject", {
+      projectGuid, projectPath, stagingDir,
+      queue: [{ liveSource: { mode: "linked", strategy: "snapshot", stagingTier: "full", snapshotId: pin } }],
+    });
+  }
+  await client.call("cleanupMediaStagingDir", { stagingDir });
+  const index = await new StagingIndex(stagingDir).load();
+  assert.deepEqual(index.snapshots[pin].projectGuids, owners.sort());
+});
