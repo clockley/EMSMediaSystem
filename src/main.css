@@ -12163,7 +12163,7 @@ body.is-song-sidebar-resizing {
     font-size: 12px;
     line-height: 1.4;
 }
-#projectStatus:not(:has(> :not([hidden]))), #mediaLibraryCancelPickerBtn[hidden] { display: none; }
+#projectStatus:not(:has(> :not([hidden]))), #mediaLibraryCancelPickerBtn[hidden], #mediaLibraryShowNowBtn[hidden] { display: none; }
 #recoveryBanner:not([hidden]) {
     display: flex;
     align-items: center;
@@ -12208,7 +12208,8 @@ body.is-song-sidebar-resizing {
 .preview-heading > span { border-inline-start: 1px solid var(--border-color); padding-inline-start: 12px; }
 .preview-heading #takeLiveCue { margin-inline-start: auto; flex-shrink: 0; font-weight: 600; min-width: 106px; }
 .preview-heading #takeLiveCue:disabled { opacity: .5; }
-body:has(#previewHeading:not([hidden])) #mediaWindowPlayButton[data-playing="false"] { display: none; }
+body:has(#previewHeading:not([hidden])) #mediaWindowPlayButton[data-playing="false"],
+body:has(.tab-panel--media:not([hidden]) #mediaLibraryWorkspace:not([hidden])) #mediaWindowPlayButton[data-playing="false"] { display: none; }
 .media-container .control-panel--media { gap: 10px; }
 .confidence-monitor:not(.confidence-monitor--popout) { max-height: min(18vh, 185px); border-radius: 10px; box-sizing: border-box; }
 @media (min-width: 1280px) {
@@ -12384,9 +12385,9 @@ body:not(.compact-schedule) .queue-item .item-label { white-space: normal; overf
 .video-wrapper:has(:is(#songsWorkspace,#bibleWorkspace,#slidesWorkspace,#mediaLibraryWorkspace,#previewCue,#audioCuePanel,#previewEmptyState):not([hidden]), img#preview) #audioPreviewInfo,
 .video-wrapper:is([data-preview-surface="pptx"],[data-preview-surface="cue-image"]) #audioPreviewInfo { display: none; }
 
-/* Workspace editors own their own Take Live button and editing surface. */
-.video-wrapper:has(:is(#songsWorkspace, #bibleWorkspace, #slidesWorkspace):not([hidden])) .preview-heading { display: none; }
-.video-wrapper:has(:is(#songsWorkspace, #bibleWorkspace, #slidesWorkspace):not([hidden])) .preview-stack { top: 0; border-radius: 12px; }
+/* Each workspace has its own Take Live action. */
+.video-wrapper:has(:is(#mediaLibraryWorkspace, #songsWorkspace, #bibleWorkspace, #slidesWorkspace):not([hidden])) .preview-heading { display: none; }
+.video-wrapper:has(:is(#mediaLibraryWorkspace, #songsWorkspace, #bibleWorkspace, #slidesWorkspace):not([hidden])) .preview-stack { top: 0; border-radius: 12px; }
 .video-wrapper:has(.preview-heading:not([hidden])) { border-radius: 12px; }
 .slides-workspace__main { container: deck-editor / inline-size; }
 .slides-editor-headerbar { height: auto; flex-wrap: wrap; min-height: 42px; }

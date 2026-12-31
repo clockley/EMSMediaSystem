@@ -2230,12 +2230,19 @@ function shortcutHandler(event) {
     }
   }
   if (editing || songEditor || slideEditor || event.repeat || (interactive && event.key === "Enter")) return;
-  if (command) {
+  const startPresentation = !command && event.key === "F5";
+  if (command || startPresentation) {
     event.preventDefault();
-    void executeLiveCommand(command).catch(error => showGnomeToast(error?.message || "The live command failed"));
-  } else if (event.key === "F5") {
-    event.preventDefault();
-    if (!isActiveMediaWindow() && !playingMediaAudioOnly) void playMedia();
+    if (startPresentation && (isActiveMediaWindow() || playingMediaAudioOnly)) return;
+    if ((startPresentation || command === LIVE_COMMANDS.GO_LIVE) &&
+        document.getElementById("mediaLibraryWorkspace")?.checkVisibility()) {
+      // Never fall back to the schedule when the library has no visible selection.
+      const take = document.getElementById("mediaLibraryShowNowBtn");
+      if (take?.checkVisibility()) take.click();
+      return;
+    }
+    if (startPresentation) void playMedia();
+    else void executeLiveCommand(command).catch(error => showGnomeToast(error?.message || "The live command failed"));
   } else if (!modalOpen && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
       event.key.toLowerCase() === "g" && isSongsWorkspaceVisible()) {
     event.preventDefault();

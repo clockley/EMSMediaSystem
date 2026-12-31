@@ -44,7 +44,7 @@ test("Enter respects focused controls, Escape prioritizes menus and dialogs", as
       querySelectorAll: selector => selector.includes("gtkDropdownMenu")
         ? (menu.open ? [menu] : []) : (dialogOpen ? [menu] : []),
     },
-    commandForShortcut, shortcuts: {}, executeLiveCommand: async value => commands.push(value),
+    LIVE_COMMANDS, commandForShortcut, shortcuts: {}, executeLiveCommand: async value => commands.push(value),
     isSongsWorkspaceVisible: () => false, isActiveMediaWindow: () => true, playMedia: () => stopped++,
     navigationState: { state: "media" }, NAVIGATION_STATES: { SLIDES: "slides" },
   });
@@ -65,6 +65,37 @@ test("Enter respects focused controls, Escape prioritizes menus and dialogs", as
   assert.equal(stopped, 0);
   press("Escape");
   assert.equal(stopped, 1);
+});
+
+test("Take Live shortcuts in Browse Media only activate the visible file action", async () => {
+  const actions = [];
+  let browsing = true;
+  let selected = false;
+  const elements = {
+    mediaLibraryWorkspace: { checkVisibility: () => browsing },
+    mediaLibraryShowNowBtn: { checkVisibility: () => selected, click: () => actions.push("file") },
+  };
+  const c = await controller("operator-chrome", "function shortcutHandler(", "async function executeLiveCommand(", {
+    document: { getElementById: id => elements[id], querySelectorAll: () => [] },
+    LIVE_COMMANDS, commandForShortcut, shortcuts: {},
+    executeLiveCommand: async value => actions.push(value), playMedia: () => actions.push("start"),
+    isSongsWorkspaceVisible: () => false, isActiveMediaWindow: () => false, playingMediaAudioOnly: false,
+    navigationState: { state: "media" }, NAVIGATION_STATES: { SLIDES: "slides" },
+  });
+  const press = key => c.shortcutHandler({ key, preventDefault() {} });
+  press("Enter");
+  press("F5");
+  assert.deepEqual(actions, []);
+  selected = true;
+  press("Enter");
+  press("F5");
+  c.shortcuts.GO_LIVE = "F6";
+  press("F6");
+  assert.deepEqual(actions.splice(0), ["file", "file", "file"]);
+  browsing = false;
+  press("F6");
+  press("F5");
+  assert.deepEqual(actions, [LIVE_COMMANDS.GO_LIVE, "start"]);
 });
 
 test("Page Down stays in PowerPoint until the deck is exhausted", async () => {

@@ -383,6 +383,13 @@ test("headerbar Add Media records files to Recent", async () => {
   assert.match(fn, /recordScheduledMediaPaths\(res\.filePaths\)/);
 });
 
+test("Browse Media hides the schedule heading and the idle header action", async () => {
+  const css = await readFile(new URL("../src/main.css", import.meta.url), "utf8");
+  assert.match(css, /#mediaLibraryWorkspace[^{]*:not\(\[hidden\]\)\) \.preview-heading\s*\{\s*display: none/);
+  assert.match(css, /#mediaLibraryWorkspace[^{]*:not\(\[hidden\]\)\) \.preview-stack\s*\{\s*top: 0/);
+  assert.match(css, /#mediaLibraryWorkspace:not\(\[hidden\]\)\) #mediaWindowPlayButton\[data-playing="false"\]\s*\{\s*display: none/);
+});
+
 test("Media library mode disables the workspace scrubber", async () => {
   const workspace = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
   const chrome = await readFile(new URL("../src/control-window/app-operator-chrome.mjs", import.meta.url), "utf8");
