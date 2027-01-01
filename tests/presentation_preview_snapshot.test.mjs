@@ -114,9 +114,9 @@ function harness() {
     },
     syncConfidenceMonitorCarousel() {},
     syncStageRendererPreviewCaptureQuality() { h.stageQualitySyncs++; },
-    async invoke(channel, payload) {
+    async invoke(channel, payload, sessionId) {
       h.requests.push({ channel, payload });
-      if (channel === "presentation-preview-source") { h.events.push(`source:${payload}`); return h.getSource(payload); }
+      if (channel === "presentation-preview-source") { h.events.push(`source:${payload}`); return h.getSource(payload, sessionId); }
       if (channel === "presentation-preview-frame") return h.getFrame(payload);
       if (channel === "set-display-media-capture-target") { h.events.push(`target:${payload}`); return h.setTarget(payload); }
       if (channel === "stage-audience-source") return h.getAudienceSource();
@@ -134,7 +134,7 @@ function harness() {
   };
   vm.createContext(s);
   for (const name of ["activeRendererCaptureQualityMode", "rendererCaptureVideoConstraints", "rendererCaptureRequestOptions",
-    "createPresentationPreviewSnapshotStream", "stopRendererCaptureStream", "captureElectronPresentationWindow",
+    "createPresentationPreviewSnapshotStream", "stopRendererCaptureStream", "captureFixedPresentationWindow", "captureElectronPresentationWindow",
     "syncRendererCaptureQuality", "syncLowerThirdRendererPreviewCaptureQuality", "syncConfidenceCaptureQualityForPopout",
     "disableCapturedAudioTracks", "prepareRendererCaptureElement", "hideRendererCaptureElement",
     "stopStreamRendererPreviewCapture", "startStreamRendererPreviewCapture",
@@ -213,6 +213,67 @@ test("native mode preserves the serialized set-target/getDisplayMedia chain acro
   assert.deepEqual(h.events.slice(-2), ["target:lower-third", "gdm:lower-third"]);
   assert.ok(options.every((value) => value.video === true && value.audio === false));
   assert.equal(h.snapshots.length, 0);
+});
+
+for (const expiry of ["while opening PowerPoint", "during target selection"]) {
+  test(`audience preview starts on the first take when activation expires ${expiry}`, async (t) => {
+    const h = harness(), s = h.s; t.after(h.cleanup);
+    const sessionId = "7:pptx-session", stream = h.native();
+    h.getAudienceSource = async () => ({ available: true, kind: "pptx", sourceKey: sessionId });
+    h.getSource = async (target, requestedSession) => {
+      assert.equal(target, "media");
+      if (requestedSession === undefined) return { mode: "native", sessionId };
+      assert.equal(requestedSession, sessionId);
+      return { mode: "window", sessionId, sourceId: "window:42:1" };
+    };
+    const activeAtStart = expiry === "during target selection";
+    s.navigator.userActivation = { isActive: activeAtStart };
+    h.setTarget = async () => { s.navigator.userActivation.isActive = false; };
+    h.nativeCapture = async () => { throw new DOMException("Gesture expired", "InvalidStateError"); };
+    s.navigator.mediaDevices.getUserMedia = async ({ audio, video }) => {
+      assert.equal(audio, false);
+      assert.equal(video.mandatory.chromeMediaSource, "desktop");
+      assert.equal(video.mandatory.chromeMediaSourceId, "window:42:1");
+      return stream;
+    };
+    assert.equal(await s.startStreamRendererPreviewCapture(), stream);
+    assert.equal(h.calls("set-display-media-capture-target").length, activeAtStart ? 1 : 0);
+    assert.equal(s.audienceVideo.srcObject, stream);
+    assert.equal(s.audienceVideo.hidden, false);
+    assert.equal(stream.getVideoTracks()[0].constraints[0].width.ideal, 426);
+    assert.deepEqual(h.errors, []);
+  });
+}
+
+test("an expired gesture cannot capture a screen or a replacement window", async (t) => {
+  const h = harness(), s = h.s; t.after(h.cleanup);
+  s.navigator.userActivation = { isActive: false };
+  for (const fixed of [
+    { mode: "window", sessionId: "old", sourceId: "screen:1:0" },
+    { mode: "window", sessionId: "new", sourceId: "window:33:0" },
+    { mode: "snapshot", sessionId: "new" },
+  ]) {
+    h.getSource = async (_, session) => session ? fixed : { mode: "native", sessionId: "old" };
+    await assert.rejects(s.captureElectronPresentationWindow("media"), /preview window/);
+  }
+  assert.equal(h.snapshots.length, 0);
+});
+
+test("stopping during fixed window acquisition releases its late track", async (t) => {
+  const h = harness(), s = h.s, pending = deferred(); t.after(h.cleanup);
+  s.navigator.userActivation = { isActive: false };
+  h.getSource = async (_, sessionId) => sessionId
+    ? { mode: "window", sessionId, sourceId: "window:42:0" }
+    : { mode: "native", sessionId: "original" };
+  s.navigator.mediaDevices.getUserMedia = () => pending.promise;
+  const start = s.startStreamRendererPreviewCapture();
+  await settle();
+  s.stopStreamRendererPreviewCapture({ force: true });
+  const stream = h.native();
+  pending.resolve(stream);
+  assert.equal(await start, null);
+  assert.equal(s.audienceVideo.srcObject, null);
+  assert.equal(stream.getVideoTracks()[0].stops, 1);
 });
 
 for (const phase of ["set-target", "getDisplayMedia"]) {

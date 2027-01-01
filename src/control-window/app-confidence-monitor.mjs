@@ -648,6 +648,40 @@ function stopRendererCaptureStream(stream) {
   }
 }
 
+async function captureFixedPresentationWindow(target, sessionId) {
+  // Resolve the exact EMS window after waiting in the capture queue. A
+  // replacement presentation must never inherit the previous request.
+  if (typeof sessionId !== "string" || !sessionId) {
+    throw new Error("Presentation preview session is unavailable");
+  }
+  const source = await invoke("presentation-preview-source", target, sessionId);
+  if (source?.sessionId !== sessionId) {
+    throw new Error("Presentation preview window changed");
+  }
+  if (source.mode === "snapshot") {
+    return createPresentationPreviewSnapshotStream(target, sessionId);
+  }
+  if (
+    source.mode !== "window" ||
+    typeof source.sourceId !== "string" ||
+    !/^window:[1-9]\d*:\d+$/.test(source.sourceId)
+  ) {
+    throw new Error("Presentation preview window is unavailable");
+  }
+  return navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: {
+      mandatory: {
+        chromeMediaSource: "desktop",
+        chromeMediaSourceId: source.sourceId,
+        maxWidth: 1920,
+        maxHeight: 1080,
+        maxFrameRate: 30,
+      },
+    },
+  });
+}
+
 async function captureElectronPresentationWindow(target) {
   if (target !== "media" && target !== "lower-third") {
     throw new Error("Unsupported presentation preview target");
@@ -658,15 +692,23 @@ async function captureElectronPresentationWindow(target) {
   if (source?.mode === "snapshot" && typeof source.sessionId === "string" && source.sessionId) {
     return createPresentationPreviewSnapshotStream(target, source.sessionId);
   }
-  if (
-    (source !== true && source?.mode !== "native") ||
-    typeof navigator.mediaDevices?.getDisplayMedia !== "function"
-  ) {
+  if (source !== true && source?.mode !== "native") {
     throw new Error("Presentation preview capture is unavailable");
   }
   const request = displayMediaCaptureRequestChain.then(async () => {
+    // PowerPoint can finish opening after the Take Live gesture expires.
+    // Check inside the queue, and handle expiry during the target IPC too.
+    if (navigator.userActivation?.isActive === false ||
+        typeof navigator.mediaDevices?.getDisplayMedia !== "function") {
+      return captureFixedPresentationWindow(target, source.sessionId);
+    }
     await invoke("set-display-media-capture-target", target);
-    return navigator.mediaDevices.getDisplayMedia(rendererCaptureRequestOptions());
+    try {
+      return await navigator.mediaDevices.getDisplayMedia(rendererCaptureRequestOptions());
+    } catch (error) {
+      if (error?.name !== "InvalidStateError") throw error;
+      return captureFixedPresentationWindow(target, source.sessionId);
+    }
   });
   displayMediaCaptureRequestChain = request.then(() => undefined, () => undefined);
   return request;

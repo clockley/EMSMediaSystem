@@ -1465,7 +1465,7 @@ function handleAudienceSelfDisplayMediaRequest(request, callback) {
   callback(video ? { video } : null);
 }
 
-function handlePresentationPreviewSource(event, target = "media") {
+function handlePresentationPreviewSource(event, target = "media", windowSessionId) {
   assertControlSender(event);
   if (target !== "media" && target !== "lower-third") {
     return { mode: "unavailable" };
@@ -1486,10 +1486,23 @@ function handlePresentationPreviewSource(event, target = "media") {
     target === "lower-third"
       ? `lower-third-${targetWindow.id}`
       : `${targetWindow.id}:${audienceSessionId}`;
-  return {
-    mode: nativeConfidenceCaptureEnabled ? "native" : "snapshot",
-    sessionId,
-  };
+  if (windowSessionId !== undefined && windowSessionId !== sessionId) {
+    return { mode: "unavailable" };
+  }
+  if (!nativeConfidenceCaptureEnabled) return { mode: "snapshot", sessionId };
+  if (windowSessionId === undefined) return { mode: "native", sessionId };
+
+  // A slow presentation start can outlast the operator's click. Only expose
+  // the exact EMS window for the session that started the preview request.
+  try {
+    const sourceId = targetWindow.getMediaSourceId();
+    if (typeof sourceId === "string" && /^window:[1-9]\d*:\d+$/.test(sourceId)) {
+      return { mode: "window", sessionId, sourceId };
+    }
+  } catch {
+    // A backend without native window IDs can still supply session-bound frames.
+  }
+  return { mode: "snapshot", sessionId };
 }
 
 async function handlePresentationPreviewFrame(event, input = {}) {

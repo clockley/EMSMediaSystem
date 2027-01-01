@@ -41,11 +41,13 @@ function harness() {
     nativeStageConfidenceCaptureEnabled: true,
     stagePreviewFrameRequest: null,
     setTimeout: (callback) => setTimeout(callback, 5), clearTimeout,
-    mediaWindow: target(), lowerThirdWindow: target(), displayMediaCaptureTarget: "media",
+    mediaWindow: { ...target(), id: 7 }, lowerThirdWindow: { ...target(), id: 8 },
+    audienceSessionId: "audience-1", displayMediaCaptureTarget: "media",
     assertControlSender(event) { if (event.sender !== control) throw new TypeError("control only"); },
   };
   vm.createContext(state);
-  for (const name of ["handleStagePreviewSource", "handleStagePreviewFrame", "handleSetDisplayMediaCaptureTarget", "handleMediaWindowDisplayMediaRequest"]) {
+  for (const name of ["handleStagePreviewSource", "handleStagePreviewFrame", "handleSetDisplayMediaCaptureTarget", "handleMediaWindowDisplayMediaRequest",
+    "isMediaWindowCapturable", "isLowerThirdWindowCapturable", "handlePresentationPreviewSource"]) {
     vm.runInContext(fn(name), state);
   }
   return { state, calls, control, image, target,
@@ -138,6 +140,37 @@ for (const failure of ["capture", "empty", "size", "resize", "encode"]) {
     assert.ok((await h.frame()).bytes.length > 0);
   });
 }
+
+test("fixed presentation sources require the control window and the original presentation session", () => {
+  const { state, control, calls } = harness();
+  const source = (target, sessionId) => state.handlePresentationPreviewSource({ sender: control }, target, sessionId);
+  assert.throws(() => state.handlePresentationPreviewSource({ sender: {} }, "media", "7:audience-1"), /control only/);
+  assert.equal(source("media", "7:old").mode, "unavailable");
+  assert.equal(source("media", "lower-third-8").mode, "unavailable");
+  assert.equal(source("stage", "stage-1").mode, "unavailable");
+  assert.equal(source("media").mode, "native");
+  assert.equal(calls.length, 0);
+  state.lowerThirdWindow.getMediaSourceId = () => "window:55:0";
+  assert.equal(source("media", "7:audience-1").sourceId, "window:42:1");
+  assert.equal(source("lower-third", "lower-third-8").sourceId, "window:55:0");
+  state.audienceSessionId = "audience-2";
+  assert.equal(source("media", "7:audience-1").mode, "unavailable");
+  assert.equal(calls.length, 1);
+});
+
+test("unsupported fixed window capture stays on session-bound snapshots", () => {
+  const { state, control, calls } = harness();
+  const source = () => state.handlePresentationPreviewSource({ sender: control }, "media", "7:audience-1");
+  state.nativeConfidenceCaptureEnabled = false;
+  assert.equal(source().mode, "snapshot");
+  assert.equal(calls.length, 0);
+  state.nativeConfidenceCaptureEnabled = true;
+  state.mediaWindow.getMediaSourceId = () => "screen:1:0";
+  assert.equal(source().mode, "snapshot");
+  state.mediaWindow.getMediaSourceId = () => { throw new Error("unsupported"); };
+  assert.equal(source().mode, "snapshot");
+  assert.equal(source().sessionId, "7:audience-1");
+});
 
 test("native stage TAB capture is denied while audience and lower-third capture are preserved", () => {
   const h = harness();
