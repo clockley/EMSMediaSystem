@@ -22,11 +22,11 @@ function normalizeWatchInteger(value) {
   return Number.isFinite(value) ? Math.trunc(value) : null;
 }
 
-function stagedFileParams({ stagingDir, sourcePath, snapshotId }) {
+function stagedFileParams({ stagingDir, sourcePath, snapshotId, projectGuid, projectPath }) {
   const id = normalizeSnapshotId(snapshotId);
   if (!id) throw new Error("Invalid staged snapshot ID");
   const fileName = path.basename(stagedMediaPathForSnapshot(stagingDir, sourcePath, id));
-  return { stagingDir, fileName };
+  return projectGuid ? { stagingDir, fileName, projectGuid, projectPath } : { stagingDir, fileName };
 }
 
 class MediaLibraryClosedError extends Error {
@@ -209,13 +209,17 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
     switch (action) {
       case "hashMediaFile":
         return this.hashFile(payload?.filePath);
-      case "computeMediaBaselines":
-        return this.computeMediaBaselines(payload);
       case "ensureStagedMediaFile":
       case "statStagedMediaFile":
       case "deleteStagedSnapshots":
         // Only the app chooses the directory where the sidecar can stage and delete.
         return this[action]({ ...payload, stagingDir: mediaStagingDir() });
+      case "staging.register":
+      case "staging.reconcile":
+      case "staging.releaseUnsaved":
+      case "staging.projectPaths":
+      case "staging.maintain":
+        return this.callRaw(action, [{ ...payload, stagingDir: mediaStagingDir() }], HASH_RPC_TIMEOUT_MS);
       default:
         throw new Error(`Unknown worker host request: ${action}`);
     }

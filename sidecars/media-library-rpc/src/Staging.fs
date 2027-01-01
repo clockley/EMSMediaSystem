@@ -10,12 +10,12 @@ open Microsoft.Win32.SafeHandles
 
 let private invalidNameChars = Path.GetInvalidFileNameChars()
 
-let private isId (value: string) =
+let isId (value: string) =
     value.Length = 16 && Seq.forall Char.IsAsciiHexDigit value
 
-// Match staging-index.mjs. A snapshot is a digest with at most one extension.
+// A snapshot is a digest with at most one extension.
 // Never accept a destination path, an index file, or a partial copy.
-let private snapshotId (name: string) =
+let snapshotId (name: string) =
     if name.Length < 16 || name.IndexOfAny(invalidNameChars) >= 0 then
         None
     elif name.Length <> 16 && (name.Length < 18 || name[16] <> '.' || name.IndexOf('.', 17) >= 0) then
@@ -24,9 +24,9 @@ let private snapshotId (name: string) =
         let id = name.Substring(0, 16)
         if isId id then Some(id.ToLowerInvariant()) else None
 
-let private stagingDir input = canonical (MediaChecks.stringField "stagingDir" input)
+let stagingDir input = canonical (MediaChecks.stringField "stagingDir" input)
 
-let private destination input =
+let destination input =
     let name = MediaChecks.stringField "fileName" input
     match snapshotId name with
     | None -> invalidArg "fileName" "Invalid staged snapshot name"
@@ -56,9 +56,8 @@ let private matches path id info ct =
             return digest = id
     }
 
-let stat input ct =
+let stat (path, id) ct =
     task {
-        let path, id = destination input
         match existing path with
         | None -> return null
         | Some info ->
@@ -133,9 +132,8 @@ let probe input ct =
             remove dst
     }
 
-let ensure input (ct: CancellationToken) =
+let ensure input (path, id) (ct: CancellationToken) =
     task {
-        let path, id = destination input
         let verify info =
             task {
                 let! valid = matches path id info ct
@@ -169,23 +167,17 @@ let ensure input (ct: CancellationToken) =
         return str path
     }
 
-// Only the JS index decides eligibility. Scan once for all extensions of
-// those IDs and never descend into directories.
-let delete input (ct: CancellationToken) =
-    let ids = HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    for node in get "snapshotIds" input |> nodes do
-        let id = if isNull node then "" else node.GetValue<string>()
-        if not (isId id) then invalidArg "snapshotIds" "Invalid staged snapshot ID"
-        ids.Add id |> ignore
-
-    let probes = field "removeProbes" input = "true"
-    let dir = stagingDir input
+// Scan once for all extensions and never descend into directories.
+let prune dir eligible probes (ct: CancellationToken) =
     try
         for path in Directory.EnumerateFiles dir do
             ct.ThrowIfCancellationRequested()
             let name = Path.GetFileName path
             if (probes && name.StartsWith(probePrefix, StringComparison.Ordinal))
-               || (snapshotId name |> Option.exists ids.Contains) then
+               || (snapshotId name |> Option.exists eligible) then
                 remove path
-    with :? DirectoryNotFoundException -> ()
-    flag true
+    with
+    | :? DirectoryNotFoundException -> ()
+    // A committed release can be retried as an orphan sweep on startup.
+    | :? IOException
+    | :? UnauthorizedAccessException as e -> eprintfn "Failed to clean staging directory: %s" e.Message

@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { stat } from "node:fs/promises";
 import { fileURLToPath } from "url";
 import { parentPort as threadParentPort } from "node:worker_threads";
 
@@ -9,22 +10,17 @@ import {
   importProjectBackgroundAudio,
   loadEmprojSnapshot,
   saveEmprojSnapshot,
-  readEmprojProjectGuid,
   readEmprojStagingMetadata,
   sweepStaleExtractedProjectRoots,
 } from "./emproj.mjs";
 
 import {
-  StagingIndex,
   autosaveStagingGuid,
   normalizeProjectGuid,
   normalizeSnapshotId,
 } from "./staging-index.mjs";
 
-import {
-  configureMediaFileHasher,
-  storedFileHashFromRecord,
-} from "../shared/media-file-hash.mjs";
+import { configureMediaFileHasher } from "../shared/media-file-hash.mjs";
 
 import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
@@ -120,7 +116,7 @@ async function commitAutosave({ token, filePath, stagingDir, appInfo }, requestI
   const projectGuid = normalizeProjectGuid(result.projectGuid) || projectGuidFromSnapshot(state);
   await enqueueStagingMutation(() => reconcileStagingForProject({
     projectGuid, projectPath: filePath, queue: state.mediaQueue,
-    autosave: true, detectProtected: false, stagingDir, activeProjectGuid: projectGuid,
+    autosave: true, detectProtected: false,
   })).catch(error => console.error("Autosave staging reconciliation failed:", error));
   return { ...result, projectGuid, sourceProjectPath: state.projectPath };
 }
@@ -210,17 +206,7 @@ async function cleanupExtractedMediaForProject(payload = {}) {
   return { ok: true };
 }
 
-// 2. Staging Index & Reconciliation
-let stagingIndexInstance = null;
-let stagingIndexDir = "";
-function getStagingIndex(stagingDir) {
-  if (!stagingIndexInstance || stagingIndexDir !== stagingDir) {
-    stagingIndexInstance = new StagingIndex(stagingDir);
-    stagingIndexDir = stagingDir;
-  }
-  return stagingIndexInstance;
-}
-
+// 2. Project archives and session ordering. The media sidecar owns the index.
 const sessionProjectPaths = new Map();
 let stagingMutationQueue = Promise.resolve();
 
@@ -238,36 +224,43 @@ function projectGuidForStaging(projectGuid, activeProjectGuid) {
   return normalizeProjectGuid(projectGuid) || normalizeProjectGuid(activeProjectGuid);
 }
 
-function rememberSessionProject(projectGuid, projectPath) {
-  const guid = normalizeProjectGuid(projectGuid);
-  if (!guid) return;
-  sessionProjectPaths.set(guid, projectPathForStaging(projectPath));
+function rememberSessionPin({ projectGuid, projectPath }) {
+  // An in-flight pin cannot supersede a later Save As in the quit list.
+  if (projectPath && !sessionProjectPaths.has(projectGuid)) sessionProjectPaths.set(projectGuid, projectPath);
 }
 
-async function deleteStagedSnapshots(snapshotIds, removeProbes = false) {
-  const ids = [...new Set(snapshotIds.map(normalizeSnapshotId).filter(Boolean))];
-  if (!ids.length && !removeProbes) return;
-  try {
-    await requestHost("deleteStagedSnapshots", { snapshotIds: ids, removeProbes });
-  } catch (err) {
-    // The index is already committed. Orphan cleanup can retry on startup.
-    console.error("Failed to remove staged media files:", err);
-  }
-}
-
-async function maintainMediaStagingIndexOnStartup(payload) {
-  const { stagingDir } = payload;
-  // Independent of the staging index: never let a sweep failure block it.
+async function maintainMediaStagingIndexOnStartup({ autosavePath, lastOpenedProjectPath } = {}) {
   try {
     await sweepStaleExtractedProjectRoots();
   } catch (err) {
     console.error("Failed to sweep stale project extraction roots:", err);
   }
-  const index = getStagingIndex(stagingDir);
-  await index.load();
-  const ghostSnapshotIds = await index.sweepGhostProjects(readEmprojProjectGuid);
-  const orphanSnapshotIds = await index.orphanSnapshotIdsOnDisk();
-  await deleteStagedSnapshots([...ghostSnapshotIds, ...orphanSnapshotIds], true);
+  const paths = new Set(await requestHost("staging.projectPaths"));
+  if (autosavePath) paths.add(autosavePath);
+  if (typeof lastOpenedProjectPath === "string" && lastOpenedProjectPath) paths.add(lastOpenedProjectPath);
+
+  // Without recovery information, defer unsaved cleanup until a verified quit.
+  let releaseUnsaved = typeof autosavePath === "string";
+  const archives = [];
+  for (const projectPath of paths) {
+    try {
+      if (!(await stat(projectPath)).isFile()) {
+        archives.push({ projectPath, notFile: true });
+        continue;
+      }
+      const { projectGuid, mediaQueue } = await readEmprojStagingMetadata(projectPath);
+      archives.push({
+        projectPath, projectGuid,
+        autosaveGuid: projectPath === autosavePath ? autosaveStagingGuid(projectPath) : undefined,
+        pins: stagingPins(mediaQueue, false),
+      });
+    } catch {
+      // An offline archive keeps its owners. A failed quit may also have
+      // left its only references under an unsaved owner.
+      if (projectPath === autosavePath || projectPath === lastOpenedProjectPath) releaseUnsaved = false;
+    }
+  }
+  await requestHost("staging.maintain", { archives, releaseUnsaved });
   return { ok: true };
 }
 
@@ -285,137 +278,110 @@ function queueItemOriginalPathForStaging(item) {
   return typeof item?.path === "string" ? item.path : "";
 }
 
-async function stagingReferences(queue, protectedSnapshotIds, detectProtected) {
-  const snapshotIds = new Set();
-  const checkOriginals = detectProtected && !Array.isArray(protectedSnapshotIds);
-  const originals = new Set();
+function stagingPins(queue, checkOriginals) {
   const pins = [];
   for (const item of queue) {
     const live = item?.liveSource;
     if (live?.mode !== "linked" || live.strategy !== "snapshot" || live.stagingTier !== "full") continue;
-
-    // Protect the same snapshot that playback and the index use, even if
-    // an older project's pinnedFileHash disagrees with its snapshotId.
     const snapshotId = normalizeSnapshotId(live.snapshotId || live.pinnedFileHash);
     const previousSnapshotId = normalizeSnapshotId(live.previousSnapshotId);
-    if (snapshotId) snapshotIds.add(snapshotId);
-    if (previousSnapshotId) snapshotIds.add(previousSnapshotId);
-    if (!checkOriginals || !snapshotId) continue;
-
-    const rawPath = queueItemOriginalPathForStaging(item);
-    if (!rawPath || isRemoteMediaPath(rawPath) || isVirtualMediaPath(rawPath)) continue;
-    let sourcePath = "";
-    try { sourcePath = localFileSystemPathFromMediaPath(rawPath); } catch {}
-    if (sourcePath) originals.add(sourcePath);
-    pins.push({ sourcePath, snapshotId, previousSnapshotId });
-  }
-  if (!checkOriginals) return { snapshotIds: [...snapshotIds], protectedSnapshotIds };
-
-  // Hash each distinct original once with the service's bounded batch workers.
-  // Only the index owner decides which current and rollback pins to protect.
-  const digests = new Map();
-  if (originals.size) {
-    const entries = Array.from(originals, path => ({ path, fsPath: path }));
-    try {
-      const results = await requestHost("computeMediaBaselines", entries);
-      for (const result of results) digests.set(result.path, storedFileHashFromRecord(result.baseline));
-    } catch (err) {
-      // A failed check cannot prove that a pin is replaceable.
-      digests.clear();
-      console.error("Failed to check staging originals:", err);
+    if (!snapshotId && !previousSnapshotId) continue;
+    const pin = { snapshotId, previousSnapshotId };
+    if (checkOriginals && snapshotId) {
+      const raw = queueItemOriginalPathForStaging(item);
+      if (raw && !isRemoteMediaPath(raw) && !isVirtualMediaPath(raw)) {
+        // Keep an unreadable local original distinct from a virtual cue.
+        try { pin.sourcePath = localFileSystemPathFromMediaPath(raw); }
+        catch { pin.sourcePath = ""; }
+      }
     }
+    pins.push(pin);
   }
-  const protectedIds = new Set();
-  for (const { sourcePath, snapshotId, previousSnapshotId } of pins) {
-    if (digests.get(sourcePath) === snapshotId) continue;
-    protectedIds.add(snapshotId);
-    if (previousSnapshotId) protectedIds.add(previousSnapshotId);
-  }
-  return { snapshotIds: [...snapshotIds], protectedSnapshotIds: [...protectedIds] };
+  return pins;
+}
+
+function stagingProject(projectGuid, projectPath, queue, { autosave, replaceAtPath, detectProtected, protectedSnapshotIds }) {
+  const checkOriginals = detectProtected && !Array.isArray(protectedSnapshotIds);
+  return {
+    projectGuid: autosave ? autosaveStagingGuid(projectPath) : projectGuid,
+    projectPath,
+    archiveGuid: autosave ? projectGuid : undefined,
+    replaceAtPath: !autosave && replaceAtPath === true,
+    pins: stagingPins(Array.isArray(queue) ? queue : [], checkOriginals),
+    detectProtected,
+    protectedSnapshotIds,
+  };
 }
 
 async function reconcileStagingForProject(payload) {
-  const { projectGuid, projectPath, queue, protectedSnapshotIds, detectProtected, stagingDir, activeProjectGuid, autosave = false } = payload;
-  const archiveGuid = projectGuidForStaging(projectGuid, activeProjectGuid);
-  if (!archiveGuid) {
-    await deleteStagedSnapshots([], true);
+  const guid = projectGuidForStaging(payload.projectGuid, payload.activeProjectGuid);
+  if (!guid) {
+    await requestHost("deleteStagedSnapshots", { snapshotIds: [], removeProbes: true });
     return { ok: true };
   }
-  const resolvedPath = projectPathForStaging(projectPath);
-  const guid = autosave ? autosaveStagingGuid(resolvedPath) : archiveGuid;
-  const mediaQueue = Array.isArray(queue) ? queue : [];
-  const refs = await stagingReferences(mediaQueue, protectedSnapshotIds, detectProtected);
-
-  if (!autosave) rememberSessionProject(guid, resolvedPath);
-  const result = await getStagingIndex(stagingDir).reconcileProject({
-    projectGuid: guid,
-    projectPath: resolvedPath,
-    ...refs,
-    unsaved: resolvedPath.length === 0,
-    archiveGuid: autosave ? archiveGuid : undefined,
-  });
-
-  await deleteStagedSnapshots(result.eligibleSnapshotIds);
+  const projectPath = projectPathForStaging(payload.projectPath);
+  const project = stagingProject(guid, projectPath, payload.queue, payload);
+  if (!payload.autosave && projectPath) {
+    if (project.replaceAtPath) {
+      for (const [owner, path] of sessionProjectPaths) {
+        if (path === projectPath) sessionProjectPaths.delete(owner);
+      }
+    }
+    // Record the saved path even if the sidecar needs to retry at quit.
+    sessionProjectPaths.set(guid, projectPath);
+  }
+  await requestHost("staging.reconcile", project);
   return { ok: true };
 }
 
 async function cleanupMediaStagingDir(payload) {
-  const { stagingDir, autosave = false, activeProjectGuid } = payload;
+  const { autosave = false, activeProjectGuid } = payload;
   const targetGuid = projectGuidForStaging(payload.projectGuid, activeProjectGuid);
   const targetPath = projectPathForStaging(payload.projectPath ?? payload.activeProjectPath);
   const autosavePath = autosave ? targetPath : payload.autosavePath;
   const savedPaths = new Map(sessionProjectPaths);
   if (!autosave && targetGuid && targetPath) savedPaths.set(targetGuid, targetPath);
 
-  // Only a verified on-disk queue can release saved pins. Reconcile the
-  // independent recovery slot first, before dropping any session references.
-  async function reconcileArchive(projectPath, expectedGuid, isAutosave) {
-    try {
-      const { projectGuid, mediaQueue } = await readEmprojStagingMetadata(projectPath);
-      if (expectedGuid && projectGuid !== expectedGuid) {
-        throw new Error("Saved project identity changed before staging cleanup");
-      }
-      await reconcileStagingForProject({
-        projectGuid, projectPath, queue: mediaQueue, detectProtected: true,
-        stagingDir, autosave: isAutosave,
-      });
-    } catch (err) {
-      console.error("Failed to reconcile media staging for project:", projectPath, err);
+  // Verify the full set first. The sidecar commits the new owners and
+  // releases unsaved pins together, so a failed read or RPC cannot drop them.
+  const archives = [];
+  async function collectArchive(projectPath, expectedGuid, isAutosave) {
+    if (!(await stat(projectPath)).isFile()) throw new Error("Expected a project file");
+    const { projectGuid, mediaQueue } = await readEmprojStagingMetadata(projectPath);
+    if (expectedGuid && projectGuid !== expectedGuid) {
+      throw new Error("Saved project identity changed before staging cleanup");
     }
+    archives.push(stagingProject(projectGuid, projectPath, mediaQueue, {
+      detectProtected: true, autosave: isAutosave,
+    }));
   }
 
-  if (autosavePath) await reconcileArchive(autosavePath, autosave ? targetGuid : "", true);
-  for (const [guid, projectPath] of savedPaths) {
-    if (projectPath && projectPath !== autosavePath) await reconcileArchive(projectPath, guid, false);
+  try {
+    if (autosavePath) await collectArchive(autosavePath, autosave ? targetGuid : "", true);
+    for (const [guid, projectPath] of savedPaths) {
+      if (projectPath !== autosavePath) await collectArchive(projectPath, guid, false);
+    }
+  } catch (err) {
+    console.error("Deferring staging cleanup after an archive read failed:", err);
+    return { ok: false };
   }
 
-  const index = getStagingIndex(stagingDir);
-  await index.load().catch(() => {});
-  const unsavedGuids = new Set();
-  for (const [guid, projectPathHint] of sessionProjectPaths.entries()) {
-    if (!projectPathHint) unsavedGuids.add(guid);
-  }
-  for (const [guid, project] of Object.entries(index.index?.projects || {})) {
-    if (project?.unsaved === true) unsavedGuids.add(guid);
-  }
-  for (const guid of unsavedGuids) {
-    try {
-      const result = await index.removeProject(guid);
-      await deleteStagedSnapshots(result.eligibleSnapshotIds);
-    } catch (err) {
-      console.error("Failed to remove unsaved staging refs:", guid, err);
-    }
-  }
+  await requestHost("staging.releaseUnsaved", { archives });
   sessionProjectPaths.clear();
   return { ok: true };
 }
 
+function stagingOwner(payload) {
+  const projectGuid = projectGuidForStaging(payload.projectGuid, payload.activeProjectGuid);
+  return projectGuid ? { projectGuid, projectPath: projectPathForStaging(payload.projectPath) } : {};
+}
+
 async function ensureStagedMediaFile(payload) {
-  const { sourcePath } = payload;
   const snapshotId = normalizeSnapshotId(payload.snapshotId);
   if (!snapshotId) throw new Error("Invalid staged snapshot ID");
-  const stagedPath = await requestHost("ensureStagedMediaFile", { sourcePath, snapshotId });
-  await registerSessionStagedSnapshot(payload);
+  const owner = stagingOwner(payload);
+  const stagedPath = await requestHost("ensureStagedMediaFile", { sourcePath: payload.sourcePath, snapshotId, ...owner });
+  rememberSessionPin(owner);
   return stagedPath;
 }
 
@@ -423,26 +389,18 @@ async function verifyAndRegisterStagedSnapshot(payload) {
   const { sourcePath, stagingDir } = payload;
   const snapshotId = normalizeSnapshotId(payload.snapshotId);
   if (!snapshotId || !sourcePath || !stagingDir) return null;
-  const staged = await requestHost("statStagedMediaFile", { sourcePath, snapshotId });
-  if (!staged) return null;
-  await registerSessionStagedSnapshot(payload);
+  const owner = stagingOwner(payload);
+  const staged = await requestHost("statStagedMediaFile", { sourcePath, snapshotId, ...owner });
+  if (staged) rememberSessionPin(owner);
   return staged;
 }
 
 async function registerSessionStagedSnapshot(payload) {
-  const { projectGuid, projectPath, snapshotId, stagingDir, activeProjectGuid } = payload;
-  const id = normalizeSnapshotId(snapshotId);
-  if (!id) return;
-  const guid = projectGuidForStaging(projectGuid, activeProjectGuid);
-  if (!guid) return;
-  const resolvedPath = projectPathForStaging(projectPath);
-  rememberSessionProject(guid, resolvedPath);
-  await getStagingIndex(stagingDir).registerSnapshot({
-    projectGuid: guid,
-    projectPath: resolvedPath,
-    snapshotId: id,
-    unsaved: resolvedPath.length === 0,
-  });
+  const snapshotId = normalizeSnapshotId(payload.snapshotId);
+  const owner = stagingOwner(payload);
+  if (!snapshotId || !owner.projectGuid) return;
+  await requestHost("staging.register", { ...owner, snapshotId });
+  rememberSessionPin(owner);
 }
 
 async function shutdownWorker() {
@@ -557,18 +515,6 @@ hostPort?.on("message", async (rawEvent) => {
         case "verifyAndRegisterStagedSnapshot":
           result = await enqueueStagingMutation(() => verifyAndRegisterStagedSnapshot(payload));
           break;
-        case "removeProjectsAtPathExcept": {
-          const { projectPath, activeProjectGuid, stagingDir } = payload;
-          result = await enqueueStagingMutation(async () => {
-            const indexResult = await getStagingIndex(stagingDir).removeProjectsAtPathExcept(
-              projectPath,
-              activeProjectGuid,
-            );
-            await deleteStagedSnapshots(indexResult.eligibleSnapshotIds);
-            return { ok: true };
-          });
-          break;
-        }
         default:
           throw new Error(`Unknown action: ${action}`);
       }

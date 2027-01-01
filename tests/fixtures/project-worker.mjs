@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { MediaLibraryRpcClient } from "../../src/main-process/media-library-rpc-client.mjs";
@@ -22,4 +23,8 @@ export function hostedWorker(t, stagingDir, { env, onWorker, themesDir, drafts =
   });
   t.after(async () => { await client.close(); await mediaLibrary.closeGracefully(); });
   return { client, mediaLibrary };
+}
+
+export async function readStagingIndex(stagingDir) {
+  return JSON.parse(await readFile(path.join(stagingDir, "staging-index.json"), "utf8"));
 }

@@ -42,9 +42,14 @@ type Service(notify, stop: CancellationToken) =
             | "media.baselines" -> return! MediaChecks.baselines first ct
             | "media.preflight" -> return! MediaChecks.preflight first ct
             | "staging.probe" -> return! Staging.probe first ct
-            | "staging.stat" -> return! Staging.stat first ct
-            | "staging.ensure" -> return! Staging.ensure first ct
-            | "staging.delete" -> return Staging.delete first ct
+            | "staging.stat" -> return! StagingIndex.withRegistration Staging.stat first ct
+            | "staging.ensure" -> return! StagingIndex.withRegistration (Staging.ensure first) first ct
+            | "staging.delete" -> return StagingIndex.delete first ct
+            | "staging.register" -> return StagingIndex.register first ct
+            | "staging.reconcile" -> return! StagingIndex.reconcile first ct
+            | "staging.releaseUnsaved" -> return! StagingIndex.releaseUnsaved first ct
+            | "staging.projectPaths" -> return StagingIndex.projectPaths first ct
+            | "staging.maintain" -> return StagingIndex.maintain first ct
             | "media.relink" ->
                 let report = field "reportProgress" first = "true"
                 let gate = obj ()
@@ -268,10 +273,7 @@ let main _ =
             | "library.ready" -> control
             | "hash.file" -> hashes
             | "media.pathsExist" -> paths
-            | "staging.probe"
-            | "staging.stat"
-            | "staging.ensure"
-            | "staging.delete" -> staging
+            | name when name.StartsWith("staging.", StringComparison.Ordinal) -> staging
             | "media.baselines"
             | "media.preflight" -> checks
             | "media.relink" -> relinks

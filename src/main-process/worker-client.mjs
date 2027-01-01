@@ -24,7 +24,7 @@ export function createMainWorkerClient({
   spawnWorker = null,
   onHostRequest = null,
   // A failed worker may still be inside a filesystem mutation (theme index
-  // rebuild, staging index write). Its replacement starts only after it has
+  // rebuild, archive write). Its replacement starts only after it has
   // exited: first politely, then forcibly.
   retireGraceMs = 2000,
   retireForceMs = 2000,

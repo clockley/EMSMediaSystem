@@ -23,7 +23,7 @@ import {
   saveEmprojSnapshot,
 } from "../src/main-process/emproj.mjs";
 import settings from "../src/main-process/settings.mjs";
-import { StagingIndex } from "../src/main-process/staging-index.mjs";
+import { hostedWorker, readStagingIndex } from "./fixtures/project-worker.mjs";
 
 const PROJECT_GUID = "11111111-1111-4111-8111-111111111111";
 const SNAPSHOT_ID = "0123456789abcdef";
@@ -52,35 +52,24 @@ test("corrupt staging metadata quarantines existing files without disabling futu
   await writeFile(path.join(root, "staging-index.json"), "{broken", "utf8");
   await writeFile(path.join(root, `${SNAPSHOT_ID}.mp4`), "snapshot", "utf8");
 
-  const first = new StagingIndex(root);
-  await first.load();
-  assert.equal(first.index.recoveryRequired, false);
-  assert.deepEqual(first.index.recoverySnapshotIds, [SNAPSHOT_ID]);
-  assert.deepEqual(await first.orphanSnapshotIdsOnDisk(), []);
-  const futureOrphanId = "fedcba9876543210";
-  await writeFile(path.join(root, `${futureOrphanId}.mp4`), "future orphan", "utf8");
-  assert.deepEqual(await first.orphanSnapshotIdsOnDisk(), [futureOrphanId]);
-  await first.save();
+  const { client, mediaLibrary } = hostedWorker(t, root);
+  const payload = { stagingDir: root, projectGuid: PROJECT_GUID, projectPath: path.join(root, "recovered.emproj") };
+  await client.call("maintainMediaStagingIndexOnStartup", payload);
+  const index = await readStagingIndex(root);
+  assert.equal(index.recoveryRequired, false);
+  assert.deepEqual(index.recoverySnapshotIds, [SNAPSHOT_ID]);
+  const backup = (await readdir(root)).find(name => name.startsWith("staging-index.json.bak-"));
+  assert.equal(await readFile(path.join(root, backup), "utf8"), "{broken");
 
-  const second = new StagingIndex(root);
-  await second.load();
-  assert.equal(second.index.recoveryRequired, false);
-  assert.deepEqual(second.index.recoverySnapshotIds, [SNAPSHOT_ID]);
-  assert.deepEqual(await second.orphanSnapshotIdsOnDisk(), [futureOrphanId]);
-  assert.equal(await readFile(path.join(root, `${SNAPSHOT_ID}.mp4`), "utf8"), "snapshot");
-
-  await second.reconcileProject({
-    projectGuid: PROJECT_GUID,
-    projectPath: path.join(root, "recovered.emproj"),
-    snapshotIds: [SNAPSHOT_ID],
-  });
-  assert.deepEqual(second.index.recoverySnapshotIds, []);
-  const released = await second.reconcileProject({
-    projectGuid: PROJECT_GUID,
-    projectPath: path.join(root, "recovered.emproj"),
-    snapshotIds: [],
-  });
-  assert.deepEqual(released.eligibleSnapshotIds, [SNAPSHOT_ID]);
+  // Even an explicit cleanup request must respect quarantine across a restart.
+  mediaLibrary.stop();
+  await mediaLibrary.deleteStagedSnapshots({ stagingDir: root, snapshotIds: [SNAPSHOT_ID] });
+  const staged = path.join(root, SNAPSHOT_ID + ".mp4");
+  assert.equal(await readFile(staged, "utf8"), "snapshot");
+  await client.call("registerSessionStagedSnapshot", { ...payload, snapshotId: SNAPSHOT_ID });
+  assert.deepEqual((await readStagingIndex(root)).recoverySnapshotIds, []);
+  await client.call("reconcileStagingForProject", { ...payload, queue: [] });
+  await assert.rejects(stat(staged), { code: "ENOENT" });
 });
 
 test("transient project-read failures retain staging references", async t => {
@@ -88,26 +77,21 @@ test("transient project-read failures retain staging references", async t => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const projectPath = path.join(root, "project.emproj");
   await writeFile(projectPath, "temporarily unreadable project", "utf8");
-  const index = new StagingIndex(path.join(root, "staging"));
-  await index.reconcileProject({
-    projectGuid: PROJECT_GUID,
-    projectPath,
-    snapshotIds: [SNAPSHOT_ID],
+  const stagingDir = path.join(root, "staging");
+  const { client } = hostedWorker(t, stagingDir);
+  await client.call("registerSessionStagedSnapshot", {
+    stagingDir, projectGuid: PROJECT_GUID, projectPath, snapshotId: SNAPSHOT_ID,
   });
-
-  const eligible = await index.sweepGhostProjects(async () => {
-    throw Object.assign(new Error("temporary network failure"), { code: "EIO" });
-  });
-
-  assert.deepEqual(eligible, []);
-  assert.deepEqual(index.index.projects[PROJECT_GUID].snapshotIds, [SNAPSHOT_ID]);
-
+  const verifyRetained = async () => {
+    await client.call("maintainMediaStagingIndexOnStartup", { stagingDir });
+    assert.deepEqual((await readStagingIndex(stagingDir)).projects[PROJECT_GUID].snapshotIds, [SNAPSHOT_ID]);
+  };
+  await verifyRetained();
   await rm(projectPath);
-  const missingEligible = await index.sweepGhostProjects(async () => {
-    throw new Error("reader should not run for a missing path");
-  });
-  assert.deepEqual(missingEligible, []);
-  assert.deepEqual(index.index.projects[PROJECT_GUID].snapshotIds, [SNAPSHOT_ID]);
+  await verifyRetained();
+  await mkdir(projectPath);
+  await client.call("maintainMediaStagingIndexOnStartup", { stagingDir });
+  assert.deepEqual((await readStagingIndex(stagingDir)).projects, {});
 });
 
 test("extracted-project cleanup never deletes a similarly named user directory", async t => {

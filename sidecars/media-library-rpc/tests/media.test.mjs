@@ -1000,22 +1000,178 @@ test("staging deletes only eligible snapshot names in the staging directory", as
   const first = "9555e8555c62dcfd";
   const second = "0123456789abcdef";
   const names = [first, first.toUpperCase() + ".mp4", first + ".wav", second + ".mp3"];
-  const keep = ["staging-index.json", first + ".mp4.tmp", "1111111111111111.mp4", "notes"];
+  const referenced = "1111111111111111", held = "2222222222222222";
+  const keep = ["staging-index.json", first + ".mp4.tmp", referenced + ".mp4", held + ".wav", "notes"];
   const probe = ".ems-reflink-probe-abandoned";
   const folder = path.join(stagingDir, second + ".folder");
   await mkdir(folder, { recursive: true });
   await writeFile(path.join(folder, first), "nested");
   for (const name of [...names, ...keep, probe]) await writeFile(path.join(stagingDir, name), "file");
+  await writeFile(path.join(stagingDir, "staging-index.json"), JSON.stringify({
+    schemaVersion: 1, recoverySnapshotIds: [held],
+    projects: { "11111111-1111-4111-8111-111111111111": { snapshotIds: [referenced] } },
+  }));
   await assert.rejects(client.callRaw("staging.ensure", [{
     stagingDir, fileName: first + ".x/escape", sourcePath: path.join(stagingDir, first),
   }]), /Invalid staged snapshot name/);
   await assert.rejects(client.deleteStagedSnapshots({ stagingDir, snapshotIds: [first, "../notes"] }), /Invalid/);
   assert.equal(await readFile(path.join(stagingDir, first), "utf8"), "file");
-  await client.deleteStagedSnapshots({ stagingDir, snapshotIds: [first, second, first] });
+  await client.deleteStagedSnapshots({ stagingDir, snapshotIds: [first, second, first, referenced, held] });
   assert.deepEqual((await readdir(stagingDir)).sort(), [...keep, probe, path.basename(folder)].sort());
   await client.deleteStagedSnapshots({ stagingDir, snapshotIds: [], removeProbes: true });
   assert.deepEqual((await readdir(stagingDir)).sort(), [...keep, path.basename(folder)].sort());
   assert.equal(await readFile(path.join(folder, first), "utf8"), "nested");
+});
+
+test("staging repairs v1 reverse links and narrows a global recovery hold before cleanup", async t => {
+  const { client, root: stagingDir } = await fixture(t);
+  const indexPath = path.join(stagingDir, "staging-index.json");
+  const projectGuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const ghost = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const owned = "0123456789abcdef", held = "abcdef0123456789", existingHold = "0000000000000000";
+  const projectPath = path.join(stagingDir, "Música.emproj");
+  await writeFile(indexPath, JSON.stringify({
+    schemaVersion: 1, recoveryRequired: true, recoverySnapshotIds: [owned, existingHold],
+    projects: {
+      [projectGuid.toUpperCase()]: { path: projectPath, snapshotIds: [owned.toUpperCase(), owned, "bad", 1111111111111111] },
+      invalid: { snapshotIds: [held] },
+    },
+    snapshots: {
+      [owned.toUpperCase()]: { refCount: 0, protectedBy: [ghost, projectGuid.toUpperCase()], lastPinnedMs: 123 },
+      [held]: { refCount: 2, projectGuids: [ghost], protectedBy: [projectGuid] },
+    },
+  }));
+  for (const name of [owned + ".mp4", held.toUpperCase(), held + ".wav", "1111111111111111.wav.tmp"]) {
+    await writeFile(path.join(stagingDir, name), "snapshot");
+  }
+  assert.deepEqual(await client.callRaw("staging.projectPaths", [{ stagingDir }]), [projectPath]);
+  await client.callRaw("staging.maintain", [{ stagingDir, archives: [] }]);
+  const index = JSON.parse(await readFile(indexPath, "utf8"));
+  assert.equal(index.schemaVersion, 1);
+  assert.equal(index.recoveryRequired, false);
+  assert.deepEqual(index.recoverySnapshotIds, [existingHold, held]);
+  assert.deepEqual(index.projects[projectGuid].snapshotIds, [owned]);
+  assert.deepEqual(index.snapshots, {
+    [owned]: { refCount: 1, projectGuids: [projectGuid], protectedBy: [projectGuid], lastPinnedMs: 123 },
+  });
+  assert.equal(await readFile(path.join(stagingDir, held + ".wav"), "utf8"), "snapshot");
+
+  const request = { stagingDir, projectGuid, projectPath };
+  await client.callRaw("staging.register", [{ ...request, snapshotId: held }]);
+  const pins = [{ snapshotId: owned, previousSnapshotId: held }];
+  await client.callRaw("staging.reconcile", [{ ...request, pins }]);
+  const registered = JSON.parse(await readFile(indexPath, "utf8"));
+  assert.deepEqual(registered.recoverySnapshotIds, [existingHold]);
+  assert.deepEqual(registered.snapshots[owned], index.snapshots[owned]);
+  await client.callRaw("staging.reconcile", [{ ...request, pins, protectedSnapshotIds: [] }]);
+  assert.deepEqual(JSON.parse(await readFile(indexPath, "utf8")).snapshots[owned].protectedBy, []);
+  assert.equal(existsSync(client.databasePath()), false);
+});
+
+test("staging serializes registration with deletion and rejects malformed releases", async t => {
+  const { client, root: stagingDir } = await fixture(t);
+  const snapshotId = "9555e8555c62dcfd";
+  const staged = path.join(stagingDir, snapshotId + ".mp4");
+  const projectGuid = "11111111-1111-4111-8111-111111111111";
+  const indexPath = path.join(stagingDir, "staging-index.json");
+  await writeFile(staged, "hello");
+  await client.ensureStarted();
+  await Promise.all([
+    client.statStagedMediaFile({ stagingDir, projectGuid, snapshotId, sourcePath: "clip.mp4" }),
+    client.deleteStagedSnapshots({ stagingDir, snapshotIds: [snapshotId] }),
+    client.callRaw("staging.register", [{ stagingDir, projectGuid, snapshotId }]),
+  ]);
+  const index = JSON.parse(await readFile(indexPath, "utf8"));
+  assert.equal(index.snapshots[snapshotId].refCount, 1);
+  assert.equal(index.projects[projectGuid].unsaved, true);
+  await assert.rejects(client.callRaw("staging.reconcile", [{ stagingDir, projectGuid }]), /pins/);
+  await assert.rejects(client.callRaw("staging.reconcile", [{ stagingDir, projectGuid, pins: [{}] }]), /pin/);
+  await assert.rejects(client.callRaw("staging.reconcile", [{ stagingDir, projectGuid: "bad", pins: [] }]), /GUID/);
+  const archives = [
+    { projectPath: "first.emproj", projectGuid, pins: [] },
+    { projectPath: "last.emproj", projectGuid, pins: [{}] },
+  ];
+  await assert.rejects(client.callRaw("staging.releaseUnsaved", [{ stagingDir }]), /archives/);
+  await assert.rejects(client.callRaw("staging.releaseUnsaved", [{ stagingDir, archives }]), /pin/);
+  assert.deepEqual(JSON.parse(await readFile(indexPath, "utf8")), index);
+  assert.equal(await readFile(staged, "utf8"), "hello");
+  await client.callRaw("staging.releaseUnsaved", [{ stagingDir, archives: [] }]);
+  assert.equal(existsSync(staged), false);
+});
+
+test("staging reloads a replaced index even when its size and mtime are unchanged", async t => {
+  const { client, root: stagingDir } = await fixture(t);
+  const indexPath = path.join(stagingDir, "staging-index.json");
+  const original = "11111111-1111-4111-8111-111111111111";
+  const replacement = "22222222-2222-4222-8222-222222222222";
+  const later = "33333333-3333-4333-8333-333333333333";
+  const snapshotId = "9555e8555c62dcfd";
+  const register = projectGuid => client.callRaw("staging.register", [{ stagingDir, snapshotId, projectGuid }]);
+  await register(original);
+  const time = 1_700_000_000;
+  await utimes(indexPath, time, time);
+  await client.callRaw("staging.projectPaths", [{ stagingDir }]);
+  const tmp = indexPath + ".replacement";
+  await writeFile(tmp, (await readFile(indexPath, "utf8")).replaceAll(original, replacement));
+  await utimes(tmp, time, time);
+  await rename(tmp, indexPath);
+  await register(later);
+  const index = JSON.parse(await readFile(indexPath, "utf8"));
+  assert.deepEqual(index.snapshots[snapshotId].projectGuids, [replacement, later]);
+  assert.equal(index.snapshots[snapshotId].refCount, 2);
+
+  await rm(indexPath);
+  await register(original);
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(indexPath, "utf8")).projects), [original]);
+});
+
+test("an unsupported staging index holds all files until the directory can be inventoried", {
+  skip: process.platform !== "linux" || process.getuid() === 0,
+}, async t => {
+  const { client, root: stagingDir } = await fixture(t);
+  const indexPath = path.join(stagingDir, "staging-index.json");
+  const snapshotId = "9555e8555c62dcfd";
+  const staged = path.join(stagingDir, snapshotId + ".mp4");
+  await writeFile(staged, "hello");
+  await writeFile(indexPath, JSON.stringify({ schemaVersion: 2 }));
+  // Existing names can be opened and replaced, but enumeration is denied.
+  await chmod(stagingDir, 0o300);
+  try {
+    await client.callRaw("staging.projectPaths", [{ stagingDir }]);
+    assert.equal(JSON.parse(await readFile(indexPath, "utf8")).recoveryRequired, true);
+  } finally {
+    await chmod(stagingDir, 0o700);
+  }
+  await client.callRaw("staging.maintain", [{ stagingDir, archives: [] }]);
+  const index = JSON.parse(await readFile(indexPath, "utf8"));
+  assert.equal(index.recoveryRequired, false);
+  assert.deepEqual(index.recoverySnapshotIds, [snapshotId]);
+  assert.equal(await readFile(staged, "utf8"), "hello");
+});
+
+test("failed staging index commits keep the last committed pins and bytes", {
+  skip: process.platform !== "linux" || process.getuid() === 0,
+}, async t => {
+  const { client, root } = await fixture(t);
+  const stagingDir = path.join(root, "staging");
+  const snapshotId = "9555e8555c62dcfd";
+  const owner = { stagingDir, projectGuid: "11111111-1111-4111-8111-111111111111" };
+  await client.callRaw("staging.register", [{ ...owner, snapshotId }]);
+  const staged = path.join(stagingDir, snapshotId);
+  await writeFile(staged, "hello");
+  const indexPath = path.join(stagingDir, "staging-index.json");
+  const before = await readFile(indexPath);
+  await chmod(stagingDir, 0o500);
+  try {
+    await assert.rejects(client.callRaw("staging.reconcile", [{ ...owner, pins: [] }]));
+  } finally {
+    await chmod(stagingDir, 0o700);
+  }
+  assert.deepEqual(await readFile(indexPath), before);
+  await client.deleteStagedSnapshots({ stagingDir, snapshotIds: [snapshotId] });
+  assert.equal(await readFile(staged, "utf8"), "hello");
+  await client.callRaw("staging.reconcile", [{ ...owner, pins: [] }]);
+  assert.deepEqual(await readdir(stagingDir), ["staging-index.json"]);
 });
 
 test("media batches retain queue order, Node timestamps and XXH3 preflight decisions without opening SQLite", async t => {

@@ -28,6 +28,11 @@ test("the worker can only request approved media operations in the host staging 
   assert.deepEqual(request.mock.calls[1].arguments.slice(0, 2), [
     "staging.delete", [{ stagingDir: root(), snapshotIds, removeProbes: false }],
   ]);
+  for (const action of ["staging.register", "staging.reconcile", "staging.projectPaths", "staging.maintain", "staging.releaseUnsaved"]) {
+    await client.handleWorkerRequest(action, { stagingDir: "/elsewhere" }, root);
+    assert.deepEqual(request.mock.calls.at(-1).arguments.slice(0, 2), [action, [{ stagingDir: root() }]]);
+  }
+  assert.throws(() => client.handleWorkerRequest("staging.unknown", {}, root), /Unknown worker host request/);
   assert.throws(() => client.handleWorkerRequest("close", {}, root), /Unknown worker host request/);
 });
 

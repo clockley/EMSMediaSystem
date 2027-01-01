@@ -5,8 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
-import { hostedWorker } from "./fixtures/project-worker.mjs";
-import { autosaveStagingGuid, normalizeProjectGuid, StagingIndex } from "../src/main-process/staging-index.mjs";
+import { hostedWorker, readStagingIndex } from "./fixtures/project-worker.mjs";
+import { autosaveStagingGuid, normalizeProjectGuid, normalizeSnapshotId } from "../src/main-process/staging-index.mjs";
+import { baselineFileHashFields } from "../src/shared/media-file-hash.mjs";
 import { writeAutosaveChunks } from "../src/shared/autosave-stream.mjs";
 import { readEmprojProjectGuid } from "../src/main-process/emproj.mjs";
 
@@ -47,7 +48,7 @@ test("concurrent staging probes share a request and retry after a service failur
   assert.equal(probe.mock.callCount(), 2);
 });
 
-test("hosted staging registers only successful snapshots and sends one deletion after the last owner releases them", async t => {
+test("hosted staging registers only successful snapshots and deletes them after the last owner releases them", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-hosted-staging-"));
   const stagingDir = path.join(root, "staging");
   const { client, mediaLibrary } = hostedWorker(t, stagingDir);
@@ -70,6 +71,9 @@ test("hosted staging registers only successful snapshots and sends one deletion 
   assert.equal(restored.stagedPath, staged);
   assert.equal(restored.info.size, 5);
   assert.equal(restored.info.mtimeMs, (await stat(staged)).mtimeMs);
+  const shared = (await readStagingIndex(stagingDir)).snapshots[snapshotId];
+  assert.equal(shared.refCount, 2);
+  assert.deepEqual(shared.projectGuids, [owner.projectGuid, second.projectGuid].sort());
   const previousSnapshotId = "0123456789abcdef";
   const previousPath = path.join(stagingDir, previousSnapshotId + ".mp4");
   await writeFile(previousPath, "earlier");
@@ -78,7 +82,7 @@ test("hosted staging registers only successful snapshots and sends one deletion 
     ...second, queue: [{ path: sourcePath, liveSource }], detectProtected: true,
   });
   await client.call("reconcileStagingForProject", { ...owner, queue: [] });
-  const index = await new StagingIndex(stagingDir).load();
+  const index = await readStagingIndex(stagingDir);
   for (const id of [snapshotId, previousSnapshotId]) {
     assert.deepEqual(index.snapshots[id].protectedBy, [second.projectGuid]);
   }
@@ -87,17 +91,18 @@ test("hosted staging registers only successful snapshots and sends one deletion 
   await assert.rejects(stat(staged), { code: "ENOENT" });
   await assert.rejects(stat(previousPath), { code: "ENOENT" });
   assert.deepEqual(requests.mock.calls.map(call => call.arguments[1]), [
-    "staging.ensure", "staging.stat", "staging.ensure", "staging.stat", "media.baselines", "staging.delete",
+    "staging.ensure", "staging.stat", "staging.ensure", "staging.stat",
+    "staging.reconcile", "staging.reconcile", "staging.reconcile",
   ]);
-  assert.deepEqual(requests.mock.calls.at(-1).arguments[2][0].snapshotIds, [previousSnapshotId, snapshotId]);
+  assert.deepEqual((await readStagingIndex(stagingDir)).snapshots, {});
 });
 
-test("staging checks each original once and protects conflicting pins or failed reads", async t => {
+test("staging reconciles conflicting pins and failed reads in a single sidecar request", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-check-originals-"));
   const stagingDir = path.join(root, "staging");
   const { client, mediaLibrary } = hostedWorker(t, stagingDir);
   t.after(() => rm(root, { recursive: true, force: true }));
-  const batches = t.mock.method(mediaLibrary, "computeMediaBaselines");
+  const requests = t.mock.method(mediaLibrary, "requestSession");
   const original = path.join(root, "song.wav");
   const missing = path.join(root, "missing.wav");
   await writeFile(original, "hello");
@@ -113,24 +118,176 @@ test("staging checks each original once and protects conflicting pins or failed 
     queue: [cue(original, current), cue(original, older, current), cue(missing, offline)],
   };
   await client.call("reconcileStagingForProject", request);
-  assert.equal(batches.mock.callCount(), 1);
-  assert.deepEqual(batches.mock.calls[0].arguments[0].map(entry => entry.path), [original, missing]);
-  const { snapshots } = await new StagingIndex(stagingDir).load();
+  assert.deepEqual(requests.mock.calls.map(call => call.arguments[1]), ["staging.reconcile"]);
+  const { snapshots } = await readStagingIndex(stagingDir);
   assert.deepEqual(snapshots[current].protectedBy, []);
   assert.deepEqual(snapshots[older].protectedBy, [projectGuid]);
   assert.deepEqual(snapshots[offline].protectedBy, [projectGuid]);
 
-  batches.mock.mockImplementationOnce(() => { throw new Error("sidecar stopped"); });
+  await rm(original);
   await client.call("reconcileStagingForProject", request);
-  const after = await new StagingIndex(stagingDir).load();
+  const after = await readStagingIndex(stagingDir);
   assert.deepEqual(after.snapshots[current].protectedBy, [projectGuid]);
 });
 
-test("startup never sends snapshots held for recovery to the sidecar for deletion", async t => {
+test("replacing a project at the same path transfers shared snapshots before cleanup", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-staging-transfer-"));
+  const stagingDir = path.join(root, "staging");
+  const { client } = hostedWorker(t, stagingDir);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const projectPath = path.join(root, "service.emproj");
+  const old = randomUUID(), replacement = randomUUID();
+  const shared = "0123456789abcdef", released = "fedcba9876543210";
+  const cue = snapshotId => ({ liveSource: { mode: "linked", strategy: "snapshot", stagingTier: "full", snapshotId } });
+  await client.call("reconcileStagingForProject", {
+    projectPath, projectGuid: old, queue: [cue(shared), cue(released)], protectedSnapshotIds: [shared],
+  });
+  await writeFile(path.join(stagingDir, shared), "shared");
+  await writeFile(path.join(stagingDir, released), "old");
+  await client.call("reconcileStagingForProject", {
+    projectPath, projectGuid: replacement, replaceAtPath: true, queue: [cue(shared)],
+  });
+  const index = await readStagingIndex(stagingDir);
+  assert.deepEqual(Object.keys(index.projects), [replacement]);
+  assert.deepEqual(index.snapshots[shared].projectGuids, [replacement]);
+  assert.deepEqual(index.snapshots[shared].protectedBy, []);
+  assert.equal(await readFile(path.join(stagingDir, shared), "utf8"), "shared");
+  await assert.rejects(stat(path.join(stagingDir, released)), { code: "ENOENT" });
+});
+
+async function stagedProject(t) {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-staged-project-"));
+  const stagingDir = path.join(root, "staging");
+  const { client, mediaLibrary } = hostedWorker(t, stagingDir);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, "clip.mp4");
+  const projectPath = path.join(root, "service.emproj");
+  const autosavePath = path.join(root, "recovery.emproj");
+  const projectGuid = randomUUID();
+  const snapshotId = "9555e8555c62dcfd";
+  const queue = [{ path: sourcePath, liveSource: { mode: "linked", strategy: "snapshot", stagingTier: "full", snapshotId } }];
+  await writeFile(sourcePath, "hello");
+  const staged = await client.call("ensureStagedMediaFile", { projectGuid, projectPath: "", sourcePath, snapshotId });
+  const save = (file, guid, mediaQueue) => client.call("saveEmprojSnapshot", {
+    projectPath: file, snapshot: { projectGuid: guid, mediaQueue }, options: { autosave: file === autosavePath },
+  });
+  return { client, mediaLibrary, stagingDir, sourcePath, projectPath, autosavePath, projectGuid, snapshotId, queue, staged, save };
+}
+
+test("a failed quit RPC keeps the only pin until startup can verify the unindexed autosave", async t => {
+  const { client, mediaLibrary, stagingDir, sourcePath, autosavePath, projectGuid, snapshotId, queue, staged, save } =
+    await stagedProject(t);
+  await save(autosavePath, projectGuid, queue);
+  await rm(sourcePath);
+  const call = t.mock.method(mediaLibrary, "callRaw");
+  call.mock.mockImplementationOnce(async () => {
+    mediaLibrary.stop();
+    throw new Error("interrupted staging RPC");
+  });
+  await assert.rejects(client.call("cleanupMediaStagingDir", { autosavePath }), /interrupted staging RPC/);
+  assert.equal(call.mock.callCount(), 1);
+  assert.equal((await readStagingIndex(stagingDir)).projects[projectGuid].unsaved, true);
+  assert.equal(await readFile(staged, "utf8"), "hello");
+
+  await client.close();
+  const archive = await readFile(autosavePath);
+  await writeFile(autosavePath, "temporarily unreadable");
+  await client.call("maintainMediaStagingIndexOnStartup", { autosavePath });
+  assert.equal((await readStagingIndex(stagingDir)).projects[projectGuid].unsaved, true);
+  await writeFile(autosavePath, archive);
+  await client.call("maintainMediaStagingIndexOnStartup", { autosavePath });
+  const index = await readStagingIndex(stagingDir);
+  const slot = autosaveStagingGuid(autosavePath);
+  assert.deepEqual(index.snapshots[snapshotId].projectGuids, [slot]);
+  assert.equal(index.projects[slot].archiveGuid, projectGuid);
+  assert.equal(await readFile(staged, "utf8"), "hello");
+  await save(autosavePath, projectGuid, []);
+  await client.call("cleanupMediaStagingDir", { autosavePath });
+  await assert.rejects(stat(staged), { code: "ENOENT" });
+});
+
+test("quit transfers the only copy from an autosave to a named archive in one commit", async t => {
+  const { client, stagingDir, projectPath, sourcePath, autosavePath, projectGuid, snapshotId, queue, staged, save } =
+    await stagedProject(t);
+  await client.call("reconcileStagingForProject", { projectGuid, projectPath: autosavePath, autosave: true, queue });
+  await client.call("reconcileStagingForProject", { projectGuid, projectPath: "", queue: [] });
+  await save(autosavePath, projectGuid, []);
+  await save(projectPath, projectGuid, queue);
+  await rm(sourcePath);
+  await client.call("cleanupMediaStagingDir", { projectGuid, projectPath, autosavePath });
+  const index = await readStagingIndex(stagingDir);
+  assert.deepEqual(index.snapshots[snapshotId].projectGuids, [projectGuid]);
+  assert.deepEqual(index.snapshots[snapshotId].protectedBy, [projectGuid]);
+  assert.equal(await readFile(staged, "utf8"), "hello");
+});
+
+test("startup transfers playback and rollback pins to a replacement archive before sweeping", async t => {
+  const { client, mediaLibrary, stagingDir, projectPath, sourcePath, projectGuid, snapshotId, queue, staged, save } =
+    await stagedProject(t);
+  const previousSnapshotId = "0123456789abcdef";
+  const obsolete = "fedcba9876543210";
+  queue[0].liveSource.previousSnapshotId = previousSnapshotId;
+  await client.call("reconcileStagingForProject", {
+    projectGuid, projectPath, queue: [...queue, { liveSource: { ...queue[0].liveSource, snapshotId: obsolete } }],
+  });
+  await writeFile(path.join(stagingDir, previousSnapshotId), "rollback");
+  await writeFile(path.join(stagingDir, obsolete), "obsolete");
+  const replacement = randomUUID();
+  await save(projectPath, replacement, queue);
+  await rm(sourcePath);
+  await client.close();
+  mediaLibrary.stop();
+  await client.call("maintainMediaStagingIndexOnStartup", { autosavePath: "" });
+  const index = await readStagingIndex(stagingDir);
+  assert.deepEqual(Object.keys(index.projects), [replacement]);
+  assert.deepEqual(index.projects[replacement].snapshotIds, [previousSnapshotId, snapshotId]);
+  assert.equal(await readFile(staged, "utf8"), "hello");
+  assert.equal(await readFile(path.join(stagingDir, previousSnapshotId), "utf8"), "rollback");
+  await assert.rejects(stat(path.join(stagingDir, obsolete)), { code: "ENOENT" });
+});
+
+test("a pin finishing after Save As preserves the saved path in the index and quit list", async t => {
+  const { client, mediaLibrary, stagingDir, projectPath, sourcePath, projectGuid, snapshotId, queue, staged, save } =
+    await stagedProject(t);
+  const lateSource = sourcePath + ".wav";
+  await writeFile(lateSource, "later");
+  const hashing = Promise.withResolvers(), resume = Promise.withResolvers();
+  const context = {
+    console, mainWorker: client, activeProjectPath: "", activeProjectGuid: projectGuid,
+    isRemoteMediaPath: () => false, isVirtualMediaPath: () => false, localFileSystemPathFromMediaPath: p => p,
+    normalizeProjectGuid, normalizeSnapshotId, baselineFileHashFields, startMediaStagingMaintenanceOnStartup: () => {},
+    getItemMediaStagingCapability: async () => ({ tier: "full", stagingDir }),
+    mediaLibrary: { async computeMediaVersion(file) {
+      hashing.resolve();
+      await resume.promise;
+      return mediaLibrary.computeMediaVersion(file);
+    } },
+  };
+  const handlers = main.slice(main.indexOf("async function ensureStagedMediaFile("),
+    main.indexOf("async function resolveStagedMediaPath("));
+  const pin = vm.runInNewContext(handlers + "\npinMediaSource", context);
+  const pending = pin({ path: lateSource });
+  await hashing.promise;
+  await save(projectPath, projectGuid, queue);
+  context.activeProjectPath = projectPath;
+  await client.call("reconcileStagingForProject", { projectGuid, projectPath, queue, replaceAtPath: true });
+  resume.resolve();
+  const late = await pending;
+  const saved = (await readStagingIndex(stagingDir)).projects[projectGuid];
+  assert.equal(saved.path, projectPath);
+  assert.equal(saved.unsaved, undefined);
+  assert.deepEqual(saved.snapshotIds, [snapshotId, late.liveSource.snapshotId].sort());
+  await rm(sourcePath);
+  await client.call("cleanupMediaStagingDir", {});
+  assert.deepEqual((await readStagingIndex(stagingDir)).projects[projectGuid].snapshotIds, [snapshotId]);
+  await assert.rejects(stat(late.resolvedPath), { code: "ENOENT" });
+  assert.equal(await readFile(staged, "utf8"), "hello");
+});
+
+test("startup preserves recovery holds across sidecar restart while collecting new orphans", async t => {
   const stagingDir = await mkdtemp(path.join(os.tmpdir(), "ems-held-snapshots-"));
   const { client, mediaLibrary } = hostedWorker(t, stagingDir);
   t.after(() => rm(stagingDir, { recursive: true, force: true }));
-  const deletions = t.mock.method(mediaLibrary, "deleteStagedSnapshots");
   const held = "0123456789abcdef";
   const orphan = "fedcba9876543210";
   const saved = path.join(stagingDir, held + ".mp4");
@@ -140,10 +297,11 @@ test("startup never sends snapshots held for recovery to the sidecar for deletio
   await writeFile(path.join(stagingDir, "staging-index.json"), "{broken");
   await client.call("maintainMediaStagingIndexOnStartup", { stagingDir });
   await client.close();
+  mediaLibrary.stop();
   await writeFile(stale, "unreferenced");
   await writeFile(probe, "probe");
   await client.call("maintainMediaStagingIndexOnStartup", { stagingDir });
-  assert.deepEqual(deletions.mock.calls.map(call => call.arguments[0].snapshotIds), [[], [orphan]]);
+  assert.deepEqual((await readStagingIndex(stagingDir)).recoverySnapshotIds, [held]);
   assert.equal(await readFile(saved, "utf8"), "recover me");
   await assert.rejects(stat(stale), { code: "ENOENT" });
   await assert.rejects(stat(probe), { code: "ENOENT" });
@@ -224,10 +382,9 @@ test("production autosaves retain saved working pins through removal, quit, and 
   await client.close();
   await client.call("maintainMediaStagingIndexOnStartup", { stagingDir });
   assert.deepEqual(await readFile(staged), originalAudio);
-  const index = new StagingIndex(stagingDir);
-  await index.load();
-  assert.equal(index.index.projects[guid].path, projectPath);
-  assert.deepEqual(index.index.projects[guid].snapshotIds, [pin]);
+  const index = await readStagingIndex(stagingDir);
+  assert.equal(index.projects[guid].path, projectPath);
+  assert.deepEqual(index.projects[guid].snapshotIds, [pin]);
 
   // Once the named archive also releases the pin, it is no longer retained.
   await api.handleWriteProjectFile(null, { filePath: projectPath, data: JSON.stringify({ ...state, mediaQueue: [] }), mode: "working" });
@@ -238,17 +395,28 @@ test("autosave staging owners survive reload and are swept using the archive GUI
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-autosave-owner-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const autosavePath = path.join(root, "autosave.emproj");
-  await writeFile(autosavePath, "archive placeholder");
+  const { client, mediaLibrary } = hostedWorker(t, root);
   const archiveGuid = randomUUID();
   const owner = autosaveStagingGuid(autosavePath);
   const pin = "0123456789abcdef";
-  const index = new StagingIndex(root);
-  await index.reconcileProject({ projectGuid: owner, archiveGuid, projectPath: autosavePath, snapshotIds: [pin] });
-  const reloaded = new StagingIndex(root);
-  await reloaded.load();
-  assert.deepEqual(await reloaded.sweepGhostProjects(async () => archiveGuid), []);
-  assert.deepEqual(reloaded.index.projects[owner].snapshotIds, [pin]);
-  assert.deepEqual(await reloaded.sweepGhostProjects(async () => randomUUID()), [pin]);
+  const queue = [{ liveSource: { mode: "linked", strategy: "snapshot", stagingTier: "full", snapshotId: pin } }];
+  const save = projectGuid => client.call("saveEmprojSnapshot", {
+    projectPath: autosavePath, snapshot: { projectGuid, mediaQueue: [] },
+  });
+  await save(archiveGuid);
+  await client.call("reconcileStagingForProject", {
+    projectGuid: archiveGuid, projectPath: autosavePath, queue, autosave: true, stagingDir: root,
+  });
+  await writeFile(path.join(root, pin), "snapshot");
+  mediaLibrary.stop();
+  await client.call("maintainMediaStagingIndexOnStartup", { stagingDir: root });
+  const index = await readStagingIndex(root);
+  assert.equal(index.projects[owner].archiveGuid, archiveGuid);
+  assert.deepEqual(index.projects[owner].snapshotIds, [pin]);
+  await save(randomUUID());
+  await client.call("maintainMediaStagingIndexOnStartup", { stagingDir: root });
+  assert.deepEqual((await readStagingIndex(root)).projects, {});
+  await assert.rejects(stat(path.join(root, pin)), { code: "ENOENT" });
 });
 
 test("recovery-only pins survive quit and restart, then release when the autosave slot is replaced", async t => {
@@ -318,7 +486,7 @@ test("quit reconciles the autosave, active and earlier projects without an extra
   });
   await quit();
   await assert.rejects(stat(staged), { code: "ENOENT" });
-  assert.deepEqual((await new StagingIndex(stagingDir).load()).projects, {});
+  assert.deepEqual((await readStagingIndex(stagingDir)).projects, {});
 });
 
 test("quit retains pins when a named archive is unreadable or replaced by another project", async t => {
@@ -338,6 +506,6 @@ test("quit retains pins when a named archive is unreadable or replaced by anothe
     });
   }
   await client.call("cleanupMediaStagingDir", { stagingDir });
-  const index = await new StagingIndex(stagingDir).load();
+  const index = await readStagingIndex(stagingDir);
   assert.deepEqual(index.snapshots[pin].projectGuids, owners.sort());
 });

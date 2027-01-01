@@ -5096,17 +5096,6 @@ function projectWriterAppInfo() {
   };
 }
 
-async function reconcileStagingFromSnapshot(snapshot, opts = {}) {
-  const projectGuid = projectGuidFromSnapshot(snapshot);
-  if (!projectGuid) return;
-  await reconcileStagingForProject({
-    projectGuid,
-    projectPath: typeof snapshot?.projectPath === "string" ? snapshot.projectPath : "",
-    queue: Array.isArray(snapshot?.mediaQueue) ? snapshot.mediaQueue : [],
-    detectProtected: opts.detectProtected === true,
-  });
-}
-
 async function cleanupPendingProjectLoad(pending) {
   if (!pending?.snapshot) return;
   await cleanupExtractedProjectMediaOffThread(pending.snapshot).catch((error) => {
@@ -5176,9 +5165,10 @@ async function handleCommitProjectFileOpen(event, payload = {}) {
   pendingProjectLoadsBySender.delete(senderId);
 
   const previousSnapshot = activeProjectSnapshot;
+  const projectGuid = projectGuidFromSnapshot(pending.snapshot);
   activeProjectSnapshot = pending.snapshot;
   activeProjectPath = pending.filePath;
-  activeProjectGuid = projectGuidFromSnapshot(pending.snapshot);
+  activeProjectGuid = projectGuid;
 
   if (previousSnapshot && previousSnapshot !== pending.snapshot) {
     await cleanupExtractedProjectMediaOffThread(previousSnapshot).catch((error) => {
@@ -5186,12 +5176,15 @@ async function handleCommitProjectFileOpen(event, payload = {}) {
     });
   }
   try {
-    await mainWorker.call("removeProjectsAtPathExcept", {
-      projectPath: pending.filePath,
-      activeProjectGuid,
-      stagingDir: mediaStagingDir(),
-    });
-    await reconcileStagingFromSnapshot(pending.snapshot, { detectProtected: false });
+    if (projectGuid) {
+      await reconcileStagingForProject({
+        projectGuid,
+        projectPath: pending.filePath,
+        queue: pending.snapshot.mediaQueue,
+        detectProtected: false,
+        replaceAtPath: true,
+      });
+    }
   } catch (error) {
     console.error("Failed to reconcile staging after opening a project:", error);
   }
@@ -5247,17 +5240,13 @@ async function handleWriteProjectFile(event, payload) {
     activeProjectPath = filePath;
     activeProjectGuid = projectGuid;
     try {
-      await mainWorker.call("removeProjectsAtPathExcept", {
-        projectPath: filePath,
-        activeProjectGuid,
-        stagingDir: mediaStagingDir(),
-      });
       if (activeProjectGuid) {
         await reconcileStagingForProject({
           projectGuid: activeProjectGuid,
           projectPath: filePath,
           queue: data ? result.mediaQueue : snapshot.mediaQueue,
           detectProtected: false,
+          replaceAtPath: true,
         });
       }
     } catch (error) {
@@ -5463,7 +5452,6 @@ async function registerSessionStagedSnapshot(projectGuid, projectPath, snapshotI
       ? projectPath || activeProjectPath
       : "",
     snapshotId: id,
-    stagingDir: mediaStagingDir(),
     activeProjectGuid,
   });
 }
@@ -5504,21 +5492,21 @@ function startMediaStagingMaintenanceOnStartup() {
 }
 
 async function maintainMediaStagingIndexOnStartup() {
+  // A prior quit may have written an archive but failed to commit its pins.
   await mainWorker.call("maintainMediaStagingIndexOnStartup", {
-    stagingDir: mediaStagingDir(),
+    autosavePath: autosaveProjectPathFromSettings(),
+    lastOpenedProjectPath: settings.getSync("lastOpenedProjectPath"),
   });
 }
 
-/**
- * Reconcile one project's queue refs in the utilityProcess worker. Staged files
- * are deleted only after the index confirms no project guid still references the snapshot.
- */
+/** Send the project's linked pins to the media sidecar through the project worker. */
 async function reconcileStagingForProject({
   projectGuid,
   projectPath,
   queue,
   protectedSnapshotIds,
   detectProtected = true,
+  replaceAtPath = false,
 }) {
   startMediaStagingMaintenanceOnStartup();
   await mainWorker.call("reconcileStagingForProject", {
@@ -5529,7 +5517,7 @@ async function reconcileStagingForProject({
     queue: normalizeQueueForWorkerStaging(queue),
     protectedSnapshotIds,
     detectProtected,
-    stagingDir: mediaStagingDir(),
+    replaceAtPath,
     activeProjectGuid,
   });
 }
@@ -5541,7 +5529,6 @@ async function cleanupMediaStagingDir() {
       projectPath: activeProjectPath,
       projectGuid: activeProjectGuid,
       autosavePath: autosaveProjectPathFromSettings(),
-      stagingDir: mediaStagingDir(),
     });
   } catch (err) {
     console.error("Failed to reconcile media staging files on quit:", err);
@@ -5786,7 +5773,7 @@ async function pinMediaSource(payload = {}) {
   }
 
   // A full pin can play even if its original is offline. Verification and
-  // registration share the worker's staging queue with cleanup.
+  // registration share one sidecar request, ordered with cleanup.
   let sessionCapability;
   if (existingSnapshotId && previousLiveSource.stagingTier === "full") {
     sessionCapability = await getSessionMediaStagingCapability();

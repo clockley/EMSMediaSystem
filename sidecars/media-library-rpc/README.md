@@ -1,6 +1,6 @@
 # Media library RPC
 
-Electron starts one self-contained F# service for the local library, queue watches, media checks, staging, file hashes and posters. Main owns the RPC client and supplies it to the queue watcher. The project worker requires a host request handler for hashing, baseline checks and staging. Main supplies the staging directory for each request.
+Electron starts one self-contained F# service for the local library, queue watches, media checks, staging, file hashes and posters. Main owns the RPC client and supplies it to the queue watcher. The project worker requires a host request handler for hashing and staging. Main supplies the staging directory for each request.
 
 Existing SQLite databases, item IDs and XXH3-64 digests remain compatible. The first rescan refreshes old thumbnail keys. New keys include the file's change time when available so edits that preserve size and modification time can invalidate cached images.
 
@@ -19,19 +19,24 @@ node --test sidecars/media-library-rpc/tests/*.test.mjs
 ## Media checks
 
 - `media.pathsExist` returns one boolean per local path in input order. It checks live regular files without hashing or opening SQLite. Main handles remote and invalid paths, resolves URLs and sends each local path once. The renderer receives the original paths, including duplicates. Autosave recovery uses the same batch check for extracted media and retains the recovery slot if the service fails.
-- `media.baselines` and `media.preflight` take a batch of entries or items and return results in input order. Electron resolves `ems-media://` and `file://` URLs and keeps the original path in the result. These calls work without initializing SQLite. Repeated cues for the same file version share a hash within a batch. The project worker sends distinct originals in one baseline batch and retains protection for pins it cannot verify.
+- `media.baselines` and `media.preflight` take a batch of entries or items and return results in input order. Electron resolves `ems-media://` and `file://` URLs and keeps the original path in the result. These calls work without initializing SQLite. Repeated cues for the same file version share a hash within a batch.
 - Hashes used by media checks, relink and `hash.file` require the same file identity before and after reading. Preflight checks the path again once if the read fails or the source changes. With `includeMetadata`, `hash.file` returns the digest and metadata from the same file version.
 - `media.relink` checks SQLite for matching filenames when a complete source scan covers the chosen folder. Directory timestamps and watch events guard against missing new duplicates. A partial index, hidden subtree, unsupported extension or name outside SQLite's ASCII case folding triggers a parallel walk. Both routes verify live metadata and any required hash. Ties remain unresolved.
 - A caller that sets `reportProgress` receives `media.relink.progress` notifications with the request ID and `scannedFiles`. An indexed search reports zero files walked. The client sends `$/cancelRequest` for the same ID if the requesting window closes.
 
 ## Staged media
 
-The project worker owns `staging-index.json`, including project references, protection, autosave identity and recovery holds. The following operations share a single worker slot in the sidecar and work before the library database opens.
+The sidecar owns version 1 of `staging-index.json`. All staging operations run in arrival order before or after SQLite opens. The project worker supplies linked queue pins, resolved paths and a separate owner GUID for the autosave slot. Main supplies the staging directory.
+
+The sidecar rebuilds reference counts from project membership and limits protection to current owners. It commits changes by atomically replacing the index before removing files. It caches the last committed index while the path and file identity match. If the index is corrupt or has an unsupported schema, the sidecar backs it up and holds the snapshot IDs found on disk. A failed inventory blocks deletion until it succeeds. Registering a recovered pin returns it to normal reference counting.
 
 - `staging.stat` returns the path, size and modification time of a valid snapshot, or null if absent or mismatched. On first reuse the sidecar checks the staged bytes against the filename. It caches up to 4,096 verified file identities so unchanged snapshots can skip subsequent hashes. This requires no access to the original.
-- `staging.ensure` verifies an existing file or copies to a temporary file in the staging directory. It hashes the copy and publishes it only when the digest matches the requested filename. If a competing publisher creates the destination first, its file must also pass verification. The worker registers the pin after success.
+- `staging.ensure` verifies an existing file or copies to a temporary file in the staging directory. It hashes the copy and publishes it only when the digest matches the requested filename. If a competing publisher creates the destination first, its file must also pass verification. When supplied with a project GUID, both `staging.ensure` and `staging.stat` register a verified snapshot before completing the request.
 - `staging.probe` exercises the same copy operation as staging. Linux tries a reflink, then an in-kernel copy, with a streamed copy as the fallback. Electron retains the platform, filesystem and same-device checks.
-- `staging.delete` scans the top level once for all extensions of the supplied snapshot IDs. The worker can also request removal of stale probe files. The sidecar never edits the index or decides which IDs to release.
+- `staging.register` adds an existing pin, including a rollback pin. Registration preserves a saved owner's path even if the request began before Save As. `staging.reconcile` replaces one owner's queue. On open or save it can transfer ownership at a path in the same commit. When checking protection, it hashes each distinct local original once and protects both current and previous pins on a mismatch or failed read.
+- `staging.projectPaths` lists indexed archives. On startup the worker checks their saved queues along with the configured autosave and last opened project. `staging.maintain` transfers pins to replacement archives before sweeping orphans and stale probes. Unreadable archives retain their owners. If recovery paths cannot be checked, unsaved pins stay in the index.
+- At quit the worker verifies all session archives and the autosave. `staging.releaseUnsaved` applies their queues and releases unsaved owners in one commit. A failed read or failed index write defers cleanup.
+- `staging.delete` checks requested IDs against current owners and recovery holds. All cleanup scans only the top level and handles every extension of an eligible snapshot.
 
 ## Scheduling and overload
 
