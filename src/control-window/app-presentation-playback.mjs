@@ -1256,9 +1256,11 @@ async function loadQueueItemIntoControlWindow(item, opts) {
     opts.startTime >= 0
   ) {
     resumeAt = opts.startTime;
+  } else if (item.cueStartTime > 0) {
+    resumeAt = queueItemCueStartTime(item);
   }
-  // Audio takes pass the scrub target or saved cue explicitly. The preview
-  // clock can keep moving after a drag and may belong to a different item.
+  // Takes pass the captured start explicitly. The main preview can keep
+  // moving or belong to a different item while the new source loads.
   const itemIsAudio = !isImgFile && isQueueItemAudio(item);
   if (preservePreviewSeek && !isImgFile && !itemIsAudio && localVideo) {
     const sameClip = previewShowsSameClipAsPath(item.path);
@@ -1776,16 +1778,14 @@ async function playCurrentQueueItem(opts) {
     return true;
   }
 
-  const projectionVideo = resolveQueuePresentationVideo();
   const requestedProjectionStart =
     queueItemSupportsCueStartTime(item) && Number.isFinite(opts?.startTime)
       ? validMediaStartTime(opts.startTime)
       : queueItemCueStartTime(item);
   const started = await createMediaWindow({
-    startTime:
-      requestedProjectionStart > 0
-        ? requestedProjectionStart
-        : validMediaStartTime(projectionVideo?.currentTime),
+    startTime: requestedProjectionStart,
+    // The cue is a fixed position. Opening the window must not add elapsed time.
+    seekOnly: requestedProjectionStart > 0,
     transitionToken,
   });
   if (!transitionStillOwnsItem()) return false;
@@ -2555,7 +2555,11 @@ async function handleMediaWindowClosed(event, id) {
           throw new Error("Could not start the scheduled audio");
         }
       } else {
-        const started = await createMediaWindow({ transitionToken });
+        const started = await createMediaWindow({
+          transitionToken,
+          startTime: switchStartTime,
+          seekOnly: switchStartTime > 0,
+        });
         if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
         if (!started) throw new Error("Could not start the audience output");
         void syncStageContentFromQueueItem(item).catch(() => {});

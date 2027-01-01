@@ -55,6 +55,7 @@ import {
   configureEmsMediaUrls,
   collectScheduleEmsMediaPaths,
   mediaSourceAsLocalPath,
+  previewPlayheadTime,
   seedEmsMediaUrls,
 } from "../shared/app-media-utils.mjs";
 import { installEmsMediaCrossOriginPolicy } from "../shared/ems-media-url.mjs";
@@ -1055,7 +1056,7 @@ function attachElectronBridge() {
       const index = findQueueIndexByPath(localPath);
       return index >= 0 && queueIndexIsLiveForDisplay(index);
     },
-    showNow: async (localPath, pptxPosition) => {
+    showNow: async (localPath, pptxPosition, previewTime) => {
       let index = findQueueIndexByPath(localPath);
       if (index < 0) {
         applyDroppedMediaPaths([localPath], { preserveWorkspace: true });
@@ -1064,7 +1065,7 @@ function attachElectronBridge() {
       if (index < 0) throw new Error("Media item could not be added to the schedule");
       await releaseOutputHoldsAndGoLiveQueueIndex(
         index,
-        presentationStartTimeForQueueItem(index),
+        normalizedQueueItemCueStartTime(mediaQueue[index], previewTime),
         pptxPosition,
       );
     },
@@ -1151,7 +1152,7 @@ var streamVolume = 1;
 var video = null;
 let previewAudio = null;
 let previewAudioCueIndex = -1;
-let audioPreviewSeek = null;
+let previewSeek = null;
 /**
  * Dedicated <video> overlay used for scrubbing a cued video item without
  * disturbing the main #preview element. Repurposing #preview for cue used
@@ -1791,7 +1792,7 @@ function seekMedia(mediaEl, requestedTime) {
 
 function nextPreviewLoadToken() {
   cancelPendingPptxPreviewLoad();
-  audioPreviewSeek = null;
+  previewSeek = null;
   previewLoadToken += 1;
   return previewLoadToken;
 }
@@ -1958,22 +1959,45 @@ function validMediaStartTime(value) {
   return Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-// Only an operator scrub sets a temporary start. Preview playback can keep
-// moving after the drag, and the saved schedule cue must survive the take.
-function rememberAudioPreviewSeek(item, mediaEl, time) {
-  if (!item || mediaEl === liveAudio) return;
-  if (mediaEl === video && (previewCueIndex >= 0 || isPlaying || isActiveMediaWindow())) return;
-  if (mediaEl === previewAudio || (mediaEl === video && audioOnlyFile) ||
-      mediaElementLoadedAudioOnly(mediaEl, item.path)) {
-    audioPreviewSeek = { item, time };
+function previewMediaForQueueItem(item) {
+  if (!queueItemSupportsCueStartTime(item)) return null;
+  const mediaEl = getPreviewControlMediaElement();
+  if (!mediaEl?.src) return null;
+  if (previewCueIndex >= 0) {
+    // A cue that is still loading can leave the previous clip or live mirror visible.
+    if (mediaQueue[previewCueIndex] !== item || mediaEl === video) return null;
+    if (mediaEl === previewCueVideo && (previewTransportLoadIsPending() || networkPreviewCueLiveEdge)) return null;
+    return mediaEl;
+  }
+  if (activePresentationOwnsPreviewAudio()) return null;
+  // A scrub belongs to the item even if its row moves while the menu is open.
+  const owner = previewSeek?.mediaEl === video && previewSeek.src === video.src
+    ? previewSeek.item
+    : mediaQueue[currentQueueIndex];
+  if (owner !== item) return null;
+  const matchesSource = mediaSourcesMatch(video.src, item.path) ||
+    mediaSourcesMatch(networkPreviewMirrorSource, item.path) ||
+    (mediaSourcesMatch(mediaFile, item.path) && mediaSourcesMatch(video.src, activePreviewResolvedMediaFile));
+  return matchesSource ? video : null;
+}
+
+function rememberPreviewSeek(item, mediaEl, time) {
+  if (mediaEl && mediaEl === previewMediaForQueueItem(item)) {
+    previewSeek = { item, mediaEl, src: mediaEl.src, time };
   }
 }
 
 function presentationStartTimeForQueueItem(index) {
   const item = mediaQueue[index];
-  return audioPreviewSeek && audioPreviewSeek.item === item
-    ? normalizedQueueItemCueStartTime(item, audioPreviewSeek.time)
-    : queueItemCueStartTime(item);
+  const mediaEl = previewMediaForQueueItem(item);
+  if (!mediaEl) return queueItemCueStartTime(item);
+  const scrubbed = previewSeek?.item === item && previewSeek.mediaEl === mediaEl &&
+    previewSeek.src === mediaEl.src;
+  const time = previewPlayheadTime(mediaEl, scrubbed ? previewSeek.time : undefined);
+  // A freshly reset player can still be at zero. An explicit rewind to zero
+  // always overrides the saved cue for this take.
+  if (time === undefined || (time === 0 && !scrubbed)) return queueItemCueStartTime(item);
+  return normalizedQueueItemCueStartTime(item, time);
 }
 
 function isLikelyVideoItem(filePath) {
@@ -2404,7 +2428,7 @@ function updateQueueItemCueStartDisplay(index) {
 
 function setCueStartTime(index, start, opts = {}) {
   if (index < 0 || index >= mediaQueue.length) return false;
-  if (audioPreviewSeek?.item === mediaQueue[index]) audioPreviewSeek = null;
+  if (previewSeek?.item === mediaQueue[index]) previewSeek = null;
   const render = opts?.render !== false;
   if (!queueItemSupportsCueStartTime(mediaQueue[index])) {
     if (clearUnsupportedQueueItemCueStartTime(mediaQueue[index])) {
@@ -2422,6 +2446,10 @@ function setCueStartTime(index, start, opts = {}) {
       ? mediaQueue[index].duration
       : 0;
   const safe = clampQueueStartTime(start, itemDuration);
+  if (opts.seekPreview) {
+    const preview = previewMediaForQueueItem(mediaQueue[index]);
+    if (preview) void seekMedia(preview, safe);
+  }
   const prev = Number.isFinite(mediaQueue[index].cueStartTime) ? mediaQueue[index].cueStartTime : 0;
   if (Math.abs(prev - safe) < 0.001) return false;
   mediaQueue[index].cueStartTime = safe;
@@ -3993,7 +4021,7 @@ export {
   playbackStateSyncGeneration,
   playbackTraceEnabled,
   presentationStartTimeForQueueItem,
-  rememberAudioPreviewSeek,
+  rememberPreviewSeek,
   previewForwardingSuppressionDepth,
   projectionPlaybackStartupPending,
   queueStartIndexForPresent,

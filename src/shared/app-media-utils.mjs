@@ -655,6 +655,17 @@ export function clampQueueStartTime(time, duration) {
   return time;
 }
 
+/** Read the position before a take replaces the preview source. */
+export function previewPlayheadTime(mediaEl, seekTarget) {
+  if (!mediaEl || mediaEl.readyState === 0 || mediaEl.error) return undefined;
+  if (mediaEl.seeking && Number.isFinite(seekTarget)) return seekTarget;
+  const time = mediaEl.currentTime;
+  if (!Number.isFinite(time) || time < 0) return undefined;
+  // Chromium can report ended for a paused audio cue well before its end.
+  if (mediaEl.ended && time >= mediaEl.duration) return undefined;
+  return time;
+}
+
 export function classifyQueueMediaType(filePath) {
   if (typeof filePath === "string" && filePath.startsWith(bibleUriPrefix)) return "bible";
   if (typeof filePath === "string" && filePath.startsWith(songUriPrefix)) return "song";

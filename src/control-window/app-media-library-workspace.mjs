@@ -1,4 +1,5 @@
 import { emsThumbnailUrlFromMediaUrl } from "../shared/ems-media-url.mjs";
+import { previewPlayheadTime } from "../shared/app-media-utils.mjs";
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { MEDIA_AVAILABILITY } from "../shared/media-library-contract.mjs";
 import {
@@ -1561,7 +1562,10 @@ async function showItemNow(item = selectedItem()) {
       if (!position || playback !== presentationViewer) return;
       pptxPosition = { filePath: item.localPath, ...position };
     }
-    await bridge.showNow?.(item.localPath, pptxPosition);
+    const preview = state.previewItem?.id === item.id && state.previewItem.localPath === item.localPath
+      ? element("mediaLibraryPreview")?.querySelector("video, audio")
+      : null;
+    await bridge.showNow?.(item.localPath, pptxPosition, previewPlayheadTime(preview));
     await bridge.invoke("media-library:record-activity", {
       itemId: item.id,
       actionKind: "applied",

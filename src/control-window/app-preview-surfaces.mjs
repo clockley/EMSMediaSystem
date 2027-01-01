@@ -402,6 +402,9 @@ async function restoreStagedPreviewPlayback(
     setSharedRendererState({ activePreviewResolvedMediaFile: resolvedPath });
     const cacheBust = queueItemMediaCacheBust(previewItem);
     handleMediaPlayback(isImgFile, resolvedPath, cacheBust);
+    // Restaging after Stop should show the same saved start as the next take.
+    const savedStart = queueItemCueStartTime(previewItem);
+    if (video && savedStart > 0) video.currentTime = savedStart;
     handleImageDisplay(isImgFile, document.querySelector("img#preview"), resolvedPath, cacheBust);
     if (isImgFile) {
       const audioInfo = document.getElementById("audioPreviewInfo");

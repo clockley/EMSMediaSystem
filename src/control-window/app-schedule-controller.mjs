@@ -794,7 +794,7 @@ function requestQueueItemLive(index) {
     return;
   }
 
-  // Capture the audio scrub before cancelling any outstanding preview load.
+  // Snapshot the playhead before cancelling any outstanding preview load.
   const startTime = presentationStartTimeForQueueItem(index);
   nextPreviewLoadToken();
   lastQueueItemLiveTakeRequest = { item, time: requestTime };
@@ -3127,7 +3127,7 @@ function installQueueStartControls() {
     const start = reset ? 0 : seconds.value !== "" ? seconds.valueAsNumber :
       index === currentCueEditableQueueIndex() ? getPreviewControlMediaElement()?.currentTime : NaN;
     if (!Number.isFinite(start)) return showGnomeToast("Enter a start time in seconds");
-    setCueStartTime(index, start);
+    setCueStartTime(index, start, { seekPreview: true });
     seconds.value = "";
     showGnomeToast("Start set to " + formatCueTime(queueItemCueStartTime(mediaQueue[index])));
   }

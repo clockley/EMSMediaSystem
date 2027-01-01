@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import { clampMediaTime, clampQueueStartTime } from "../src/shared/app-media-utils.mjs";
+import {
+  clampMediaTime, clampQueueStartTime, mediaSourceAsLocalPath, previewPlayheadTime,
+} from "../src/shared/app-media-utils.mjs";
 import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 import { syncPreviewMediaAudioTracks } from "../src/shared/preview-audio-tracks.mjs";
 
 const sourceFiles = await Promise.all([
   "app-renderer.mjs", "app-media-runtime.mjs", "app-presentation-playback.mjs",
   "app-operator-chrome.mjs", "app-logo-hold.mjs", "app-schedule-controller.mjs",
+  "app-preview-surfaces.mjs", "app-media-library-workspace.mjs",
 ].map((name) => readFile(new URL(`../src/control-window/${name}`, import.meta.url), "utf8")));
 
 // Execute complete production functions, without importing the renderer's DOM boot sequence.
@@ -26,6 +29,7 @@ class Element {
     this.listeners = new Map();
     this.currentTime = 0;
     this.duration = 120;
+    this.readyState = 1;
     this.paused = true;
     this.src = "file:///clip.mp4";
     this.volume = 0.8;
@@ -74,13 +78,13 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
   document.querySelector = () => null;
   const state = {
     console, document, window: { setTimeout, clearTimeout }, queueMicrotask,
-    AbortController, performance, clampMediaTime, clampQueueStartTime,
+    AbortController, performance, clampMediaTime, clampQueueStartTime, previewPlayheadTime,
     audienceActive: false, sent: [], pidSeeking: false,
     audiencePlaybackCoordinator: new PlaybackTransitionCoordinator(),
     mediaQueue: [item], currentQueueIndex: 0, previewCueIndex: cue ? 0 : -1,
     previewAudioCueIndex: cue && audio ? 0 : -1,
     previewCueVideoIndex: cue && !audio ? 0 : -1,
-    audioPreviewSeek: null, previewLoadToken: 0,
+    previewSeek: null, previewLoadToken: 0,
     LIVE_COMMANDS: { GO_LIVE: "go-live" },
     pendingQueueSwitchIndex: null, queueSlipstreamTransitionInProgress: false,
     logoHoldStagedPlayback: false,
@@ -121,7 +125,7 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     isFileBackedMediaPath: () => true,
     resolveQueueItemMediaPath: async (entry) => entry.path,
     pathToMediaUrl: (path) => `file://${path}`,
-    normalizeMediaPathForCompare: (path) => path,
+    mediaSourceAsLocalPath,
     queueItemMediaCacheBust: () => "",
     waitForLoadedMetadata: async () => {},
     loopTargetEnabled: () => false,
@@ -140,7 +144,11 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     syncStageContentFromQueueItem: async () => {},
     // Reloading the preview is a real transition boundary: it loses currentTime.
     loadQueueItemIntoControlWindow: async () => { main.load(); },
-    createMediaWindow: async (options) => { state.outputStartTime = options.startTime; return true; },
+    createMediaWindow: async (options) => {
+      state.outputStartTime = options.startTime;
+      state.outputSeekOnly = options.seekOnly;
+      return true;
+    },
     saveMediaFile: () => { state.nextPreviewLoadToken(); state.startTime = 0; main.load(); },
     clearCueAfterTake: () => { state.previewCueIndex = -1; },
     toggleLocalAudioOnlyPlaybackFromControls: async () => false,
@@ -164,12 +172,12 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
   vm.createContext(state);
   const names = [
     "queueItemSupportsCueStartTime", "queueItemCueStartTime", "normalizedQueueItemCueStartTime",
-    "validMediaStartTime", "presentationStartTimeForQueueItem", "rememberAudioPreviewSeek",
+    "validMediaStartTime", "previewMediaForQueueItem", "presentationStartTimeForQueueItem", "rememberPreviewSeek",
     "nextPreviewLoadToken", "liveTakeTarget", "executeLiveCommand",
     "releaseOutputHoldsAndGoLiveQueueIndex", "takeQueueItemLive",
     "currentPreviewCue", "isAudioPreviewCueActive", "isVideoPreviewCueActive",
     "getPreviewControlMediaElement", "queueStartIndexForPresent", "isQueuePresentationActive",
-    "isPreparingSeparateCue",
+    "isPreparingSeparateCue", "activePresentationOwnsPreviewAudio", "mediaSourcesMatch", "normalizeMediaPathForCompare",
     "setCueStartTime", "seekMedia", "previewMediaControlsLiveProjection",
     "setupCustomMediaControls", "runPresentationStart",
     "playMedia", "playCurrentQueueItem", "playAudioOnlyLocally",
@@ -240,7 +248,7 @@ test("a failed direct media start restores preview audio", async () => {
 for (const audio of [false, true]) {
   for (const cue of [false, true]) {
     for (const paused of [false, true]) {
-      test(`${audio ? "audio" : "video"} ${cue ? "dedicated cue" : "main preview"}, ${paused ? "paused" : "playing"}: Take Live uses the ${audio ? "dragged" : "saved"} start`, async () => {
+      test(`${audio ? "audio" : "video"} ${cue ? "dedicated cue" : "main preview"}, ${paused ? "paused" : "playing"}: Take Live uses the current playhead`, async () => {
         const { state, liveAudio, elements, item, controlMedia } = harness({ audio, cue, paused });
         item.cueStartTime = 8;
         elements.get("timeline").value = 31.25;
@@ -248,14 +256,125 @@ for (const audio of [false, true]) {
         await new Promise((resolve) => setImmediate(resolve));
         if (!paused) controlMedia.currentTime += 2;
         await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
-        if (audio) assert.equal(liveAudio.playedAt, 37.5);
-        else assert.equal(state.outputStartTime, 8);
+        assert.equal(audio ? liveAudio.playedAt : state.outputStartTime, paused ? 37.5 : 39.5);
+        if (!audio) assert.equal(state.outputSeekOnly, true);
         assert.equal(item.cueStartTime, 8);
         assert.equal(state.presentationStartTimeForQueueItem(0), 8);
       });
     }
+    test(`Take Live snapshots ${audio ? "audio" : "video"} playback without a scrub in the ${cue ? "cue" : "main"} preview`, async () => {
+      const { state, liveAudio, item, controlMedia } = harness({ audio, cue, paused: false });
+      controlMedia.currentTime = 22.75;
+      const taking = state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+      controlMedia.currentTime = 24;
+      await taking;
+      assert.equal(audio ? liveAudio.playedAt : state.outputStartTime, 22.75);
+      assert.equal(item.cueStartTime, 0);
+    });
   }
 }
+
+test("Take Live uses the cue position while the audience is still playing another clip", async () => {
+  const { state, main, controlMedia, item } = harness({ cue: true });
+  state.mediaQueue.push({ ...item, path: "/on-air.mp4" });
+  state.currentQueueIndex = 1;
+  state.isPlaying = state.isQueuePlaying = state.audienceActive = true;
+  main.currentTime = 62;
+  controlMedia.currentTime = 15.25;
+  state.slipstreamQueueItemAtIndex = async (index, options) => {
+    assert.equal(index, 0);
+    state.outputStartTime = options.startTime;
+    return true;
+  };
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(state.outputStartTime, 15.25);
+  assert.equal(main.currentTime, 62);
+});
+
+test("a paused audio cue can report ended even with the playhead midway through the track", async () => {
+  const { state, controlMedia, liveAudio } = harness({ audio: true, cue: true });
+  controlMedia.currentTime = 13.5;
+  controlMedia.ended = true;
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(liveAudio.playedAt, 13.5);
+});
+
+test("a pending video scrub uses the latest slider target before the decoder catches up", async () => {
+  const { state, controlMedia, elements } = harness();
+  controlMedia.seeking = true;
+  controlMedia.currentTime = 18;
+  state.seekMedia = async () => controlMedia.currentTime;
+  elements.get("timeline").value = 40;
+  elements.get("timeline").emit("input");
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(state.outputStartTime, 48);
+});
+
+test("a rewind to zero survives a stale video clock and Stop restores the saved start", async () => {
+  const { state, main, elements, item } = harness();
+  state.setCueStartTime(0, 4.5, { seekPreview: true });
+  assert.equal(main.currentTime, 4.5);
+  elements.get("timeline").value = 0;
+  elements.get("timeline").emit("input");
+  state.resolveQueuePresentationVideo = () => main;
+  state.loadQueueItemIntoControlWindow = async () => { main.currentTime = 31; };
+  await state.playMedia();
+  assert.equal(state.outputStartTime, 0);
+  assert.equal(item.cueStartTime, 4.5);
+  state.isPlaying = state.isQueuePlaying = false;
+  state.handleMediaPlayback = () => main.load();
+  state.handleImageDisplay = () => {};
+  vm.runInContext(["restoreStagedPreviewPlayback", "isCurrentPreviewLoad"].map(productionFunction).join("\n"), state);
+  await state.restoreStagedPreviewPlayback(false);
+  assert.equal(main.currentTime, 4.5);
+  await state.playMedia();
+  assert.equal(state.outputStartTime, 4.5);
+});
+
+test("a different row, stale source, live mirror or loading cue uses its saved start", () => {
+  const { state, item, main } = harness();
+  const duplicate = { ...item, cueStartTime: 9 };
+  state.mediaQueue.push(duplicate);
+  item.cueStartTime = 7;
+  main.currentTime = 42;
+  assert.equal(state.presentationStartTimeForQueueItem(1), 9);
+  main.src = "file:///previous.mp4";
+  assert.equal(state.presentationStartTimeForQueueItem(0), 7);
+  main.src = "file:///staged.mp4?v=snapshot";
+  state.activePreviewResolvedMediaFile = "/staged.mp4";
+  assert.equal(state.presentationStartTimeForQueueItem(0), 42);
+  state.audienceActive = true;
+  assert.equal(state.presentationStartTimeForQueueItem(0), 7);
+  state.previewCueIndex = state.previewCueVideoIndex = 1;
+  state.previewCueVideo.currentTime = 28;
+  state.previewTransportLoadIsPending = () => true;
+  assert.equal(state.liveTakeTarget().startTime, 9);
+});
+
+test("Browse Media passes the playhead only for the file in its preview", async () => {
+  const item = { id: "clip", localPath: "/clip.mp4" };
+  const preview = new Element();
+  const starts = [];
+  const context = vm.createContext({
+    state: { previewItem: item, selectedId: item.id },
+    canTakeLibraryItemLive: () => true, previewPlayheadTime,
+    element: id => id === "mediaLibraryPreview"
+      ? { querySelector: () => preview }
+      : { hidden: true, setAttribute() {}, removeAttribute() {} },
+    presentationPreviewPath: null,
+    bridge: {
+      showNow: async (path, position, time) => starts.push([path, time]),
+      invoke: async () => {},
+    },
+  });
+  vm.runInContext(productionFunction("showItemNow"), context);
+  preview.currentTime = 10.5;
+  await context.showItemNow(item);
+  await context.showItemNow({ id: "other", localPath: "/other.mp4" });
+  preview.currentTime = 0;
+  await context.showItemNow(item);
+  assert.deepEqual(starts, [["/clip.mp4", 10.5], ["/other.mp4", undefined], ["/clip.mp4", 0]]);
+});
 
 function scheduleMenuHarness() {
   const context = harness({ audio: true });
@@ -405,18 +524,18 @@ test("Set Start and Reset Start supersede a temporary audio position", async () 
     const { state, elements, liveAudio } = harness({ audio: true });
     elements.get("timeline").value = 25;
     elements.get("timeline").emit("input");
-    state.setCueStartTime(0, start);
+    state.setCueStartTime(0, start, { seekPreview: true });
     await state.playMedia();
     assert.equal(liveAudio.playedAt, start);
   }
 });
 
-test("live audio seeks and normal preview playback do not set the next start", async () => {
+test("a temporary preview position and later live audio seeks leave the saved start intact", async () => {
   const { state, item, liveAudio, elements, main } = harness({ audio: true });
   item.cueStartTime = 9;
   main.currentTime = 34;
   await state.playMedia();
-  assert.equal(liveAudio.playedAt, 9);
+  assert.equal(liveAudio.playedAt, 34);
   elements.get("timeline").value = 75;
   elements.get("timeline").emit("input");
   assert.equal(liveAudio.currentTime, 90);
