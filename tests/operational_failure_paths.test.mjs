@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 
 import { stageContentFromPresentation } from "../src/shared/stage-content.mjs";
 

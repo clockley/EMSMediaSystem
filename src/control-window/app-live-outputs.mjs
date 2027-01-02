@@ -39,7 +39,7 @@ import {
   applyBiblePreview, bibleDesignerState, clearLiveBibleText, currentBibleScheduleOutputSize,
   ensureBibleLowerThirdOutput, projectScriptureOverrides, resolvedBibleEntryForItem,
   restoreLiveBibleText, scripturePresentation, sendBibleLowerThirdTextMessage,
-  sendBibleLowerThirdTextToOutput,
+  sendBibleLowerThirdTextToOutput, setBibleLowerThirdLiveCueKey,
 } from "./app-bible-workspace.mjs";
 import {
   syncConfidenceMonitorCarousel, syncStageRendererPreviewCapture,
@@ -76,6 +76,16 @@ import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-she
 
 let lowerThirdUiEnabled = true;
 let stageSessionIdCache = "";
+
+let lastStageCountdownSecond = -1;
+
+function getLastStageCountdownSecond() {
+  return lastStageCountdownSecond;
+}
+
+function setLastStageCountdownSecond(value) {
+  lastStageCountdownSecond = value;
+}
 let navigationStateBeforeStage = NAVIGATION_STATES.MEDIA;
 
 function isBibleLowerThirdFeatureEnabled() {
@@ -362,7 +372,7 @@ async function clearStageWidgetsIfLiveItemChanged(item, nextServiceItem) {
   const owner = item || null;
   if (owner === stageWidgetsOwnerItem && nextServiceItem === (stageContentCache.serviceItem || "")) return;
   stageWidgetsOwnerItem = owner;
-  setSharedRendererState({ lastStageCountdownSecond: -1 });
+  setLastStageCountdownSecond(-1);
   await sendStageLayer("widgets", {}, "layer.clear");
 }
 
@@ -402,7 +412,8 @@ async function resetStageContentForProjectChange(profile = "current-next") {
     countdown: "",
     profile,
   };
-  setSharedRendererState({ stageContentCache: empty, lastStageCountdownSecond: -1 });
+  setSharedRendererState({ stageContentCache: empty });
+  setLastStageCountdownSecond(-1);
   const status = await invoke("get-output-status").catch(() => null);
   if (updateRevision !== stageContentUpdateRevision) return false;
   if (status?.sessionId) stageSessionIdCache = status.sessionId;
@@ -1473,7 +1484,7 @@ async function clearLowerThirdForUnsupportedMediaSource(item) {
   // Drop the live content type before the send so the header's clear/restore
   // control cannot put the old cue back on air over the new schedule item.
   setSharedRendererState({ activeLowerThirdContentType: null });
-  setSharedRendererState({ bibleLowerThirdLiveCueKey: "" });
+  setBibleLowerThirdLiveCueKey("");
   songLowerThirdState.liveKey = "";
   // This is an imperative renderer reset, separate from the normal text
   // update/diff pipeline. It guarantees stale song object DOM is destroyed.
@@ -1689,6 +1700,7 @@ async function applyThemeToLivePresentation(theme) {
 }
 
 export {
+  getLastStageCountdownSecond, setLastStageCountdownSecond,
   audienceTextMessageForSend, clearReportedWebBibleViews, discardUnclaimedLowerThirdWindow,
   isBibleLowerThirdFeatureEnabled, reportWebBibleUsage,
   LIVE_LAYER_PAGE_ORDER,

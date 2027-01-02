@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 import { isQueueItemPptx } from "../src/control-window/app-queue-items.mjs";
 import { classifyQueueMediaType } from "../src/shared/app-media-utils.mjs";
 import { getPptxContainLayout } from "../src/shared/app-pptx-utils.mjs";

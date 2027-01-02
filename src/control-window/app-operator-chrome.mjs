@@ -48,6 +48,7 @@ import {
   showAudienceAlert, showPrivateStageMessage, syncLowerThirdFeatureAvailability,
   updateClearLiveTextButtonState,
 } from "./app-live-outputs.mjs";
+import { getLastStageCountdownSecond, setLastStageCountdownSecond } from "./app-live-outputs.mjs";
 import { releaseOutputHoldsAndGoLiveQueueIndex } from "./app-logo-hold.mjs";
 import {
   hideMediaLibraryWorkspace, recordScheduledMediaPaths, showMediaLibraryWorkspace,
@@ -74,6 +75,7 @@ import {
 } from "./app-network-preview.mjs";
 import {
   claimMediaWindowEnd, currentPreviewCue, ensurePreviewCueVideoElement,
+  getActiveQueueSlipstreamPromise,
   getPreviewCueDisplayVolume, handleMediaWindowClosed, isAudioPreviewCueActive,
   isPreviewCueVolumeActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
   releaseMediaWindowEnd, takeQueueItemLive, trySlipstreamNextQueueItem,
@@ -113,12 +115,12 @@ import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, activePreviewResolvedMediaFile, activeQueueSlipstreamPromise,
+  activeMediaWindowContentType, activePreviewResolvedMediaFile,
   audioOnlyFile, bibleUiEnabled, consumedMediaWindowEndEpoch, controlsOverlay,
   currentMode, currentQueueIndex, currentTimeDisplay,
   durationTimeDisplay, img, isActiveMediaWindow, isPlaying, isQueuePlaying,
-  lastStageCountdownSecond, liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
-  masterPauseState, mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState,
+  liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
+  mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState,
   mediaQueue, networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge,
   networkPreviewMirrorSource, pendingCueVolume, pidController, playingMediaAudioOnly,
   playPauseBtn, playPauseIcon, presentationStartInProgress, previewAudio, previewCueIndex,
@@ -144,6 +146,12 @@ import { installOperatorSettings, shortcuts } from "./operator-settings.mjs";
 const navigationState = createNavigationStateMachine(NAVIGATION_STATES.MEDIA);
 
 let navigationStateBeforeSettings = NAVIGATION_STATES.MEDIA;
+
+let masterPauseState = false;
+
+function setMasterPauseState(value) {
+  masterPauseState = value;
+}
 
 let gtkUpdateVolIcon = null;
 
@@ -743,7 +751,7 @@ function setupCustomMediaControls() {
           return;
         }
         if (previewMediaControlsLiveProjection(mediaEl)) {
-          setSharedRendererState({ masterPauseState: false });
+          setMasterPauseState(false);
           await unPauseMedia({ target: mediaEl });
           await playLivePreviewMirrorSafely("custom controls toggle");
         } else {
@@ -755,7 +763,7 @@ function setupCustomMediaControls() {
           return;
         }
         if (previewMediaControlsLiveProjection(mediaEl)) {
-          setSharedRendererState({ masterPauseState: true });
+          setMasterPauseState(true);
           await pauseMedia({ target: mediaEl });
         }
         mediaEl.pause();
@@ -1106,7 +1114,7 @@ function setupCustomMediaControls() {
               return;
             }
             if (previewMediaControlsLiveProjection(mediaEl)) {
-              setSharedRendererState({ masterPauseState: false });
+              setMasterPauseState(false);
               void unPauseMedia({ target: mediaEl });
               void playLivePreviewMirrorSafely("preview click toggle");
             } else {
@@ -1119,7 +1127,7 @@ function setupCustomMediaControls() {
               return;
             }
             if (previewMediaControlsLiveProjection(mediaEl)) {
-              setSharedRendererState({ masterPauseState: true });
+              setMasterPauseState(true);
               void pauseMedia({ target: mediaEl });
             }
             mediaEl.pause();
@@ -1405,8 +1413,8 @@ function installIPCHandler() {
     if (!mediaPath || !mediaPathMatchesCurrentLiveMedia(mediaPath)) return;
     if (!Number.isFinite(duration) || !Number.isFinite(currentTime) || duration <= 0 || currentTime < 0) return;
     const remaining = Math.max(0, Math.ceil(duration - currentTime));
-    if (remaining === lastStageCountdownSecond) return;
-    setSharedRendererState({ lastStageCountdownSecond: remaining });
+    if (remaining === getLastStageCountdownSecond()) return;
+    setLastStageCountdownSecond(remaining);
     const hours = Math.floor(remaining / 3600);
     const minutes = Math.floor((remaining % 3600) / 60);
     const seconds = remaining % 60;
@@ -1536,9 +1544,9 @@ function installIPCHandler() {
       "playbackId=" + (endEvent.playbackId || ""),
     );
     for (let attempt = 0; attempt < 4; attempt++) {
-      while (queueSlipstreamTransitionInProgress && activeQueueSlipstreamPromise) {
+      while (queueSlipstreamTransitionInProgress && getActiveQueueSlipstreamPromise()) {
         try {
-          await activeQueueSlipstreamPromise;
+          await getActiveQueueSlipstreamPromise();
         } catch {
           /* inspect post-transition state below */
         }
@@ -1586,7 +1594,7 @@ function installIPCHandler() {
         if (slipstreamed) return;
         if (queueSlipstreamTransitionInProgress) {
           releaseMediaWindowEnd(endEvent, claimedEpoch);
-          if (activeQueueSlipstreamPromise) {
+          if (getActiveQueueSlipstreamPromise()) {
             continue;
           }
           return;
@@ -2488,6 +2496,7 @@ async function loadOpMode(mode) {
 }
 
 export {
+  setMasterPauseState,
   audioContext,
   audioOutputs,
   audioSource,

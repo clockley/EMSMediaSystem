@@ -60,7 +60,7 @@ test("only the app entry loads the renderer and the state module has no feature 
 test("the shared renderer state bag cannot grow while it is being removed", async () => {
   const source = await readFile(new URL("app-renderer-state.mjs", controlDir), "utf8");
   const lets = source.match(/^export let /gm) || [];
-  assert.ok(lets.length <= 87, `app-renderer-state.mjs has ${lets.length} export lets; the ceiling is 87`);
+  assert.ok(lets.length <= 76, `app-renderer-state.mjs has ${lets.length} export lets; the ceiling is 76`);
   assert.doesNotMatch(source, /pendingQueueSwitchStartTime/);
 });
 

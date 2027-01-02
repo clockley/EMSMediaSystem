@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 
 import { MediaLibraryRpcClient } from "../src/main-process/media-library-rpc-client.mjs";
 import { MediaWatcher } from "../src/main-process/media-watcher.mjs";

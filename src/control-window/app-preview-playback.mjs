@@ -40,14 +40,25 @@ import {
 } from "./app-queue-playback.mjs";
 import {
   activeMediaWindowContentType, activePreviewResolvedMediaFile, currentQueueIndex,
-  currentTimeDisplay, desiredProjectionPreviewPlayback, durationTimeDisplay,
-  isActiveMediaWindow, latestExplicitProjectionPauseState, liveAudio, liveAudioQueueIndex,
+  currentTimeDisplay, durationTimeDisplay,
+  isActiveMediaWindow, liveAudio, liveAudioQueueIndex,
   mediaFile, mediaQueue, networkPreviewCueLiveEdge, networkPreviewMirrorSource,
   playbackStateSyncGeneration, playPauseIcon, previewAudio, previewCueIndex, previewCueVideo,
   setSharedRendererState, timeline, video,
 } from "./app-renderer-state.mjs";
 
 let previewSeek = null;
+
+let desiredProjectionPreviewPlayback = null;
+let latestExplicitProjectionPauseState = null;
+
+function setDesiredProjectionPreviewPlayback(value) {
+  desiredProjectionPreviewPlayback = value;
+}
+
+function setLatestExplicitProjectionPauseState(value) {
+  latestExplicitProjectionPauseState = value;
+}
 
 let previewLoadToken = 0;
 let previewTransportLoadToken = null;
@@ -514,6 +525,7 @@ function refreshLiveAudioControls() {
 }
 
 export {
+  setDesiredProjectionPreviewPlayback, setLatestExplicitProjectionPauseState,
   beginPreviewForwardingSuppression, beginPreviewTransportLoad,
   beginProjectionPlaybackStartupSync, clearPreviewSeekForItem, disableNativeVideoControls,
   endPreviewForwardingSuppression, finishPreviewTransportLoad,

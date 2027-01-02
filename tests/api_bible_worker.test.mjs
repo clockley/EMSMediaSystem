@@ -41,10 +41,16 @@ function createMemoryCache() {
     store,
     async match(req) {
       const hit = store.get(req.url);
-      return hit ? hit.clone() : undefined;
+      if (!hit) return undefined;
+      // Cloning a stored body repeatedly can trip undici's "already consumed"
+      // check. Buffer once and hand out fresh Responses instead.
+      const bytes = await hit.arrayBuffer();
+      const init = { headers: hit.headers };
+      store.set(req.url, new Response(bytes, init));
+      return new Response(bytes, init);
     },
     async put(req, res) {
-      store.set(req.url, res.clone());
+      store.set(req.url, res);
     },
     async delete(req) {
       return store.delete(req.url);

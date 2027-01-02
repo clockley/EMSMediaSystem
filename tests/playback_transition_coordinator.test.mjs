@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 
 import {
   PlaybackTransitionCoordinator,
@@ -875,8 +875,8 @@ test("closing the audience output invalidates playback ownership and in-flight s
     closeHandler,
     /playbackStateSyncGeneration:\s*playbackStateSyncGeneration \+ 1/,
   );
-  assert.match(closeHandler, /desiredProjectionPreviewPlayback:\s*"paused"/);
-  assert.match(closeHandler, /latestExplicitProjectionPauseState:\s*null/);
+  assert.match(closeHandler, /setDesiredProjectionPreviewPlayback\("paused"\)/);
+  assert.match(closeHandler, /setLatestExplicitProjectionPauseState\(null\)/);
 });
 
 test("an image that cannot be decoded fails its audience activation", async () => {

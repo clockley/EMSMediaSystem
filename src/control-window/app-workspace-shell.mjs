@@ -31,7 +31,8 @@ import {
   positionBibleReferenceSuggestionsOverlay, reconcileBibleBrowseView, refreshBibleBrowser,
   renderBibleReferenceSuggestions, renderRecentScriptures, reportVisibleBibleWorkspaceUsage,
   saveBibleTextLayoutDefaults, scheduleBibleSearch, selectBibleReferenceForVersion,
-  setBibleDesignerVersion, setBibleLowerThirdSegmentIndex, setBibleNavigatorMode,
+  getBibleReferenceSuggestionIndex, setBibleDesignerVersion, setBibleLowerThirdSegmentIndex,
+  setBibleNavigatorMode, setBibleReferenceSuggestionIndex,
   setBibleStyleEditorVisible, showBibleTextContextMenu, showBibleTextNow,
   showCuedBibleLowerThird, syncActiveScheduledBiblePresentation, syncBibleBackgroundLabel,
   syncBibleDesignerStateToPreviewedQueueItem, syncBibleLowerThirdBarBackgroundLabel,
@@ -68,7 +69,7 @@ import {
   bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
 import {
-  bibleReferenceSuggestionIndex, bibleUiEnabled, isActiveMediaWindow, projectStageConfig,
+  bibleUiEnabled, isActiveMediaWindow, projectStageConfig,
   setSharedRendererState, songLowerThirdState, stageContentCache, video,
 } from "./app-renderer-state.mjs";
 import {
@@ -1597,7 +1598,7 @@ function installBibleMediaControls() {
     });
   });
   referenceInput.addEventListener("input", () => {
-    setSharedRendererState({ bibleReferenceSuggestionIndex: -1 });
+    setBibleReferenceSuggestionIndex(-1);
     void renderBibleReferenceSuggestions().catch(console.error);
   });
   referenceInput.addEventListener("focus", () => {
@@ -1614,7 +1615,7 @@ function installBibleMediaControls() {
       hideBibleReferenceSuggestions();
       return;
     }
-    setSharedRendererState({ bibleReferenceSuggestionIndex: -1 });
+    setBibleReferenceSuggestionIndex(-1);
     void renderBibleReferenceSuggestions({ showAll: true }).catch(console.error);
     referenceInput.focus();
   });
@@ -1627,30 +1628,33 @@ function installBibleMediaControls() {
     const suggestionButtons = referenceSuggestions?.querySelectorAll(".bible-reference-suggestion") || [];
     if (event.key === "ArrowDown" && isBibleReferenceSuggestionsOpen() && suggestionButtons.length) {
       event.preventDefault();
-      setSharedRendererState({ bibleReferenceSuggestionIndex: bibleReferenceSuggestionIndex < suggestionButtons.length - 1
-          ? bibleReferenceSuggestionIndex + 1
-          : 0 });
+      const suggestionIndex = getBibleReferenceSuggestionIndex();
+      setBibleReferenceSuggestionIndex(suggestionIndex < suggestionButtons.length - 1
+          ? suggestionIndex + 1
+          : 0);
       updateBibleReferenceSuggestionActiveState();
       return;
     }
     if (event.key === "ArrowUp" && isBibleReferenceSuggestionsOpen() && suggestionButtons.length) {
       event.preventDefault();
-      setSharedRendererState({ bibleReferenceSuggestionIndex: bibleReferenceSuggestionIndex > 0
-          ? bibleReferenceSuggestionIndex - 1
-          : suggestionButtons.length - 1 });
+      const suggestionIndex = getBibleReferenceSuggestionIndex();
+      setBibleReferenceSuggestionIndex(suggestionIndex > 0
+          ? suggestionIndex - 1
+          : suggestionButtons.length - 1);
       updateBibleReferenceSuggestionActiveState();
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
+      const suggestionIndex = getBibleReferenceSuggestionIndex();
       if (
         isBibleReferenceSuggestionsOpen() &&
-        bibleReferenceSuggestionIndex >= 0 &&
-        bibleReferenceSuggestionIndex < suggestionButtons.length
+        suggestionIndex >= 0 &&
+        suggestionIndex < suggestionButtons.length
       ) {
         void applyBibleReferenceSuggestion(
-          suggestionButtons[bibleReferenceSuggestionIndex].dataset.referenceValue ||
-            suggestionButtons[bibleReferenceSuggestionIndex].textContent ||
+          suggestionButtons[suggestionIndex].dataset.referenceValue ||
+            suggestionButtons[suggestionIndex].textContent ||
             "",
         ).catch(console.error);
         return;

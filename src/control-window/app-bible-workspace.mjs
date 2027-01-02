@@ -103,7 +103,7 @@ import {
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import {
   activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme,
-  bibleLowerThirdLiveCueKey, bibleLowerThirdOutputActive, bibleReferenceSuggestionIndex,
+  bibleLowerThirdOutputActive,
   bibleShowNowModeActive, bibleUiEnabled, currentMode, currentQueueIndex, isActiveMediaWindow,
   isPlaying, isQueuePlaying, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage,
   lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, mediaFile, MEDIAPLAYER,
@@ -124,6 +124,20 @@ import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
 import { createBibleVersionPicker } from "./bible-version-picker.mjs";
 
 let bibleLowerThirdPreviewSourceKey = "";
+let bibleLowerThirdLiveCueKey = "";
+let bibleReferenceSuggestionIndex = -1;
+
+function setBibleLowerThirdLiveCueKey(value) {
+  bibleLowerThirdLiveCueKey = value;
+}
+
+function getBibleReferenceSuggestionIndex() {
+  return bibleReferenceSuggestionIndex;
+}
+
+function setBibleReferenceSuggestionIndex(value) {
+  bibleReferenceSuggestionIndex = value;
+}
 let biblePurgeGeneration = 0;
 
 let biblePreviewRenderToken = 0;
@@ -956,7 +970,7 @@ function hideBibleReferenceSuggestions() {
   if (toggleButton) {
     toggleButton.setAttribute("aria-expanded", "false");
   }
-  setSharedRendererState({ bibleReferenceSuggestionIndex: -1 });
+  bibleReferenceSuggestionIndex = -1;
 }
 
 async function applyBibleReferenceSuggestion(suggestion) {
@@ -1055,10 +1069,10 @@ async function renderBibleReferenceSuggestions(options = {}) {
   referenceInput.setAttribute("aria-expanded", "true");
   document.getElementById("bibleReferenceToggle")?.setAttribute("aria-expanded", "true");
   if (bibleReferenceSuggestionIndex >= suggestions.length) {
-    setSharedRendererState({ bibleReferenceSuggestionIndex: suggestions.length - 1 });
+    bibleReferenceSuggestionIndex = suggestions.length - 1;
   }
   if (bibleReferenceSuggestionIndex < 0) {
-    setSharedRendererState({ bibleReferenceSuggestionIndex: 0 });
+    bibleReferenceSuggestionIndex = 0;
   }
   updateBibleReferenceSuggestionActiveState();
 }
@@ -3605,7 +3619,7 @@ async function sendBibleLowerThirdTextToOutput(
   const message = buildBibleLowerThirdOutputMessage(entry);
   sendBibleLowerThirdTextMessage(message);
   setSharedRendererState({ activeLowerThirdContentType: "bible" });
-  setSharedRendererState({ bibleLowerThirdLiveCueKey: bibleLowerThirdCueKey(message.lowerThirdSegmentIndex, entry) });
+  bibleLowerThirdLiveCueKey = bibleLowerThirdCueKey(message.lowerThirdSegmentIndex, entry);
   songLowerThirdState.liveKey = "";
   renderSongLowerThirdControls();
   syncBibleLookControls(message);
@@ -3747,7 +3761,7 @@ async function closeBibleLowerThirdOutput() {
   nextLowerThirdOutputUpdateToken();
   setSharedRendererState({ bibleLowerThirdOutputActive: false });
   setSharedRendererState({ activeLowerThirdContentType: null });
-  setSharedRendererState({ bibleLowerThirdLiveCueKey: "" });
+  bibleLowerThirdLiveCueKey = "";
   setSharedRendererState({ lastLowerThirdBibleTextMessage: null });
   songLowerThirdState.liveKey = "";
   stopLowerThirdRendererPreviewCapture();
@@ -5649,7 +5663,8 @@ export async function purgeApiBibleWorkspace({ audience, lowerThird, stage }) {
     setSharedRendererState({ lastAudienceBibleTextMessage: null });
   }
   if (lowerThird || affected(lastLowerThirdBibleTextMessage?.version)) {
-    setSharedRendererState({ lastLowerThirdBibleTextMessage: null, bibleLowerThirdLiveCueKey: "" });
+    setSharedRendererState({ lastLowerThirdBibleTextMessage: null });
+    bibleLowerThirdLiveCueKey = "";
   }
   const stageReset = purgeApiBibleStageContent({ stage, audience });
   for (const item of mediaQueue) {
@@ -7535,6 +7550,7 @@ function remoteScriptureItemGuard(item) {
 }
 
 export {
+  getBibleReferenceSuggestionIndex, setBibleLowerThirdLiveCueKey, setBibleReferenceSuggestionIndex,
   BIBLE_RECENT_LIMIT,
   BIBLE_RECENT_STORAGE_KEY,
   BIBLE_VERSE_DRAG_MIME,

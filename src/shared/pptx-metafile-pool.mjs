@@ -85,7 +85,7 @@ export class MetafilePool {
         const digest = await crypto.subtle.digest("SHA-256", bytes);
         job.owner.signal.throwIfAborted();
         job.hashing = false;
-        job.key = JSON.stringify([new Uint8Array(digest).toHex(), job.width, job.height]);
+        job.key = JSON.stringify([Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join(""), job.width, job.height]);
         const cached = this.completed.get(job.key);
         if (cached !== undefined) {
           this.completed.delete(job.key);

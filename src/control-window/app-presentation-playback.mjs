@@ -45,7 +45,10 @@ import {
   sendAudienceTextMessage, syncStageContentFromQueueItem,
   updateLowerThirdForSupportedScheduleItem,
 } from "./app-live-outputs.mjs";
-import { prepareQueueItemUnderLogoHold } from "./app-logo-hold.mjs";
+import { clearLogoHoldFlags, prepareQueueItemUnderLogoHold } from "./app-logo-hold.mjs";
+import { setMasterPauseState } from "./app-operator-chrome.mjs";
+import { setDesiredProjectionPreviewPlayback, setLatestExplicitProjectionPauseState } from "./app-preview-playback.mjs";
+import { setFileEnded } from "./app-media-runtime.mjs";
 import { hideMediaLibraryWorkspaceForSchedulePreview } from "./app-media-library-workspace.mjs";
 import {
   ensurePendingMediaUpdateApproved, loopEnabledForLiveMedia, loopEnabledForQueueItem,
@@ -1023,7 +1026,7 @@ async function stopQueuePresentationUserClosed() {
   if (!ownsCleanup()) return;
   if (restoredCue) {
     updatePlayButtonOnMediaWindow();
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     saveMediaFile();
     syncPreviewMediaAfterPresentationStateChange();
     return;
@@ -1054,7 +1057,7 @@ async function stopQueuePresentationUserClosed() {
   if (!ownsCleanup()) return;
   if (restoredWorkspace) {
     updatePlayButtonOnMediaWindow();
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     saveMediaFile();
     setMediaCountdownText("");
     syncPreviewMediaAfterPresentationStateChange();
@@ -1069,7 +1072,7 @@ async function stopQueuePresentationUserClosed() {
   resetVideoState();
 
   updatePlayButtonOnMediaWindow();
-  setSharedRendererState({ masterPauseState: false });
+  setMasterPauseState(false);
   saveMediaFile();
   setMediaCountdownText("");
   syncPreviewMediaAfterPresentationStateChange();
@@ -1681,6 +1684,12 @@ async function playCurrentQueueItem(opts) {
 
 let isAdvancingQueue = false;
 
+let activeQueueSlipstreamPromise = null;
+
+function getActiveQueueSlipstreamPromise() {
+  return activeQueueSlipstreamPromise;
+}
+
 async function advanceQueueAfterMediaWindowClosed() {
   tracePlayback(
     "advanceQueueAfterMediaWindowClosed",
@@ -1813,8 +1822,8 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
   });
   setSharedRendererState({
     queueSlipstreamTransitionInProgress: true,
-    activeQueueSlipstreamPromise: slipstreamInFlightPromise,
   });
+  activeQueueSlipstreamPromise = slipstreamInFlightPromise;
   let startupSyncStarted = false;
   let handedOffToClose = false;
   let scriptureTakeRevision = null;
@@ -2107,7 +2116,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     // A slipstream transition is not a stop. Keep this clear so any incidental
     // pause/load event from the preview mirror is not treated as a completed
     // local playback.
-    setSharedRendererState({ fileEnded: false });
+    setFileEnded(false);
     setSharedRendererState({ audioOnlyFile: false });
     setSharedRendererState({ playingMediaAudioOnly: false });
     await clearLowerThirdForUnsupportedMediaSource(nextItem);
@@ -2179,8 +2188,8 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     endPreviewForwardingSuppression();
     setSharedRendererState({
       queueSlipstreamTransitionInProgress: false,
-      activeQueueSlipstreamPromise: null,
     });
+    activeQueueSlipstreamPromise = null;
     resolveSlipstreamInFlight();
   }
 }
@@ -2251,9 +2260,9 @@ async function handleMediaWindowClosed(event, id) {
   );
   setSharedRendererState({
     playbackStateSyncGeneration: playbackStateSyncGeneration + 1,
-    desiredProjectionPreviewPlayback: "paused",
-    latestExplicitProjectionPauseState: null,
   });
+  setDesiredProjectionPreviewPlayback("paused");
+  setLatestExplicitProjectionPauseState(null);
   resolveQueuePresentationVideo();
   const localVideo = video;
   finishProjectionPlaybackStartupSync();
@@ -2261,8 +2270,7 @@ async function handleMediaWindowClosed(event, id) {
   stopNetworkPreviewRtcCapture({ notifyMedia: false });
   stopStreamRendererPreviewCapture();
   resetAudienceOutputHold({ quiet: true });
-  setSharedRendererState({ logoHoldOnlyPresentation: false });
-  setSharedRendererState({ logoHoldStagedPlayback: false });
+  clearLogoHoldFlags();
   setSharedRendererState({ activeMediaWindowContentType: null });
   setSharedRendererState({ activeLiveStream: false });
   setSharedRendererState({ activeResolvedMediaFile: "" });
@@ -2394,7 +2402,7 @@ async function handleMediaWindowClosed(event, id) {
   if (await restorePreviewCueAfterPresentationStopped()) {
     if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
     updatePlayButtonOnMediaWindow();
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     saveMediaFile();
     syncPreviewMediaAfterPresentationStateChange();
     return;
@@ -2420,7 +2428,7 @@ async function handleMediaWindowClosed(event, id) {
   ) {
     if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
     updatePlayButtonOnMediaWindow();
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     saveMediaFile();
     setMediaCountdownText("");
     syncPreviewMediaAfterPresentationStateChange();
@@ -2436,7 +2444,7 @@ async function handleMediaWindowClosed(event, id) {
   resetVideoState();
 
   updatePlayButtonOnMediaWindow();
-  setSharedRendererState({ masterPauseState: false });
+  setMasterPauseState(false);
   saveMediaFile();
   setMediaCountdownText("");
   syncPreviewMediaAfterPresentationStateChange();
@@ -2454,6 +2462,7 @@ function updatePlayButtonOnMediaWindow() {
 }
 
 export {
+  getActiveQueueSlipstreamPromise,
   advanceQueueAfterMediaWindowClosed,
   beginLiveMediaWindowEpoch,
   claimMediaWindowEnd,

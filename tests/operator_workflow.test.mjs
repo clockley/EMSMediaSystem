@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 import { commandForShortcut, LIVE_COMMANDS, shortcutConflict, shortcutDefaults } from "../src/shared/alert-shortcuts.mjs";
 import { showAlert, createAlertState } from "../src/shared/alert-state.mjs";
 import { PptxPlayback } from "../src/shared/pptx-playback.mjs";

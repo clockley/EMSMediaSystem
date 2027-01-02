@@ -40,7 +40,8 @@ import {
   networkPreviewSourceHidesScrubber, networkPreviewTransportState,
   networkPreviewUsesRendererCapture,
 } from "./app-network-preview.mjs";
-import { syncGtkSliderToCueState, updateDynUI } from "./app-operator-chrome.mjs";
+import { setMasterPauseState, syncGtkSliderToCueState, updateDynUI } from "./app-operator-chrome.mjs";
+import { setPrePathname } from "./app-media-runtime.mjs";
 import {
   clearPreviewCue, clearVideoPreviewCueOverlay, currentPreviewCue, isVideoPreviewCueActive,
   loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, stopPreviewAudioCue,
@@ -783,7 +784,7 @@ async function previewSelectedQueueItem(index, idle) {
     renderQueue();
     // The loader already installed the staged source and sought to the cue.
     // Persisting selection through saveMediaFile would reload it a second time.
-    setSharedRendererState({ prePathname: item.path });
+    setPrePathname(item.path);
     scheduleAutosaveProjectState();
     scheduleMediaWatchSync();
     return;
@@ -828,8 +829,8 @@ async function pauseQueuePresentationAtBoundary(index) {
     userStopPresentationPending: false,
     audioOnlyFile: false,
     playingMediaAudioOnly: false,
-    masterPauseState: false,
   }, { notify: false });
+  setMasterPauseState(false);
   setMediaCountdownText("");
 
   if (index >= 0 && index < mediaQueue.length) {

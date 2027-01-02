@@ -50,7 +50,7 @@ import {
   itemThemeForRole, normalizeItemTheme, setItemThemeRole,
 } from "../shared/theme-item-overrides.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
-import { bibleDesignerState, sendBibleLowerThirdTextMessage } from "./app-bible-workspace.mjs";
+import { bibleDesignerState, sendBibleLowerThirdTextMessage, setBibleLowerThirdLiveCueKey } from "./app-bible-workspace.mjs";
 import { syncStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
 import {
   audienceTextMessageForSend, clearTextFromPresentationMessage,
@@ -3912,7 +3912,7 @@ async function waitForSongLowerThirdFonts() {
 function pushLiveSongLowerThirdMessage() {
   sendBibleLowerThirdTextMessage(buildSongLowerThirdMessage());
   setSharedRendererState({ activeLowerThirdContentType: "song" });
-  setSharedRendererState({ bibleLowerThirdLiveCueKey: "" });
+  setBibleLowerThirdLiveCueKey("");
   songLowerThirdState.liveKey = songLowerThirdCueKey();
   renderSongLowerThirdControls();
 }

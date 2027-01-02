@@ -15,6 +15,7 @@ import { isImagePreviewCueActive, restoreCountdownForLiveMedia } from "../shared
 import { isFileBackedMediaPath, pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import { isSavedPptxSlideIndex } from "../shared/app-pptx-utils.mjs";
 import { resetPreviewWarningState } from "../shared/app-toasts.mjs";
+import { setPrePathname } from "./app-media-runtime.mjs";
 import { loadBibleEntryIntoEditor, resolvedBibleEntryForItem } from "./app-bible-workspace.mjs";
 import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
 import {
@@ -261,7 +262,7 @@ function resetPreviewSurfaceToEmptyState() {
   }
 
   setSharedRendererState({ mediaFile: "" });
-  setSharedRendererState({ prePathname: "" });
+  setPrePathname("");
   setSharedRendererState({ startTime: 0 });
   setSharedRendererState({ targetTime: 0 });
   setSharedRendererState({ audioOnlyFile: false });

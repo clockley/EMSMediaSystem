@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import nodeTest from "node:test";
 import {MetafilePool} from "../src/shared/pptx-metafile-pool.mjs";
+
+// TestContext.waitFor only exists on newer Node releases; polyfill it.
+async function waitFor(condition, {interval = 50, timeout = 1000} = {}) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    try {
+      return await condition();
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, interval));
+  }
+}
+
+function test(name, options, fn) {
+  const run = typeof options === "function" ? options : fn;
+  const wrapped = t => {
+    t.waitFor ??= waitFor;
+    return run(t);
+  };
+  return typeof options === "function" ? nodeTest(name, wrapped) : nodeTest(name, options, wrapped);
+}
 
 test("replay slots isolate deck cancellation, ignore late replies and honor promotion", async t => {
   const workers = [];

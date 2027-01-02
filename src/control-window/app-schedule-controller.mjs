@@ -47,6 +47,7 @@ import {
   syncPreviewAudioTrackState,
 } from "./app-media-runtime.mjs";
 import { setSBFormMediaPlayer, updateDynUI } from "./app-operator-chrome.mjs";
+import { setPrePathname } from "./app-media-runtime.mjs";
 import {
   clearVideoPreviewCueOverlay, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
   playCurrentQueueItem, stopPreviewAudioCue, updatePreviewCueUI,
@@ -928,7 +929,7 @@ function restoreScheduleOrder(from, to) {
     const previewLoadToken = nextPreviewLoadToken();
     if (currentQueueIndex < 0) resetPreviewSurfaceToEmptyState();
     else {
-      setSharedRendererState({ prePathname: mediaQueue[currentQueueIndex].path });
+      setPrePathname(mediaQueue[currentQueueIndex].path);
       void loadQueueItemIntoControlWindow(mediaQueue[currentQueueIndex], { previewLoadToken }).catch(console.error);
     }
     scheduleAutosaveProjectState();

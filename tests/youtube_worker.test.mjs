@@ -19,6 +19,9 @@ test("youtube-worker.mjs avoids filesystem and child_process imports", async () 
 });
 
 test("youtube worker client kills and recycles a hung worker on timeout", async (t) => {
+  // The client unrefs its timeout timers, so hold the loop open for the test.
+  const keepAlive = setInterval(() => {}, 10);
+  t.after(() => clearInterval(keepAlive));
   const workers = [];
   const client = createYouTubeWorkerClient({
     timeouts: { resolveStream: 40 },

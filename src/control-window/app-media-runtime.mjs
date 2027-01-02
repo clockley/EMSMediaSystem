@@ -62,7 +62,7 @@ import {
   syncNetworkPreviewMirrorCapture, updateNetworkPreviewTransportState,
 } from "./app-network-preview.mjs";
 import {
-  consumePendingCueVolume, handleVolumeChange, setupCustomMediaControls,
+  consumePendingCueVolume, handleVolumeChange, setMasterPauseState, setupCustomMediaControls,
   syncGtkSliderToCueState, updateDynUI,
 } from "./app-operator-chrome.mjs";
 import {
@@ -81,7 +81,8 @@ import {
   playLivePreviewMirrorSafely, playVideoSafely, presentationStartTimeForQueueItem,
   previewForwardingSuppressionDepth, projectionPlaybackStartupPending,
   reconcileStalePlaybackSync, refreshLiveAudioControls, resolveQueuePresentationVideo,
-  seekMedia, seekMediaElementSuppressed, shouldSuppressMediaElementForwarding,
+  seekMedia, seekMediaElementSuppressed, setDesiredProjectionPreviewPlayback,
+  setLatestExplicitProjectionPauseState, shouldSuppressMediaElementForwarding,
   shouldSuppressPreviewForwarding, suppressPreviewForwarding,
 } from "./app-preview-playback.mjs";
 import {
@@ -105,11 +106,11 @@ import {
 } from "./app-renderer-bridge.mjs";
 import {
   activeLiveStream, activeMediaWindowContentType, audioOnlyFile, bibleLowerThirdOutputActive, currentMode,
-  currentQueueIndex, fileEnded, img, isActiveMediaWindow, isPlaying,
+  currentQueueIndex, img, isActiveMediaWindow, isPlaying,
   isQueuePlaying, itc, liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
   mediaFile, MEDIAPLAYER, mediaPlayerInputState, mediaQueue,
   networkPreviewMirrorSource, pendingCueVolume, pidController,
-  playbackStateSyncGeneration, playingMediaAudioOnly, playPauseIcon, prePathname,
+  playbackStateSyncGeneration, playingMediaAudioOnly, playPauseIcon,
   presentationStartInProgress, previewAudio, previewAudioCueIndex, previewCueIndex,
   previewCueVideo, setSharedRendererState, startTime, STREAMPLAYER, streamVolume, timeline,
   video,
@@ -127,6 +128,17 @@ let liveStartToken = 0;
 let isHandlingLiveEnded = false;
 
 let mediaSessionPause = false;
+
+let fileEnded = false;
+let prePathname = "";
+
+function setFileEnded(value) {
+  fileEnded = value;
+}
+
+function setPrePathname(value) {
+  prePathname = value;
+}
 
 function nextLiveStartToken() {
   liveStartToken += 1;
@@ -541,7 +553,7 @@ async function handlePlaybackState(event, playbackState) {
       return;
     }
     finishProjectionPlaybackStartupSync();
-    setSharedRendererState({ masterPauseState: !playbackState.playing });
+    setMasterPauseState(!playbackState.playing);
     updateNetworkPreviewTransportState({
       currentTime: playbackState.currentTime,
       paused: !playbackState.playing,
@@ -590,7 +602,7 @@ async function handlePlaybackState(event, playbackState) {
   }
   if (playbackState.playing) {
     const syncGeneration = (setSharedRendererState({ playbackStateSyncGeneration: playbackStateSyncGeneration + 1 }), playbackStateSyncGeneration);
-    setSharedRendererState({ desiredProjectionPreviewPlayback: "playing" });
+    setDesiredProjectionPreviewPlayback("playing");
     // The first stable state for a newly loaded projection is authoritative.
     // If a source reset put the persistent preview element back at zero, seek
     // it to the projection before starting playback. PID rate correction is
@@ -612,7 +624,7 @@ async function handlePlaybackState(event, playbackState) {
       resetPIDOnSeek();
     }
     finishProjectionPlaybackStartupSync();
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     if (video.paused && !isImg(mediaFile)) {
       await playLivePreviewMirrorSafely("playback state sync");
       await reconcileStalePlaybackSync(syncGeneration);
@@ -625,10 +637,10 @@ async function handlePlaybackState(event, playbackState) {
       return;
     }
     (setSharedRendererState({ playbackStateSyncGeneration: playbackStateSyncGeneration + 1 }), playbackStateSyncGeneration);
-    setSharedRendererState({ desiredProjectionPreviewPlayback: "paused" });
-    setSharedRendererState({ latestExplicitProjectionPauseState: playbackState });
+    setDesiredProjectionPreviewPlayback("paused");
+    setLatestExplicitProjectionPauseState(playbackState);
     finishProjectionPlaybackStartupSync();
-    setSharedRendererState({ masterPauseState: true });
+    setMasterPauseState(true);
     await pauseLivePreviewMirrorFromProjection(playbackState);
   }
 }
@@ -939,7 +951,7 @@ async function playMedia(e) {
     e = {};
     e.target = document.getElementById("mediaWindowPlayButton");
   }
-  setSharedRendererState({ fileEnded: false });
+  setFileEnded(false);
   let normalizedPathname = mediaElementComparableSource(video);
   let previewSourceMatchesMediaFile = previewElementSourceMatchesMediaFile(
     normalizedPathname,
@@ -1340,7 +1352,7 @@ function saveMediaFile() {
     }
     if (video) {
       if (hasLocalSelection && prePathname !== mediaFile) {
-        setSharedRendererState({ prePathname: mediaFile });
+        setPrePathname(mediaFile);
         setSharedRendererState({ startTime: 0 });
       }
       if (!playingMediaAudioOnly && hasLocalSelection) {
@@ -1532,7 +1544,7 @@ function playLocalMedia(event) {
     event.preventDefault();
     return;
   }
-  setSharedRendererState({ masterPauseState: false });
+  setMasterPauseState(false);
   updateTimestamp();
   if (audioOnlyFile) {
     if (document.getElementById("volumeControl")) {
@@ -1754,11 +1766,11 @@ function endLocalMedia(event) {
         { once: true },
       );
     }
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     saveMediaFile();
   }
   setSharedRendererState({ targetTime: 0 });
-  setSharedRendererState({ fileEnded: true });
+  setFileEnded(true);
   send("localMediaState", 0, "stop");
   // In queue+media-window mode the media-playback-ended IPC handler decides
   // whether to slipstream or close the window. Sending close-media-window here
@@ -1767,7 +1779,7 @@ function endLocalMedia(event) {
     send("close-media-window", 0);
   }
   video?.pause();
-  setSharedRendererState({ masterPauseState: false });
+  setMasterPauseState(false);
   resetPIDOnSeek();
   setSharedRendererState({ localTimeStampUpdateIsRunning: false });
 
@@ -1810,7 +1822,7 @@ function pauseLocalMedia(event) {
     return;
   }
   if (fileEnded) {
-    setSharedRendererState({ fileEnded: false });
+    setFileEnded(false);
     return;
   }
   if (audioOnlyFile && !isActiveMediaWindow()) {
@@ -1849,7 +1861,7 @@ function pauseLocalMedia(event) {
         setSharedRendererState({ playingMediaAudioOnly: false });
       });
 
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     return;
   }
   if (event.target.clientHeight === 0) {
@@ -1875,7 +1887,7 @@ function pauseLocalMedia(event) {
   if (event.target.parentNode !== null) {
     if (isActiveMediaWindow()) {
       pauseMedia();
-      setSharedRendererState({ masterPauseState: true });
+      setMasterPauseState(true);
     }
   }
 }
@@ -1924,7 +1936,7 @@ async function endLiveAudioPresentation(event) {
     setSharedRendererState({ liveAudioQueueIndex: -1 });
     updateDynUI();
     send("localMediaState", 0, "stop");
-    setSharedRendererState({ masterPauseState: false });
+    setMasterPauseState(false);
     setSharedRendererState({ localTimeStampUpdateIsRunning: false });
     // The presentation no longer owns preview audio: re-enable the audio
     // tracks that were suppressed on any media the operator scrubbed while
@@ -2468,6 +2480,7 @@ async function createMediaWindow(options) {
 }
 
 export {
+  setFileEnded, setPrePathname,
   MEDIA_COUNTDOWN_CHAR_BY_CODE,
   MEDIA_COUNTDOWN_DIGIT_COUNT,
   beginPidSeekSuppression,

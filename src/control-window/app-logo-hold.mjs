@@ -44,7 +44,7 @@ import { invoke, send } from "./app-renderer-bridge.mjs";
 import {
   activeLowerThirdContentType, activeMediaWindowContentType, bibleLowerThirdOutputActive,
   currentMode, isActiveMediaWindow, isQueuePlaying, itc, liveTextClearActive,
-  logoHoldOnlyPresentation, logoHoldStagedPlayback, mediaQueue,
+  mediaQueue,
   setSharedRendererState, STREAMPLAYER,
 } from "./app-renderer-state.mjs";
 import {
@@ -71,6 +71,14 @@ function configureOutputHoldBridge() {
 let logoHoldPresentationStartPromise = null;
 let logoHoldStagingPromise = null;
 let outputHoldRecoveryGeneration = 0;
+
+let logoHoldOnlyPresentation = false;
+let logoHoldStagedPlayback = false;
+
+function clearLogoHoldFlags() {
+  logoHoldOnlyPresentation = false;
+  logoHoldStagedPlayback = false;
+}
 
 function startLogoHoldOnlyPresentation() {
   if (logoHoldPresentationStartPromise) return logoHoldPresentationStartPromise;
@@ -124,8 +132,8 @@ async function performStartLogoHoldOnlyPresentation() {
     },
   };
 
-  setSharedRendererState({ logoHoldOnlyPresentation: true });
-  setSharedRendererState({ logoHoldStagedPlayback: false });
+  logoHoldOnlyPresentation = true;
+  logoHoldStagedPlayback = false;
   setSharedRendererState({ isActiveMediaWindowCache: true });
   setSharedRendererState({ activeMediaWindowContentType: null });
   setSharedRendererState({ isPlaying: true });
@@ -146,7 +154,7 @@ async function performStartLogoHoldOnlyPresentation() {
       return false;
     }
     if (!windowId) {
-      setSharedRendererState({ logoHoldOnlyPresentation: false });
+      logoHoldOnlyPresentation = false;
       setSharedRendererState({ isActiveMediaWindowCache: false });
       setSharedRendererState({ activeMediaWindowContentType: null });
       setSharedRendererState({ isPlaying: false });
@@ -165,7 +173,7 @@ async function performStartLogoHoldOnlyPresentation() {
       !audiencePlaybackCoordinator.activePlaybackId() &&
       !audiencePlaybackCoordinator.stagedPlaybackId()
     ) {
-      setSharedRendererState({ logoHoldOnlyPresentation: false });
+      logoHoldOnlyPresentation = false;
       setSharedRendererState({ isActiveMediaWindowCache: false });
       setSharedRendererState({ activeMediaWindowContentType: null });
       setSharedRendererState({ isPlaying: false });
@@ -184,14 +192,13 @@ async function handleLogoHoldDeactivated() {
   }
   outputHoldRecoveryGeneration += 1;
   if (logoHoldStagedPlayback) {
-    setSharedRendererState({ logoHoldStagedPlayback: false });
-    setSharedRendererState({ logoHoldOnlyPresentation: false });
+    clearLogoHoldFlags();
     await resumeStagedPresentationAfterLogoHold();
     return;
   }
   if (logoHoldOnlyPresentation) {
     audiencePlaybackCoordinator.beginStop();
-    setSharedRendererState({ logoHoldOnlyPresentation: false });
+    logoHoldOnlyPresentation = false;
     setSharedRendererState({ isPlaying: false });
     setSharedRendererState({ userStopPresentationPending: true });
     send("close-media-window", 0);
@@ -266,7 +273,8 @@ async function prepareQueueItemUnderLogoHold(index, pptxPosition) {
       showGnomeToast("Could not stage item under logo hold");
       return;
     }
-    setSharedRendererState({ logoHoldStagedPlayback: true, logoHoldOnlyPresentation: false });
+    logoHoldStagedPlayback = true;
+    logoHoldOnlyPresentation = false;
     syncAudienceOutputHoldAfterPresentationStart();
   } finally {
     logoHoldStagingPromise = null;
@@ -314,8 +322,7 @@ async function releaseOutputHoldsForRecovery() {
     changed = true;
   }
   if (isAnyAudienceHoldActive() || logoHoldStagedPlayback) {
-    setSharedRendererState({ logoHoldStagedPlayback: false });
-    setSharedRendererState({ logoHoldOnlyPresentation: false });
+    clearLogoHoldFlags();
     resetAudienceOutputHold({
       quiet: true,
       force: true,
@@ -462,6 +469,7 @@ async function loadOutputHoldPreferencesFromSettings() {
 }
 
 export {
+  clearLogoHoldFlags,
   configureOutputHoldBridge,
   handleLogoHoldDeactivated,
   hasActiveOutputRecoveryState,

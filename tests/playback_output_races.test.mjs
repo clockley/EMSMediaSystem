@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 
 const [playback, runtime, outputs] = await Promise.all([
