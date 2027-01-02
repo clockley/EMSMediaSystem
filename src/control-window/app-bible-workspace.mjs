@@ -4772,7 +4772,6 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
       setSharedRendererState({
         mediaPlaybackEndedPending: false,
         pendingQueueSwitchIndex: null,
-        pendingQueueSwitchStartTime: 0,
         userStopPresentationPending: false,
         currentQueueIndex: -1,
         activeMediaWindowContentType: audienceStarted ? "bible" : null,

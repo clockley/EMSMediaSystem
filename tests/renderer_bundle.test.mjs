@@ -45,11 +45,50 @@ test("only the app entry loads the renderer and the state module has no feature 
     const source = await readFile(new URL(file, controlDir), "utf8");
     assert.doesNotMatch(source, /["']\.\/app-renderer\.mjs["']/, file);
     if (file === "app-renderer-state.mjs") {
+      const localImports = [...source.matchAll(/from\s+["'](\.\/[^"']+)["']/g)].map(match => match[1]);
+      assert.deepEqual(localImports, ["./app-presentation-events.mjs"]);
+    }
+    if (file === "app-presentation-events.mjs") {
       assert.doesNotMatch(source, /from\s+["']\.\//);
     }
     if (source.includes("setSharedRendererState(") && file !== "app-renderer-state.mjs") {
       assert.match(source, /import\s*\{[^}]*\bsetSharedRendererState\b[^}]*\} from "\.\/app-renderer-state\.mjs"/, file);
     }
+  }
+});
+
+test("the shared renderer state bag cannot grow while it is being removed", async () => {
+  const source = await readFile(new URL("app-renderer-state.mjs", controlDir), "utf8");
+  const lets = source.match(/^export let /gm) || [];
+  assert.ok(lets.length <= 98, `app-renderer-state.mjs has ${lets.length} export lets; the ceiling is 98`);
+  assert.doesNotMatch(source, /pendingQueueSwitchStartTime/);
+});
+
+test("presentation update batches notify listeners once after the last commit", async () => {
+  globalThis.window = new EventTarget();
+  try {
+    const { runPresentationUpdate, notifyPresentationChanged, beginPresentationUpdate, commitPresentationUpdate } =
+      await import("../src/control-window/app-presentation-events.mjs");
+    let count = 0;
+    window.addEventListener("ems-presentation-changed", () => { count += 1; });
+    notifyPresentationChanged();
+    assert.equal(count, 1);
+    runPresentationUpdate(() => {
+      notifyPresentationChanged();
+      runPresentationUpdate(notifyPresentationChanged);
+      assert.equal(count, 1);
+    });
+    assert.equal(count, 2);
+    runPresentationUpdate(() => {});
+    assert.equal(count, 2);
+    assert.throws(() => runPresentationUpdate(() => { notifyPresentationChanged(); throw new Error("x"); }));
+    assert.equal(count, 3);
+    commitPresentationUpdate();
+    beginPresentationUpdate();
+    commitPresentationUpdate();
+    assert.equal(count, 3);
+  } finally {
+    delete globalThis.window;
   }
 });
 

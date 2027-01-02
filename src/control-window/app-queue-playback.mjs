@@ -818,7 +818,6 @@ async function pauseQueuePresentationAtBoundary(index) {
   setSharedRendererState({
     mediaPlaybackEndedPending: false,
     pendingQueueSwitchIndex: null,
-    pendingQueueSwitchStartTime: 0,
     manualBoundaryPauseIndex:
       index >= 0 && index < mediaQueue.length && mediaQueue[index]?.autoAdvance === false
         ? index

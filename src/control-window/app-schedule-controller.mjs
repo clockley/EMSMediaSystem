@@ -2002,7 +2002,6 @@ async function onClearMediaQueueClick() {
     captureQueueClearUndoState();
     audiencePlaybackCoordinator.cancel();
     setSharedRendererState({ pendingQueueSwitchIndex: null });
-    setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
     await finalizeQueueClearDestructive();
   } catch (error) {
     console.error("Failed to clear the schedule:", error);

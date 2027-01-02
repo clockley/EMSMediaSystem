@@ -1,0 +1,3 @@
+export const MEDIAPLAYER = 0,
+  STREAMPLAYER = 1,
+  TEXTPLAYER = 6;

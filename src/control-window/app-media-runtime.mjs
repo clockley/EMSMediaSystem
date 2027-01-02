@@ -1115,7 +1115,6 @@ async function playMedia(e) {
     scripturePresentation.dispatch({ type: "STOPPED" });
     setSharedRendererState({ mediaPlaybackEndedPending: false });
     setSharedRendererState({ pendingQueueSwitchIndex: null });
-    setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
     await closeBibleLowerThirdOutput();
     // Let a switch already sent to the renderer settle before closing its
     // window. Failed requests leave this Stop responsible for the old output.

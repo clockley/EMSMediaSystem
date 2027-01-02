@@ -845,7 +845,6 @@ async function reopenAudienceWindowForTransition(transitionToken, startTime = 0)
   audiencePlaybackCoordinator.setPendingClose(transitionToken, startTime);
   setSharedRendererState({
     pendingQueueSwitchIndex: targetIndex,
-    pendingQueueSwitchStartTime: startTime,
     mediaPlaybackEndedPending: false,
   });
   try {
@@ -859,7 +858,7 @@ async function reopenAudienceWindowForTransition(transitionToken, startTime = 0)
   } catch (error) {
     if (audiencePlaybackCoordinator.owns(transitionToken)) {
       audiencePlaybackCoordinator.cancel();
-      setSharedRendererState({ pendingQueueSwitchIndex: null, pendingQueueSwitchStartTime: 0 });
+      setSharedRendererState({ pendingQueueSwitchIndex: null });
     }
     throw error;
   }
@@ -1006,7 +1005,6 @@ async function stopQueuePresentationUserClosed() {
   clearSongShowNowPresentation();
   setSharedRendererState({ mediaPlaybackEndedPending: false });
   setSharedRendererState({ pendingQueueSwitchIndex: null });
-  setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
   setSharedRendererState({ manualBoundaryPauseIndex: -1 });
   setSharedRendererState({ isQueuePlaying: false });
   setSharedRendererState({ isPlaying: false });
@@ -2287,7 +2285,6 @@ async function handleMediaWindowClosed(event, id) {
     setSharedRendererState({ userStopPresentationPending: false });
     setSharedRendererState({ mediaPlaybackEndedPending: false });
     setSharedRendererState({ pendingQueueSwitchIndex: null });
-    setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
     await stopQueuePresentationUserClosed();
     return;
   }
@@ -2295,7 +2292,6 @@ async function handleMediaWindowClosed(event, id) {
   const pendingSwitch = audiencePlaybackCoordinator.consumePendingClose(mediaQueue);
   if (pendingQueueSwitchIndex !== null || pendingSwitch) {
     setSharedRendererState({ pendingQueueSwitchIndex: null });
-    setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
     setSharedRendererState({ mediaPlaybackEndedPending: false });
 
     setSharedRendererState({ isPlaying: false });

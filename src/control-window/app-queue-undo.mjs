@@ -192,7 +192,6 @@ async function finalizeQueueClearDestructive() {
   const showNowOutputLive = Boolean(isActiveMediaWindow() || bibleLowerThirdOutputActive);
   setSharedRendererState({
     pendingQueueSwitchIndex: null,
-    pendingQueueSwitchStartTime: 0,
     mediaPlaybackEndedPending: false,
     pendingQueueClearPostClose: false,
     isQueuePlaying: false,

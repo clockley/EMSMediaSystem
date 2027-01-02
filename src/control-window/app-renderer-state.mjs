@@ -17,13 +17,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR } from "../shared/app-bible-scripture-render.mjs";
 import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
+import { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER } from "../shared/operating-mode.mjs";
+import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 // The control window shares live ESM bindings. Keep this module independent of
 // feature modules so reading or updating state never starts the renderer.
 
-export const MEDIAPLAYER = 0,
-  STREAMPLAYER = 1,
-  TEXTPLAYER = 6;
+export { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER };
 
 export let stageSessionIdCache = "";
 export let stageContentCache = { current: "Waiting for live content", next: "", profile: "current-next" };
@@ -171,7 +171,6 @@ export let activeQueueSlipstreamPromise = null;
 
 /** When set, closing the media window switches to this queue index instead of advancing/stopping. */
 export let pendingQueueSwitchIndex = null;
-export let pendingQueueSwitchStartTime = 0;
 
 export let playbackStateSyncGeneration = 0;
 export let desiredProjectionPreviewPlayback = null;
@@ -343,9 +342,6 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "pendingQueueSwitchIndex")) {
     pendingQueueSwitchIndex = patch.pendingQueueSwitchIndex;
   }
-  if (Object.hasOwn(patch, "pendingQueueSwitchStartTime")) {
-    pendingQueueSwitchStartTime = patch.pendingQueueSwitchStartTime;
-  }
   if (Object.hasOwn(patch, "songDragSongId")) songDragSongId = patch.songDragSongId;
   if (Object.hasOwn(patch, "songShowNowModeActive")) {
     songShowNowModeActive = patch.songShowNowModeActive;
@@ -357,6 +353,6 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
     userStopPresentationPending = patch.userStopPresentationPending;
   }
   if (notify && presentationKeys.some(key => Object.hasOwn(patch, key))) {
-    window.dispatchEvent(new Event("ems-presentation-changed"));
+    notifyPresentationChanged();
   }
 }

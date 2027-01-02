@@ -4245,7 +4245,6 @@ function commitSongAudienceOutput(item) {
   setSharedRendererState({
     mediaPlaybackEndedPending: false,
     pendingQueueSwitchIndex: null,
-    pendingQueueSwitchStartTime: 0,
     userStopPresentationPending: false,
     currentQueueIndex: -1,
     activeMediaWindowContentType: "song",
