@@ -57,17 +57,13 @@ import { currentMode } from "./app-chrome-state.mjs";
 import { liveAudio, setPlaybackState } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, clearMediaPlayerInput, mediaFile, setMediaPlayerFilePaths, video, setPreviewState } from "./app-preview-state.mjs";
 import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
-import { renderQueue } from "./app-schedule-controller.mjs";
 import {
   loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,
 } from "./app-song-slides-workspace.mjs";
-import {
-  hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace,
-  isPreviewWorkspaceOverlayVisible, showBibleWorkspace, showSlidesWorkspace,
-  showSongsWorkspace,
-} from "./app-workspace-shell.mjs";
 import { setNetworkPreviewState } from "./app-network-preview-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
+import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace, isPreviewWorkspaceOverlayVisible, showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
 
 const PREVIEW_SURFACE_LIVE = "live";
 const PREVIEW_SURFACE_CUE_VIDEO = "cue-video";

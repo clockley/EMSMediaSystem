@@ -62,10 +62,7 @@ import {
   setNetworkPreviewElementCaptureMuted, setNetworkPreviewElementLocalAudio,
   syncNetworkPreviewMirrorCapture, updateNetworkPreviewTransportState,
 } from "./app-network-preview.mjs";
-import {
-  consumePendingCueVolume, handleVolumeChange, setMasterPauseState, setupCustomMediaControls,
-  syncGtkSliderToCueState, updateDynUI,
-} from "./app-operator-chrome.mjs";
+import { consumePendingCueVolume, handleVolumeChange, setMasterPauseState, setupCustomMediaControls, syncGtkSliderToCueState } from "./app-operator-chrome.mjs";
 import {
   advanceQueueAfterMediaWindowClosed, beginLiveMediaWindowEpoch, clearCueAfterTake,
   clearVideoPreviewCueOverlay, currentPreviewCue, isAudioPreviewCueActive,
@@ -105,6 +102,7 @@ import {
 import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
 } from "./app-renderer-bridge.mjs";
+import { isImg, isLiveStream } from "./app-media-kind.mjs";
 import { MEDIAPLAYER, STREAMPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, img, itc, pidController, playPauseIcon, streamVolume, timeline, setChromeState } from "./app-chrome-state.mjs";
 import { networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
@@ -112,11 +110,13 @@ import { bibleLowerThirdOutputActive, setOutputState } from "./app-output-state.
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, playbackStateSyncGeneration, playingMediaAudioOnly, presentationStartInProgress, setPlaybackState } from "./app-playback-state.mjs";
 import { audioOnlyFile, clearMediaPlayerInput, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, setMediaPlayerUrl, startTime, video, setPreviewState } from "./app-preview-state.mjs";
 import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewAudioCueIndex, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
-import { onClearMediaQueueClick, renderQueue } from "./app-schedule-controller.mjs";
+import { onClearMediaQueueClick } from "./app-schedule-controller.mjs";
 import {
   clearSongShowNowPresentation, markSongShowNowPresentation, sendSongTextToOutput,
 } from "./app-song-slides-workspace.mjs";
-import { isPreviewWorkspaceOverlayVisible } from "./app-workspace-shell.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { isPreviewWorkspaceOverlayVisible } from "./app-workspace-visibility.mjs";
 
 var pidSeeking = false;
 
@@ -830,10 +830,6 @@ function hybridSync(targetTime) {
   if (!activeLiveStream) {
     pidController.adjustPlaybackRate(targetTime);
   }
-}
-
-function isImg(pathname) {
-  return classifyQueueMediaType(pathname) === "image";
 }
 
 function vlCtl(v) {
@@ -1918,20 +1914,6 @@ function pauseLocalMedia(event) {
   }
 }
 
-function isLiveStream(mediaFile) {
-  if (
-    mediaFile === undefined ||
-    mediaFile === null ||
-    isBiblePath(mediaFile) ||
-    isSongPath(mediaFile)
-  ) {
-    return false;
-  }
-  return /(?:\.m3u8(?:[?#]|$)|\.mpd(?:[?#]|$)|youtube\.com|videoplayback|youtu\.be)/i.test(
-    String(mediaFile),
-  );
-}
-
 async function endLiveAudioPresentation(event) {
   // An ended task can arrive after Stop or after this element has been reused.
   if (event && (event.target !== liveAudio || !liveAudio?.ended || !playingMediaAudioOnly)) return;
@@ -2551,8 +2533,6 @@ export {
   handlePlaybackState,
   hybridSync,
   isAudioOnlyQueuePresentationActive,
-  isImg,
-  isLiveStream,
   isLocalAppWindowPresentationActive,
   loadLocalMediaHandler,
   loadedmetadataHandler,

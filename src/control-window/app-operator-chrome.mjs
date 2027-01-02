@@ -57,14 +57,7 @@ import {
   loopEnabledForLiveMedia, markQueueItemMediaUpdate, syncMediaLoopState,
   toggleMediaLoopEnabled, updateLoopControlState,
 } from "./app-media-loop.mjs";
-import {
-  beginPidSeekSuppression, cleanRefs, endLocalMedia, ensureLiveAudioElement,
-  ensureMediaCountdownDigitNodes, ensurePreviewAudioElement, handlePlaybackState,
-  handlePlayPause, isImg, isLiveStream, loadedmetadataHandler, loadLocalMediaHandler,
-  pauseLocalMedia, pauseMedia, playLocalMedia, playMedia, previewMediaControlsLiveProjection,
-  refreshPreviewControlsForCurrentMedia, restoreMediaFile, saveMediaFile, seekingLocalMedia,
-  seekLocalMedia, setMediaCountdownText, timelineSync, unPauseMedia, vlCtl,
-} from "./app-media-runtime.mjs";
+import { beginPidSeekSuppression, cleanRefs, endLocalMedia, ensureLiveAudioElement, ensureMediaCountdownDigitNodes, ensurePreviewAudioElement, handlePlaybackState, handlePlayPause, loadedmetadataHandler, loadLocalMediaHandler, pauseLocalMedia, pauseMedia, playLocalMedia, playMedia, previewMediaControlsLiveProjection, refreshPreviewControlsForCurrentMedia, restoreMediaFile, saveMediaFile, seekingLocalMedia, seekLocalMedia, setMediaCountdownText, timelineSync, unPauseMedia, vlCtl } from "./app-media-runtime.mjs";
 import {
   activeNetworkPreviewHidesScrubber, handleMediaPreviewRtcSignal, installNetworkItemButton,
   isNetworkVideoPreviewCueActive, networkPreviewSourceHidesScrubber,
@@ -120,18 +113,16 @@ import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerIn
 import {
   bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
-import {
-  captureQueueInsertionPointAfterSelection, enqueuePathsFromFilePicker,
-  installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls,
-  onClearMediaQueueClick, renderQueue,
-} from "./app-schedule-controller.mjs";
+import { captureQueueInsertionPointAfterSelection, enqueuePathsFromFilePicker, installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls, onClearMediaQueueClick } from "./app-schedule-controller.mjs";
 import { closeSongSlidesOverview, currentSongActiveSection, handleSongsDatabaseCleared, renderSongLowerThirdControls, syncSongLowerThirdForSection, syncSongOperatorPreviewState, toggleSongSlidesOverview, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
-import {
-  installBibleMediaControls, isPreviewWorkspaceOverlayVisible, isSongsWorkspaceVisible,
-} from "./app-workspace-shell.mjs";
+import { installBibleMediaControls } from "./app-workspace-shell.mjs";
 import { installOperatorSettings, shortcuts } from "./operator-settings.mjs";
 import { setOutputState } from "./app-output-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { isImg, isLiveStream } from "./app-media-kind.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { isPreviewWorkspaceOverlayVisible, isSongsWorkspaceVisible } from "./app-workspace-visibility.mjs";
 
 const navigationState = createNavigationStateMachine(NAVIGATION_STATES.MEDIA);
 
@@ -1613,47 +1604,6 @@ function installIPCHandler() {
 
 }
 
-function updateDynUI() {
-  setMediaCountdownText("");
-  const playButton = document.getElementById("mediaWindowPlayButton");
-  if (playButton) {
-    // The button now wraps an icon + label; write only into the label span
-    // so the SVG glyphs survive each state change. The `data-playing`
-    // attribute drives which icon (▶ vs ■) is visible via CSS.
-    playButton.title = isPlaying ? "Stop the presentation" : "Take the selected item live";
-    playButton.dataset.playing = isPlaying ? "true" : "false";
-    playButton.disabled = presentationStartInProgress;
-    playButton.setAttribute(
-      "aria-busy",
-      presentationStartInProgress ? "true" : "false",
-    );
-    const label = document.getElementById("mediaWindowPlayButtonLabel");
-    if (label) {
-      label.textContent = isPlaying ? "Stop" : audioOnlyFile ? "Play Live" : "Take Live";
-    } else {
-      playButton.textContent = isPlaying ? "Stop" : "Take Live";
-    }
-  }
-  updateClearLiveTextButtonState();
-  updateOutputHoldButtonStates();
-  syncBibleOperatorPreviewState();
-  syncSongOperatorPreviewState();
-
-  document.querySelectorAll("#dspSelct, #dspSelctStreams").forEach((sel) => {
-    sel.disabled = isPlaying && audioOnlyFile;
-  });
-  // Presentation status and queue badges (Live / Cued) mirror `isPlaying`
-  // and related flags. Keep them in sync at one choke point so callers
-  // don't have to remember to refresh the sidebar after flipping playback
-  // state — e.g. `playCurrentQueueItem` calls `renderQueue` while
-  // `isPlaying` is still false, then sets it true, then `updateDynUI`.
-  // Without this, a one-file queue stayed at "Nothing live" forever and
-  // the Live / Cued pills never appeared because no later path called
-  // `renderQueue` again.
-  syncMediaLoopState({ notify: false });
-  renderQueue();
-}
-
 async function populateDisplaySelect(options = {}) {
   const force = options.force === true;
   syncLowerThirdFeatureAvailability();
@@ -2534,6 +2484,5 @@ export {
   setupGtkVolumeControl,
   shortcutHandler,
   syncGtkSliderToCueState,
-  updateDynUI,
   updateHeaderAddMediaButtonVisibility,
 };

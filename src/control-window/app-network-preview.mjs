@@ -49,7 +49,7 @@ import { activePreviewResolvedMediaFile, activeResolvedMediaFile, mediaFile, pre
 import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";
-import { renderQueue } from "./app-schedule-controller.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
 
 let networkPreviewHlsInstance = null;
 

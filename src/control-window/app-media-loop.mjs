@@ -18,7 +18,7 @@ import {
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { createMediaWatchIdentityRegistry } from "../shared/media-watch-identity.mjs";
 import { isEmbeddedScheduleItem } from "../shared/schedule-item-availability.mjs";
-import { isImg, isLiveStream, saveMediaFile } from "./app-media-runtime.mjs";
+import { saveMediaFile } from "./app-media-runtime.mjs";
 import {
   currentPreviewCue, isAudioPreviewCueActive, isVideoPreviewCueActive,
   loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex,
@@ -43,7 +43,8 @@ import { repeatButton, videoWrapper } from "./app-chrome-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, playingMediaAudioOnly } from "./app-playback-state.mjs";
 import { mediaFile, previewAudio, previewCueVideo, video } from "./app-preview-state.mjs";
 import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, selectedQueueAnchorIndex, setScheduleState } from "./app-schedule-state.mjs";
-import { renderQueue, selectedQueueIndexForDisplay } from "./app-schedule-controller.mjs";
+import { isImg, isLiveStream } from "./app-media-kind.mjs";
+import { renderQueue, selectedQueueIndexForDisplay } from "./app-schedule-view.mjs";
 
 function setMediaLoopEnabled(enabled, options) {
   const target = options?.target || loopControlTarget();

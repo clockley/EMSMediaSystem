@@ -46,7 +46,7 @@ import {
   isLocalAppWindowPresentationActive, saveMediaFile, syncPlayPauseIconToControlMedia,
   syncPreviewAudioTrackState,
 } from "./app-media-runtime.mjs";
-import { setSBFormMediaPlayer, updateDynUI } from "./app-operator-chrome.mjs";
+import { setSBFormMediaPlayer } from "./app-operator-chrome.mjs";
 import { setPrePathname } from "./app-media-runtime.mjs";
 import {
   clearVideoPreviewCueOverlay, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
@@ -89,15 +89,16 @@ import {
   buildSongQueueEntryFromDeck, currentWorkspaceSong, currentWorkspaceSongDeck, openSongEditor,
   renderStateForLibrarySong,
 } from "./app-song-slides-workspace.mjs";
-import { showMediaWorkspace } from "./app-workspace-shell.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { selectedQueueItems } from "./app-schedule-view.mjs";
+import { showMediaWorkspace } from "./app-workspace-visibility.mjs";
 
 function nextPlayableQueueItemStageText(fromIndex = currentQueueIndex) {
   const index = nextPlayableQueueIndexAfter(fromIndex);
   return index >= 0 ? queueItemStageLabel(mediaQueue[index]) : "";
 }
 
-const selectedQueueItems = new Set();
 
 /** After reorder drop, ignore the synthetic click on the row. */
 let ignoreNextQueueItemClick = false;
@@ -3143,7 +3144,6 @@ export {
   resolveQueueInsertionPoint,
   selectedQueueIndexForDisplay,
   selectedQueueIndexForInsertion,
-  selectedQueueItems,
   showScheduleSongContextMenu,
   toggleQueueItemAutoAdvance,
   updateClearQueueButtonState,

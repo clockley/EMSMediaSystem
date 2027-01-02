@@ -6,7 +6,6 @@ import {
 import { LocalVideoRelay } from "../shared/local-video-relay.mjs";
 import { createStagePreviewSnapshot } from "../shared/stage-preview-snapshot.mjs";
 import { currentAlertsSnapshot, populateStageDisplaySelect } from "./app-live-outputs.mjs";
-import { isLiveStream } from "./app-media-runtime.mjs";
 import {
   ensureNetworkItemDialog, networkPreviewUsesRendererCapture, syncNetworkPreviewMirrorCapture,
 } from "./app-network-preview.mjs";
@@ -20,6 +19,7 @@ import { currentMode } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive, lastLowerThirdBibleTextMessage, latestOutputStatus } from "./app-output-state.mjs";
 import { activeLiveStream, isActiveMediaWindow } from "./app-playback-state.mjs";
 import { mediaFile } from "./app-preview-state.mjs";
+import { isLiveStream } from "./app-media-kind.mjs";
 
 const presentationPreviewSnapshots = new WeakMap();
 

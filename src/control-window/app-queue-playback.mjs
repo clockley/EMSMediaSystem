@@ -30,17 +30,13 @@ import {
   ensurePendingMediaUpdateApproved, loopEnabledForLiveMedia, recheckMissingItemForTake,
   refreshMissingFlagsAndWarn, scheduleMediaWatchSync, syncMediaLoopState,
 } from "./app-media-loop.mjs";
-import {
-  isImg, isLiveStream, isLocalAppWindowPresentationActive, saveMediaFile,
-  setMediaCountdownText, stopLiveAudioPresentation,
-  syncPreviewMediaAfterPresentationStateChange,
-} from "./app-media-runtime.mjs";
+import { isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewMediaAfterPresentationStateChange } from "./app-media-runtime.mjs";
 import {
   matchYouTubeNetworkUrl, networkPreviewMirrorLiveEdgeMatches,
   networkPreviewSourceHidesScrubber, networkPreviewTransportState,
   networkPreviewUsesRendererCapture,
 } from "./app-network-preview.mjs";
-import { setMasterPauseState, syncGtkSliderToCueState, updateDynUI } from "./app-operator-chrome.mjs";
+import { setMasterPauseState, syncGtkSliderToCueState } from "./app-operator-chrome.mjs";
 import { setPrePathname } from "./app-media-runtime.mjs";
 import {
   clearPreviewCue, clearVideoPreviewCueOverlay, currentPreviewCue, isVideoPreviewCueActive,
@@ -68,12 +64,11 @@ import { bibleLowerThirdOutputActive, bibleShowNowModeActive, liveTextTitle, son
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
 import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, queueInsertionSelectionExplicit, selectedQueueAnchorIndex, insertScheduleItems, setScheduleState } from "./app-schedule-state.mjs";
-import {
-  queueDropIndicator, queueInsertionIndexAfterSelection, renderQueue,
-  resolveQueueInsertionPoint, revealNewQueueEntries, selectedQueueIndexForDisplay,
-  selectedQueueItems, updateQueueSelectionVisual,
-} from "./app-schedule-controller.mjs";
-import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace } from "./app-workspace-shell.mjs";
+import { queueDropIndicator, queueInsertionIndexAfterSelection, resolveQueueInsertionPoint, revealNewQueueEntries } from "./app-schedule-controller.mjs";
+import { isImg, isLiveStream } from "./app-media-kind.mjs";
+import { renderQueue, selectedQueueIndexForDisplay, selectedQueueItems, updateQueueSelectionVisual } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace } from "./app-workspace-visibility.mjs";
 
 function queueItemStageLabel(item) {
   if (!item) return "";

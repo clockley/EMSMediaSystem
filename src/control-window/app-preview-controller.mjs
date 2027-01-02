@@ -25,10 +25,7 @@ import {
   refreshStageNotesForLiveItem, sendCachedStageContent, stageNextContentForItem,
 } from "./app-live-outputs.mjs";
 import { mediaReadPayloadForPath, resolveQueueItemMediaPath } from "./app-media-loop.mjs";
-import {
-  isImg, isLocalAppWindowPresentationActive, stopLiveAudioPresentation,
-  syncPreviewAudioTrackState,
-} from "./app-media-runtime.mjs";
+import { isLocalAppWindowPresentationActive, stopLiveAudioPresentation, syncPreviewAudioTrackState } from "./app-media-runtime.mjs";
 import {
   clearVideoPreviewCueOverlay, currentPreviewCue, stopPreviewAudioCue,
 } from "./app-presentation-playback.mjs";
@@ -53,6 +50,7 @@ import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
+import { isImg } from "./app-media-kind.mjs";
 
 const PPTX_SIDEBAR_STORAGE_KEY = "ems.pptxSidebarWidth";
 const PPTX_SIDEBAR_DEFAULT_WIDTH = 320;

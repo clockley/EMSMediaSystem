@@ -52,9 +52,7 @@ import {
   refreshMissingFlagsAndWarn, scheduleMediaWatchSync,
 } from "./app-media-loop.mjs";
 import { isLocalAppWindowPresentationActive } from "./app-media-runtime.mjs";
-import {
-  installPreviewEventHandlers, setSBFormMediaPlayer, updateDynUI,
-} from "./app-operator-chrome.mjs";
+import { installPreviewEventHandlers, setSBFormMediaPlayer } from "./app-operator-chrome.mjs";
 import {
   loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI,
 } from "./app-presentation-playback.mjs";
@@ -76,10 +74,11 @@ import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setStageDisplay, setStageProfile, stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
 import { currentQueueIndex, mediaQueue, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
-import { renderQueue } from "./app-schedule-controller.mjs";
 import { clearSlideUndoHistory, closeSongEditor } from "./app-song-slides-workspace.mjs";
 import { setPreviewState } from "./app-preview-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
 
 function queueItemLiveSource(item) {
   if (!item || isQueueItemBible(item) || !isFileBackedMediaPath(item.path)) {

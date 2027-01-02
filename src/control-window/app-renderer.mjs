@@ -31,10 +31,7 @@ import {
   releaseOutputHoldsAndGoLiveQueueIndex,
 } from "./app-logo-hold.mjs";
 import { configureMediaLibraryWorkspace } from "./app-media-library-workspace.mjs";
-import {
-  hybridSync, isImg, isLocalAppWindowPresentationActive, setMediaCountdownFromCodes,
-  setMediaCountdownOverlayVisible, setMediaCountdownText,
-} from "./app-media-runtime.mjs";
+import { hybridSync, isLocalAppWindowPresentationActive, setMediaCountdownFromCodes, setMediaCountdownOverlayVisible, setMediaCountdownText } from "./app-media-runtime.mjs";
 import {
   installEvents, installIPCHandler, loadOpMode, navigationState, renderGlobalNavigationState,
 } from "./app-operator-chrome.mjs";
@@ -69,7 +66,16 @@ import {
 } from "./app-schedule-state.mjs";
 import { applyDroppedMediaPaths } from "./app-schedule-controller.mjs";
 import { refreshSongFolders, refreshSongsBrowser } from "./app-song-slides-workspace.mjs";
-import { showMediaWorkspace } from "./app-workspace-shell.mjs";
+import { isImg } from "./app-media-kind.mjs";
+import { showMediaWorkspace, configureWorkspaceVisibility } from "./app-workspace-visibility.mjs";
+import { configureScheduleView } from "./app-schedule-view.mjs";
+import { configureOperatorRefresh } from "./app-operator-refresh.mjs";
+import * as scheduleController from "./app-schedule-controller.mjs";
+import * as workspaceShell from "./app-workspace-shell.mjs";
+import { updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
+import { syncMediaLoopState } from "./app-media-loop.mjs";
+import { syncBibleOperatorPreviewState } from "./app-bible-workspace.mjs";
+import { syncSongOperatorPreviewState } from "./app-song-slides-workspace.mjs";
 
 navigationState.subscribe(renderGlobalNavigationState);
 
@@ -127,6 +133,15 @@ configureBibleScriptureRender({
 });
 
 function configureRenderer() {
+  configureScheduleView(scheduleController);
+  configureWorkspaceVisibility(workspaceShell);
+  configureOperatorRefresh({
+    setMediaCountdownText,
+    updateClearLiveTextButtonState,
+    syncBibleOperatorPreviewState,
+    syncSongOperatorPreviewState,
+    syncMediaLoopState,
+  });
   on("bible-purge", async (_event, request) => {
     let ok = false;
     try {

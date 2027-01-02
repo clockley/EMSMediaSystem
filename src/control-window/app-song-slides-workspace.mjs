@@ -61,7 +61,6 @@ import {
 } from "./app-live-outputs.mjs";
 import { openMediaLibraryPicker } from "./app-media-library-workspace.mjs";
 import { createMediaWindow, saveMediaFile } from "./app-media-runtime.mjs";
-import { updateDynUI } from "./app-operator-chrome.mjs";
 import { normalizeItemSlideTransitionOverride, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import { isCurrentPreviewLoad } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemDeck, isQueueItemSong } from "./app-queue-items.mjs";
@@ -77,17 +76,17 @@ import { songDragSongId, setChromeState } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive, setOutputState } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, setPlaybackState } from "./app-playback-state.mjs";
 import { currentQueueIndex, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
-import { captureQueueInsertionPointAfterSelection, renderQueue } from "./app-schedule-controller.mjs";
-import {
-  isSlidesWorkspaceVisible, isSongsWorkspaceVisible, markSongAudiencePreviewSelection,
-  showSlidesWorkspace, showSongsWorkspace,
-} from "./app-workspace-shell.mjs";
+import { captureQueueInsertionPointAfterSelection } from "./app-schedule-controller.mjs";
+import { markSongAudiencePreviewSelection } from "./app-workspace-shell.mjs";
 import { createSlideContextMenu } from "./slide-editor-context-menu.mjs";
 import {
   readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput,
 } from "./song-editor-style-controls.mjs";
 import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
 import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { isSlidesWorkspaceVisible, isSongsWorkspaceVisible, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
 
 // Song lower-third cue state. Other modules reset or read it through the
 // functions below instead of touching the fields.

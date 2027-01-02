@@ -55,12 +55,12 @@ import { isPlaying } from "./app-playback-state.mjs";
 import {
   currentQueueIndex, mediaQueue, pendingQueueSwitchIndex,
 } from "./app-schedule-state.mjs";
-import { selectedQueueIndexForDisplay, updateQueueSelectionVisual } from "./app-schedule-controller.mjs";
 import {
   remoteCurrentLiveSongOrDeckSlides, remoteSongOrDeckListSlides, remoteSongOrDeckSelectSlide,
   remoteSongOrDeckStepSlide,
 } from "./app-song-slides-workspace.mjs";
 import { waitForPresentation } from "./remote-stop.mjs";
+import { selectedQueueIndexForDisplay, updateQueueSelectionVisual } from "./app-schedule-view.mjs";
 
 const SCHEDULE_RECHECK_MS = 5000;
 const PRESENTATION_WAIT_MS = 4000;

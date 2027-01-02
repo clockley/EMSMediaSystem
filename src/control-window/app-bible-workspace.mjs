@@ -79,7 +79,7 @@ import {
 import {
   createMediaWindow, isLocalAppWindowPresentationActive, saveMediaFile,
 } from "./app-media-runtime.mjs";
-import { populateDisplaySelect, updateDynUI } from "./app-operator-chrome.mjs";
+import { populateDisplaySelect } from "./app-operator-chrome.mjs";
 import {
   clearPreviewCue, currentPreviewCue, loadQueueItemIntoControlWindow,
   loadQueueItemIntoPreviewCue, updatePreviewCueUI,
@@ -104,16 +104,14 @@ import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowM
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, setPlaybackState } from "./app-playback-state.mjs";
 import { mediaFile, setMediaPlayerFilePaths, setPreviewState } from "./app-preview-state.mjs";
 import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem, setScheduleState } from "./app-schedule-state.mjs";
-import {
-  hideScheduleSongContextMenu, renderQueue, selectedQueueItems,
-} from "./app-schedule-controller.mjs";
+import { hideScheduleSongContextMenu } from "./app-schedule-controller.mjs";
 import { clearSongShowNowPresentation, renderSongLowerThirdControls, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
-import {
-  markAudiencePreviewTextSelection, showBibleWorkspace, verseNumbersFromSelector,
-  verseSelectorFromReference,
-} from "./app-workspace-shell.mjs";
+import { markAudiencePreviewTextSelection, verseNumbersFromSelector, verseSelectorFromReference } from "./app-workspace-shell.mjs";
 import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
 import { createBibleVersionPicker } from "./bible-version-picker.mjs";
+import { renderQueue, selectedQueueItems } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { showBibleWorkspace } from "./app-workspace-visibility.mjs";
 
 let bibleLowerThirdPreviewSourceKey = "";
 let bibleLowerThirdLiveCueKey = "";

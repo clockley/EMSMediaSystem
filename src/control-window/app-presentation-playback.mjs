@@ -56,14 +56,7 @@ import {
   queueItemMediaCacheBust, queueItemNeedsPendingUpdateApproval, recheckMissingItemForTake,
   resolveQueueItemMediaPath, stagedMediaUrlForItem, syncMediaLoopState,
 } from "./app-media-loop.mjs";
-import {
-  createMediaWindow, ensurePreviewAudioElement, handleImageDisplay, handleMediaPlayback,
-  isAudioOnlyQueuePresentationActive, isImg, isLiveStream, isLocalAppWindowPresentationActive,
-  playAudioOnlyLocally, refreshPreviewControlsForCurrentMedia, resetVideoState, saveMediaFile,
-  setMediaCountdownOverlayVisible, setMediaCountdownText, stopLiveAudioPresentation,
-  syncPreviewAudioCueAudibility, syncPreviewAudioTrackState,
-  syncPreviewMediaAfterPresentationStateChange, waitForMetadata,
-} from "./app-media-runtime.mjs";
+import { createMediaWindow, ensurePreviewAudioElement, handleImageDisplay, handleMediaPlayback, isAudioOnlyQueuePresentationActive, isLocalAppWindowPresentationActive, playAudioOnlyLocally, refreshPreviewControlsForCurrentMedia, resetVideoState, saveMediaFile, setMediaCountdownOverlayVisible, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewAudioCueAudibility, syncPreviewAudioTrackState, syncPreviewMediaAfterPresentationStateChange, waitForMetadata } from "./app-media-runtime.mjs";
 import {
   attachNetworkMediaSourceToElement, attachNetworkPreviewMirrorSource,
   beginNetworkPreviewStatus, hideNetworkPreviewStatus, installNetworkPreviewStatusHandlers,
@@ -73,10 +66,7 @@ import {
   teardownNetworkPreviewCueStreamingPlayers, teardownNetworkPreviewStreamingPlayers,
   updateNetworkPreviewTransportState,
 } from "./app-network-preview.mjs";
-import {
-  consumePendingCueVolume, selectNavigationForQueueItem, setupCustomMediaControls,
-  syncGtkSliderToCueState, updateDynUI,
-} from "./app-operator-chrome.mjs";
+import { consumePendingCueVolume, selectNavigationForQueueItem, setupCustomMediaControls, syncGtkSliderToCueState } from "./app-operator-chrome.mjs";
 import { slideTransitionPayloadForQueueItem, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import {
   hasLoadedPptxPreview, hidePptxPreviewIfNeeded, loadPptxPreview, pptxPositionForItem,
@@ -119,16 +109,15 @@ import { networkPreviewCueSource, networkPreviewMirrorLiveEdge, setNetworkPrevie
 import { activeLiveStream, activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isActiveMediaWindowCache, isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaPlaybackEndedPending, pendingQueueClearPostClose, playbackStateSyncGeneration, playingMediaAudioOnly, queueSlipstreamTransitionInProgress, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
 import { audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, startTime, video, setPreviewState } from "./app-preview-state.mjs";
 import { currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex, setScheduleState } from "./app-schedule-state.mjs";
-import { renderQueue } from "./app-schedule-controller.mjs";
 import {
   clearSongShowNowPresentation, loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,
   songItemForAudienceResolution,
 } from "./app-song-slides-workspace.mjs";
-import {
-  hideBiblePreview, hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace,
-  showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace,
-} from "./app-workspace-shell.mjs";
 import { setOutputState } from "./app-output-state.mjs";
+import { isImg, isLiveStream } from "./app-media-kind.mjs";
+import { renderQueue } from "./app-schedule-view.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
+import { hideBiblePreview, hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace, showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
 
 function isAudioPreviewCueActive() {
   const cue = currentPreviewCue();

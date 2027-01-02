@@ -25,10 +25,7 @@ import { isDeckPath } from "../shared/app-slide-utils.mjs";
 import { PREVIEW_STASH_ID } from "../shared/app-ui-templates.mjs";
 import { MediaElementForwardingSuppression } from "../shared/media-element-forwarding-suppression.mjs";
 import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
-import {
-  isImg, refreshPreviewControlsForCurrentMedia, waitForMediaElementBuffer,
-  waitForMediaElementSource,
-} from "./app-media-runtime.mjs";
+import { refreshPreviewControlsForCurrentMedia, waitForMediaElementBuffer, waitForMediaElementSource } from "./app-media-runtime.mjs";
 import {
   isHlsNetworkSource, isNetworkVideoPreviewCueActive, networkPreviewUsesRendererCapture,
 } from "./app-network-preview.mjs";
@@ -45,6 +42,7 @@ import { activePreviewResolvedMediaFile, mediaFile, previewAudio, previewCueVide
 import {
   currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
+import { isImg } from "./app-media-kind.mjs";
 
 let previewSeek = null;
 

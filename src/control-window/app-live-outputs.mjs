@@ -62,8 +62,8 @@ import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, is
 import { bibleUiEnabled, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 import { buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation, currentSongActiveSection, currentSongPresentationItem, currentSongRenderState, currentWorkspaceSong, renderSongLowerThirdControls, renderSongSectionPreview, restoreLiveSongText, sendSongLowerThirdForLiveItem, setCurrentSongRenderState, songItemForAudienceResolution, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
-import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-shell.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-visibility.mjs";
 
 let lowerThirdUiEnabled = true;
 let stageSessionIdCache = "";

@@ -27,8 +27,6 @@ import {
   updateClearLiveTextButtonState,
 } from "./app-live-outputs.mjs";
 import { ensurePendingMediaUpdateApproved, recheckMissingItemForTake } from "./app-media-loop.mjs";
-import { isLiveStream } from "./app-media-runtime.mjs";
-import { updateDynUI } from "./app-operator-chrome.mjs";
 import {
   loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive,
   updatePreviewCueUI,
@@ -54,6 +52,8 @@ import {
   showSongTextNow, syncActiveScheduledSongPresentation,
 } from "./app-song-slides-workspace.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { isLiveStream } from "./app-media-kind.mjs";
+import { updateDynUI } from "./app-operator-refresh.mjs";
 
 function configureOutputHoldBridge() {
   configureOutputHold({

@@ -138,7 +138,7 @@ test("item theme changes reload the surface that owns the item", () => {
   const ipcHandlers = functionSource(
     operatorChrome,
     "function installIPCHandler(",
-    "function updateDynUI(",
+    "async function populateDisplaySelect(",
   );
   const refreshStart = ipcHandlers.indexOf("const refreshThemedQueueItemPreview");
   const refreshEnd = ipcHandlers.indexOf('on("theme-applied-to-item"', refreshStart);
