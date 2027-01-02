@@ -181,6 +181,67 @@ test("replacement startup replays normalized watches before concurrent hash call
   assert.equal(client.pending.size, 0);
 });
 
+for (const [startup, open] of [
+  ["start()", client => client.start()],
+  ["ensureSession()", client => client.ensureSession()],
+  ["startup without replay", client => client.ensureStarted({ replayWatches: false })],
+]) {
+  test(`saved watches replay once after ${startup}`, async t => {
+    const { watcher, client, children } = harness(t);
+    await watcher.sync(items);
+    const original = children[0].frames.find(frame => frame.method === "watch.set").params;
+    children[0].emit("close", 1, null);
+
+    await open(client);
+    assert.deepEqual(children[1].frames, []);
+    await Promise.all([client.ensureStarted(), client.ensureStarted()]);
+    await client.ensureStarted();
+
+    assert.equal(children.length, 2);
+    assert.deepEqual(children[1].frames.map(frame => frame.method), ["watch.ready", "watch.set"]);
+    assert.deepEqual(children[1].frames[1].params, original);
+  });
+}
+
+test("a replay request during startup waits for watch.set even when the first caller skipped replay", async t => {
+  const { watcher, client, children } = harness(t);
+  await watcher.sync(items);
+  children[0].emit("close", 1, null);
+  const opening = client.ensureStarted({ replayWatches: false });
+  const child = children[1];
+  child.autoSet = false;
+  let ready = false;
+  const replay = client.ensureStarted().then(() => { ready = true; });
+  await opening;
+  await new Promise(setImmediate);
+  assert.deepEqual(child.frames.map(frame => frame.method), ["watch.ready", "watch.set"]);
+  assert.equal(ready, false);
+  reply(child, child.frames[1].id, { watchedDirectories: 1 });
+  await replay;
+  assert.equal(ready, true);
+});
+
+test("a direct start before the old child's close needs its own watch registration", async t => {
+  const { watcher, client, children } = harness(t);
+  await watcher.sync(items);
+  children[0].exitCode = 1;
+  await client.start();
+  children[0].emit("close", 1, null);
+  await client.ensureStarted();
+  assert.deepEqual(children[1].frames.map(frame => frame.method), ["watch.ready", "watch.set"]);
+});
+
+test("a fresh watch list during startup supersedes the old list for concurrent callers", async t => {
+  const { watcher, client, children } = harness(t);
+  await watcher.sync(items);
+  children[0].emit("close", 1, null);
+  const replacement = [{ queueItemId: "queue-2", originalPath: "/tmp/new.mp4" }];
+  await Promise.all([client.setWatches(replacement), client.ensureStarted()]);
+  await client.ensureStarted();
+  assert.deepEqual(children[1].frames.map(frame => frame.method), ["watch.ready", "watch.set"]);
+  assert.deepEqual(children[1].frames[1].params[0].items, replacement);
+});
+
 test("failed replay rejects startup and retains watches for the next replacement", async t => {
   const { watcher, client, children } = harness(t);
   await watcher.sync(items);

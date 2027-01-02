@@ -99,31 +99,32 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
   }
 
   async ensureStarted({ replayWatches = true } = {}) {
+    const starting = super.ensureStarted();
+    const session = this.session;
+    await starting;
     if (this.closed) throw this.closedError();
-    if (this.startPromise) return this.startPromise;
-    if (this.child && !this.child.killed) return this.session.startup?.promise;
-    const opening = (async () => {
-      const session = await this.start();
-      if (replayWatches && this.watchParams && session) {
-        try {
-          const info = await this.requestSession(session, "watch.ready", [], WATCH_RPC_TIMEOUT_MS);
-          if (this.session !== session) throw new Error("Media Library sidecar stopped during startup");
-          this.watchReadyInfo = info;
-          if (this.watchParams) {
-            await this.requestSession(session, "watch.set", this.watchParams, WATCH_RPC_TIMEOUT_MS);
-            if (this.session !== session) throw new Error("Media Library sidecar stopped during startup");
-          }
-        } catch (error) {
-          this.retireSession(session, error);
-          throw error;
-        }
-      }
-    })();
-    this.startPromise = opening;
+    if (this.session !== session) throw new Error("Media Library sidecar restarted");
+
+    // A direct start or a caller skipping replay may have spawned this child.
+    // Share the replay separately so all callers wait for its watch.set reply.
+    if (replayWatches && this.watchParams && !session.watchSetRequested) {
+      session.watchReplay ??= this.replayWatches(session);
+    }
+    return session.watchReplay;
+  }
+
+  async replayWatches(session) {
     try {
-      await opening;
-    } finally {
-      if (this.startPromise === opening) this.startPromise = null;
+      const info = await this.requestSession(session, "watch.ready", [], WATCH_RPC_TIMEOUT_MS);
+      if (this.session !== session) throw new Error("Media Library sidecar stopped during startup");
+      this.watchReadyInfo = info;
+      if (this.watchParams && !session.watchSetRequested) {
+        await this.requestSession(session, "watch.set", this.watchParams, WATCH_RPC_TIMEOUT_MS);
+        if (this.session !== session) throw new Error("Media Library sidecar stopped during startup");
+      }
+    } catch (error) {
+      this.retireSession(session, error);
+      throw error;
     }
   }
 
@@ -181,7 +182,11 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
     if (this.closed) throw this.closedError();
     const params = [{ items: normalizedItems, options: { ...options } }];
     const revision = ++this.watchRevision;
-    await this.ensureStarted({ replayWatches: false });
+    const starting = this.ensureStarted({ replayWatches: false });
+    // This child is getting an explicit watch list. Keep the saved list for
+    // a future child if startup fails, but never replay it over this update.
+    if (this.session) this.session.watchSetRequested = true;
+    await starting;
     if (this.closed) throw this.closedError();
     if (!this.watchReadyInfo) {
       const child = this.child;

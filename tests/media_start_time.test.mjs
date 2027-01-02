@@ -85,19 +85,22 @@ function preloadElectron(argv) {
   return electron;
 }
 
-async function startProjection(extraArguments, { seekOnly = false, stream = false, registry = false, slowMetadata = false } = {}) {
+async function startProjection(extraArguments, {
+  seekOnly = false, stream = false, registry = false, slowMetadata = false, autoplay = true,
+} = {}) {
   const argv = [
     "electron",
     "--type=renderer",
     "__mediafile-ems=file%3A%2F%2F%2Fclip.mp4",
     "__start-time=42",
-    "__autoplay=true",
+    `__autoplay=${autoplay}`,
     ...(seekOnly ? ["__seek-only"] : []),
     ...extraArguments,
   ];
   const { birth } = preloadElectron(argv);
   const starts = [];
   const stageMedia = [];
+  const handlers = new Map();
   const video = {
     currentTime: 0,
     duration: slowMetadata ? NaN : 120,
@@ -105,6 +108,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     events: new EventTarget(),
     addEventListener(...args) { this.events.addEventListener(...args); },
     removeEventListener(...args) { this.events.removeEventListener(...args); },
+    pause() { this.paused = true; },
     play() {
       if (slowMetadata) {
         // Some decoders reset the pending seek when metadata finally arrives.
@@ -135,13 +139,17 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     mediaFile: "",
     video,
     videoSourceGeneration: 0,
+    explicitSeekRevision: 0,
+    streamActsAsLiveEdge: false,
+    ipcHandlersInstalled: false,
+    playbackSyncPhase: "stable",
     slipstreamActivationGeneration: 0, explicitPauseRevision: 0,
     audiencePlaybackId: "test-playback",
     pendingSlipstream: null,
     audienceSessionId: "test-session",
     pptxMediaGeneration: 0,
     pptxMediaLoad: null,
-    window: { _pptxMediaViewer: null, setTimeout, clearTimeout },
+    window: { _pptxMediaViewer: null, setTimeout, clearTimeout, addEventListener() {} },
     MEDIA_METADATA_WAIT_TIMEOUT_MS: 1,
     // No registry bridge: projectionVideoUrl() passes sources through unchanged.
     emsMediaUrlForPath: registry ? () => "" : null,
@@ -152,7 +160,10 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     CUE_START_TOLERANCE_SECONDS: 0.25,
     HTMLMediaElement: { HAVE_METADATA: 1 },
     Date: { now: () => 2000125 },
+    performance: { now: () => 0 },
+    requestAnimationFrame: callback => callback(),
     ipcRenderer: {
+      on(channel, callback) { handlers.set(channel, callback); },
       async invoke(channel, paths) {
         if (channel === "ems-media-register-paths") {
           assert.deepEqual([...paths], ["/clip.mp4"]);
@@ -170,7 +181,8 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     attachCubicWaveShaper: async () => {},
     teardownStreamingPlayers() {},
     hideStreamStatus() {},
-    installICPHandlers() {},
+    waitForMediaElementVideoFrame: async () => {},
+    playbackStateUpdate() {},
     installVideoPlaybackWiring() {},
     setLoopEnabled() {},
     beginPlaybackStateStabilizing() {},
@@ -190,6 +202,9 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
       "cueStartTimeWithinDuration",
       "holdVideoStartTime",
       "applyVideoStartTime",
+      "installICPHandlers",
+      "markPlaybackStateStable",
+      "seekProjectionMediaFromSession",
       "effectiveWindowStartTime",
       "currentVideoSourceOwner", "playVideoWithStartupBuffer",
       "loadMedia",
@@ -205,7 +220,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     await vm.runInContext("loadMedia()", context);
   }
   return {
-    birth, starts, currentTime: video.currentTime, src: video.src, stageMedia,
+    birth, starts, currentTime: video.currentTime, src: video.src, stageMedia, video, handlers, context,
     pptxMediaGeneration: context.pptxMediaGeneration,
   };
 }
@@ -262,6 +277,40 @@ test("seek-only projection starts at the exact cue without startup compensation"
 test("Take Live keeps a paused preview's position when audience metadata arrives after the startup timeout", async () => {
   const result = await startProjection(["__media-birth=1000.25"], { seekOnly: true, slowMetadata: true });
   assert.deepEqual(result.starts, [42]);
+});
+
+for (const control of ["timeGoto-message", "Media Session"]) {
+  test(`a paused projection keeps a backward seek from ${control} through canplay and playing`, async () => {
+    const { video, handlers, context } = await startProjection([], { autoplay: false });
+    assert.equal(video.paused, true);
+    assert.equal(video.currentTime, 42);
+    video.currentTime = 0;
+    video.events.dispatchEvent(new Event("canplay"));
+    assert.equal(video.currentTime, 42, "a decoder reset still restores the cue before any seek");
+    if (control === "timeGoto-message") {
+      handlers.get(control)(null, { currentTime: 5, timestamp: context.Date.now() });
+    } else {
+      assert.equal(context.seekProjectionMediaFromSession(5), true);
+    }
+    assert.equal(video.currentTime, 5);
+    video.events.dispatchEvent(new Event("canplay"));
+    assert.equal(video.currentTime, 5);
+    video.events.dispatchEvent(new Event("playing"));
+    assert.equal(video.currentTime, 5);
+  });
+}
+
+test("an explicit seek supersedes a cue still waiting for metadata", async () => {
+  const { video, handlers, context } = await startProjection([], { autoplay: false });
+  video.events.dispatchEvent(new Event("emptied"));
+  video.readyState = 0;
+  const cue = context.applyVideoStartTime(video, 30);
+  handlers.get("timeGoto-message")(null, { currentTime: 0, timestamp: context.Date.now() });
+  video.readyState = 1;
+  video.events.dispatchEvent(new Event("loadedmetadata"));
+  await cue;
+  video.events.dispatchEvent(new Event("canplay"));
+  assert.equal(video.currentTime, 0);
 });
 
 test("seekable network media preserves the cue when audience arguments follow its birth time", async () => {

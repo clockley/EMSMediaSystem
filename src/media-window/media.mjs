@@ -404,6 +404,8 @@ function markPlaybackStateStable() {
 }
 
 let explicitPauseRevision = 0;
+// An operator seek supersedes the cue even if metadata or playback is still pending.
+let explicitSeekRevision = 0;
 
 function markNextPauseSyncExplicit() {
   explicitPauseRevision++;
@@ -782,7 +784,7 @@ function cueStartTimeWithinDuration(mediaEl, requestedStartTime) {
 }
 
 /**
- * Keep the cue position asserted until the clip is genuinely playing.
+ * Keep the cue position asserted until playback starts or the operator seeks.
  *
  * A single write on `loadedmetadata` is not enough: the element can still be
  * re-running its load, and Chromium resets the playback position to zero each
@@ -790,10 +792,10 @@ function cueStartTimeWithinDuration(mediaEl, requestedStartTime) {
  * frame the audience sees is the cued one. The generation check retires the
  * guard the moment a newer source takes over the element.
  */
-function holdVideoStartTime(mediaEl, requestedStartTime, generation) {
+function holdVideoStartTime(mediaEl, requestedStartTime, generation, seekRevision) {
   const events = ["loadedmetadata", "loadeddata", "canplay"];
   const reassert = () => {
-    if (generation !== videoSourceGeneration) {
+    if (generation !== videoSourceGeneration || seekRevision !== explicitSeekRevision) {
       stop();
       return;
     }
@@ -823,10 +825,11 @@ async function applyVideoStartTime(mediaEl, requestedStartTime) {
     return;
   }
   const generation = videoSourceGeneration;
+  const seekRevision = explicitSeekRevision;
   await waitForMediaMetadata(mediaEl);
-  if (generation !== videoSourceGeneration) return;
+  if (generation !== videoSourceGeneration || seekRevision !== explicitSeekRevision) return;
   mediaEl.currentTime = cueStartTimeWithinDuration(mediaEl, requestedStartTime);
-  holdVideoStartTime(mediaEl, requestedStartTime, generation);
+  holdVideoStartTime(mediaEl, requestedStartTime, generation, seekRevision);
 }
 
 async function effectiveWindowStartTime() {
@@ -2673,6 +2676,7 @@ function installICPHandlers() {
       if (sourceGeneration !== videoSourceGeneration) return;
       video.currentTime =
         adjustedTime + (performance.now() - localTs) * 0.001;
+      explicitSeekRevision++;
     });
   });
 
@@ -2894,6 +2898,7 @@ function seekProjectionMediaFromSession(requestedTime) {
   const target = Math.max(0, Math.min(video.duration, requestedTime));
   try {
     video.currentTime = target;
+    explicitSeekRevision++;
   } catch {
     return false;
   }

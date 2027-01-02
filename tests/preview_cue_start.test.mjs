@@ -359,6 +359,16 @@ test("Take Live preserves a paused local videoplayback.mp4 instead of treating i
   assert.equal(isLiveStream("/videos/playlist.m3u8"), true);
 });
 
+test("image URLs containing stream identifiers stay out of live stream mode", () => {
+  for (const url of [
+    "https://cdn.example/youtube.com/cover.jpg",
+    "https://cdn.example/youtu.be/preview.webp#small",
+    "https://cdn.example/videoplayback.PNG?size=640",
+  ]) {
+    assert.equal(isLiveStream(url), false, url);
+  }
+});
+
 test("Take Live uses the cue position while the audience is still playing another clip", async () => {
   const { state, main, controlMedia, item } = harness({ cue: true });
   state.mediaQueue.push({ ...item, path: "/on-air.mp4" });

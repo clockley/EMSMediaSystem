@@ -9,7 +9,8 @@ export function isLiveStream(mediaFile) {
     mediaFile === undefined ||
     mediaFile === null ||
     isBiblePath(mediaFile) ||
-    isSongPath(mediaFile)
+    isSongPath(mediaFile) ||
+    isImg(mediaFile)
   ) {
     return false;
   }

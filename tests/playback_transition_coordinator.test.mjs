@@ -452,6 +452,7 @@ test("Media Session seeking is projection-owned and publishes explicit position 
     strtvl: null,
     video,
     videoSourceGeneration: 7,
+    explicitSeekRevision: 0,
   });
   vm.runInContext(declaredFunction("projectionTargetPlaybackId"), context);
   vm.runInContext(declaredFunction("playbackStateUpdate"), context);
