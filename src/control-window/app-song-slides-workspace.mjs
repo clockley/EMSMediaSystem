@@ -73,7 +73,8 @@ import {
   getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
   slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState, songDragSongId } from "./app-renderer-state.mjs";
+import { setSharedRendererState } from "./app-renderer-state.mjs";
+import { songDragSongId } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow } from "./app-playback-state.mjs";
 import {

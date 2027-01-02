@@ -98,7 +98,8 @@ import {
   setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
-import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
 import { mediaFile, setMediaPlayerFilePaths } from "./app-preview-state.mjs";

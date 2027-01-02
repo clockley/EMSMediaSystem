@@ -41,7 +41,8 @@ import {
   setSelectedQueueAnchor,
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
-import { currentMode, itc, setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { currentMode, itc } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, liveTextClearActive } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
 import {

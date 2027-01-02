@@ -112,7 +112,9 @@ import { installMobileRemote } from "./app-remote-bridge.mjs";
 import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
-import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, MEDIAPLAYER, networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, pidController, playPauseBtn, playPauseIcon, repeatButton, setSharedRendererState, STREAMPLAYER, streamVolume, TEXTPLAYER, timeline, videoWrapper } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState, STREAMPLAYER, TEXTPLAYER } from "./app-renderer-state.mjs";
+import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, pidController, playPauseBtn, playPauseIcon, repeatButton, streamVolume, timeline, videoWrapper } from "./app-chrome-state.mjs";
+import { networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
 import { activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaPlaybackEndedPending, playingMediaAudioOnly, presentationStartInProgress, queueSlipstreamTransitionInProgress, userStopPresentationPending } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, targetTime, video } from "./app-preview-state.mjs";
 import {

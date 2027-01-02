@@ -59,7 +59,8 @@ import { discardQueueClearUndoSnapshot, queueClearUndoSnapshot } from "./app-que
 import {
   attachElectronBridge, getPathForFile, invoke, on, send, timeRemaining, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
-import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, localTimeStampUpdateIsRunning } from "./app-playback-state.mjs";
 import { mediaFile, previewAudio, previewCueVideo, video } from "./app-preview-state.mjs";

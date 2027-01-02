@@ -52,7 +52,8 @@ import {
   commitActiveCueVolume, queueItemCueStartTime, queueItemForPath, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { invoke } from "./app-renderer-bridge.mjs";
-import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode } from "./app-chrome-state.mjs";
 import { liveAudio } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, clearMediaPlayerInput, mediaFile, setMediaPlayerFilePaths, video } from "./app-preview-state.mjs";
 import {

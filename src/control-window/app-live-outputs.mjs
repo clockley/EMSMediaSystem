@@ -55,7 +55,8 @@ import {
 } from "./app-queue-items.mjs";
 import { queueItemStageLabel, syncScheduleAfterBibleFeatureChange } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send } from "./app-renderer-bridge.mjs";
-import { currentMode, setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, songShowNowModeActive, stageContentCache } from "./app-output-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
 import {

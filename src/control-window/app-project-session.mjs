@@ -71,7 +71,8 @@ import {
   setSelectedQueueAnchor,
 } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setStageDisplay, setStageProfile, stageContentCache } from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
 import {

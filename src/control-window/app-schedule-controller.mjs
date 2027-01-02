@@ -80,7 +80,8 @@ import { captureQueueClearUndoState, finalizeQueueClearDestructive } from "./app
 import {
   getPathForFile, invoke, prewarmScheduleMediaPaths, showRendererPrompt, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { currentMode, MEDIAPLAYER, setSharedRendererState, songDragSongId } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode, songDragSongId } from "./app-chrome-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, playingMediaAudioOnly } from "./app-playback-state.mjs";
 import { video } from "./app-preview-state.mjs";
 import {

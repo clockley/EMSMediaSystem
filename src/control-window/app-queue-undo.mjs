@@ -36,7 +36,8 @@ import {
 } from "./app-queue-items.mjs";
 import { queueItemIsLiveEdgeStream } from "./app-queue-playback.mjs";
 import { prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive } from "./app-output-state.mjs";
 import { isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, pendingQueueClearPostClose, playingMediaAudioOnly } from "./app-playback-state.mjs";
 import { mediaFile, targetTime, video } from "./app-preview-state.mjs";

@@ -105,7 +105,9 @@ import {
 import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
 } from "./app-renderer-bridge.mjs";
-import { currentMode, img, itc, MEDIAPLAYER, networkPreviewMirrorSource, pidController, playPauseIcon, setSharedRendererState, STREAMPLAYER, streamVolume, timeline } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { currentMode, img, itc, pidController, playPauseIcon, streamVolume, timeline } from "./app-chrome-state.mjs";
+import { networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
 import { bibleLowerThirdOutputActive } from "./app-output-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, playbackStateSyncGeneration, playingMediaAudioOnly, presentationStartInProgress } from "./app-playback-state.mjs";
 import { audioOnlyFile, clearMediaPlayerInput, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, setMediaPlayerUrl, startTime, video } from "./app-preview-state.mjs";
