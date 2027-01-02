@@ -36,7 +36,14 @@ app.whenReady().then(async () => {
   const bundle = await build({
     stdin: { resolveDir: root, contents: `
       import "./src/control-window/app-renderer.mjs";
-      import { setSharedRendererState } from "./src/control-window/app-renderer-state.mjs";
+      import * as ns_schedule from "./src/control-window/app-schedule-state.mjs";
+import * as ns_preview from "./src/control-window/app-preview-state.mjs";
+import * as ns_playback from "./src/control-window/app-playback-state.mjs";
+import * as ns_output from "./src/control-window/app-output-state.mjs";
+import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
+      function setSharedRendererState(patch) {
+        for (const ns of [ns_schedule,ns_preview,ns_playback,ns_output,ns_chrome]) for (const k of Object.keys(ns)) if (k.startsWith("set") && k !== "setStageDisplay" && k !== "setStageProfile" && k !== "setMediaPlayerFilePaths" && k !== "setMediaPlayerUrl") ns[k](patch);
+      }
       import { installMediaQueueListDelegation, renderQueue } from "./src/control-window/app-schedule-controller.mjs";
       import { showBibleWorkspace } from "./src/control-window/app-workspace-shell.mjs";
       import { generateMediaFormHTML } from "./src/shared/app-ui-templates.mjs";

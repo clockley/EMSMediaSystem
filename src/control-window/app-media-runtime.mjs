@@ -36,7 +36,7 @@ import {
   audiencePlaybackCoordinator, createAudiencePlaybackId,
 } from "../shared/playback-transition-coordinator.mjs";
 import { syncPreviewMediaAudioTracks } from "../shared/preview-audio-tracks.mjs";
-import { runPresentationUpdate } from "./app-presentation-events.mjs";
+import { runPresentationUpdate, notifyPresentationChanged } from "./app-presentation-events.mjs";
 import {
   closeBibleLowerThirdOutput, resolvedBibleEntryForItem, scripturePresentation,
   sendBibleTextToOutput,
@@ -105,15 +105,13 @@ import {
 import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
 } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
-import { currentMode, img, itc, pidController, playPauseIcon, streamVolume, timeline } from "./app-chrome-state.mjs";
+import { MEDIAPLAYER, STREAMPLAYER } from "../shared/operating-mode.mjs";
+import { currentMode, img, itc, pidController, playPauseIcon, streamVolume, timeline, setChromeState } from "./app-chrome-state.mjs";
 import { networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
-import { bibleLowerThirdOutputActive } from "./app-output-state.mjs";
-import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, playbackStateSyncGeneration, playingMediaAudioOnly, presentationStartInProgress } from "./app-playback-state.mjs";
-import { audioOnlyFile, clearMediaPlayerInput, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, setMediaPlayerUrl, startTime, video } from "./app-preview-state.mjs";
-import {
-  currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewAudioCueIndex, previewCueIndex,
-} from "./app-schedule-state.mjs";
+import { bibleLowerThirdOutputActive, setOutputState } from "./app-output-state.mjs";
+import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, playbackStateSyncGeneration, playingMediaAudioOnly, presentationStartInProgress, setPlaybackState } from "./app-playback-state.mjs";
+import { audioOnlyFile, clearMediaPlayerInput, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, setMediaPlayerUrl, startTime, video, setPreviewState } from "./app-preview-state.mjs";
+import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewAudioCueIndex, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { onClearMediaQueueClick, renderQueue } from "./app-schedule-controller.mjs";
 import {
   clearSongShowNowPresentation, markSongShowNowPresentation, sendSongTextToOutput,
@@ -179,7 +177,7 @@ MEDIA_COUNTDOWN_CHAR_BY_CODE[(".".charCodeAt(0))] = ".";
 
 function ensurePreviewAudioElement() {
   if (!previewAudio) {
-    setSharedRendererState({ previewAudio: new Audio() });
+    setPreviewState({ previewAudio: new Audio() });
     previewAudio.preload = "metadata";
     previewAudio.muted = true;
     previewAudio.volume = 0;
@@ -198,7 +196,7 @@ function ensurePreviewAudioElement() {
 
 function ensureLiveAudioElement() {
   if (!liveAudio) {
-    setSharedRendererState({ liveAudio: new Audio() });
+    setPlaybackState({ liveAudio: new Audio() });
     liveAudio.preload = "auto";
     liveAudio.addEventListener("ended", endLiveAudioPresentation);
   }
@@ -216,8 +214,10 @@ function stopLiveAudioPresentation() {
       console.error("Failed to stop live audio:", err);
     }
   }
-  setSharedRendererState({ liveAudioQueueIndex: -1 });
-  setSharedRendererState({ playingMediaAudioOnly: false });
+  setScheduleState({ liveAudioQueueIndex: -1 }, { notify: false });
+  notifyPresentationChanged();
+  setPlaybackState({ playingMediaAudioOnly: false });
+  notifyPresentationChanged();
 }
 
 function waitForMediaElementSource(mediaEl, timeoutMs = 750) {
@@ -423,21 +423,26 @@ async function toggleLocalAudioOnlyPlaybackFromControls() {
 
   // STOP path – tear down any live audio presentation and reset state.
   audiencePlaybackCoordinator.beginStop();
-  setSharedRendererState({ audioOnlyFile: true });
-  setSharedRendererState({ playingMediaAudioOnly: true });
-  setSharedRendererState({ isActiveMediaWindowCache: false });
+  setPreviewState({ audioOnlyFile: true });
+  setPlaybackState({ playingMediaAudioOnly: true });
+  notifyPresentationChanged();
+  setPlaybackState({ isActiveMediaWindowCache: false });
+  notifyPresentationChanged();
   syncPreviewAudioTrackState();
 
   stopLiveAudioPresentation();
   if (!video.paused) {
     video.pause();
   }
-  setSharedRendererState({ isPlaying: false });
-  setSharedRendererState({ isQueuePlaying: false });
+  setPlaybackState({ isPlaying: false });
+  notifyPresentationChanged();
+  setPlaybackState({ isQueuePlaying: false });
+  notifyPresentationChanged();
   // Manual Stop ends the live output, but the stopped queue item should remain
   // selected so pressing Present again starts that item instead of item 1.
   if (currentQueueIndex < 0 || currentQueueIndex >= mediaQueue.length) {
-    setSharedRendererState({ currentQueueIndex: -1 });
+    setScheduleState({ currentQueueIndex: -1 }, { notify: false });
+    notifyPresentationChanged();
   } else if (previewCueIndex < 0 && video.src) {
     // The temporary start was used up by the take. Show where a replay
     // will start, leaving any separately cued track at its own position.
@@ -446,7 +451,7 @@ async function toggleLocalAudioOnlyPlaybackFromControls() {
   }
   renderQueue();
   send("localMediaState", 0, "stop");
-  setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+  setPlaybackState({ localTimeStampUpdateIsRunning: false });
   // The preview <video> the operator may have scrubbed during the audio-only
   // presentation is typically already paused, so the pause-event re-sync in
   // pauseLocalMedia never fires here. Re-enable its audio tracks explicitly
@@ -461,8 +466,8 @@ async function toggleLocalAudioOnlyPlaybackFromControls() {
 
 function timelineSync() {
   if ((video && video.src === "") || currentMode !== MEDIAPLAYER) return;
-  setSharedRendererState({ playPauseBtn: document.getElementById("playPauseBtn") });
-  setSharedRendererState({ playPauseIcon: document.getElementById("playPauseIcon") });
+  setChromeState({ playPauseBtn: document.getElementById("playPauseBtn") });
+  setChromeState({ playPauseIcon: document.getElementById("playPauseIcon") });
   // Use liveAudio as the reference when it is the active live element.
   const syncEl =
     liveAudioQueueIndex >= 0 && liveAudio?.src && liveAudio.src !== ""
@@ -544,7 +549,7 @@ async function handlePlaybackState(event, playbackState) {
     Number.isFinite(playbackState.currentTime);
   if (explicitPositionSeek) {
     pidController?.reset();
-    setSharedRendererState({ targetTime: playbackState.currentTime });
+    setPreviewState({ targetTime: playbackState.currentTime });
   }
   if (networkPreviewUsesRendererCapture()) {
     if (playbackState.syncPhase === "stabilizing" && !explicitPositionSeek) {
@@ -600,7 +605,7 @@ async function handlePlaybackState(event, playbackState) {
     return;
   }
   if (playbackState.playing) {
-    const syncGeneration = (setSharedRendererState({ playbackStateSyncGeneration: playbackStateSyncGeneration + 1 }), playbackStateSyncGeneration);
+    const syncGeneration = (setPlaybackState({ playbackStateSyncGeneration: playbackStateSyncGeneration + 1 }), playbackStateSyncGeneration);
     setDesiredProjectionPreviewPlayback("playing");
     // The first stable state for a newly loaded projection is authoritative.
     // If a source reset put the persistent preview element back at zero, seek
@@ -635,7 +640,7 @@ async function handlePlaybackState(event, playbackState) {
       finishProjectionPlaybackStartupSync();
       return;
     }
-    (setSharedRendererState({ playbackStateSyncGeneration: playbackStateSyncGeneration + 1 }), playbackStateSyncGeneration);
+    (setPlaybackState({ playbackStateSyncGeneration: playbackStateSyncGeneration + 1 }), playbackStateSyncGeneration);
     setDesiredProjectionPreviewPlayback("paused");
     setLatestExplicitProjectionPauseState(playbackState);
     finishProjectionPlaybackStartupSync();
@@ -788,7 +793,7 @@ function handleImageDisplay(isImgFile, imgEle, sourcePath = mediaFile, cacheBust
       ?.style.setProperty("visibility", "hidden");
     liveImg.src = pathToMediaUrl(sourcePath, cacheBust);
     liveImg.style.display = "";
-    setSharedRendererState({ img: liveImg });
+    setChromeState({ img: liveImg });
   }
 }
 
@@ -796,18 +801,18 @@ function resetVideoState() {
   if (video !== null) {
     video.pause();
     video.currentTime = 0;
-    setSharedRendererState({ targetTime: 0 });
+    setPreviewState({ targetTime: 0 });
   }
 }
 
 async function runPresentationStart(startOperation) {
   if (presentationStartInProgress) return undefined;
-  setSharedRendererState({ presentationStartInProgress: true });
+  setPlaybackState({ presentationStartInProgress: true });
   updateDynUI();
   try {
     return await startOperation();
   } finally {
-    setSharedRendererState({ presentationStartInProgress: false });
+    setPlaybackState({ presentationStartInProgress: false });
     updateDynUI();
   }
 }
@@ -863,7 +868,7 @@ async function pauseMedia(e) {
   if (!playingMediaAudioOnly) {
     await send("play-ctl", "pause");
     invoke("get-media-current-time").then((r) => {
-      setSharedRendererState({ targetTime: r });
+      setPreviewState({ targetTime: r });
     });
   }
   resetPIDOnSeek();
@@ -904,7 +909,7 @@ function handleCanPlayThrough(e, resolve, mediaEl = video) {
     resolve(mediaEl);
     return;
   }
-  setSharedRendererState({ audioOnlyFile: mediaElementLoadedAudioOnly(mediaEl, mediaFile || mediaEl.src) });
+  setPreviewState({ audioOnlyFile: mediaElementLoadedAudioOnly(mediaEl, mediaFile || mediaEl.src) });
 
   resolve(mediaEl);
 }
@@ -918,8 +923,9 @@ function waitForMetadata(mediaEl = video, isCurrent) {
       handleCanPlayThrough(event || {}, resolve, targetMediaEl);
     },
     onRejected: () => {
-      setSharedRendererState({ playingMediaAudioOnly: false });
-      setSharedRendererState({ audioOnlyFile: false });
+      setPlaybackState({ playingMediaAudioOnly: false });
+      notifyPresentationChanged();
+      setPreviewState({ audioOnlyFile: false });
     },
   });
 }
@@ -934,16 +940,16 @@ async function playMedia(e) {
     ? presentationStartTimeForQueueItem(previewIndex)
     : validMediaStartTime(video?.currentTime);
   if (video) {
-    setSharedRendererState({ itc: performance.now() * 0.001 });
-    setSharedRendererState({ startTime: video.currentTime });
+    setChromeState({ itc: performance.now() * 0.001 });
+    setPreviewState({ startTime: video.currentTime });
   }
-  setSharedRendererState({ targetTime: startTime });
+  setPreviewState({ targetTime: startTime });
   if (
     currentMode === MEDIAPLAYER &&
     !audioOnlyFile &&
     isLikelyAudioItem(currentPreviewSourcePath())
   ) {
-    setSharedRendererState({ audioOnlyFile: true });
+    setPreviewState({ audioOnlyFile: true });
     document.getElementById("customControls")?.style.setProperty("visibility", "");
   }
   if (e === undefined && audioOnlyFile && currentMode === MEDIAPLAYER) {
@@ -980,7 +986,7 @@ async function playMedia(e) {
     video.readyState &&
     mediaElementLoadedAudioOnly(video, mediaFile)
   ) {
-    setSharedRendererState({ audioOnlyFile: true });
+    setPreviewState({ audioOnlyFile: true });
     document.getElementById("customControls").style.visibility = "";
   }
 
@@ -1008,8 +1014,10 @@ async function playMedia(e) {
       if (!item) return;
       const presentStartTime = item === previewItem ? requestedPreviewStartTime : queueItemCueStartTime(item);
       const transitionToken = audiencePlaybackCoordinator.begin(item, { startTime: presentStartTime });
-      setSharedRendererState({ isQueuePlaying: true });
-      setSharedRendererState({ currentQueueIndex: startIdx });
+      setPlaybackState({ isQueuePlaying: true });
+      notifyPresentationChanged();
+      setScheduleState({ currentQueueIndex: startIdx }, { notify: false });
+      notifyPresentationChanged();
       let started;
       try {
         started = await playCurrentQueueItem({
@@ -1030,7 +1038,8 @@ async function playMedia(e) {
       }
       const committedIndex = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
       if (committedIndex >= 0) {
-        setSharedRendererState({ currentQueueIndex: committedIndex });
+        setScheduleState({ currentQueueIndex: committedIndex }, { notify: false });
+        notifyPresentationChanged();
         if (mediaQueue[previewCueIndex] === item) clearCueAfterTake(committedIndex);
       }
       audiencePlaybackCoordinator.complete(transitionToken);
@@ -1048,15 +1057,17 @@ async function playMedia(e) {
   ) {
     return runPresentationStart(async () => {
       invalidateQueueUndoToastAfterMutation();
-      setSharedRendererState({ mediaQueue: [createQueueEntry(mediaFile)] });
-      setSharedRendererState({ currentQueueIndex: 0 });
+      setScheduleState({ mediaQueue: [createQueueEntry(mediaFile)] }, { notify: false });
+      setScheduleState({ currentQueueIndex: 0 }, { notify: false });
+      notifyPresentationChanged();
       const transitionToken = audiencePlaybackCoordinator.begin(mediaQueue[0]);
       renderQueue();
       if (video !== null && !isImg(mediaFile)) {
         video.pause();
       }
       saveMediaFile();
-      setSharedRendererState({ isQueuePlaying: true });
+      setPlaybackState({ isQueuePlaying: true });
+      notifyPresentationChanged();
       let started;
       try {
         started = await playCurrentQueueItem({
@@ -1088,7 +1099,8 @@ async function playMedia(e) {
         // A replacement can also fail. Only leave the optimistic playing
         // state in place if another presentation actually owns it.
         if (isActiveMediaWindow() || playingMediaAudioOnly || isQueuePlaying || bibleLowerThirdOutputActive) return;
-        setSharedRendererState({ isPlaying: false });
+        setPlaybackState({ isPlaying: false });
+        notifyPresentationChanged();
         syncPreviewMediaAfterPresentationStateChange();
         updateDynUI();
       };
@@ -1100,11 +1112,12 @@ async function playMedia(e) {
         return false;
       }
       if (!isCurrent()) return false;
-      setSharedRendererState({ isPlaying: true });
+      setPlaybackState({ isPlaying: true });
+      notifyPresentationChanged();
       syncPreviewAudioTrackState();
       updateDynUI();
       const imageStart = currentMode === MEDIAPLAYER && iM;
-      if (currentMode === STREAMPLAYER) setSharedRendererState({ audioOnlyFile: false });
+      if (currentMode === STREAMPLAYER) setPreviewState({ audioOnlyFile: false });
       let started;
       try {
         started = audioOnlyFile && !imageStart
@@ -1135,8 +1148,9 @@ async function playMedia(e) {
     // A lower-third-only presentation has no audience close event. Retire its
     // cursor now, before another take can start while the lower third closes.
     scripturePresentation.dispatch({ type: "STOPPED" });
-    setSharedRendererState({ mediaPlaybackEndedPending: false });
-    setSharedRendererState({ pendingQueueSwitchIndex: null });
+    setPlaybackState({ mediaPlaybackEndedPending: false });
+    setScheduleState({ pendingQueueSwitchIndex: null }, { notify: false });
+    notifyPresentationChanged();
     await closeBibleLowerThirdOutput();
     // Let a switch already sent to the renderer settle before closing its
     // window. Failed requests leave this Stop responsible for the old output.
@@ -1145,50 +1159,55 @@ async function playMedia(e) {
     }
     if (!ownsStop()) return;
     if (isQueuePlaying) {
-      setSharedRendererState({ isQueuePlaying: false });
+      setPlaybackState({ isQueuePlaying: false });
+      notifyPresentationChanged();
       // Keep the stopped queue item selected. `queueStartIndexForPresent()`
       // uses this pointer for the next Present click, matching the boundary
       // pause behavior and avoiding an unexpected restart from the top.
       if (currentQueueIndex < 0 || currentQueueIndex >= mediaQueue.length) {
-        setSharedRendererState({ currentQueueIndex: -1 });
+        setScheduleState({ currentQueueIndex: -1 }, { notify: false });
+        notifyPresentationChanged();
       }
       renderQueue();
     }
-    setSharedRendererState({ startTime: 0 });
-    setSharedRendererState({ isPlaying: false });
+    setPreviewState({ startTime: 0 });
+    setPlaybackState({ isPlaying: false });
+    notifyPresentationChanged();
     if (isActiveMediaWindow()) {
-      setSharedRendererState({ userStopPresentationPending: true });
+      setPlaybackState({ userStopPresentationPending: true });
+      notifyPresentationChanged();
       send("close-media-window", 0);
     }
     // A later request can outlive or fail before the close notification.
     // Release this output's identity here, while Stop still owns it.
-    setSharedRendererState({
-      isActiveMediaWindowCache: false,
-      activeMediaWindowContentType: null,
+    (setPreviewState({
       activeResolvedMediaFile: "",
       activePreviewResolvedMediaFile: "",
-      bibleShowNowModeActive: false,
-    });
+    }), setPlaybackState({
+      isActiveMediaWindowCache: false,
+      activeMediaWindowContentType: null,
+    }), setOutputState({ bibleShowNowModeActive: false }), notifyPresentationChanged());
     clearSongShowNowPresentation();
     if (playingMediaAudioOnly || liveAudio?.paused === false) {
       stopLiveAudioPresentation();
     } else {
-      setSharedRendererState({ playingMediaAudioOnly: false });
+      setPlaybackState({ playingMediaAudioOnly: false });
+      notifyPresentationChanged();
     }
-    if (!audioOnlyFile) setSharedRendererState({ activeLiveStream: false });
+    if (!audioOnlyFile) setPlaybackState({ activeLiveStream: false });
     if (video) {
       video.pause();
       video.currentTime = 0;
     }
     if (audioOnlyFile) {
       send("localMediaState", 0, "stop");
-      setSharedRendererState({ activeLiveStream: false });
+      setPlaybackState({ activeLiveStream: false });
       saveMediaFile();
-      setSharedRendererState({ audioOnlyFile: false });
+      setPreviewState({ audioOnlyFile: false });
     }
     syncPreviewAudioTrackState();
     updateDynUI();
-    setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+    setPlaybackState({ localTimeStampUpdateIsRunning: false });
     if (emptyInput) {
       saveMediaFile();
       return;
@@ -1231,7 +1250,7 @@ function saveMediaFile() {
     if (f0 != null) {
       const f0Path = getPathForFile(f0);
       if (f0Path) {
-        setSharedRendererState({ mediaFile: f0Path });
+        setPreviewState({ mediaFile: f0Path });
         return;
       }
     }
@@ -1240,7 +1259,7 @@ function saveMediaFile() {
         currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
           ? currentQueueIndex
           : 0;
-      setSharedRendererState({ mediaFile: mediaQueue[qi].path });
+      setPreviewState({ mediaFile: mediaQueue[qi].path });
       return;
     }
     return;
@@ -1278,7 +1297,7 @@ function saveMediaFile() {
     return;
   }
 
-  setSharedRendererState({ mediaFile: currentMode === STREAMPLAYER
+  setPreviewState({ mediaFile: currentMode === STREAMPLAYER
       ? document.getElementById("mdFile").value
       : mediaPlayerInputState.filePaths[0] });
 
@@ -1300,8 +1319,9 @@ function saveMediaFile() {
   }
   let iM;
   if ((iM = isImg(mediaFile))) {
-    setSharedRendererState({ playingMediaAudioOnly: false });
-    setSharedRendererState({ audioOnlyFile: false });
+    setPlaybackState({ playingMediaAudioOnly: false });
+    notifyPresentationChanged();
+    setPreviewState({ audioOnlyFile: false });
   }
 
   if (iM && !document.querySelector(".video-wrapper img#preview") && !isActiveMW) {
@@ -1320,7 +1340,7 @@ function saveMediaFile() {
         video.style.display = "none";
       }
     }
-    setSharedRendererState({ img: document.createElement("img") });
+    setChromeState({ img: document.createElement("img") });
     video.removeAttribute("src");
     video.load();
     const overlay = document.getElementById("customControls");
@@ -1347,12 +1367,12 @@ function saveMediaFile() {
     (activeLiveStream && isActiveMW)
   ) {
     if (video === null) {
-      setSharedRendererState({ video: document.getElementById("preview") });
+      setPreviewState({ video: document.getElementById("preview") });
     }
     if (video) {
       if (hasLocalSelection && prePathname !== mediaFile) {
         setPrePathname(mediaFile);
-        setSharedRendererState({ startTime: 0 });
+        setPreviewState({ startTime: 0 });
       }
       if (!playingMediaAudioOnly && hasLocalSelection) {
         const previewItem = currentQueuePreviewItem();
@@ -1384,8 +1404,8 @@ function saveMediaFile() {
           Number.isFinite(video.currentTime) &&
           video.currentTime > 0
         ) {
-          setSharedRendererState({ startTime: video.currentTime });
-          setSharedRendererState({ targetTime: startTime });
+          setPreviewState({ startTime: video.currentTime });
+          setPreviewState({ targetTime: startTime });
         }
         video.currentTime = startTime;
         disableNativeVideoControls(video);
@@ -1412,7 +1432,7 @@ function restoreMediaFile() {
       !playingMediaAudioOnly &&
       !isActiveMediaWindow()
     ) {
-      setSharedRendererState({ mediaFile: mediaPlayerInputState.filePaths[0] });
+      setPreviewState({ mediaFile: mediaPlayerInputState.filePaths[0] });
       // Update the UI label if it exists
       const fileNameSpan = document.querySelector(
         ".file-input-label:not(.bible-background-picker) span",
@@ -1471,16 +1491,16 @@ function cleanRefs(options = {}) {
     }
   }
 
-  setSharedRendererState({ playPauseBtn: null });
-  setSharedRendererState({ playPauseIcon: null });
-  setSharedRendererState({ timeline: null });
-  setSharedRendererState({ currentTimeDisplay: null });
-  setSharedRendererState({ durationTimeDisplay: null });
-  setSharedRendererState({ repeatButton: null });
+  setChromeState({ playPauseBtn: null });
+  setChromeState({ playPauseIcon: null });
+  setChromeState({ timeline: null });
+  setChromeState({ currentTimeDisplay: null });
+  setChromeState({ durationTimeDisplay: null });
+  setChromeState({ repeatButton: null });
 
   stashLivePreview();
   clearVideoPreviewCueOverlay();
-  setSharedRendererState({ previewCueVideo: null });
+  setPreviewState({ previewCueVideo: null });
 
   document.getElementById("dyneForm").innerHTML = "";
 }
@@ -1504,7 +1524,7 @@ function playLocalMedia(event) {
     try {
       video.pause();
     } catch {}
-    setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+    setPlaybackState({ localTimeStampUpdateIsRunning: false });
     syncPreviewAudioTrackState();
     return;
   }
@@ -1516,7 +1536,7 @@ function playLocalMedia(event) {
     (isLikelyAudioItem(currentPreviewSourcePath()) ||
       (video.readyState && mediaElementLoadedAudioOnly(video, mediaFile || video.src)))
   ) {
-    setSharedRendererState({ audioOnlyFile: true });
+    setPreviewState({ audioOnlyFile: true });
     if (currentMode === MEDIAPLAYER) {
       document.getElementById("customControls").style.visibility = "";
     }
@@ -1535,8 +1555,9 @@ function playLocalMedia(event) {
   }
 
   if (isImg(video.src)) {
-    setSharedRendererState({ audioOnlyFile: false });
-    setSharedRendererState({ playingMediaAudioOnly: false });
+    setPreviewState({ audioOnlyFile: false });
+    setPlaybackState({ playingMediaAudioOnly: false });
+    notifyPresentationChanged();
     return;
   }
   if (video.src === "") {
@@ -1549,7 +1570,8 @@ function playLocalMedia(event) {
     if (document.getElementById("volumeControl")) {
       video.volume = document.getElementById("volumeControl").value;
     }
-    setSharedRendererState({ playingMediaAudioOnly: true });
+    setPlaybackState({ playingMediaAudioOnly: true });
+    notifyPresentationChanged();
     return;
   }
 }
@@ -1581,7 +1603,7 @@ function loadedmetadataHandler(e) {
     updatePreviewCueUI();
     return;
   }
-  setSharedRendererState({ audioOnlyFile: mediaElementLoadedAudioOnly(video, mediaFile || video.src) });
+  setPreviewState({ audioOnlyFile: mediaElementLoadedAudioOnly(video, mediaFile || video.src) });
   syncPreviewAudioTrackState();
 }
 
@@ -1631,7 +1653,7 @@ function seekLocalMedia(e) {
       timestamp: Date.now(),
     });
     invoke("get-media-current-time").then((r) => {
-      setSharedRendererState({ targetTime: r });
+      setPreviewState({ targetTime: r });
     });
   }
 }
@@ -1665,7 +1687,7 @@ function seekingLocalMedia(e) {
       timestamp: Date.now(),
     });
     invoke("get-media-current-time").then((r) => {
-      setSharedRendererState({ targetTime: r });
+      setPreviewState({ targetTime: r });
     });
   }
 }
@@ -1707,7 +1729,7 @@ function endLocalMedia(event) {
       return;
     }
     if (loopEnabledForLiveMedia()) {
-      setSharedRendererState({ mediaPlaybackEndedPending: false });
+      setPlaybackState({ mediaPlaybackEndedPending: false });
       syncMediaLoopState();
       return;
     }
@@ -1716,7 +1738,7 @@ function endLocalMedia(event) {
     // On slower machines the preview can reach "ended" first; if it slipstreams
     // here, it races the projection window and can leave preview/scrubber state
     // one item behind the audience output.
-    setSharedRendererState({ mediaPlaybackEndedPending: true });
+    setPlaybackState({ mediaPlaybackEndedPending: true });
     return;
   }
 
@@ -1741,14 +1763,16 @@ function endLocalMedia(event) {
     video &&
     !loopEnabledForLiveMedia();
 
-  setSharedRendererState({ isPlaying: false });
+  setPlaybackState({ isPlaying: false });
+  notifyPresentationChanged();
   updateDynUI();
-  setSharedRendererState({ audioOnlyFile: false });
+  setPreviewState({ audioOnlyFile: false });
   if (document.getElementById("mediaWindowPlayButton")) {
     updateDynUI();
   }
   if (playingMediaAudioOnly) {
-    setSharedRendererState({ playingMediaAudioOnly: false });
+    setPlaybackState({ playingMediaAudioOnly: false });
+    notifyPresentationChanged();
 
     if (video !== null) {
       video.currentTime = 0;
@@ -1768,7 +1792,7 @@ function endLocalMedia(event) {
     setMasterPauseState(false);
     saveMediaFile();
   }
-  setSharedRendererState({ targetTime: 0 });
+  setPreviewState({ targetTime: 0 });
   setFileEnded(true);
   send("localMediaState", 0, "stop");
   // In queue+media-window mode the media-playback-ended IPC handler decides
@@ -1780,7 +1804,7 @@ function endLocalMedia(event) {
   video?.pause();
   setMasterPauseState(false);
   resetPIDOnSeek();
-  setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+  setPlaybackState({ localTimeStampUpdateIsRunning: false });
 
   // Audio-only queue item finished: drive the same advance/stop logic that
   // handleMediaWindowClosed normally does when a real media window closes.
@@ -1810,13 +1834,13 @@ function pauseLocalMedia(event) {
     shouldSuppressMediaElementForwarding(event.target, event.type) ||
     shouldSuppressPreviewForwarding()
   ) {
-    setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+    setPlaybackState({ localTimeStampUpdateIsRunning: false });
     updatePreviewCueUI();
     return;
   }
   if (mediaSessionPause) {
     invoke("get-media-current-time").then((r) => {
-      setSharedRendererState({ targetTime: r });
+      setPreviewState({ targetTime: r });
     });
     return;
   }
@@ -1830,12 +1854,13 @@ function pauseLocalMedia(event) {
     // playAudioOnlyLocally, or from a preview-load) must not reset the
     // presentation's isPlaying flag — liveAudio is still running.
     if (liveAudio?.paused === false || liveAudioQueueIndex >= 0) {
-      setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+      setPlaybackState({ localTimeStampUpdateIsRunning: false });
       syncPreviewAudioTrackState();
       return;
     }
-    setSharedRendererState({ isPlaying: false });
-    setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+    setPlaybackState({ isPlaying: false });
+    notifyPresentationChanged();
+    setPlaybackState({ localTimeStampUpdateIsRunning: false });
     syncPreviewAudioTrackState();
     updateDynUI();
     return;
@@ -1853,11 +1878,13 @@ function pauseLocalMedia(event) {
     video
       .play()
       .then(() => {
-        setSharedRendererState({ isPlaying: true });
+        setPlaybackState({ isPlaying: true });
+        notifyPresentationChanged();
         updateDynUI();
       })
       .catch((error) => {
-        setSharedRendererState({ playingMediaAudioOnly: false });
+        setPlaybackState({ playingMediaAudioOnly: false });
+        notifyPresentationChanged();
       });
 
     setMasterPauseState(false);
@@ -1929,14 +1956,17 @@ async function endLiveAudioPresentation(event) {
       playingMediaAudioOnly &&
       !loopEnabledForLiveMedia();
 
-    setSharedRendererState({ isPlaying: false });
-    setSharedRendererState({ audioOnlyFile: false });
-    setSharedRendererState({ playingMediaAudioOnly: false });
-    setSharedRendererState({ liveAudioQueueIndex: -1 });
+    setPlaybackState({ isPlaying: false });
+    notifyPresentationChanged();
+    setPreviewState({ audioOnlyFile: false });
+    setPlaybackState({ playingMediaAudioOnly: false });
+    notifyPresentationChanged();
+    setScheduleState({ liveAudioQueueIndex: -1 }, { notify: false });
+    notifyPresentationChanged();
     updateDynUI();
     send("localMediaState", 0, "stop");
     setMasterPauseState(false);
-    setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+    setPlaybackState({ localTimeStampUpdateIsRunning: false });
     // The presentation no longer owns preview audio: re-enable the audio
     // tracks that were suppressed on any media the operator scrubbed while
     // the audio-only item was live. The queue hand-offs below re-sync again
@@ -1978,7 +2008,7 @@ async function playAudioOnlyLocally(startOverride = null, isCurrent) {
     if (queueItem && isFileBackedMediaPath(queueItem.path)) {
       source = await resolveQueueItemMediaPath(queueItem);
       if (!stillOwnsStart()) return false;
-      setSharedRendererState({ activePreviewResolvedMediaFile: source });
+      setPreviewState({ activePreviewResolvedMediaFile: source });
     }
   } catch (error) {
     if (stillOwnsStart()) console.error("Audio-only source resolution failed:", error);
@@ -1992,11 +2022,15 @@ async function playAudioOnlyLocally(startOverride = null, isCurrent) {
     ? startOverride
     : queueItemCueStartTime(queueItem);
 
-  setSharedRendererState({ audioOnlyFile: true });
-  setSharedRendererState({ playingMediaAudioOnly: true });
-  setSharedRendererState({ isPlaying: true });
-  setSharedRendererState({ isActiveMediaWindowCache: false });
-  setSharedRendererState({ liveAudioQueueIndex: currentQueueIndex });
+  setPreviewState({ audioOnlyFile: true });
+  setPlaybackState({ playingMediaAudioOnly: true });
+  notifyPresentationChanged();
+  setPlaybackState({ isPlaying: true });
+  notifyPresentationChanged();
+  setPlaybackState({ isActiveMediaWindowCache: false });
+  notifyPresentationChanged();
+  setScheduleState({ liveAudioQueueIndex: currentQueueIndex }, { notify: false });
+  notifyPresentationChanged();
   if (queueItem && typeof syncStageContentFromQueueItem === "function") {
     void syncStageContentFromQueueItem(queueItem, { mediaKind: "audio" }).catch(
       () => {},
@@ -2042,9 +2076,12 @@ async function playAudioOnlyLocally(startOverride = null, isCurrent) {
     if (stillOwnsStart()) {
       console.error("Audio-only local playback failed:", err);
       if (err?.mediaErrorCode === 4) showGnomeToast(err.message);
-      setSharedRendererState({ liveAudioQueueIndex: -1 });
-      setSharedRendererState({ playingMediaAudioOnly: false });
-      setSharedRendererState({ isPlaying: false });
+      setScheduleState({ liveAudioQueueIndex: -1 }, { notify: false });
+      notifyPresentationChanged();
+      setPlaybackState({ playingMediaAudioOnly: false });
+      notifyPresentationChanged();
+      setPlaybackState({ isPlaying: false });
+      notifyPresentationChanged();
       send("localMediaState", 0, "stop");
       syncPreviewMediaAfterPresentationStateChange();
       updateDynUI();
@@ -2072,10 +2109,10 @@ async function createMediaWindow(options) {
   const textItem = options?.textItem || null;
   const transientText = options?.transientText === true;
   if (!video) {
-    setSharedRendererState({ video: document.getElementById("preview") });
+    setPreviewState({ video: document.getElementById("preview") });
   }
   if (seekOnly) {
-    setSharedRendererState({ itc: performance.now() * 0.001 });
+    setChromeState({ itc: performance.now() * 0.001 });
   }
   let isQueuePlaybackContext =
     !transientText &&
@@ -2092,7 +2129,7 @@ async function createMediaWindow(options) {
     (Date.now() - ts.ipcTimestamp) * 0.001 +
     (performance.now() * 0.001 - itc) +
     "";
-  setSharedRendererState({ mediaFile: textItem
+  setPreviewState({ mediaFile: textItem
     ? textItem.path
     : isQueuePlaybackContext
     ? mediaQueue[currentQueueIndex].path
@@ -2132,17 +2169,20 @@ async function createMediaWindow(options) {
     selectedDisplay = await requestAudienceOutputDevice({ invoke });
     if (!isCurrent()) return false;
     if (!selectedDisplay) {
-      setSharedRendererState({ isActiveMediaWindowCache: false });
+      setPlaybackState({ isActiveMediaWindowCache: false });
+      notifyPresentationChanged();
       return false;
     }
   }
-  setSharedRendererState({ activeLiveStream: liveStreamAtLiveEdge });
+  setPlaybackState({ activeLiveStream: liveStreamAtLiveEdge });
 
   if (liveStreamMode === true) {
     if (currentMode === STREAMPLAYER) {
       isQueuePlaybackContext = false;
-      setSharedRendererState({ isQueuePlaying: false });
-      setSharedRendererState({ currentQueueIndex: -1 });
+      setPlaybackState({ isQueuePlaying: false });
+      notifyPresentationChanged();
+      setScheduleState({ currentQueueIndex: -1 }, { notify: false });
+      notifyPresentationChanged();
       renderQueue();
     }
   }
@@ -2193,7 +2233,8 @@ async function createMediaWindow(options) {
   ) {
     return playAudioOnlyLocally(options?.startTime, isCurrent);
   }
-  setSharedRendererState({ playingMediaAudioOnly: false });
+  setPlaybackState({ playingMediaAudioOnly: false });
+  notifyPresentationChanged();
   consumePendingCueVolume();
   let strtVl = 0;
   if (isQueuePlaybackContext || currentMode === MEDIAPLAYER) {
@@ -2215,11 +2256,11 @@ async function createMediaWindow(options) {
   syncMediaLoopState({ notify: false });
 
   if (!liveStreamAtLiveEdge) {
-    setSharedRendererState({ startTime: hasExplicitStartTime
+    setPreviewState({ startTime: hasExplicitStartTime
       ? validMediaStartTime(options.startTime)
       : validMediaStartTime(video?.currentTime) });
   } else {
-    setSharedRendererState({ startTime: 0 });
+    setPreviewState({ startTime: 0 });
   }
 
   const windowOptions = {
@@ -2300,29 +2341,33 @@ async function createMediaWindow(options) {
       }
     }
     runPresentationUpdate(() => {
-      setSharedRendererState({
-        isActiveMediaWindowCache: false,
-        activeMediaWindowContentType: null,
+      setPreviewState({
         activeResolvedMediaFile: "",
         activePreviewResolvedMediaFile: "",
-        bibleShowNowModeActive: false,
       });
+      setPlaybackState({
+        isActiveMediaWindowCache: false,
+        activeMediaWindowContentType: null,
+      });
+      setOutputState({ bibleShowNowModeActive: false });
+      notifyPresentationChanged();
       clearSongShowNowPresentation();
     });
     updateClearLiveTextButtonState();
     updateOutputHoldButtonStates();
     return false;
   };
-  setSharedRendererState({ isActiveMediaWindowCache: true });
+  setPlaybackState({ isActiveMediaWindowCache: true });
+  notifyPresentationChanged();
   syncPreviewAudioTrackState();
   if (isTextItem) {
     // Do not expose a fresh text renderer to live-update paths until its first
     // payload has committed. Otherwise a style edit can supersede the initial
     // lookup/font wait and leave an acknowledged but blank audience window.
-    setSharedRendererState({ activeMediaWindowContentType: null });
+    (setPlaybackState({ activeMediaWindowContentType: null }), notifyPresentationChanged());
   }
-  setSharedRendererState({ activeResolvedMediaFile: projectionMediaFile });
-  setSharedRendererState({ activePreviewResolvedMediaFile: projectionMediaFile });
+  setPreviewState({ activeResolvedMediaFile: projectionMediaFile });
+  setPreviewState({ activePreviewResolvedMediaFile: projectionMediaFile });
   const startupSyncGeneration = startupSyncNeeded
     ? beginProjectionPlaybackStartupSync()
     : null;
@@ -2346,7 +2391,8 @@ async function createMediaWindow(options) {
     // A new clip is now live in a freshly created window: open a new
     // end-of-clip epoch so its natural end is claimed exactly once.
     audiencePlaybackCoordinator.bindWindow(windowId);
-    setSharedRendererState({ userStopPresentationPending: false });
+    setPlaybackState({ userStopPresentationPending: false });
+    notifyPresentationChanged();
     beginLiveMediaWindowEpoch(playbackId);
     queueBiblePreviewMediaWindowSizeRefresh();
   } catch (err) {
@@ -2365,17 +2411,17 @@ async function createMediaWindow(options) {
       ? "image"
       : "video";
   const commitMediaWindowOutputState = () => {
-    setSharedRendererState({ activeMediaWindowContentType: nextMediaWindowContentType });
+    setPlaybackState({ activeMediaWindowContentType: nextMediaWindowContentType });
+    notifyPresentationChanged();
     send("set-output-content-status", nextMediaWindowContentType);
     if (networkPreviewUsesRendererCapture()) {
       resetNetworkPreviewTransportState(mediaFile || projectionMediaFile);
     }
     refreshPreviewControlsForCurrentMedia();
-    setSharedRendererState({
-      bibleShowNowModeActive: Boolean(
+    setOutputState({ bibleShowNowModeActive: Boolean(
         isTextItem && transientText && nextMediaWindowContentType === "bible"
-      ),
-    });
+      ) });
+    notifyPresentationChanged();
     if (isTextItem && transientText && nextMediaWindowContentType === "song") {
       markSongShowNowPresentation(textItem || mediaQueue[currentQueueIndex]);
     } else {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 import { bibleQueuePath, queueBasename } from "../src/shared/app-media-utils.mjs";
 import * as scriptureRender from "../src/shared/app-bible-scripture-render.mjs";
 import { overridesFromProjectScriptureText, scriptureCueStyle } from "../src/shared/project-scripture.mjs";
@@ -50,6 +50,15 @@ function sessionHarness() {
     resetStageContentForProjectChange: async () => {},
     setSharedRendererState: patch => Object.assign(context, patch),
     setPresentationThemeState: patch => Object.assign(context, patch),
+    setScheduleState: patch => Object.assign(context, patch),
+    setOutputState: patch => Object.assign(context, patch),
+    setPreviewState: patch => Object.assign(context, patch),
+    setPlaybackState: patch => Object.assign(context, patch),
+    setStageDisplay: display => { context.projectStageConfig.display = display; },
+    setStageProfile: profile => {
+      context.stageContentCache.profile = profile;
+      context.projectStageConfig.profile = profile;
+    },
     normalizeOutputHoldPreferences: prefs => ({ logoPath: "", ...prefs }),
     applyOutputHoldPreferences: prefs => { context.hold = prefs; },
     buildProjectStateSnapshot: (options = {}) => structuredClone({

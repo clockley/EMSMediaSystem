@@ -59,11 +59,11 @@ import { discardQueueClearUndoSnapshot, queueClearUndoSnapshot } from "./app-que
 import {
   attachElectronBridge, getPathForFile, invoke, on, send, timeRemaining, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive } from "./app-output-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, localTimeStampUpdateIsRunning } from "./app-playback-state.mjs";
-import { mediaFile, previewAudio, previewCueVideo, video } from "./app-preview-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, localTimeStampUpdateIsRunning, setPlaybackState } from "./app-playback-state.mjs";
+import { mediaFile, previewAudio, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
 import {
   mediaQueue,
 } from "./app-schedule-state.mjs";
@@ -102,13 +102,13 @@ configureCountdown({
   onRemoteTimeTick: (duration, currentTime, timestamp, tickMediaFile) =>
     handleRemoteMediaWindowTimeTick(duration, currentTime, timestamp, tickMediaFile),
   setLocalTimeStampUpdateIsRunning: (value) => {
-    setSharedRendererState({ localTimeStampUpdateIsRunning: value });
+    setPlaybackState({ localTimeStampUpdateIsRunning: value });
   },
   setMediaCountdownOverlayVisible: (value) => setMediaCountdownOverlayVisible(value),
   setMediaCountdownText: (value) => setMediaCountdownText(value),
   setMediaCountdownFromCodes: (codes) => setMediaCountdownFromCodes(codes),
   setTargetTime: (value) => {
-    setSharedRendererState({ targetTime: value });
+    setPreviewState({ targetTime: value });
   },
 });
 

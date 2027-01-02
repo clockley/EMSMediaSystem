@@ -44,24 +44,15 @@ test("only the app entry loads the renderer and the state module has no feature 
   for (const file of features) {
     const source = await readFile(new URL(file, controlDir), "utf8");
     assert.doesNotMatch(source, /["']\.\/app-renderer\.mjs["']/, file);
-    if (file === "app-renderer-state.mjs") {
-      const localImports = [...source.matchAll(/from\s+["'](\.\/[^"']+)["']/g)].map(match => match[1]);
-      assert.deepEqual(localImports, ["./app-chrome-state.mjs", "./app-network-preview-state.mjs", "./app-output-state.mjs", "./app-playback-state.mjs", "./app-presentation-events.mjs", "./app-preview-state.mjs", "./app-schedule-state.mjs"]);
-    }
+    assert.doesNotMatch(source, /app-renderer-state|setSharedRendererState/, file);
     if (file === "app-presentation-events.mjs") {
       assert.doesNotMatch(source, /from\s+["']\.\//);
-    }
-    if (source.includes("setSharedRendererState(") && file !== "app-renderer-state.mjs") {
-      assert.match(source, /import\s*\{[^}]*\bsetSharedRendererState\b[^}]*\} from "\.\/app-renderer-state\.mjs"/, file);
     }
   }
 });
 
-test("the shared renderer state bag cannot grow while it is being removed", async () => {
-  const source = await readFile(new URL("app-renderer-state.mjs", controlDir), "utf8");
-  const lets = source.match(/^export let /gm) || [];
-  assert.ok(lets.length <= 0, `app-renderer-state.mjs has ${lets.length} export lets; the ceiling is 0`);
-  assert.doesNotMatch(source, /pendingQueueSwitchStartTime/);
+test("the shared renderer state bag is gone", async () => {
+  await assert.rejects(readFile(new URL("app-renderer-state.mjs", controlDir), "utf8"), { code: "ENOENT" });
 });
 
 test("presentation update batches notify listeners once after the last commit", async () => {
@@ -93,20 +84,20 @@ test("presentation update batches notify listeners once after the last commit", 
 });
 
 test("state changes reach imported queue helpers before presentation listeners run", async t => {
-  const state = await import("../src/control-window/app-renderer-state.mjs");
+  const state = await import("../src/control-window/app-schedule-state.mjs");
   const { currentLiveQueueItem } = await import("../src/control-window/app-queue-items.mjs");
   const previous = { mediaQueue: state.mediaQueue, currentQueueIndex: state.currentQueueIndex };
   globalThis.window = new EventTarget();
   t.after(() => {
-    state.setSharedRendererState(previous, { notify: false });
+    state.setScheduleState(previous, { notify: false });
     delete globalThis.window;
   });
   const seen = [];
   window.addEventListener("ems-presentation-changed", () => seen.push(currentLiveQueueItem()));
   const item = { path: "/clip.mp4" };
-  state.setSharedRendererState({ mediaQueue: [item], currentQueueIndex: 0 });
+  state.setScheduleState({ mediaQueue: [item], currentQueueIndex: 0 });
   assert.deepEqual(seen, [item]);
-  state.setSharedRendererState({ currentQueueIndex: -1 }, { notify: false });
+  state.setScheduleState({ currentQueueIndex: -1 }, { notify: false });
   assert.equal(currentLiveQueueItem(), null);
   assert.equal(seen.length, 1);
 });

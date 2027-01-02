@@ -15,7 +15,7 @@ import {
 } from "./app-operator-chrome.mjs";
 import { disableNativeVideoControls } from "./app-preview-playback.mjs";
 import { invoke, on, send } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER, STREAMPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive, lastLowerThirdBibleTextMessage, latestOutputStatus } from "./app-output-state.mjs";
 import { activeLiveStream, isActiveMediaWindow } from "./app-playback-state.mjs";

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 import { readFile } from "node:fs/promises";
 import { applyOutputCommand, createCompositorState, createOutputCommand } from "../src/shared/output-compositor.mjs";
 
@@ -9,7 +9,7 @@ async function readRendererSources() {
     [
       "../src/control-window/app.js",
       "../src/control-window/app-renderer.mjs",
-      "../src/control-window/app-renderer-state.mjs",
+      "../src/control-window/app-output-state.mjs",
       "../src/control-window/app-playback-state.mjs",
       "../src/control-window/app-queue-playback.mjs",
       "../src/control-window/app-song-slides-workspace.mjs",
@@ -79,7 +79,7 @@ test("taking a scheduled item after Clear Text reveals audience text again", asy
   );
   const recovery = source.slice(start, end);
 
-  assert.match(recovery, /setSharedRendererState\(\{ liveTextClearActive: false \}\)/);
+  assert.match(recovery, /setOutputState\(\{ liveTextClearActive: false \}\)/);
   assert.match(recovery, /send\("set-audience-clear-state", false\)/);
 });
 
@@ -115,7 +115,7 @@ test("leaving text output clears the audience Clear Text compositor layer", asyn
 
   assert.match(
     update,
-    /if \(!available && liveTextClearActive\)[\s\S]*setSharedRendererState\(\{ liveTextClearActive: false \}\)[\s\S]*send\("set-audience-clear-state", false\)/,
+    /if \(!available && liveTextClearActive\)[\s\S]*setOutputState\(\{ liveTextClearActive: false \}\)[\s\S]*send\("set-audience-clear-state", false\)/,
   );
 });
 

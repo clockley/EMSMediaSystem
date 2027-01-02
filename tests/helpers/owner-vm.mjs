@@ -37,6 +37,12 @@ function installOwnerAccessors(context) {
     context.mediaPlayerInputState.filePaths = [];
     context.mediaPlayerInputState.urlInpt = null;
   };
+  for (const name of ["setScheduleState", "setPreviewState", "setPlaybackState", "setOutputState", "setChromeState", "setNetworkPreviewState"]) {
+    context[name] ??= (patch, options) => (context.setSharedRendererState
+      ? context.setSharedRendererState(patch, options)
+      : Object.assign(context, patch));
+  }
+  context.notifyPresentationChanged ??= () => {};
   context.runPresentationUpdate ??= (update) => update();
   return context;
 }

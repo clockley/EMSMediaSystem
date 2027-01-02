@@ -68,9 +68,8 @@ import { isQueuePresentationActive } from "./app-queue-playback.mjs";
 import {
   bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState } from "./app-renderer-state.mjs";
 import { setStageDisplay, setStageProfile, stageContentCache } from "./app-output-state.mjs";
-import { isActiveMediaWindow } from "./app-playback-state.mjs";
+import { isActiveMediaWindow, setPlaybackState } from "./app-playback-state.mjs";
 import { video } from "./app-preview-state.mjs";
 import {
   bibleUiEnabled,
@@ -558,7 +557,7 @@ function pauseInactivePreviewBehindWorkspace() {
   } catch (err) {
     console.error("Failed to pause hidden media preview behind workspace:", err);
   }
-  setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+  setPlaybackState({ localTimeStampUpdateIsRunning: false });
   syncPreviewAudioTrackState();
 }
 

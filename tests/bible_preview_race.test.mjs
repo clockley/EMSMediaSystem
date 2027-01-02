@@ -260,7 +260,7 @@ test("Show Now audience helpers report activation before fallible bookkeeping", 
   );
   assert.ok(
     bibleSlipstream.indexOf("options.onAudienceStarted?.") <
-      bibleSlipstream.indexOf("setSharedRendererState({ activeMediaWindowContentType"),
+      bibleSlipstream.indexOf("setPlaybackState({ activeMediaWindowContentType"),
     "slipstream activation must be reported before local state can throw",
   );
   assert.ok(

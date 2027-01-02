@@ -41,9 +41,9 @@ import {
   normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate, queueItemIsLiveEdgeStream,
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
-import { currentMode } from "./app-chrome-state.mjs";
-import { networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer, networkPreviewCueHlsInstance, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
+import { currentMode, setChromeState } from "./app-chrome-state.mjs";
+import { networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer, networkPreviewCueHlsInstance, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, setNetworkPreviewState } from "./app-network-preview-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, mediaFile, previewCueVideo, video } from "./app-preview-state.mjs";
 import {
@@ -618,7 +618,7 @@ function setNetworkPreviewVolume(volume, muted = false) {
   transportRevision++;
   networkPreviewTransportState.volume = safe;
   networkPreviewTransportState.muted = muted || safe === 0;
-  setSharedRendererState({ streamVolume: safe });
+  setChromeState({ streamVolume: safe });
   vlCtl(networkPreviewTransportState.muted ? 0 : safe);
   if (video && video.srcObject === networkPreviewMirrorStream) {
     setNetworkPreviewElementCaptureMuted();
@@ -1022,11 +1022,11 @@ function teardownNetworkPreviewCueStreamingPlayers() {
     dashPlayer: networkPreviewCueDashPlayer,
     dashManifestObjectUrl: networkPreviewCueDashManifestObjectUrl,
   });
-  setSharedRendererState({ networkPreviewCueHlsInstance: null });
-  setSharedRendererState({ networkPreviewCueDashPlayer: null });
-  setSharedRendererState({ networkPreviewCueDashManifestObjectUrl: null });
-  setSharedRendererState({ networkPreviewCueSource: "" });
-  setSharedRendererState({ networkPreviewCueLiveEdge: false });
+  setNetworkPreviewState({ networkPreviewCueHlsInstance: null });
+  setNetworkPreviewState({ networkPreviewCueDashPlayer: null });
+  setNetworkPreviewState({ networkPreviewCueDashManifestObjectUrl: null });
+  setNetworkPreviewState({ networkPreviewCueSource: "" });
+  setNetworkPreviewState({ networkPreviewCueLiveEdge: false });
 }
 
 function clearNetworkPreviewMirrorStream() {
@@ -1160,8 +1160,8 @@ async function attachNetworkPreviewMirrorSource(sourcePath, loadToken, ownsMainS
   const originalSource = String(sourcePath);
   stopNetworkPreviewRtcCapture();
   teardownNetworkPreviewStreamingPlayers();
-  setSharedRendererState({ networkPreviewMirrorSource: originalSource });
-  setSharedRendererState({ networkPreviewMirrorLiveEdge: false });
+  setNetworkPreviewState({ networkPreviewMirrorSource: originalSource });
+  setNetworkPreviewState({ networkPreviewMirrorLiveEdge: false });
   const statusToken = beginNetworkPreviewStatus("Connecting to stream");
   try {
     video.pause();
@@ -1181,7 +1181,7 @@ async function attachNetworkPreviewMirrorSource(sourcePath, loadToken, ownsMainS
     networkPreviewHlsInstance = resources.hlsInstance;
     networkPreviewDashPlayer = resources.dashPlayer;
     networkPreviewDashManifestObjectUrl = resources.dashManifestObjectUrl;
-    setSharedRendererState({ networkPreviewMirrorLiveEdge: resources.liveEdge || networkPreviewSourceHidesScrubber(originalSource) });
+    setNetworkPreviewState({ networkPreviewMirrorLiveEdge: resources.liveEdge || networkPreviewSourceHidesScrubber(originalSource) });
     if (networkPreviewMirrorLiveEdge) {
       normalizeLiveEdgeQueueItemsForSources(originalSource);
     }

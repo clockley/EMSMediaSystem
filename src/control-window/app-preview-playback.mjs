@@ -38,11 +38,10 @@ import {
   activePresentationOwnsPreviewAudio, isPreparingSeparateCue, mediaSourcesMatch,
   normalizedQueueItemCueStartTime, queueItemCueStartTime, queueItemSupportsCueStartTime,
 } from "./app-queue-playback.mjs";
-import { setSharedRendererState } from "./app-renderer-state.mjs";
 import { currentTimeDisplay, durationTimeDisplay, playPauseIcon, timeline } from "./app-chrome-state.mjs";
 import { networkPreviewCueLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, playbackStateSyncGeneration } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, mediaFile, previewAudio, previewCueVideo, video } from "./app-preview-state.mjs";
+import { activePreviewResolvedMediaFile, mediaFile, previewAudio, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
 import {
   currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
@@ -487,12 +486,12 @@ function resolveQueuePresentationVideo() {
     .getElementById(PREVIEW_STASH_ID)
     ?.querySelector("video#preview");
   if (stashed) {
-    setSharedRendererState({ video: stashed });
+    setPreviewState({ video: stashed });
     return video;
   }
   const inDom = document.getElementById("preview");
   if (inDom) {
-    setSharedRendererState({ video: inDom });
+    setPreviewState({ video: inDom });
     return video;
   }
   return null;

@@ -142,8 +142,8 @@ test("Clear and Undo are transactional around output closure and playback restor
   // Clear only runs when no schedule item is live, so any open output is Show
   // Now and must survive: no lower-third close, no forced stopped state.
   assert.doesNotMatch(finalizeWithoutAudience, /closeBibleLowerThirdOutput/);
-  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) setSharedRendererState\(\{ isPlaying: false/);
-  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) setSharedRendererState\(\{ isActiveMediaWindowCache: false/);
+  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) setPlaybackState\(\{ isPlaying: false/);
+  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) setPlaybackState\(\{ isActiveMediaWindowCache: false/);
 
   const clear = functionSource(
     schedule,
@@ -239,7 +239,7 @@ test("Clear Undo snapshot is invalidated by schedule and project replacements", 
   );
   assert.ok(
     applyProject.indexOf("invalidateQueueUndoToastAfterMutation()") <
-      applyProject.indexOf("setSharedRendererState({ mediaQueue:"),
+      applyProject.indexOf("setScheduleState({ mediaQueue:"),
     "opening or dropping a project must invalidate Clear Undo before replacing the queue",
   );
 

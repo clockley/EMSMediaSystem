@@ -41,10 +41,10 @@ import {
   setSelectedQueueAnchor,
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { STREAMPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, itc } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, liveTextClearActive } from "./app-output-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, liveTextClearActive, setOutputState } from "./app-output-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying, setPlaybackState } from "./app-playback-state.mjs";
 import {
   mediaQueue,
 } from "./app-schedule-state.mjs";
@@ -53,6 +53,7 @@ import {
   queueIndexForCurrentWorkspaceSong, restoreLiveSongText, selectDeckPage, selectSongSection,
   showSongTextNow, syncActiveScheduledSongPresentation,
 } from "./app-song-slides-workspace.mjs";
+import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 function configureOutputHoldBridge() {
   configureOutputHold({
@@ -135,10 +136,14 @@ async function performStartLogoHoldOnlyPresentation() {
 
   logoHoldOnlyPresentation = true;
   logoHoldStagedPlayback = false;
-  setSharedRendererState({ isActiveMediaWindowCache: true });
-  setSharedRendererState({ activeMediaWindowContentType: null });
-  setSharedRendererState({ isPlaying: true });
-  setSharedRendererState({ isQueuePlaying: false });
+  setPlaybackState({ isActiveMediaWindowCache: true });
+  notifyPresentationChanged();
+  setPlaybackState({ activeMediaWindowContentType: null });
+  notifyPresentationChanged();
+  setPlaybackState({ isPlaying: true });
+  notifyPresentationChanged();
+  setPlaybackState({ isQueuePlaying: false });
+  notifyPresentationChanged();
 
   try {
     const windowId = await invoke("create-media-window", windowOptions, selectedDisplay);
@@ -156,13 +161,17 @@ async function performStartLogoHoldOnlyPresentation() {
     }
     if (!windowId) {
       logoHoldOnlyPresentation = false;
-      setSharedRendererState({ isActiveMediaWindowCache: false });
-      setSharedRendererState({ activeMediaWindowContentType: null });
-      setSharedRendererState({ isPlaying: false });
+      setPlaybackState({ isActiveMediaWindowCache: false });
+      notifyPresentationChanged();
+      setPlaybackState({ activeMediaWindowContentType: null });
+      notifyPresentationChanged();
+      setPlaybackState({ isPlaying: false });
+      notifyPresentationChanged();
       return false;
     }
     audiencePlaybackCoordinator.bindWindow(windowId);
-    setSharedRendererState({ activeMediaWindowContentType: "logo-hold", userStopPresentationPending: false });
+    setPlaybackState({ activeMediaWindowContentType: "logo-hold", userStopPresentationPending: false });
+    notifyPresentationChanged();
     updateOutputHoldButtonStates();
     updateDynUI();
     return true;
@@ -175,9 +184,12 @@ async function performStartLogoHoldOnlyPresentation() {
       !audiencePlaybackCoordinator.stagedPlaybackId()
     ) {
       logoHoldOnlyPresentation = false;
-      setSharedRendererState({ isActiveMediaWindowCache: false });
-      setSharedRendererState({ activeMediaWindowContentType: null });
-      setSharedRendererState({ isPlaying: false });
+      setPlaybackState({ isActiveMediaWindowCache: false });
+      notifyPresentationChanged();
+      setPlaybackState({ activeMediaWindowContentType: null });
+      notifyPresentationChanged();
+      setPlaybackState({ isPlaying: false });
+      notifyPresentationChanged();
     }
     throw err;
   }
@@ -200,15 +212,18 @@ async function handleLogoHoldDeactivated() {
   if (logoHoldOnlyPresentation) {
     audiencePlaybackCoordinator.beginStop();
     logoHoldOnlyPresentation = false;
-    setSharedRendererState({ isPlaying: false });
-    setSharedRendererState({ userStopPresentationPending: true });
+    setPlaybackState({ isPlaying: false });
+    notifyPresentationChanged();
+    setPlaybackState({ userStopPresentationPending: true });
+    notifyPresentationChanged();
     send("close-media-window", 0);
     updateDynUI();
   }
 }
 
 async function resumeStagedPresentationAfterLogoHold() {
-  setSharedRendererState({ isPlaying: true, isQueuePlaying: true });
+  setPlaybackState({ isPlaying: true, isQueuePlaying: true });
+  notifyPresentationChanged();
   updateDynUI();
   if (activeMediaWindowContentType === "video" && document.getElementById("autoPlayCtl")?.checked !== false) {
     send("play-ctl", "play");
@@ -312,7 +327,7 @@ async function releaseOutputHoldsForRecovery() {
     if (hasSongText) {
       changed = (await restoreLiveSongText({ quiet: true })) || changed;
     }
-    setSharedRendererState({ liveTextClearActive: false });
+    setOutputState({ liveTextClearActive: false });
     // The audience renderer keeps the clear-text state in a separate
     // compositor layer. Updating the local flag (and even sending restored
     // song text) does not make that layer visible again, so a queue take after

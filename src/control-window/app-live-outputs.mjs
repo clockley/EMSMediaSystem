@@ -55,16 +55,15 @@ import {
 } from "./app-queue-items.mjs";
 import { queueItemStageLabel, syncScheduleAfterBibleFeatureChange } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { STREAMPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, songShowNowModeActive, stageContentCache } from "./app-output-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, songShowNowModeActive, stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
-import {
-  bibleUiEnabled, mediaQueue,
-} from "./app-schedule-state.mjs";
+import { bibleUiEnabled, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 import { buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation, currentSongActiveSection, currentSongPresentationItem, currentSongRenderState, currentWorkspaceSong, renderSongLowerThirdControls, renderSongSectionPreview, restoreLiveSongText, sendSongLowerThirdForLiveItem, setCurrentSongRenderState, songItemForAudienceResolution, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
 import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-shell.mjs";
+import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 let lowerThirdUiEnabled = true;
 let stageSessionIdCache = "";
@@ -226,12 +225,12 @@ function syncLowerThirdFeatureAvailability() {
 }
 
 function applyLowerThirdOutputPreferences(prefs = {}) {
-  setSharedRendererState({ bibleUiEnabled: prefs?.bibleUiEnabled !== false });
+  setScheduleState({ bibleUiEnabled: prefs?.bibleUiEnabled !== false }, { notify: false });
   lowerThirdUiEnabled = prefs?.lowerThirdUiEnabled !== false;
   syncLowerThirdFeatureAvailability();
   syncScheduleAfterBibleFeatureChange();
   const color = String(prefs?.lowerThirdChromaKeyColor || "").trim();
-  setSharedRendererState({ lowerThirdPreferenceChromaKeyColor: /^#[0-9a-f]{6}$/i.test(color)
+  setOutputState({ lowerThirdPreferenceChromaKeyColor: /^#[0-9a-f]{6}$/i.test(color)
     ? color
     : SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR });
   if (!projectScriptureOverrides.lowerThirdChromaKeyColor) {
@@ -295,9 +294,11 @@ function shouldApplyLiveTextClearState(type, options = {}) {
 function rememberAudienceTextMessage(type, message) {
   const copy = message && typeof message === "object" ? { ...message } : null;
   if (type === "bible") {
-    setSharedRendererState({ lastAudienceBibleTextMessage: copy });
+    setOutputState({ lastAudienceBibleTextMessage: copy });
+    notifyPresentationChanged();
   } else if (type === "song") {
-    setSharedRendererState({ lastAudienceSongTextMessage: copy });
+    setOutputState({ lastAudienceSongTextMessage: copy });
+    notifyPresentationChanged();
   }
 }
 
@@ -327,7 +328,7 @@ function sendAudienceTextMessage(type, message, options = {}) {
     : currentLiveQueueItem();
   void syncStageContentFromAudienceMessage(type, themedMessage, stageItem);
   if (clearToggle && !applyClearState) {
-    setSharedRendererState({ liveTextClearActive: false });
+    setOutputState({ liveTextClearActive: false });
   }
   updateClearLiveTextButtonState();
   updateOutputHoldButtonStates();
@@ -404,7 +405,7 @@ async function resetStageContentForProjectChange(profile = "current-next") {
     countdown: "",
     profile,
   };
-  setSharedRendererState({ stageContentCache: empty });
+  setOutputState({ stageContentCache: empty });
   setLastStageCountdownSecond(-1);
   const status = await invoke("get-output-status").catch(() => null);
   if (updateRevision !== stageContentUpdateRevision) return false;
@@ -667,15 +668,13 @@ async function syncStageContentFromAudienceMessage(
     await clearStageWidgetsIfLiveItemChanged(item, payload.serviceItem);
     if (updateRevision !== stageContentUpdateRevision) return false;
     stageWebBibleUsage = usage;
-    setSharedRendererState({
-      stageContentCache: {
+    setOutputState({ stageContentCache: {
         ...stageContentCache,
         ...payload,
         apiBible: update.apiBible,
         ...nextContent,
         nextMedia,
-      },
-    });
+      } });
     return sendCachedStageContent();
   } finally {
     finishStageContentUpdate(update);
@@ -708,8 +707,7 @@ async function syncStageContentFromQueueItem(
     // audience payload exists to build richer stage content. Explicitly reset
     // slide notes so content from the previous cue cannot linger.
     stageWebBibleUsage = null;
-    setSharedRendererState({
-      stageContentCache: {
+    setOutputState({ stageContentCache: {
         ...stageContentCache,
         apiBible: false,
         current: queueItemStageLabel(item) || "Live content",
@@ -718,8 +716,7 @@ async function syncStageContentFromQueueItem(
         serviceItem,
         slideNotes: "",
         notes: liveScheduleItemStageNotes(item),
-      },
-    });
+      } });
     return sendCachedStageContent();
   } finally {
     finishStageContentUpdate(update);
@@ -787,14 +784,12 @@ async function refreshStageNotesForLiveItem(options = {}) {
   ) {
     return false;
   }
-  setSharedRendererState({
-    stageContentCache: {
+  setOutputState({ stageContentCache: {
       ...stageContentCache,
       ...nextContent,
       nextMedia,
       notes,
-    },
-  });
+    } });
   return sendCachedStageContent();
 }
 
@@ -856,7 +851,7 @@ async function sendStageLayer(
 }
 
 function updateStageStatusUi(status) {
-  setSharedRendererState({ latestOutputStatus: status || latestOutputStatus });
+  setOutputState({ latestOutputStatus: status || latestOutputStatus });
   const stage = status?.stage || {};
   if (status?.sessionId) stageSessionIdCache = status.sessionId;
   const open = stage.window === "open";
@@ -1376,7 +1371,7 @@ function updateClearLiveTextButtonState() {
   const available = canClearLiveText();
   setLiveBackgroundOnly(liveBackgroundOnly, available);
   if (!available && liveTextClearActive) {
-    setSharedRendererState({ liveTextClearActive: false });
+    setOutputState({ liveTextClearActive: false });
     // Clear Text is also tracked by the audience compositor. When the live
     // item changes to video, image, or another non-text source, the local
     // toggle becomes unavailable, but the compositor layer must be cleared as
@@ -1430,7 +1425,7 @@ async function clearLiveText() {
   // The audience slide frame removes PowerPoint text when this layer is active.
   const hasPptx = hasLiveAudiencePptx();
   if (changed || hasPptx) {
-    setSharedRendererState({ liveTextClearActive: !restoringText });
+    setOutputState({ liveTextClearActive: !restoringText });
     const hasAudienceText =
       hasLiveAudienceTextPresentation("bible") ||
       hasLiveAudienceTextPresentation("song") ||
@@ -1468,14 +1463,14 @@ async function clearLowerThirdForUnsupportedMediaSource(item) {
     scripturePresentation.dispatch({ type: "STOPPED" });
   }
   const updateToken = lowerThirdOutputUpdateToken + 1;
-  setSharedRendererState({ lowerThirdOutputUpdateToken: updateToken });
+  setOutputState({ lowerThirdOutputUpdateToken: updateToken });
   const keyOnlyMessage = lowerThirdKeyOnlyMessage(
     lastLowerThirdBibleTextMessage || {},
     bibleDesignerState.lowerThirdChromaKeyColor || SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
   );
   // Drop the live content type before the send so the header's clear/restore
   // control cannot put the old cue back on air over the new schedule item.
-  setSharedRendererState({ activeLowerThirdContentType: null });
+  setOutputState({ activeLowerThirdContentType: null });
   setBibleLowerThirdLiveCueKey("");
   clearSongLowerThirdLiveKey();
   // This is an imperative renderer reset, separate from the normal text
@@ -1512,7 +1507,7 @@ async function updateLowerThirdForSupportedScheduleItem(item, expectedRevision =
     const isCurrent = () => requestRevision === audiencePlaybackCoordinator.requestRevision;
     // Reserve ownership before lookup so a newer clear or lookup wins.
     const updateToken = lowerThirdOutputUpdateToken + 1;
-    setSharedRendererState({ lowerThirdOutputUpdateToken: updateToken });
+    setOutputState({ lowerThirdOutputUpdateToken: updateToken });
     const entry = await resolvedBibleEntryForItem(item);
     if (!isCurrent() || updateToken !== lowerThirdOutputUpdateToken) return false;
     return ensureBibleLowerThirdOutput(entry, expectedRevision, isCurrent);

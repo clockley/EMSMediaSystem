@@ -80,18 +80,17 @@ import { captureQueueClearUndoState, finalizeQueueClearDestructive } from "./app
 import {
   getPathForFile, invoke, prewarmScheduleMediaPaths, showRendererPrompt, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, songDragSongId } from "./app-chrome-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, playingMediaAudioOnly } from "./app-playback-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, playingMediaAudioOnly, setPlaybackState } from "./app-playback-state.mjs";
 import { video } from "./app-preview-state.mjs";
-import {
-  bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, manualBoundaryPauseIndex, mediaQueue, pendingQueueSwitchIndex, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, insertScheduleItems, removeScheduleItem, replaceScheduleQueue,
-} from "./app-schedule-state.mjs";
+import { bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, manualBoundaryPauseIndex, mediaQueue, pendingQueueSwitchIndex, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, insertScheduleItems, removeScheduleItem, replaceScheduleQueue, setScheduleState } from "./app-schedule-state.mjs";
 import {
   buildSongQueueEntryFromDeck, currentWorkspaceSong, currentWorkspaceSongDeck, openSongEditor,
   renderStateForLibrarySong,
 } from "./app-song-slides-workspace.mjs";
 import { showMediaWorkspace } from "./app-workspace-shell.mjs";
+import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 function nextPlayableQueueItemStageText(fromIndex = currentQueueIndex) {
   const index = nextPlayableQueueIndexAfter(fromIndex);
@@ -920,7 +919,7 @@ function restoreScheduleOrder(from, to) {
   if (selectedQueueItems.size === 0 && queueIndexInRange(patch.selectedQueueAnchorIndex)) {
     selectedQueueItems.add(mediaQueue[patch.selectedQueueAnchorIndex]);
   }
-  setSharedRendererState(patch);
+  setScheduleState(patch);
   renderQueue();
   updatePreviewCueUI();
   void refreshStageNotesForLiveItem().catch(() => {});
@@ -950,7 +949,7 @@ function renderQueue() {
   }
   if (!queueIndexInRange(selectedQueueAnchorIndex)) {
     selectedQueueItems.clear();
-    setSharedRendererState({ queueSelectionRangeAnchorIndex: -1 });
+    setScheduleState({ queueSelectionRangeAnchorIndex: -1 }, { notify: false });
   } else if (selectedQueueItems.size === 0) {
     selectedQueueItems.add(mediaQueue[selectedQueueAnchorIndex]);
   }
@@ -1412,7 +1411,7 @@ function visibleQueueIndices(list = document.getElementById("mediaQueueList")) {
 
 function extendQueueSelectionTo(index, { additive = false } = {}) {
   if (!queueIndexInRange(index)) return;
-  setSharedRendererState({ queueInsertionSelectionExplicit: true });
+  setScheduleState({ queueInsertionSelectionExplicit: true }, { notify: false });
   const anchor = queueIndexInRange(queueSelectionRangeAnchorIndex)
     ? queueSelectionRangeAnchorIndex
     : queueIndexInRange(selectedQueueAnchorIndex)
@@ -1426,26 +1425,26 @@ function extendQueueSelectionTo(index, { additive = false } = {}) {
       selectedQueueItems.add(mediaQueue[i]);
     }
   }
-  setSharedRendererState({ queueSelectionRangeAnchorIndex: anchor });
-  setSharedRendererState({ selectedQueueAnchorIndex: index });
+  setScheduleState({ queueSelectionRangeAnchorIndex: anchor }, { notify: false });
+  setScheduleState({ selectedQueueAnchorIndex: index }, { notify: false });
 }
 
 function toggleQueueSelectionAt(index) {
   if (!queueIndexInRange(index)) return;
   const item = mediaQueue[index];
-  setSharedRendererState({ queueInsertionSelectionExplicit: true });
-  setSharedRendererState({ queueSelectionRangeAnchorIndex: index });
+  setScheduleState({ queueInsertionSelectionExplicit: true }, { notify: false });
+  setScheduleState({ queueSelectionRangeAnchorIndex: index }, { notify: false });
   if (selectedQueueItems.has(item)) {
     selectedQueueItems.delete(item);
     if (selectedQueueItems.size === 0) {
-      setSharedRendererState({ selectedQueueAnchorIndex: -1 });
+      setScheduleState({ selectedQueueAnchorIndex: -1 }, { notify: false });
     } else if (selectedQueueAnchorIndex === index) {
       const firstSelected = mediaQueue.findIndex((entry) => selectedQueueItems.has(entry));
-      setSharedRendererState({ selectedQueueAnchorIndex: firstSelected });
+      setScheduleState({ selectedQueueAnchorIndex: firstSelected }, { notify: false });
     }
   } else {
     selectedQueueItems.add(item);
-    setSharedRendererState({ selectedQueueAnchorIndex: index });
+    setScheduleState({ selectedQueueAnchorIndex: index }, { notify: false });
   }
 }
 
@@ -1456,11 +1455,11 @@ function selectAllVisibleQueueItems() {
   for (const i of indices) {
     selectedQueueItems.add(mediaQueue[i]);
   }
-  setSharedRendererState({
+  setScheduleState({
     queueInsertionSelectionExplicit: true,
     queueSelectionRangeAnchorIndex: indices[0],
     selectedQueueAnchorIndex: indices.at(-1),
-  });
+  }, { notify: false });
 }
 
 function revealNewQueueEntries(entries) {
@@ -1478,9 +1477,9 @@ function revealNewQueueEntries(entries) {
     selectedQueueItems.add(item);
     recentlyAddedQueueItems.add(item);
   });
-  setSharedRendererState({ selectedQueueAnchorIndex: mediaQueue.indexOf(addedEntries[addedEntries.length - 1]) });
-  setSharedRendererState({ queueSelectionRangeAnchorIndex: mediaQueue.indexOf(addedEntries[0]) });
-  setSharedRendererState({ queueInsertionSelectionExplicit: true });
+  setScheduleState({ selectedQueueAnchorIndex: mediaQueue.indexOf(addedEntries[addedEntries.length - 1]) }, { notify: false });
+  setScheduleState({ queueSelectionRangeAnchorIndex: mediaQueue.indexOf(addedEntries[0]) }, { notify: false });
+  setScheduleState({ queueInsertionSelectionExplicit: true }, { notify: false });
 
   if (recentlyAddedQueueItemsTimer !== null) {
     window.clearTimeout(recentlyAddedQueueItemsTimer);
@@ -1800,15 +1799,17 @@ function reorderQueueEntriesAtInsertIndex(fromIndex, rawInsertIndex, options = {
   }
   synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
 
-  setSharedRendererState({ currentQueueIndex: activeItem ? mediaQueue.indexOf(activeItem) : -1 });
-  setSharedRendererState({ previewCueIndex: cueItem ? mediaQueue.indexOf(cueItem) : -1 });
-  setSharedRendererState({ previewAudioCueIndex: previewAudioItem ? mediaQueue.indexOf(previewAudioItem) : -1 });
-  setSharedRendererState({ liveAudioQueueIndex: liveAudioItem ? mediaQueue.indexOf(liveAudioItem) : -1 });
-  setSharedRendererState({ manualBoundaryPauseIndex: boundaryItem ? mediaQueue.indexOf(boundaryItem) : -1 });
-  if (pendingSwitchItem) setSharedRendererState({ pendingQueueSwitchIndex: mediaQueue.indexOf(pendingSwitchItem) });
-  if (previewCueVideoIndex >= 0) setSharedRendererState({ previewCueVideoIndex: previewCueIndex });
-  setSharedRendererState({ queueSelectionRangeAnchorIndex: mediaQueue.indexOf(rangeAnchorItem) });
-  setSharedRendererState({ selectedQueueAnchorIndex: mediaQueue.indexOf(focusItem) });
+  setScheduleState({ currentQueueIndex: activeItem ? mediaQueue.indexOf(activeItem) : -1 }, { notify: false });
+  notifyPresentationChanged();
+  setScheduleState({ previewCueIndex: cueItem ? mediaQueue.indexOf(cueItem) : -1 }, { notify: false });
+  setScheduleState({ previewAudioCueIndex: previewAudioItem ? mediaQueue.indexOf(previewAudioItem) : -1 }, { notify: false });
+  setScheduleState({ liveAudioQueueIndex: liveAudioItem ? mediaQueue.indexOf(liveAudioItem) : -1 }, { notify: false });
+  notifyPresentationChanged();
+  setScheduleState({ manualBoundaryPauseIndex: boundaryItem ? mediaQueue.indexOf(boundaryItem) : -1 }, { notify: false });
+  if (pendingSwitchItem) (setScheduleState({ pendingQueueSwitchIndex: mediaQueue.indexOf(pendingSwitchItem) }, { notify: false }), notifyPresentationChanged());
+  if (previewCueVideoIndex >= 0) setScheduleState({ previewCueVideoIndex: previewCueIndex }, { notify: false });
+  setScheduleState({ queueSelectionRangeAnchorIndex: mediaQueue.indexOf(rangeAnchorItem) }, { notify: false });
+  setScheduleState({ selectedQueueAnchorIndex: mediaQueue.indexOf(focusItem) }, { notify: false });
 
   if (!options.keyboard) {
     ignoreNextQueueItemClick = true;
@@ -1968,14 +1969,16 @@ function clearMediaQueue() {
   stopPreviewAudioCue();
   clearVideoPreviewCueOverlay();
   selectedQueueItems.clear();
-  setSharedRendererState({ mediaQueue: [] });
-  setSharedRendererState({ currentQueueIndex: -1 });
-  setSharedRendererState({ previewCueIndex: -1 });
-  setSharedRendererState({ selectedQueueAnchorIndex: -1 });
-  setSharedRendererState({ queueSelectionRangeAnchorIndex: -1 });
-  setSharedRendererState({ queueInsertionSelectionExplicit: false });
-  setSharedRendererState({ isQueuePlaying: false });
-  setSharedRendererState({ manualBoundaryPauseIndex: -1 });
+  setScheduleState({ mediaQueue: [] }, { notify: false });
+  setScheduleState({ currentQueueIndex: -1 }, { notify: false });
+  notifyPresentationChanged();
+  setScheduleState({ previewCueIndex: -1 }, { notify: false });
+  setScheduleState({ selectedQueueAnchorIndex: -1 }, { notify: false });
+  setScheduleState({ queueSelectionRangeAnchorIndex: -1 }, { notify: false });
+  setScheduleState({ queueInsertionSelectionExplicit: false }, { notify: false });
+  setPlaybackState({ isQueuePlaying: false });
+  notifyPresentationChanged();
+  setScheduleState({ manualBoundaryPauseIndex: -1 }, { notify: false });
   // Hand the countdown overlay back to the live media (or hide it if the
   // queue clear leaves nothing playing). Without this, a cleared queue
   // that previously hosted an image cue would leave the overlay hidden
@@ -2000,7 +2003,8 @@ async function onClearMediaQueueClick() {
     // Capture first: if cloning throws, Clear aborts before any state changes.
     captureQueueClearUndoState();
     audiencePlaybackCoordinator.cancel();
-    setSharedRendererState({ pendingQueueSwitchIndex: null });
+    setScheduleState({ pendingQueueSwitchIndex: null }, { notify: false });
+    notifyPresentationChanged();
     await finalizeQueueClearDestructive();
   } catch (error) {
     console.error("Failed to clear the schedule:", error);
@@ -2073,67 +2077,68 @@ function removeFromQueue(index) {
     if (previewAudioItem === removedItem) {
       stopPreviewAudioCue();
     } else {
-      setSharedRendererState({
-        previewAudioCueIndex: mediaQueue.indexOf(previewAudioItem),
-      });
+      setScheduleState({ previewAudioCueIndex: mediaQueue.indexOf(previewAudioItem) }, { notify: false });
     }
   }
   if (liveAudioItem) {
-    setSharedRendererState({
-      liveAudioQueueIndex:
-        liveAudioItem === removedItem ? -1 : mediaQueue.indexOf(liveAudioItem),
-    });
+    setScheduleState({ liveAudioQueueIndex:
+        liveAudioItem === removedItem ? -1 : mediaQueue.indexOf(liveAudioItem) }, { notify: false });
+    notifyPresentationChanged();
   }
   const pendingSwitchItem = audiencePlaybackCoordinator.pendingCloseItem();
   if (pendingSwitchItem) {
     const pendingIndex = mediaQueue.indexOf(pendingSwitchItem);
-    setSharedRendererState({ pendingQueueSwitchIndex: pendingIndex >= 0 ? pendingIndex : null });
+    setScheduleState({ pendingQueueSwitchIndex: pendingIndex >= 0 ? pendingIndex : null }, { notify: false });
+    notifyPresentationChanged();
   }
   selectedQueueItems.delete(removedItem);
   if (selectedQueueAnchorIndex === index) {
-    setSharedRendererState({ selectedQueueAnchorIndex: mediaQueue.length > 0 ? Math.min(index, mediaQueue.length - 1) : -1 });
+    setScheduleState({ selectedQueueAnchorIndex: mediaQueue.length > 0 ? Math.min(index, mediaQueue.length - 1) : -1 }, { notify: false });
   } else if (selectedQueueAnchorIndex > index) {
-    setSharedRendererState({ selectedQueueAnchorIndex: selectedQueueAnchorIndex - 1 });
+    setScheduleState({ selectedQueueAnchorIndex: selectedQueueAnchorIndex - 1 }, { notify: false });
   } else if (selectedQueueAnchorIndex >= mediaQueue.length) {
-    setSharedRendererState({ selectedQueueAnchorIndex: -1 });
+    setScheduleState({ selectedQueueAnchorIndex: -1 }, { notify: false });
   }
   if (queueSelectionRangeAnchorIndex === index) {
-    setSharedRendererState({ queueSelectionRangeAnchorIndex: selectedQueueAnchorIndex });
+    setScheduleState({ queueSelectionRangeAnchorIndex: selectedQueueAnchorIndex }, { notify: false });
   } else if (queueSelectionRangeAnchorIndex > index) {
-    setSharedRendererState({ queueSelectionRangeAnchorIndex: queueSelectionRangeAnchorIndex - 1 });
+    setScheduleState({ queueSelectionRangeAnchorIndex: queueSelectionRangeAnchorIndex - 1 }, { notify: false });
   } else if (queueSelectionRangeAnchorIndex >= mediaQueue.length) {
-    setSharedRendererState({ queueSelectionRangeAnchorIndex: selectedQueueAnchorIndex });
+    setScheduleState({ queueSelectionRangeAnchorIndex: selectedQueueAnchorIndex }, { notify: false });
   }
   if (selectedQueueItems.size > 0) {
     const firstSelectedIndex = mediaQueue.findIndex((item) => selectedQueueItems.has(item));
     if (!selectedQueueItems.has(mediaQueue[selectedQueueAnchorIndex])) {
-      setSharedRendererState({ selectedQueueAnchorIndex: firstSelectedIndex });
+      setScheduleState({ selectedQueueAnchorIndex: firstSelectedIndex }, { notify: false });
     }
     if (!selectedQueueItems.has(mediaQueue[queueSelectionRangeAnchorIndex])) {
-      setSharedRendererState({ queueSelectionRangeAnchorIndex: firstSelectedIndex });
+      setScheduleState({ queueSelectionRangeAnchorIndex: firstSelectedIndex }, { notify: false });
     }
   } else if (queueIndexInRange(selectedQueueAnchorIndex)) {
     selectedQueueItems.add(mediaQueue[selectedQueueAnchorIndex]);
   }
-  if (currentQueueIndex > index) setSharedRendererState({ currentQueueIndex: currentQueueIndex - 1 });
+  if (currentQueueIndex > index) (setScheduleState({ currentQueueIndex: currentQueueIndex - 1 }, { notify: false }), notifyPresentationChanged());
   else if (removedCurrentItem) {
     if (mediaQueue.length === 0) {
-      setSharedRendererState({ currentQueueIndex: -1 });
+      setScheduleState({ currentQueueIndex: -1 }, { notify: false });
+      notifyPresentationChanged();
     } else if (index >= mediaQueue.length) {
-      setSharedRendererState({ currentQueueIndex: mediaQueue.length - 1 });
+      setScheduleState({ currentQueueIndex: mediaQueue.length - 1 }, { notify: false });
+      notifyPresentationChanged();
     } else {
-      setSharedRendererState({ currentQueueIndex: index });
+      setScheduleState({ currentQueueIndex: index }, { notify: false });
+      notifyPresentationChanged();
     }
-  } else if (currentQueueIndex >= mediaQueue.length) setSharedRendererState({ currentQueueIndex: -1 });
+  } else if (currentQueueIndex >= mediaQueue.length) (setScheduleState({ currentQueueIndex: -1 }, { notify: false }), notifyPresentationChanged());
   if (manualBoundaryPauseIndex === index) {
-    setSharedRendererState({ manualBoundaryPauseIndex: -1 });
+    setScheduleState({ manualBoundaryPauseIndex: -1 }, { notify: false });
   } else if (manualBoundaryPauseIndex > index) {
-    setSharedRendererState({ manualBoundaryPauseIndex: manualBoundaryPauseIndex - 1 });
+    setScheduleState({ manualBoundaryPauseIndex: manualBoundaryPauseIndex - 1 }, { notify: false });
   } else if (manualBoundaryPauseIndex >= mediaQueue.length) {
-    setSharedRendererState({ manualBoundaryPauseIndex: -1 });
+    setScheduleState({ manualBoundaryPauseIndex: -1 }, { notify: false });
   }
   if (previewCueIndex === index) {
-    setSharedRendererState({ previewCueIndex: -1 });
+    setScheduleState({ previewCueIndex: -1 }, { notify: false });
     stopPreviewAudioCue();
     clearVideoPreviewCueOverlay();
     // The removed item was the cue, so the cue is gone — hand the
@@ -2142,12 +2147,12 @@ function removeFromQueue(index) {
     restoreCountdownForLiveMedia();
     syncPlayPauseIconToControlMedia();
   } else if (previewCueIndex > index) {
-    setSharedRendererState({ previewCueIndex: previewCueIndex - 1 });
+    setScheduleState({ previewCueIndex: previewCueIndex - 1 }, { notify: false });
     // Keep the cue overlay's index in sync with the shifted cue index so
     // isVideoPreviewCueActive() keeps recognising the loaded overlay as
     // the still-active cue after the surrounding queue shrinks.
-    if (previewCueVideoIndex > index) setSharedRendererState({ previewCueVideoIndex: previewCueVideoIndex - 1 });
-  } else if (previewCueIndex >= mediaQueue.length) setSharedRendererState({ previewCueIndex: -1 });
+    if (previewCueVideoIndex > index) setScheduleState({ previewCueVideoIndex: previewCueVideoIndex - 1 }, { notify: false });
+  } else if (previewCueIndex >= mediaQueue.length) setScheduleState({ previewCueIndex: -1 }, { notify: false });
   syncMediaLoopState({ notify: false });
   if (liveAudioItem && liveAudioItem !== removedItem) {
     refreshLiveAudioControls();
@@ -2412,9 +2417,11 @@ async function resumeQueueFromManualBoundaryIfReady(index) {
     return;
   }
 
-  setSharedRendererState({ manualBoundaryPauseIndex: -1 });
-  setSharedRendererState({ isQueuePlaying: true });
-  setSharedRendererState({ isPlaying: true });
+  setScheduleState({ manualBoundaryPauseIndex: -1 }, { notify: false });
+  setPlaybackState({ isQueuePlaying: true });
+  notifyPresentationChanged();
+  setPlaybackState({ isPlaying: true });
+  notifyPresentationChanged();
   updateDynUI();
   renderQueue();
   const item = mediaQueue[index];
@@ -2722,7 +2729,7 @@ function installMediaQueueListDelegation() {
       const idx = Number(next.dataset.queueIndex);
       if (event.shiftKey) {
         if (!queueIndexInRange(queueSelectionRangeAnchorIndex)) {
-          setSharedRendererState({ queueSelectionRangeAnchorIndex: index });
+          setScheduleState({ queueSelectionRangeAnchorIndex: index }, { notify: false });
         }
         extendQueueSelectionTo(idx, { additive: mod });
         updateQueueSelectionVisual();

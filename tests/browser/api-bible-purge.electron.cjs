@@ -54,7 +54,16 @@ async function desktop() {
     stdin: {
       resolveDir: repo,
       contents: `import "./src/control-window/app-renderer.mjs";
-        import * as state from "./src/control-window/app-renderer-state.mjs";
+        import * as ns_schedule from "./src/control-window/app-schedule-state.mjs";
+import * as ns_preview from "./src/control-window/app-preview-state.mjs";
+import * as ns_playback from "./src/control-window/app-playback-state.mjs";
+import * as ns_output from "./src/control-window/app-output-state.mjs";
+import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
+        const state = {};
+        for (const ns of [ns_schedule,ns_preview,ns_playback,ns_output,ns_chrome]) for (const k of Object.keys(ns)) Object.defineProperty(state, k, { enumerable: true, get: () => ns[k] });
+        state.setSharedRendererState = patch => {
+          for (const ns of [ns_schedule,ns_preview,ns_playback,ns_output,ns_chrome]) for (const k of Object.keys(ns)) if (k.startsWith("set") && !["setStageDisplay","setStageProfile","setMediaPlayerFilePaths","setMediaPlayerUrl"].includes(k)) ns[k](patch);
+        };
         import * as workspace from "./src/control-window/app-bible-workspace.mjs";
         import { bibleQueuePath } from "./src/shared/app-media-utils.mjs";
         window.renderSearch = workspace.renderBibleSearchResults;

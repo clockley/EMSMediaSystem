@@ -62,14 +62,12 @@ import {
   previousPlayableQueueIndexBefore, queueIndexInRange,
 } from "./app-queue-items.mjs";
 import { prewarmScheduleMediaPaths } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
-import { currentMode } from "./app-chrome-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
+import { currentMode, setChromeState } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive, bibleShowNowModeActive, liveTextTitle, songShowNowModeActive } from "./app-output-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, userStopPresentationPending } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, activeResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewCueVideo, video } from "./app-preview-state.mjs";
-import {
-  bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, queueInsertionSelectionExplicit, selectedQueueAnchorIndex, insertScheduleItems,
-} from "./app-schedule-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
+import { activePreviewResolvedMediaFile, activeResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
+import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, queueInsertionSelectionExplicit, selectedQueueAnchorIndex, insertScheduleItems, setScheduleState } from "./app-schedule-state.mjs";
 import {
   queueDropIndicator, queueInsertionIndexAfterSelection, renderQueue,
   resolveQueueInsertionPoint, revealNewQueueEntries, selectedQueueIndexForDisplay,
@@ -518,7 +516,7 @@ function setCueStartTime(index, start, opts = {}) {
 }
 
 function setActiveCueVolume(vol) {
-  setSharedRendererState({ pendingCueVolume: vol, cueVolumeDirty: true });
+  setPreviewState({ pendingCueVolume: vol, cueVolumeDirty: true });
   if (previewCueIndex >= 0 && previewCueIndex < mediaQueue.length) {
     mediaQueue[previewCueIndex].cueVolume = vol;
   }
@@ -553,7 +551,7 @@ function commitActiveCueVolume() {
     return;
   }
   mediaQueue[previewCueIndex].cueVolume = pendingCueVolume;
-  setSharedRendererState({ cueVolumeDirty: false });
+  setPreviewState({ cueVolumeDirty: false });
 }
 
 function resolveQueueItemPlaybackVolume(index) {
@@ -584,7 +582,7 @@ function syncScheduleAfterBibleFeatureChange() {
       const next = nextPlayableQueueIndexAfter(currentQueueIndex);
       const previous = previousPlayableQueueIndexBefore(currentQueueIndex);
       const target = next >= 0 ? next : previous;
-      setSharedRendererState({ currentQueueIndex: target }, { notify: false });
+      setScheduleState({ currentQueueIndex: target }, { notify: false });
       setSelectedQueueAnchor(target);
     }
     if (queueIndexInRange(previewCueIndex) && isQueueItemBible(mediaQueue[previewCueIndex])) {
@@ -607,11 +605,11 @@ function setSelectedQueueAnchor(index, options = {}) {
   const explicit = options.explicit === true
     ? nextIndex >= 0
     : options.explicit !== false && nextIndex === selectedQueueAnchorIndex && queueInsertionSelectionExplicit;
-  setSharedRendererState({
+  setScheduleState({
     selectedQueueAnchorIndex: nextIndex,
     queueSelectionRangeAnchorIndex: nextIndex,
     queueInsertionSelectionExplicit: explicit,
-  });
+  }, { notify: false });
   selectedQueueItems.clear();
   if (selectedQueueAnchorIndex >= 0) {
     selectedQueueItems.add(mediaQueue[selectedQueueAnchorIndex]);
@@ -649,7 +647,7 @@ function hideQueueDropIndicator() {
 }
 
 function clearSongDragVisualState() {
-  setSharedRendererState({ songDragSongId: "" });
+  setChromeState({ songDragSongId: "" });
   hideQueueDropIndicator();
   document.querySelectorAll(".songs-list-item--dragging").forEach((el) => {
     el.classList.remove("songs-list-item--dragging");
@@ -763,7 +761,7 @@ async function previewSelectedQueueItem(index, idle) {
     if (previewCueIndex >= 0) {
       clearPreviewCue();
     }
-    setSharedRendererState({ currentQueueIndex: activateIndex }, { notify: false });
+    setScheduleState({ currentQueueIndex: activateIndex }, { notify: false });
     renderQueue();
     const token = nextPreviewLoadToken();
     const previewStartTime = queueItemCueStartTime(item);
@@ -814,28 +812,31 @@ function revealSchedulePreviewForLibraryPath(localPath) {
 
 async function pauseQueuePresentationAtBoundary(index) {
   stopLiveAudioPresentation();
-  setSharedRendererState({
-    mediaPlaybackEndedPending: false,
+  setScheduleState({
     pendingQueueSwitchIndex: null,
     manualBoundaryPauseIndex:
       index >= 0 && index < mediaQueue.length && mediaQueue[index]?.autoAdvance === false
         ? index
         : -1,
+  }, { notify: false });
+  setPreviewState({ audioOnlyFile: false });
+  setPlaybackState({
+    mediaPlaybackEndedPending: false,
     isQueuePlaying: false,
     isPlaying: false,
     isActiveMediaWindowCache: false,
     userStopPresentationPending: false,
-    audioOnlyFile: false,
     playingMediaAudioOnly: false,
-  }, { notify: false });
+  });
   setMasterPauseState(false);
   setMediaCountdownText("");
 
   if (index >= 0 && index < mediaQueue.length) {
-    setSharedRendererState({ currentQueueIndex: index }, { notify: false });
+    setScheduleState({ currentQueueIndex: index }, { notify: false });
     setSelectedQueueAnchor(index);
     if (previewCueIndex === index) {
-      setSharedRendererState({ previewCueIndex: -1, pendingCueVolume: null, cueVolumeDirty: false });
+      setScheduleState({ previewCueIndex: -1 }, { notify: false });
+      setPreviewState({ pendingCueVolume: null, cueVolumeDirty: false });
       stopPreviewAudioCue();
       clearVideoPreviewCueOverlay();
       syncGtkSliderToCueState();
@@ -858,9 +859,9 @@ async function pauseQueuePresentationAtBoundary(index) {
     // item highlighted (matching EasyWorship/ProPresenter) instead of
     // deselecting. currentQueueIndex already points at the finished item, so
     // leave it in place and keep it as the selected row.
-    setSharedRendererState({ selectedQueueAnchorIndex: currentQueueIndex });
+    setScheduleState({ selectedQueueAnchorIndex: currentQueueIndex }, { notify: false });
   } else {
-    setSharedRendererState({ currentQueueIndex: -1 }, { notify: false });
+    setScheduleState({ currentQueueIndex: -1 }, { notify: false });
   }
 
   renderQueue();

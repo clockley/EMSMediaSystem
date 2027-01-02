@@ -47,8 +47,8 @@ test("waitForScheduledItemLive waits through close-and-reopen audio transitions 
     new URL("../src/control-window/app-remote-bridge.mjs", import.meta.url),
     "utf8",
   );
-  const renderer = await readFile(
-    new URL("../src/control-window/app-renderer-state.mjs", import.meta.url),
+  const playback = await readFile(
+    new URL("../src/control-window/app-media-runtime.mjs", import.meta.url),
     "utf8",
   );
   const helperSource = bridge.slice(
@@ -61,7 +61,7 @@ test("waitForScheduledItemLive waits through close-and-reopen audio transitions 
     2,
     "both display and non-live slides.select should wait for pending transitions",
   );
-  assert.match(renderer, /"liveAudioQueueIndex", "playingMediaAudioOnly"/);
+  assert.match(playback, /setPlaybackState\(\{[^}]*playingMediaAudioOnly[^}]*\}\);\s*notifyPresentationChanged\(\)/);
 
   const run = async ({ initialLive, initialPending, finish }) => {
     const events = new EventTarget();

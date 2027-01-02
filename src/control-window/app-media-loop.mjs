@@ -39,13 +39,10 @@ import {
   isQueuePresentationActive, queueItemCueStartTime, queueItemForPath,
 } from "./app-queue-playback.mjs";
 import { invoke, showRendererConfirm } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState } from "./app-renderer-state.mjs";
 import { repeatButton, videoWrapper } from "./app-chrome-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, playingMediaAudioOnly } from "./app-playback-state.mjs";
 import { mediaFile, previewAudio, previewCueVideo, video } from "./app-preview-state.mjs";
-import {
-  currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, selectedQueueAnchorIndex,
-} from "./app-schedule-state.mjs";
+import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, selectedQueueAnchorIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { renderQueue, selectedQueueIndexForDisplay } from "./app-schedule-controller.mjs";
 
 function setMediaLoopEnabled(enabled, options) {
@@ -597,9 +594,9 @@ function markQueueItemMediaUpdate(payload) {
     if (pendingMediaUpdate.status === "ready") visibleReadyChange = true;
     changed = true;
     if (payloadQueueItemIds?.size) {
-      setSharedRendererState({ selectedQueueAnchorIndex: queueIndexInRange(selectedQueueAnchorIndex)
+      setScheduleState({ selectedQueueAnchorIndex: queueIndexInRange(selectedQueueAnchorIndex)
         ? selectedQueueAnchorIndex
-        : index });
+        : index }, { notify: false });
     }
   });
   if (changed) {

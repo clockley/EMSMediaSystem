@@ -61,7 +61,7 @@ import { waitForTextFonts } from "../shared/text-measure.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { renderScriptureForTarget } from "../shared/theme-render-message.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
-import { runPresentationUpdate } from "./app-presentation-events.mjs";
+import { runPresentationUpdate, notifyPresentationChanged } from "./app-presentation-events.mjs";
 import {
   stopLowerThirdRendererPreviewCapture, stopStreamRendererPreviewCapture,
   syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
@@ -98,14 +98,12 @@ import {
   setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken } from "./app-output-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
-import { mediaFile, setMediaPlayerFilePaths } from "./app-preview-state.mjs";
-import {
-  bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem,
-} from "./app-schedule-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setOutputState } from "./app-output-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, setPlaybackState } from "./app-playback-state.mjs";
+import { mediaFile, setMediaPlayerFilePaths, setPreviewState } from "./app-preview-state.mjs";
+import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem, setScheduleState } from "./app-schedule-state.mjs";
 import {
   hideScheduleSongContextMenu, renderQueue, selectedQueueItems,
 } from "./app-schedule-controller.mjs";
@@ -245,7 +243,8 @@ function confirmScriptureTake(revision, outputs) {
       `schedule:${ensureScriptureScheduleItemId(item)}` === state.source.id,
   );
   if (scheduleIndex >= 0 && currentQueueIndex !== scheduleIndex) {
-    setSharedRendererState({ currentQueueIndex: scheduleIndex });
+    setScheduleState({ currentQueueIndex: scheduleIndex }, { notify: false });
+    notifyPresentationChanged();
     setSelectedQueueAnchor(scheduleIndex);
   }
 }
@@ -3585,14 +3584,14 @@ function sendBibleLowerThirdTextMessage(message, options = {}) {
   const clearToggle = options.clearToggle !== false;
   const applyClearState = shouldApplyLiveTextClearState("lower-third", options);
   if (remember) {
-    setSharedRendererState({ lastLowerThirdBibleTextMessage: { ...message } });
+    setOutputState({ lastLowerThirdBibleTextMessage: { ...message } });
   }
   const outgoing = { ...message, transition: slideTransitionPayloadForQueueItem(message) };
   send("update-lower-third-text", audienceTextMessageForSend("lower-third", outgoing, options));
   syncConfidenceMonitorCarousel();
   syncLowerThirdRendererPreviewCapture();
   if (clearToggle && !applyClearState) {
-    setSharedRendererState({ liveTextClearActive: false });
+    setOutputState({ liveTextClearActive: false });
   }
   updateClearLiveTextButtonState();
 }
@@ -3612,7 +3611,7 @@ async function sendBibleLowerThirdTextToOutput(
   }
   const message = buildBibleLowerThirdOutputMessage(entry);
   sendBibleLowerThirdTextMessage(message);
-  setSharedRendererState({ activeLowerThirdContentType: "bible" });
+  setOutputState({ activeLowerThirdContentType: "bible" });
   bibleLowerThirdLiveCueKey = bibleLowerThirdCueKey(message.lowerThirdSegmentIndex, entry);
   clearSongLowerThirdLiveKey();
   renderSongLowerThirdControls();
@@ -3753,10 +3752,11 @@ async function closeBibleLowerThirdOutput() {
     status: "closed",
   });
   nextLowerThirdOutputUpdateToken();
-  setSharedRendererState({ bibleLowerThirdOutputActive: false });
-  setSharedRendererState({ activeLowerThirdContentType: null });
+  setOutputState({ bibleLowerThirdOutputActive: false });
+  notifyPresentationChanged();
+  setOutputState({ activeLowerThirdContentType: null });
   bibleLowerThirdLiveCueKey = "";
-  setSharedRendererState({ lastLowerThirdBibleTextMessage: null });
+  setOutputState({ lastLowerThirdBibleTextMessage: null });
   clearSongLowerThirdLiveKey();
   stopLowerThirdRendererPreviewCapture();
   syncConfidenceMonitorCarousel();
@@ -3809,7 +3809,8 @@ async function ensureBibleLowerThirdOutput(entry = bibleDesignerState, expectedR
       if (!alreadyOpen) await discardUnclaimedLowerThirdWindow(windowId);
       return false;
     }
-    setSharedRendererState({ bibleLowerThirdOutputActive: Boolean(windowId) });
+    setOutputState({ bibleLowerThirdOutputActive: Boolean(windowId) });
+    notifyPresentationChanged();
     updateClearLiveTextButtonState();
     if (expectedRevision !== null && !scripturePresentation.isCurrentRevision(expectedRevision)) {
       if (!alreadyOpen && bibleLowerThirdOutputActive) {
@@ -3835,7 +3836,8 @@ async function ensureBibleLowerThirdOutput(entry = bibleDesignerState, expectedR
     console.error("Failed to create lower third output:", err);
     if (updateToken === lowerThirdOutputUpdateToken) {
       showGnomeToast("Failed to open lower third output");
-      setSharedRendererState({ bibleLowerThirdOutputActive: false });
+      setOutputState({ bibleLowerThirdOutputActive: false });
+      notifyPresentationChanged();
     }
     return false;
   }
@@ -4638,7 +4640,7 @@ async function syncShowNowBiblePresentation() {
       lowerThird: lowerThirdUpdated === true,
     });
     if (audienceUpdated || lowerThirdUpdated) {
-      setSharedRendererState({ liveTextTitle: entry.name || entry.bible?.reference || "" });
+      setOutputState({ liveTextTitle: entry.name || entry.bible?.reference || "" });
       if (!audienceLive && lowerThirdLive && lowerThirdUpdated) {
         void syncStageContentFromQueueItem(transientEntry).catch(() => {});
       }
@@ -4778,18 +4780,23 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
       // Keep the live cue and any pending queue switch intact during lookups.
       // A failed or cancelled take must never have to restore a stale index.
       runPresentationUpdate(() => {
-        setSharedRendererState({
-          mediaPlaybackEndedPending: false,
+        setScheduleState({
           pendingQueueSwitchIndex: null,
-          userStopPresentationPending: false,
           currentQueueIndex: -1,
+        }, { notify: false });
+        setPlaybackState({
+          mediaPlaybackEndedPending: false,
+          userStopPresentationPending: false,
           activeMediaWindowContentType: audienceStarted ? "bible" : null,
           isPlaying: true,
           isQueuePlaying: false,
-          bibleShowNowModeActive: true,
-          liveTextTitle: entry.name || entry.bible?.reference || "",
           isActiveMediaWindowCache: audienceStarted,
         });
+        setOutputState({
+          bibleShowNowModeActive: true,
+          liveTextTitle: entry.name || entry.bible?.reference || "",
+        });
+        notifyPresentationChanged();
         clearSongShowNowPresentation();
       });
       updateDynUI();
@@ -4875,7 +4882,8 @@ async function slipstreamBiblePresentation(
     return false;
   }
   options.onAudienceStarted?.({ playbackId: activation.playbackId });
-  setSharedRendererState({ activeMediaWindowContentType: "bible" });
+  setPlaybackState({ activeMediaWindowContentType: "bible" });
+  notifyPresentationChanged();
   sendAudienceTextMessage("bible", audienceMessage, {
     expectedPlaybackId: activation.playbackId,
     stageItem: null,
@@ -5271,12 +5279,12 @@ async function changeScheduledBibleVersion(item, path, chosen) {
         if (isBibleWorkspaceVisible()) {
           await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
         } else {
-          setSharedRendererState({ mediaFile: item.path });
+          setPreviewState({ mediaFile: item.path });
           setMediaPlayerFilePaths([item.path]);
           updateQueueFileLabel(item.name);
         }
       } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === path) {
-        setSharedRendererState({ mediaFile: item.path });
+        setPreviewState({ mediaFile: item.path });
         setMediaPlayerFilePaths([item.path]);
         updateQueueFileLabel(item.name);
       }
@@ -5381,12 +5389,12 @@ async function changeScheduledBibleVersions(targets, chosenEntries) {
           if (isBibleWorkspaceVisible()) {
             await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
           } else {
-            setSharedRendererState({ mediaFile: item.path });
+            setPreviewState({ mediaFile: item.path });
             setMediaPlayerFilePaths([item.path]);
             updateQueueFileLabel(item.name);
           }
         } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === oldPath) {
-          setSharedRendererState({ mediaFile: item.path });
+          setPreviewState({ mediaFile: item.path });
           setMediaPlayerFilePaths([item.path]);
           updateQueueFileLabel(item.name);
         }
@@ -5645,21 +5653,30 @@ export async function purgeApiBibleWorkspace({ audience, lowerThird, stage }) {
   if (audience) {
     audiencePlaybackCoordinator.deactivatePlayback();
     stopStreamRendererPreviewCapture({ force: true });
-    setSharedRendererState({
-      activeMediaWindowContentType: null, isActiveMediaWindowCache: false,
-      isQueuePlaying: false, isPlaying: false, bibleShowNowModeActive: false,
-      pendingQueueSwitchIndex: null, liveTextClearActive: false,
+    setScheduleState({ pendingQueueSwitchIndex: null }, { notify: false });
+    setPlaybackState({
+      activeMediaWindowContentType: null,
+      isActiveMediaWindowCache: false,
+      isQueuePlaying: false,
+      isPlaying: false,
     });
+    setOutputState({
+      bibleShowNowModeActive: false,
+      liveTextClearActive: false,
+    });
+    notifyPresentationChanged();
   }
   if (lowerThird) {
     stopLowerThirdRendererPreviewCapture();
-    setSharedRendererState({ activeLowerThirdContentType: null, bibleLowerThirdOutputActive: false });
+    setOutputState({ activeLowerThirdContentType: null, bibleLowerThirdOutputActive: false });
+    notifyPresentationChanged();
   }
   if (audience || affected(lastAudienceBibleTextMessage?.version)) {
-    setSharedRendererState({ lastAudienceBibleTextMessage: null });
+    setOutputState({ lastAudienceBibleTextMessage: null });
+    notifyPresentationChanged();
   }
   if (lowerThird || affected(lastLowerThirdBibleTextMessage?.version)) {
-    setSharedRendererState({ lastLowerThirdBibleTextMessage: null });
+    setOutputState({ lastLowerThirdBibleTextMessage: null });
     bibleLowerThirdLiveCueKey = "";
   }
   const stageReset = purgeApiBibleStageContent({ stage, audience });

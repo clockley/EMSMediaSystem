@@ -50,7 +50,7 @@ import {
   itemThemeForRole, normalizeItemTheme, setItemThemeRole,
 } from "../shared/theme-item-overrides.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
-import { runPresentationUpdate } from "./app-presentation-events.mjs";
+import { runPresentationUpdate, notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { bibleDesignerState, sendBibleLowerThirdTextMessage, setBibleLowerThirdLiveCueKey } from "./app-bible-workspace.mjs";
 import { syncStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
 import {
@@ -73,13 +73,10 @@ import {
   getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
   slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState } from "./app-renderer-state.mjs";
-import { songDragSongId } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive } from "./app-output-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow } from "./app-playback-state.mjs";
-import {
-  currentQueueIndex, mediaQueue,
-} from "./app-schedule-state.mjs";
+import { songDragSongId, setChromeState } from "./app-chrome-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive, setOutputState } from "./app-output-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, setPlaybackState } from "./app-playback-state.mjs";
+import { currentQueueIndex, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
 import { captureQueueInsertionPointAfterSelection, renderQueue } from "./app-schedule-controller.mjs";
 import {
   isSlidesWorkspaceVisible, isSongsWorkspaceVisible, markSongAudiencePreviewSelection,
@@ -2912,14 +2909,14 @@ let songShowNowSourceId = null;
 
 function markSongShowNowPresentation(item) {
   const sourceId = songPresentationSourceId(item);
-  setSharedRendererState({ liveTextTitle: item?.name || item?.deckSnapshot?.title || item?.songSnapshot?.title || "" });
-  setSharedRendererState({ songShowNowModeActive: Boolean(sourceId) });
+  setOutputState({ liveTextTitle: item?.name || item?.deckSnapshot?.title || item?.songSnapshot?.title || "" });
+  setOutputState({ songShowNowModeActive: Boolean(sourceId) });
   songShowNowSourceId = sourceId;
   syncSlidesShowNowButton();
 }
 
 function clearSongShowNowPresentation() {
-  setSharedRendererState({ songShowNowModeActive: false });
+  setOutputState({ songShowNowModeActive: false });
   songShowNowSourceId = null;
   syncSlidesShowNowButton();
 }
@@ -3933,7 +3930,7 @@ async function waitForSongLowerThirdFonts() {
 
 function pushLiveSongLowerThirdMessage() {
   sendBibleLowerThirdTextMessage(buildSongLowerThirdMessage());
-  setSharedRendererState({ activeLowerThirdContentType: "song" });
+  setOutputState({ activeLowerThirdContentType: "song" });
   setBibleLowerThirdLiveCueKey("");
   songLowerThirdState.liveKey = songLowerThirdCueKey();
   renderSongLowerThirdControls();
@@ -3977,7 +3974,8 @@ async function sendSongLowerThirdForLiveItem() {
     if (!alreadyOpen) await discardUnclaimedLowerThirdWindow(windowId);
     return false;
   }
-  setSharedRendererState({ bibleLowerThirdOutputActive: Boolean(windowId) });
+  setOutputState({ bibleLowerThirdOutputActive: Boolean(windowId) });
+  notifyPresentationChanged();
   if (!bibleLowerThirdOutputActive) return false;
   pushLiveSongLowerThirdMessage();
   return true;
@@ -3994,8 +3992,10 @@ async function ensureSongLowerThirdOutput() {
   }
   const started = await sendSongLowerThirdForLiveItem();
   if (!started) return false;
-  setSharedRendererState({ isPlaying: true });
-  setSharedRendererState({ isQueuePlaying: false });
+  setPlaybackState({ isPlaying: true });
+  notifyPresentationChanged();
+  setPlaybackState({ isQueuePlaying: false });
+  notifyPresentationChanged();
   const item = currentSongPresentationItem();
   if (item) markSongShowNowPresentation(item);
   updateDynUI();
@@ -4266,17 +4266,20 @@ function startSongAudienceOutput(item, isCurrent) {
 
 function commitSongAudienceOutput(item) {
   runPresentationUpdate(() => {
-    setSharedRendererState({
-      mediaPlaybackEndedPending: false,
+    setScheduleState({
       pendingQueueSwitchIndex: null,
-      userStopPresentationPending: false,
       currentQueueIndex: -1,
+    }, { notify: false });
+    setPlaybackState({
+      mediaPlaybackEndedPending: false,
+      userStopPresentationPending: false,
       activeMediaWindowContentType: "song",
-      bibleShowNowModeActive: false,
       isPlaying: true,
       isQueuePlaying: false,
       isActiveMediaWindowCache: true,
     });
+    setOutputState({ bibleShowNowModeActive: false });
+    notifyPresentationChanged();
     markSongShowNowPresentation(item);
   });
   updateDynUI();
@@ -10595,7 +10598,7 @@ async function refreshSongsBrowser(query = "", prefetchedResults = null, phase =
           }
           const songId = row.dataset.songId;
           const songTitle = row.dataset.songTitle;
-          setSharedRendererState({ songDragSongId: songId });
+          setChromeState({ songDragSongId: songId });
           event.dataTransfer.setData(SONG_DRAG_MIME, songId);
           event.dataTransfer.setData("text/plain", songTitle || "Song");
           event.dataTransfer.effectAllowed = "copyMove";

@@ -36,14 +36,12 @@ import {
 } from "./app-queue-items.mjs";
 import { queueItemIsLiveEdgeStream } from "./app-queue-playback.mjs";
 import { prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive } from "./app-output-state.mjs";
-import { isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, pendingQueueClearPostClose, playingMediaAudioOnly } from "./app-playback-state.mjs";
-import { mediaFile, targetTime, video } from "./app-preview-state.mjs";
-import {
-  currentQueueIndex, manualBoundaryPauseIndex, mediaQueue, previewCueIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex,
-} from "./app-schedule-state.mjs";
+import { isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, pendingQueueClearPostClose, playingMediaAudioOnly, setPlaybackState } from "./app-playback-state.mjs";
+import { mediaFile, targetTime, video, setPreviewState } from "./app-preview-state.mjs";
+import { currentQueueIndex, manualBoundaryPauseIndex, mediaQueue, previewCueIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { clearMediaQueue, renderQueue, selectedQueueItems } from "./app-schedule-controller.mjs";
 
 /** Complete runtime snapshot for the one-shot Undo shown after queue Clear. */
@@ -54,13 +52,13 @@ function pauseLocalPreviewAfterQueueClear() {
   stopLiveAudioPresentation();
   if (playingMediaAudioOnly) {
     send("localMediaState", 0, "stop");
-    setSharedRendererState({ playingMediaAudioOnly: false }, { notify: false });
+    setPlaybackState({ playingMediaAudioOnly: false });
   }
-  setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+  setPlaybackState({ localTimeStampUpdateIsRunning: false });
   if (video !== null && mediaFile && !isImg(mediaFile)) {
     video.pause();
     video.currentTime = 0;
-    setSharedRendererState({ targetTime: 0, startTime: 0 });
+    setPreviewState({ targetTime: 0, startTime: 0 });
   }
 }
 
@@ -191,15 +189,15 @@ async function finalizeQueueClearDestructive() {
   // here belongs to Show Now (audience text or a Bible lower third). Emptying
   // the schedule must not take that output down or mark it stopped.
   const showNowOutputLive = Boolean(isActiveMediaWindow() || bibleLowerThirdOutputActive);
-  setSharedRendererState({
-    pendingQueueSwitchIndex: null,
+  setScheduleState({ pendingQueueSwitchIndex: null }, { notify: false });
+  setPlaybackState({
     mediaPlaybackEndedPending: false,
     pendingQueueClearPostClose: false,
     isQueuePlaying: false,
-  }, { notify: false });
-  if (!showNowOutputLive) setSharedRendererState({ isPlaying: false }, { notify: false });
+  });
+  if (!showNowOutputLive) setPlaybackState({ isPlaying: false });
   updateDynUI();
-  if (!showNowOutputLive) setSharedRendererState({ isActiveMediaWindowCache: false }, { notify: false });
+  if (!showNowOutputLive) setPlaybackState({ isActiveMediaWindowCache: false });
   clearMediaQueue();
   saveMediaFile();
   pauseLocalPreviewAfterQueueClear();
@@ -208,16 +206,16 @@ async function finalizeQueueClearDestructive() {
 
 async function finalizeQueueClearAfterAudienceClose() {
   if (!pendingQueueClearPostClose) return false;
-  setSharedRendererState({
+  setPlaybackState({
     pendingQueueClearPostClose: false,
     userStopPresentationPending: false,
     mediaPlaybackEndedPending: false,
     isPlaying: false,
     isQueuePlaying: false,
-  }, { notify: false });
+  });
   await closeBibleLowerThirdOutput();
   updateDynUI();
-  setSharedRendererState({ isActiveMediaWindowCache: false }, { notify: false });
+  setPlaybackState({ isActiveMediaWindowCache: false });
   saveMediaFile();
   pauseLocalPreviewAfterQueueClear();
   showQueueClearedUndoToast();
@@ -236,17 +234,18 @@ async function resumeQueuePresentationAtTime(seekTime, outputs = {}) {
       ? mediaQueue[previewCueIndex]
       : null;
   if (stagedCueItem) {
-    setSharedRendererState({ previewCueIndex: -1, pendingCueVolume: null, cueVolumeDirty: false });
+    setScheduleState({ previewCueIndex: -1 }, { notify: false });
+    setPreviewState({ pendingCueVolume: null, cueVolumeDirty: false });
   }
   const safeSeekTime = Number.isFinite(seekTime) ? Math.max(0, seekTime) : 0;
   const transitionToken = audiencePlaybackCoordinator.begin(item, {
     startTime: safeSeekTime,
   });
-  setSharedRendererState({
+  setPlaybackState({
     mediaPlaybackEndedPending: false,
     isQueuePlaying: true,
     isPlaying: true,
-  }, { notify: false });
+  });
   updateDynUI();
   renderQueue();
   let started;
@@ -270,10 +269,8 @@ async function resumeQueuePresentationAtTime(seekTime, outputs = {}) {
     if (!stagedCueItem || !mediaQueue.includes(item)) return;
     const cueIndex = mediaQueue.indexOf(stagedCueItem);
     if (cueIndex < 0) return;
-    setSharedRendererState({
-      previewCueIndex: cueIndex,
-      pendingCueVolume: Number.isFinite(stagedCueItem.cueVolume) ? stagedCueItem.cueVolume : 1,
-    });
+    setScheduleState({ previewCueIndex: cueIndex }, { notify: false });
+    setPreviewState({ pendingCueVolume: Number.isFinite(stagedCueItem.cueVolume) ? stagedCueItem.cueVolume : 1 });
     await loadQueueItemIntoPreviewCue(cueIndex);
   };
   if (started === false) {
@@ -289,7 +286,7 @@ async function resumeQueuePresentationAtTime(seekTime, outputs = {}) {
     audiencePlaybackCoordinator.cancel();
     return false;
   }
-  setSharedRendererState({ currentQueueIndex: committedIndex }, { notify: false });
+  setScheduleState({ currentQueueIndex: committedIndex }, { notify: false });
   audiencePlaybackCoordinator.complete(transitionToken);
   await restoreStagedCue();
   return true;
@@ -307,13 +304,13 @@ function restoreQueueClearSelectionState(snap) {
       : queueIndexInRange(currentQueueIndex)
         ? currentQueueIndex
         : -1;
-  setSharedRendererState({
+  setScheduleState({
     selectedQueueAnchorIndex: anchor,
     queueSelectionRangeAnchorIndex: queueIndexInRange(snap.selectionRangeAnchorIndex)
       ? snap.selectionRangeAnchorIndex
       : anchor,
     queueInsertionSelectionExplicit: snap.insertionSelectionExplicit === true,
-  });
+  }, { notify: false });
 }
 
 async function restoreQueueClearUndoSnapshot() {
@@ -327,7 +324,7 @@ async function restoreQueueClearUndoSnapshot() {
     showGnomeToast("Could not restore the cleared schedule");
     return false;
   }
-  setSharedRendererState({ mediaQueue: restoredQueue });
+  setScheduleState({ mediaQueue: restoredQueue }, { notify: false });
   const index = Math.max(-1, Math.min(snap.index, mediaQueue.length - 1));
   const current = index >= 0 && !isScheduleItemCurrentlyPlayable(mediaQueue[index])
     ? firstPlayableQueueIndex()
@@ -338,15 +335,17 @@ async function restoreQueueClearUndoSnapshot() {
     ? snap.cueIndex
     : -1;
   const cueVolume = mediaQueue[cueIndex]?.cueVolume;
-  setSharedRendererState({
+  setScheduleState({
     currentQueueIndex: current,
     previewCueIndex: cueIndex,
-    pendingCueVolume: cueIndex < 0 ? null : Number.isFinite(cueVolume) ? cueVolume : 1,
     manualBoundaryPauseIndex: queueIndexInRange(snap.manualBoundaryPauseIndex)
       ? snap.manualBoundaryPauseIndex
       : -1,
-    cueVolumeDirty: false,
   }, { notify: false });
+  setPreviewState({
+    pendingCueVolume: cueIndex < 0 ? null : Number.isFinite(cueVolume) ? cueVolume : 1,
+    cueVolumeDirty: false,
+  });
   restoreQueueClearSelectionState(snap);
   syncGtkSliderToCueState();
 

@@ -357,7 +357,7 @@ test("project/schedule load, pinning, clear-undo, and main batch registration gu
 
   assert.match(
     projectSessionSrc,
-    /prewarmScheduleMediaPaths\(incomingQueue,[\s\S]*?pinQueueMediaSources\(incomingQueue,[\s\S]*?if \(projectSessionRevision !== sessionRevision\) return false;[\s\S]*?await opts\.commitOpen\(\)[\s\S]*?setSharedRendererState\(\{ mediaQueue: incomingQueue \}\)[\s\S]*?previewLoadToken: nextPreviewLoadToken\(\)/,
+    /prewarmScheduleMediaPaths\(incomingQueue,[\s\S]*?pinQueueMediaSources\(incomingQueue,[\s\S]*?if \(projectSessionRevision !== sessionRevision\) return false;[\s\S]*?await opts\.commitOpen\(\)[\s\S]*?setScheduleState\(\{ mediaQueue: incomingQueue \}[\s\S]*?previewLoadToken: nextPreviewLoadToken\(\)/,
     "stale sessions cannot activate prepared cues and preview loads get a fresh token",
   );
   assert.match(

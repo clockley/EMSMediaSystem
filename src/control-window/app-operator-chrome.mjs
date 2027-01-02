@@ -112,11 +112,11 @@ import { installMobileRemote } from "./app-remote-bridge.mjs";
 import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState, STREAMPLAYER, TEXTPLAYER } from "./app-renderer-state.mjs";
-import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, pidController, playPauseBtn, playPauseIcon, repeatButton, streamVolume, timeline, videoWrapper } from "./app-chrome-state.mjs";
+import { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER } from "../shared/operating-mode.mjs";
+import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, pidController, playPauseBtn, playPauseIcon, repeatButton, streamVolume, timeline, videoWrapper, setChromeState } from "./app-chrome-state.mjs";
 import { networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
-import { activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaPlaybackEndedPending, playingMediaAudioOnly, presentationStartInProgress, queueSlipstreamTransitionInProgress, userStopPresentationPending } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, targetTime, video } from "./app-preview-state.mjs";
+import { activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaPlaybackEndedPending, playingMediaAudioOnly, presentationStartInProgress, queueSlipstreamTransitionInProgress, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
+import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, targetTime, video, setPreviewState } from "./app-preview-state.mjs";
 import {
   bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
@@ -130,6 +130,8 @@ import {
   installBibleMediaControls, isPreviewWorkspaceOverlayVisible, isSongsWorkspaceVisible,
 } from "./app-workspace-shell.mjs";
 import { installOperatorSettings, shortcuts } from "./operator-settings.mjs";
+import { setOutputState } from "./app-output-state.mjs";
+import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 const navigationState = createNavigationStateMachine(NAVIGATION_STATES.MEDIA);
 
@@ -351,20 +353,20 @@ function preModeChangeFixups() {
 }
 
 function setupCustomMediaControls() {
-  setSharedRendererState({ playPauseBtn: document.getElementById("playPauseBtn") });
-  setSharedRendererState({ playPauseIcon: document.getElementById("playPauseIcon") });
-  setSharedRendererState({ timeline: document.getElementById("timeline") });
-  setSharedRendererState({ currentTimeDisplay: document.getElementById("currentTime") });
-  setSharedRendererState({ durationTimeDisplay: document.getElementById("durationTime") });
-  setSharedRendererState({ repeatButton: document.getElementById("mediaWindowRepeatButton") });
-  setSharedRendererState({ video: document.getElementById("preview") });
+  setChromeState({ playPauseBtn: document.getElementById("playPauseBtn") });
+  setChromeState({ playPauseIcon: document.getElementById("playPauseIcon") });
+  setChromeState({ timeline: document.getElementById("timeline") });
+  setChromeState({ currentTimeDisplay: document.getElementById("currentTime") });
+  setChromeState({ durationTimeDisplay: document.getElementById("durationTime") });
+  setChromeState({ repeatButton: document.getElementById("mediaWindowRepeatButton") });
+  setPreviewState({ video: document.getElementById("preview") });
   // The dedicated cue overlay lives next to #preview in the wrapper. It is
   // recreated whenever the media form is rebuilt, so its control-side
   // listeners are registered alongside the main element's listeners below
   // (under the same AbortController) and torn down on the next rebuild.
   const previewCue = ensurePreviewCueVideoElement();
-  setSharedRendererState({ videoWrapper: document.querySelector(".video-wrapper") });
-  setSharedRendererState({ controlsOverlay: document.querySelector(".controls-overlay") });
+  setChromeState({ videoWrapper: document.querySelector(".video-wrapper") });
+  setChromeState({ controlsOverlay: document.querySelector(".controls-overlay") });
   const overlay = document.getElementById("customControls");
   const timelineShell = document.getElementById("transportTimelineShell");
   const positionLabels = document.getElementById("transportPositionLabels");
@@ -789,7 +791,7 @@ function setupCustomMediaControls() {
       playPauseIcon.innerHTML = `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
       // Restart the countdown-timer RAF loop (normally triggered by playLocalMedia
       // on the video element, but liveAudio plays independently of video).
-      setSharedRendererState({ localTimeStampUpdateIsRunning: false });
+      setPlaybackState({ localTimeStampUpdateIsRunning: false });
       updateTimestamp();
     },
     sig,
@@ -921,7 +923,7 @@ function setupCustomMediaControls() {
         previewMediaControlsLiveProjection(mediaEl)
       ) {
         pidController?.reset();
-        setSharedRendererState({ targetTime: seekTime });
+        setPreviewState({ targetTime: seekTime });
         send("timeGoto-message", {
           currentTime: seekTime,
           timestamp: Date.now(),
@@ -1328,8 +1330,8 @@ function consumePendingCueVolume(playbackIndex) {
   const index =
     typeof playbackIndex === "number" ? playbackIndex : currentQueueIndex;
   const vol = resolveQueueItemPlaybackVolume(index) ?? 1;
-  setSharedRendererState({ pendingCueVolume: null });
-  setSharedRendererState({ cueVolumeDirty: false });
+  setPreviewState({ pendingCueVolume: null });
+  setPreviewState({ cueVolumeDirty: false });
 
   if (video) video.volume = vol;
   syncGtkSliderToCueState();
@@ -1487,10 +1489,14 @@ function installIPCHandler() {
   on("media-window-closed", (event, id) => {
     void handleMediaWindowClosed(event, id).catch((error) => {
       console.error("Failed to recover after the audience window closed:", error);
-      setSharedRendererState({ isPlaying: false });
-      setSharedRendererState({ isQueuePlaying: false });
-      setSharedRendererState({ isActiveMediaWindowCache: false });
-      setSharedRendererState({ activeMediaWindowContentType: null });
+      setPlaybackState({ isPlaying: false });
+      notifyPresentationChanged();
+      setPlaybackState({ isQueuePlaying: false });
+      notifyPresentationChanged();
+      setPlaybackState({ isActiveMediaWindowCache: false });
+      notifyPresentationChanged();
+      setPlaybackState({ activeMediaWindowContentType: null });
+      notifyPresentationChanged();
       showGnomeToast(error?.message || "Could not recover the live presentation");
       updateDynUI();
       renderQueue();
@@ -1501,8 +1507,9 @@ function installIPCHandler() {
     syncBiblePreviewOutputScale();
   });
   on("lower-third-window-closed", () => {
-    setSharedRendererState({ bibleLowerThirdOutputActive: false });
-    setSharedRendererState({ activeLowerThirdContentType: null });
+    setOutputState({ bibleLowerThirdOutputActive: false });
+    notifyPresentationChanged();
+    setOutputState({ activeLowerThirdContentType: null });
     clearSongLowerThirdLiveKey();
     renderSongLowerThirdControls();
     syncBibleOperatorPreviewState();
@@ -1546,7 +1553,7 @@ function installIPCHandler() {
         (attempt > 0 && !isActiveMediaWindow()) ||
         audiencePlaybackCoordinator.pendingCloseItem()
       ) {
-        setSharedRendererState({ mediaPlaybackEndedPending: false });
+        setPlaybackState({ mediaPlaybackEndedPending: false });
         return;
       }
       if (
@@ -1561,7 +1568,7 @@ function installIPCHandler() {
         return;
       }
       if (loopEnabledForLiveMedia(endedMediaFile || mediaFile)) {
-        setSharedRendererState({ mediaPlaybackEndedPending: false });
+        setPlaybackState({ mediaPlaybackEndedPending: false });
         syncMediaLoopState();
         tracePlayback("media-playback-ended LOOP (re-sync, no advance)");
         return;
@@ -1576,7 +1583,7 @@ function installIPCHandler() {
         tracePlayback("media-playback-ended DROP duplicate (epoch consumed)");
         return;
       }
-      setSharedRendererState({ mediaPlaybackEndedPending: true });
+      setPlaybackState({ mediaPlaybackEndedPending: true });
       try {
         const slipstreamed = await trySlipstreamNextQueueItem();
         if (slipstreamed) return;
@@ -1744,7 +1751,7 @@ function setSBFormStreamPlayer() {
   if (currentMode === STREAMPLAYER) {
     return;
   }
-  setSharedRendererState({ currentMode: STREAMPLAYER });
+  setChromeState({ currentMode: STREAMPLAYER });
   send("set-mode", currentMode);
   updateHeaderAddMediaButtonVisibility();
 
@@ -1757,7 +1764,7 @@ function setSBFormStreamPlayer() {
 
   restoreLivePreviewIntoPanel(streamsPanel);
 
-  setSharedRendererState({ video: document.getElementById("preview") });
+  setPreviewState({ video: document.getElementById("preview") });
   syncStreamRendererPreviewCapture();
 
   const mdFile = document.getElementById("mdFile");
@@ -1774,7 +1781,8 @@ function setSBFormStreamPlayer() {
   populateDisplaySelect();
 
   if (playingMediaAudioOnly) {
-    setSharedRendererState({ isPlaying: true });
+    setPlaybackState({ isPlaying: true });
+    notifyPresentationChanged();
     updateDynUI();
     return;
   }
@@ -1785,9 +1793,11 @@ function setSBFormStreamPlayer() {
   }
 
   if (!isActiveMediaWindow()) {
-    setSharedRendererState({ isPlaying: false });
+    setPlaybackState({ isPlaying: false });
+    notifyPresentationChanged();
   } else {
-    setSharedRendererState({ isPlaying: true });
+    setPlaybackState({ isPlaying: true });
+    notifyPresentationChanged();
   }
   updateDynUI();
 }
@@ -1808,7 +1818,7 @@ function setSBFormMediaPlayer() {
   if (currentMode === MEDIAPLAYER) {
     return;
   }
-  setSharedRendererState({ currentMode: MEDIAPLAYER });
+  setChromeState({ currentMode: MEDIAPLAYER });
   send("set-mode", currentMode);
   updateHeaderAddMediaButtonVisibility();
 
@@ -1829,7 +1839,7 @@ function setSBFormMediaPlayer() {
   populateDisplaySelect();
 
   if (video === null) {
-    setSharedRendererState({ video: document.getElementById("preview") });
+    setPreviewState({ video: document.getElementById("preview") });
   } else {
     restoreMediaFile();
     updateTimestamp();
@@ -1871,9 +1881,11 @@ function setSBFormMediaPlayer() {
   renderQueue();
   const isActiveMW = isActiveMediaWindow();
   if (!isActiveMW && !playingMediaAudioOnly) {
-    setSharedRendererState({ isPlaying: false });
+    setPlaybackState({ isPlaying: false });
+    notifyPresentationChanged();
   } else {
-    setSharedRendererState({ isPlaying: true });
+    setPlaybackState({ isPlaying: true });
+    notifyPresentationChanged();
   }
   updateDynUI();
   disableNativeVideoControls(video);
@@ -1886,12 +1898,12 @@ function setSBFormMediaPlayer() {
     }
     if (video !== null) {
       if (!isActiveMW && mediaPlayerInputState.filePaths.length > 0) {
-        setSharedRendererState({ mediaFile: mediaPlayerInputState.filePaths[0] });
+        setPreviewState({ mediaFile: mediaPlayerInputState.filePaths[0] });
       }
       isImgFile = isImg(mediaFile);
       if (isActiveMW && mediaFile !== null && !isLiveStream(mediaFile)) {
         if (video === null) {
-          setSharedRendererState({ video: document.getElementById("preview") });
+          setPreviewState({ video: document.getElementById("preview") });
           saveMediaFile();
         }
         if (video) {
@@ -1923,7 +1935,7 @@ function setSBFormMediaPlayer() {
       );
       return;
     }
-    setSharedRendererState({ img: document.createElement("img") });
+    setChromeState({ img: document.createElement("img") });
     video.removeAttribute("src");
     video.load();
     const overlay = document.getElementById("customControls");
@@ -1969,7 +1981,7 @@ function setSBFormMediaPlayer() {
       );
       return;
     }
-    setSharedRendererState({ img: document.createElement("img") });
+    setChromeState({ img: document.createElement("img") });
     video.removeAttribute("src");
     video.load();
     const overlay = document.getElementById("customControls");
@@ -2181,7 +2193,7 @@ function handleVolumeChange(event) {
     return;
   }
   if (currentMode === STREAMPLAYER) {
-    setSharedRendererState({ streamVolume: event.target.value });
+    setChromeState({ streamVolume: event.target.value });
     vlCtl(streamVolume);
     return;
   }
@@ -2211,7 +2223,7 @@ function installPreviewEventHandlers() {
   video.addEventListener("play", playLocalMedia);
   video.addEventListener("volumechange", handleVolumeChange);
   video.dataset.previewHandlersInstalled = "1";
-  setSharedRendererState({ pidController: new PIDController(video, {
+  setChromeState({ pidController: new PIDController(video, {
     isActiveMediaWindow,
     beginPidSeekSuppression,
   }) });

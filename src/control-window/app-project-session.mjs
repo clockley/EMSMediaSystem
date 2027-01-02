@@ -71,15 +71,15 @@ import {
   setSelectedQueueAnchor,
 } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setStageDisplay, setStageProfile, stageContentCache } from "./app-output-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setStageDisplay, setStageProfile, stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
-import {
-  currentQueueIndex, mediaQueue, previewCueIndex,
-} from "./app-schedule-state.mjs";
+import { currentQueueIndex, mediaQueue, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { renderQueue } from "./app-schedule-controller.mjs";
 import { clearSlideUndoHistory, closeSongEditor } from "./app-song-slides-workspace.mjs";
+import { setPreviewState } from "./app-preview-state.mjs";
+import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 function queueItemLiveSource(item) {
   if (!item || isQueueItemBible(item) || !isFileBackedMediaPath(item.path)) {
@@ -507,7 +507,7 @@ function buildProjectOutputHoldSnapshot() {
 }
 
 function buildProjectOutputsSnapshot() {
-  setSharedRendererState({ projectStageConfig: {
+  setOutputState({ projectStageConfig: {
     display: document.getElementById("stageDisplaySelect")?.value || projectStageConfig.display || "",
     profile: document.getElementById("stageProfileSelect")?.value || projectStageConfig.profile || "current-next",
   } });
@@ -958,7 +958,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
     // project boundary, even when the restored preview is media or Scripture and
     // therefore does not pass through loadDeckIntoWorkspace().
     clearSlideUndoHistory();
-    setSharedRendererState({ mediaQueue: incomingQueue });
+    setScheduleState({ mediaQueue: incomingQueue }, { notify: false });
     ensureProjectQueueIdentityAndGroups({ preserveExistingGroups: true });
     const firstPlayableIndex = mediaQueue.findIndex((item) =>
       isScheduleItemCurrentlyPlayable(item),
@@ -984,13 +984,16 @@ function applyProjectStateSnapshot(state, opts = {}) {
       (state.previewCueIndex !== restoredCurrentIndex || isQueuePresentationActive())
         ? state.previewCueIndex
         : -1;
-    setSharedRendererState({
+    setScheduleState({
       currentQueueIndex: restoredCurrentIndex >= 0 ? restoredCurrentIndex : -1,
       previewCueIndex: restoredPreviewIndex,
       manualBoundaryPauseIndex: -1,
+    }, { notify: false });
+    setPreviewState({
       pendingCueVolume: null,
       cueVolumeDirty: false,
     });
+    notifyPresentationChanged();
     setSelectedQueueAnchor(queueIndexInRange(previewCueIndex) ? previewCueIndex : currentQueueIndex, {
       explicit: false,
     });

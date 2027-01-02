@@ -46,10 +46,9 @@ import {
   findQueueIndexByPath, isQueuePresentationActive, queueItemStageLabel, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState } from "./app-renderer-state.mjs";
-import { stageContentCache } from "./app-output-state.mjs";
+import { stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
-import { activeResolvedMediaFile, mediaFile, setMediaPlayerFilePaths, video } from "./app-preview-state.mjs";
+import { activeResolvedMediaFile, mediaFile, setMediaPlayerFilePaths, video, setPreviewState } from "./app-preview-state.mjs";
 import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";
@@ -1032,15 +1031,13 @@ function sendPptxSlideToMediaWindow(
           nextSlide,
           nextIsItem,
         };
-  setSharedRendererState({
-    stageContentCache: {
+  setOutputState({ stageContentCache: {
       ...stageContentCache,
       apiBible: false,
       current: `Slide ${Math.max(1, (Number(slideIndex) || 0) + 1)}`,
       ...nextContent,
       serviceItem: queueItemStageLabel(livePptxItem) || "",
-    },
-  });
+    } });
   if (typeof refreshStageNotesForLiveItem === "function") {
     void refreshStageNotesForLiveItem({ forceSend: true }).catch(() => {});
   } else {
@@ -1180,7 +1177,7 @@ function restoreNonPptxPreviewSurface(options = {}) {
     }
     const previewEl = document.querySelector("video#preview");
     if (previewEl) {
-      setSharedRendererState({ video: previewEl });
+      setPreviewState({ video: previewEl });
       previewEl.hidden = false;
       previewEl.style.display = "";
       previewEl.style.visibility = "";
@@ -1239,7 +1236,7 @@ async function restorePptxPreviewForMediaTab() {
   const pptxPath = currentPptxPreviewFilePath();
   if (!pptxPath) return;
 
-  setSharedRendererState({ mediaFile: pptxPath });
+  setPreviewState({ mediaFile: pptxPath });
   setMediaPlayerFilePaths([pptxPath]);
   const liveItem = currentLiveQueueItem();
   const queueItem = [currentPreviewCue()?.item, liveItem, pptxPreviewItem].find(item =>
