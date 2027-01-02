@@ -206,11 +206,6 @@ export function generateMediaFormHTML() {
               <button type="button" class="queue-start-mode__button" data-queue-start-mode="auto" aria-pressed="false" title="Start when the previous item finishes">After previous</button>
             </div>
           </div>
-          <div id="startTimeControls" hidden>
-            <label>Start (seconds) <input id="startSeconds" type="number" min="0" step="any" placeholder="Playhead"></label>
-            <button type="button" id="setStart">Set Start</button>
-            <button type="button" id="resetStart">Reset Start</button>
-          </div>
           <div id="queueNoteEditor" class="queue-note-editor" data-expanded="false">
             <button type="button" id="queueNoteAddBtn" class="queue-note-editor__add" aria-keyshortcuts="N" title="Add a note for this item (N)">
               <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.25h9c.69 0 1.25.56 1.25 1.25v5.94c0 .33-.13.65-.37.88l-3.56 3.56c-.23.24-.55.37-.88.37H3.5c-.69 0-1.25-.56-1.25-1.25v-9.5c0-.69.56-1.25 1.25-1.25Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 5v5M5.5 7.5h5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>

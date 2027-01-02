@@ -357,7 +357,14 @@ function previewMediaForQueueItem(item) {
     if (mediaEl === previewCueVideo && (previewTransportLoadIsPending() || networkPreviewCueLiveEdge)) return null;
     return mediaEl;
   }
-  if (activePresentationOwnsPreviewAudio()) return null;
+  if (activePresentationOwnsPreviewAudio()) {
+    // A paused video can be taken again from the schedule or when releasing
+    // a hold. Never borrow a running mirror's position or another row's time.
+    const pausedTarget = isActiveMediaWindow() && video.paused &&
+      mediaQueue[currentQueueIndex] === item &&
+      (activeMediaWindowContentType === "video" || isAnyAudienceHoldActive());
+    if (!pausedTarget) return null;
+  }
   // A scrub belongs to the item even if its row moves while the menu is open.
   const owner = previewSeek?.mediaEl === video && previewSeek.src === video.src
     ? previewSeek.item

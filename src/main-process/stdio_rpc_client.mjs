@@ -143,7 +143,7 @@ export class StdioRpcClient {
   async ensureStarted() {
     if (this.closed) throw this.closedError();
     if (this.startPromise) return this.startPromise;
-    if (this.session && this.child && !this.child.killed) return;
+    if (this.child && !this.child.killed) return this.session.startup?.promise;
     let opening;
     try {
       opening = Promise.resolve(this.start());
@@ -159,12 +159,8 @@ export class StdioRpcClient {
   }
 
   async ensureSession({ skipSeed = false } = {}) {
-    if (this.closed) throw this.closedError();
-    let session = this.session;
-    if (!this.isSessionAlive(session)) {
-      const started = this.start();
-      session = this.waitForSpawn ? await started : started;
-    }
+    const started = this.start();
+    const session = this.waitForSpawn ? await started : started;
     // Both initialization and its waiters belong to a particular child.
     // A stop rejects them even if the provider is still doing external I/O.
     if (this.onSessionStart && !session.seed) {
@@ -214,6 +210,14 @@ export class StdioRpcClient {
     if (this.closed) {
       const err = this.closedError();
       return this.waitForSpawn ? Promise.reject(err) : (() => { throw err; })();
+    }
+
+    // A direct start can overlap another caller's spawn or pending writes.
+    // Reuse the child and its queue until the session stops accepting work.
+    const current = this.session;
+    if (this.isSessionAlive(current)) {
+      if (!this.waitForSpawn) return current;
+      return current.startup?.promise ?? Promise.resolve(current);
     }
 
     let spec;
@@ -277,17 +281,16 @@ export class StdioRpcClient {
       return session;
     }
 
-    return new Promise((resolve, reject) => {
-      session.startup = { reject };
-      child.once("spawn", () => {
-        if (session.startup) session.startup = null;
-        if (this.session === session && !session.retired) {
-          resolve(session);
-        } else {
-          reject(new Error(`${this.label} sidecar stopped during startup`));
-        }
-      });
+    const startup = session.startup = Promise.withResolvers();
+    child.once("spawn", () => {
+      session.startup = null;
+      if (this.session === session && !session.retired) {
+        startup.resolve(session);
+      } else {
+        startup.reject(new Error(`${this.label} sidecar stopped during startup`));
+      }
     });
+    return startup.promise;
   }
 
   handleData(chunk) {

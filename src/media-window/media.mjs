@@ -628,15 +628,14 @@ function tracePlayback(...parts) {
 }
 
 /**
- * Resolve once `mediaEl` has metadata for the source that was current when the
- * wait began.
+ * Wait briefly for metadata so we can clamp the requested seek to the clip.
  *
  * Swapping the source aborts the outgoing clip's load, which can deliver a late
  * `error` belonging to the clip we just left. Treating that as fatal rejected
  * the incoming clip's `applyVideoStartTime`, so its cue seek was skipped and it
  * started from the top. Errors are therefore only honoured for the source being
- * waited on, and the wait is bounded so a source that never reports metadata
- * cannot strand the caller short of play().
+ * waited on. A timeout still lets the caller set a pending start position
+ * before play() and reapply it when metadata arrives.
  */
 function waitForMediaMetadata(mediaEl) {
   if (!mediaEl) {
@@ -650,11 +649,11 @@ function waitForMediaMetadata(mediaEl) {
     let settled = false;
     let timer = null;
     const cleanup = () => {
-      mediaEl.removeEventListener("loadedmetadata", onLoaded);
+      mediaEl.removeEventListener("loadedmetadata", finishWait);
       mediaEl.removeEventListener("error", onError);
       if (timer !== null) window.clearTimeout(timer);
     };
-    const onLoaded = () => {
+    const finishWait = () => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -668,13 +667,8 @@ function waitForMediaMetadata(mediaEl) {
       cleanup();
       reject(mediaEl.error ?? new Error("Failed to load media metadata"));
     };
-    timer = window.setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error("Timed out waiting for media metadata"));
-    }, MEDIA_METADATA_WAIT_TIMEOUT_MS);
-    mediaEl.addEventListener("loadedmetadata", onLoaded);
+    timer = window.setTimeout(finishWait, MEDIA_METADATA_WAIT_TIMEOUT_MS);
+    mediaEl.addEventListener("loadedmetadata", finishWait);
     mediaEl.addEventListener("error", onError);
   });
 }
@@ -797,14 +791,14 @@ function cueStartTimeWithinDuration(mediaEl, requestedStartTime) {
  * guard the moment a newer source takes over the element.
  */
 function holdVideoStartTime(mediaEl, requestedStartTime, generation) {
-  const events = ["loadeddata", "canplay"];
+  const events = ["loadedmetadata", "loadeddata", "canplay"];
   const reassert = () => {
     if (generation !== videoSourceGeneration) {
       stop();
       return;
     }
     const target = cueStartTimeWithinDuration(mediaEl, requestedStartTime);
-    if (mediaEl.currentTime < target - CUE_START_TOLERANCE_SECONDS) {
+    if (target > 0 && (mediaEl.currentTime === 0 || mediaEl.currentTime < target - CUE_START_TOLERANCE_SECONDS)) {
       mediaEl.currentTime = target;
     }
   };
@@ -1334,7 +1328,7 @@ async function activateVideoTarget(data) {
   }
   if (data.underLogoHold || data.autoplay === false) {
     await waitForMediaElementVideoFrame(video, 500);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return false;
     try {
       video.pause();
     } catch {}

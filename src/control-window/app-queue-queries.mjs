@@ -301,28 +301,6 @@ function queueStartIndexForPresent() {
   return firstPlayable;
 }
 
-function currentCueEditableQueueIndex() {
-  const explicitCue = currentPreviewCue();
-  if (explicitCue && queueItemSupportsCueStartTime(explicitCue.item)) {
-    return explicitCue.index;
-  }
-
-  // Before pressing Present, the selected/previewed queue item is still
-  // allowed to receive a cue start time. This lets the operator prep the
-  // queue before going live.
-  if (
-    currentMode === MEDIAPLAYER &&
-    !isQueuePresentationActive() &&
-    currentQueueIndex >= 0 &&
-    currentQueueIndex < mediaQueue.length &&
-    queueItemSupportsCueStartTime(mediaQueue[currentQueueIndex])
-  ) {
-    return currentQueueIndex;
-  }
-
-  return -1;
-}
-
 /**
  * Fallback "next up" when the operator has not explicitly cued anything.
  *
@@ -566,7 +544,7 @@ export {
   stageNextContentForItem,
   nextPlayableQueueItemStageText,
   activeNetworkPreviewSource, activePresentationOwnsPreviewAudio,
-  clearUnsupportedQueueItemCueStartTime, currentCueEditableQueueIndex, currentImplicitNextItem,
+  clearUnsupportedQueueItemCueStartTime, currentImplicitNextItem,
   currentImplicitPreviousItem, currentLivePresentationLabel, currentPreviewCue,
   currentQueuePreviewItem, findQueueIndexByPath, isAudioPreviewCueActive,
   isNetworkVideoPreviewCueActive, isNonVideoPresentationItem, isPreparingSeparateCue,

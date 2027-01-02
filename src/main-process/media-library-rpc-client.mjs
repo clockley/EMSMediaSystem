@@ -101,7 +101,7 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
   async ensureStarted({ replayWatches = true } = {}) {
     if (this.closed) throw this.closedError();
     if (this.startPromise) return this.startPromise;
-    if (this.session && this.child && !this.child.killed) return;
+    if (this.child && !this.child.killed) return this.session.startup?.promise;
     const opening = (async () => {
       const session = await this.start();
       if (replayWatches && this.watchParams && session) {

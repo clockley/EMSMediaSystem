@@ -12153,13 +12153,13 @@ body.is-song-sidebar-resizing {
 .operator-dialog li { padding: 10px 0; border-top: 1px solid var(--border-color); }
 .operator-dialog li button { margin-left: 8px; }
 .operator-dialog [data-unresolved], #autosaveStatus { color: var(--destructive-color, #c01c28); font-weight: 700; }
-#projectStatus, #startTimeControls:not([hidden]), #remoteRequests > div {
+#projectStatus, #remoteRequests > div {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
 }
-#projectStatus, .alert-review, #audioDestination, .output-summary, #startTimeControls {
+#projectStatus, .alert-review, #audioDestination, .output-summary {
     font-size: 12px;
     line-height: 1.4;
 }
@@ -12227,7 +12227,7 @@ body:not(.compact-schedule) .queue-item .item-label { white-space: normal; overf
     margin-top: 12px;
 }
 .schedule-starters button:last-child { grid-column: 1 / -1; }
-.schedule-starters button, #startTimeControls button, #projectStatus button, .settings-controls__body button,
+.schedule-starters button, #projectStatus button, .settings-controls__body button,
 .operator-dialog button, #songDrafts button, #songsList > button, #slideEditorMode, #remoteRequests button {
     padding: 7px 10px;
     border-radius: 9px;
@@ -12238,12 +12238,10 @@ body:not(.compact-schedule) .queue-item .item-label { white-space: normal; overf
     color: var(--window-fg-color);
     cursor: pointer;
 }
-:is(.schedule-starters,#startTimeControls,#projectStatus,.settings-controls__body,.operator-dialog,#songDrafts,#remoteRequests) button:hover {
+:is(.schedule-starters,#projectStatus,.settings-controls__body,.operator-dialog,#songDrafts,#remoteRequests) button:hover {
     background: color-mix(in srgb, var(--accent-bg-color) 14%, var(--card-bg-color));
 }
-#startTimeControls label { width: 100%; display: flex; align-items: center; gap: 6px; }
-#startTimeControls button { flex: 1; padding: 4px; font-size: 12px; }
-#startSeconds, .shortcut-settings input {
+.shortcut-settings input {
     font: inherit;
     color: inherit;
     background: var(--card-bg-color);
@@ -12254,7 +12252,6 @@ body:not(.compact-schedule) .queue-item .item-label { white-space: normal; overf
     width: 100%;
     box-sizing: border-box;
 }
-#startSeconds { flex: 1; }
 .stage-controls-backdrop { justify-content: center; align-items: center; padding: 12px; }
 .stage-controls__header { position: sticky; top: 0; z-index: 2; background: var(--window-bg-color); padding: 12px 18px; align-items: center; }
 .stage-controls__header h2 { font-size: 16px; }
@@ -12336,7 +12333,7 @@ body:not(.compact-schedule) .queue-item .item-label { white-space: normal; overf
 .media-library__content:has(#mediaLibraryEmpty:not([hidden])) #mediaLibraryItems:empty { display: none; }
 .media-library__filters button { border: 0; font: inherit; font-size: 14px; font-weight: 600; border-radius: 8px; }
 .media-library__filters button.is-active { background: var(--card-shade-color); color: var(--window-fg-color); border: 0; }
-.schedule-starters button, #startTimeControls button, .queue-header-button { background: color-mix(in srgb, currentColor 7%, transparent); border: 0; }
+.schedule-starters button, .queue-header-button { background: color-mix(in srgb, currentColor 7%, transparent); border: 0; }
 .queue-header-button:is(#undoSchedule,#redoSchedule) { font-size: 18px; background: transparent; }
 .queue-header-button:is(#undoSchedule,#redoSchedule):enabled:hover { background: var(--row-hover-bg-color); }
 

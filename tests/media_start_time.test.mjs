@@ -85,7 +85,7 @@ function preloadElectron(argv) {
   return electron;
 }
 
-async function startProjection(extraArguments, { seekOnly = false, stream = false, registry = false } = {}) {
+async function startProjection(extraArguments, { seekOnly = false, stream = false, registry = false, slowMetadata = false } = {}) {
   const argv = [
     "electron",
     "--type=renderer",
@@ -100,11 +100,19 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
   const stageMedia = [];
   const video = {
     currentTime: 0,
-    duration: 120,
-    readyState: 1,
-    addEventListener() {},
-    removeEventListener() {},
+    duration: slowMetadata ? NaN : 120,
+    readyState: slowMetadata ? 0 : 1,
+    events: new EventTarget(),
+    addEventListener(...args) { this.events.addEventListener(...args); },
+    removeEventListener(...args) { this.events.removeEventListener(...args); },
     play() {
+      if (slowMetadata) {
+        // Some decoders reset the pending seek when metadata finally arrives.
+        this.currentTime = 0;
+        this.duration = 120;
+        this.readyState = 1;
+        this.events.dispatchEvent(new Event("loadedmetadata"));
+      }
       starts.push(this.currentTime);
       return Promise.resolve();
     },
@@ -133,7 +141,8 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     audienceSessionId: "test-session",
     pptxMediaGeneration: 0,
     pptxMediaLoad: null,
-    window: { _pptxMediaViewer: null },
+    window: { _pptxMediaViewer: null, setTimeout, clearTimeout },
+    MEDIA_METADATA_WAIT_TIMEOUT_MS: 1,
     // No registry bridge: projectionVideoUrl() passes sources through unchanged.
     emsMediaUrlForPath: registry ? () => "" : null,
     registeredProjectionMediaUrls: new Map(),
@@ -247,6 +256,11 @@ test("seek-only projection starts at the exact cue without startup compensation"
     "__media-birth=1000.25",
     "__audience-session=test-session",
   ], { seekOnly: true });
+  assert.deepEqual(result.starts, [42]);
+});
+
+test("Take Live keeps a paused preview's position when audience metadata arrives after the startup timeout", async () => {
+  const result = await startProjection(["__media-birth=1000.25"], { seekOnly: true, slowMetadata: true });
   assert.deepEqual(result.starts, [42]);
 });
 

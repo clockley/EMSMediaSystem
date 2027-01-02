@@ -34,9 +34,7 @@ import {
   isScheduleItemCurrentlyVisible, nextPlayableQueueIndexAfter, queueIndexInRange,
 } from "./app-queue-items.mjs";
 import {
-  currentCueEditableQueueIndex, isPreparingSeparateCue, queueIndexIsLiveForDisplay,
-  queueItemCueStartTime, queueItemSupportsCueStartTime,
-  queueStartIndexForPresent,
+  isPreparingSeparateCue, queueIndexIsLiveForDisplay, queueItemCueStartTime, queueStartIndexForPresent,
 } from "./app-queue-queries.mjs";
 import { prewarmScheduleMediaPaths } from "./app-renderer-bridge.mjs";
 import {
@@ -474,14 +472,6 @@ function updateQueueStartControls() {
     button.setAttribute("aria-pressed", active ? "true" : "false");
     button.disabled = !hasPlayableSelection;
   });
-  const timeControls = document.getElementById("startTimeControls");
-  if (timeControls) {
-    timeControls.hidden = !hasPlayableSelection || !queueItemSupportsCueStartTime(item);
-    const seconds = document.getElementById("startSeconds");
-    if (seconds.dataset.index !== String(index)) seconds.value = "";
-    seconds.dataset.index = String(index);
-    seconds.placeholder = index === currentCueEditableQueueIndex() ? "Playhead" : "Seconds";
-  }
   syncScheduleNoteEditor(noteTarget);
 }
 

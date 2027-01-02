@@ -1,4 +1,4 @@
-import { classifyQueueMediaType, isBiblePath, isSongPath } from "../shared/app-media-utils.mjs";
+import { classifyQueueMediaType, isBiblePath, isRemoteMediaPath, isSongPath } from "../shared/app-media-utils.mjs";
 
 export function isImg(pathname) {
   return classifyQueueMediaType(pathname) === "image";
@@ -13,9 +13,10 @@ export function isLiveStream(mediaFile) {
   ) {
     return false;
   }
-  return /(?:\.m3u8(?:[?#]|$)|\.mpd(?:[?#]|$)|youtube\.com|videoplayback|youtu\.be)/i.test(
-    String(mediaFile),
-  );
+  // A downloaded videoplayback.mp4 is a seekable file, even when its name
+  // or parent directory still contains part of the original URL.
+  return /\.(?:m3u8|mpd)(?:[?#]|$)/i.test(mediaFile) ||
+    (isRemoteMediaPath(mediaFile) && /(?:youtube\.com|videoplayback|youtu\.be)/i.test(mediaFile));
 }
 
 export function isNetworkStreamSource(source) {

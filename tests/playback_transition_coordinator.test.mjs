@@ -373,6 +373,32 @@ test("a rejected obsolete slipstream is classified as superseded", async () => {
   assert.equal(coordinator.stagedPlaybackId(), "playback-second");
 });
 
+for (const [mode, options] of [["under logo hold", { underLogoHold: true }], ["with autoplay disabled", { autoplay: false }]]) {
+  test(`stale video activation returns false after waiting for a frame ${mode}`, async t => {
+    const started = Promise.withResolvers();
+    const frame = Promise.withResolvers();
+    const pause = t.mock.fn();
+    const context = vm.createContext({
+      mediaFile: "first.mp4", videoSourceGeneration: 1, slipstreamActivationGeneration: 1,
+      explicitPauseRevision: 0, loopFile: false, video: { pause },
+      beginPlaybackStateStabilizing() {}, teardownStreamingPlayers() {}, setLoopEnabled() {},
+      prepareProjectionVideoSource: () => context.currentVideoSourceOwner(),
+      setProjectionVideoVisible() {}, installVideoPlaybackWiring() {},
+      waitForMediaElementVideoFrame() { started.resolve(); return frame.promise; },
+      markPlaybackStateStable: () => assert.fail("marked replacement stable"),
+      playbackStateUpdate: () => assert.fail("published stale playback"),
+    });
+    vm.runInContext(declaredFunction("currentVideoSourceOwner"), context);
+    vm.runInContext(declaredFunction("activateVideoTarget"), context);
+    const activation = context.activateVideoTarget(options);
+    await started.promise;
+    context.videoSourceGeneration++;
+    frame.resolve();
+    assert.equal(await activation, false);
+    assert.equal(pause.mock.callCount(), 0);
+  });
+}
+
 test("a rejected media play is returned as an activation failure", async () => {
   const reported = [];
   const context = vm.createContext({

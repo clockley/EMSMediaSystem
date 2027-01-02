@@ -16,7 +16,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 import { restoreCountdownForLiveMedia } from "../shared/app-countdown.mjs";
-import { createQueueEntry, formatCueTime } from "../shared/app-media-utils.mjs";
+import { createQueueEntry } from "../shared/app-media-utils.mjs";
 import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import { generateProjectGuid } from "../shared/project-guid.mjs";
@@ -43,7 +43,7 @@ import {
 } from "./app-media-runtime.mjs";
 import { hidePptxPreviewIfNeeded, schedulePptxThumbnailRefresh } from "./app-preview-controller.mjs";
 import {
-  getPreviewControlMediaElement, isCurrentPreviewLoad, nextPreviewLoadToken,
+  isCurrentPreviewLoad, nextPreviewLoadToken,
   presentationStartTimeForQueueItem, previewLoadToken, refreshLiveAudioControls,
 } from "./app-preview-playback.mjs";
 import { resetPreviewSurfaceToEmptyState } from "./app-preview-surfaces.mjs";
@@ -56,7 +56,7 @@ import {
   isScheduleItemCurrentlyVisible, nextPlayableQueueIndexAfter, previousPlayableQueueIndexBefore,
   queueIndexInRange,
 } from "./app-queue-items.mjs";
-import { onQueueItemActivate, setCueStartTime } from "./app-queue-playback.mjs";
+import { onQueueItemActivate } from "./app-queue-playback.mjs";
 import { captureQueueClearUndoState, finalizeQueueClearDestructive } from "./app-queue-undo.mjs";
 import {
   getPathForFile, invoke, prewarmScheduleMediaPaths, showRendererPrompt, songsAPI,
@@ -93,8 +93,7 @@ import {
 } from "./app-presentation-playback.mjs";
 import { getCurrentProjectGuid } from "./app-project-media.mjs";
 import {
-  currentCueEditableQueueIndex, queueClearBlockedByLivePresentation, queueIndexIsLiveForDisplay,
-  queueItemCueStartTime, queueItemSupportsCueStartTime,
+  queueClearBlockedByLivePresentation, queueIndexIsLiveForDisplay, queueItemCueStartTime,
 } from "./app-queue-queries.mjs";
 
 let setSBFormMediaPlayer;
@@ -2455,23 +2454,6 @@ function installQueueStartControls() {
   const controls = document.getElementById("queueStartControls");
   if (!controls || controls.dataset.queueStartBound === "1") return;
   controls.dataset.queueStartBound = "1";
-  const seconds = document.getElementById("startSeconds");
-  function applyStart(reset) {
-    const index = Number.parseInt(controls.dataset.queueIndex, 10);
-    if (!queueIndexInRange(index) || !queueItemSupportsCueStartTime(mediaQueue[index])) return;
-    if (!reset && !seconds.reportValidity()) return;
-    const start = reset ? 0 : seconds.value !== "" ? seconds.valueAsNumber :
-      index === currentCueEditableQueueIndex() ? getPreviewControlMediaElement()?.currentTime : NaN;
-    if (!Number.isFinite(start)) return showGnomeToast("Enter a start time in seconds");
-    setCueStartTime(index, start, { seekPreview: true });
-    seconds.value = "";
-    showGnomeToast("Start set to " + formatCueTime(queueItemCueStartTime(mediaQueue[index])));
-  }
-  document.getElementById("setStart")?.addEventListener("click", () => applyStart(false));
-  document.getElementById("resetStart")?.addEventListener("click", () => applyStart(true));
-  seconds?.addEventListener("keydown", event => {
-    if (event.key === "Enter") { event.preventDefault(); applyStart(false); }
-  });
   controls.addEventListener("click", (event) => {
     const button = event.target.closest("[data-queue-start-mode]");
     if (!button || !controls.contains(button)) return;

@@ -70,6 +70,35 @@ async function setup(t, Client, { autoSpawn = true } = {}) {
   return { client, children, notifications, spawn };
 }
 
+test("starting a synchronous RPC client twice preserves its session and pending reply", async t => {
+  const { client, children } = await setup(t, WebBibleRpcClient);
+  const session = client.start();
+  const reply = client.request("first", [], 1000);
+  assert.equal(client.start(), session);
+  assert.equal(children.length, 1);
+  assert.equal(client.pending.size, 1);
+  children[0].stdout.write('{"id":1,"result":"ok"}\n');
+  assert.equal(await reply, "ok");
+});
+
+for (const Client of [SongsRpcClient, MediaLibraryRpcClient]) {
+  test(`${Client.name} shares a direct start with other callers until spawn`, async t => {
+    const { client, children } = await setup(t, Client, { autoSpawn: false });
+    const opening = client.start();
+    assert.equal(client.start(), opening);
+    const ready = client.ensureStarted();
+    const session = client.ensureSession();
+    const failure = new Error("spawn failed");
+    const rejected = Promise.all([opening, ready, session].map(p =>
+      assert.rejects(p, error => error === failure)));
+    await new Promise(setImmediate);
+    assert.equal(children.length, 1);
+    children[0].emit("error", failure);
+    await rejected;
+    assert.equal(client.session, null);
+  });
+}
+
 test("RPC frames wait for write completion and drain while responses remain concurrent", async t => {
   const { client, children } = await setup(t, SongsRpcClient);
   await client.ensureStarted();
@@ -83,6 +112,10 @@ test("RPC frames wait for write completion and drain while responses remain conc
   const first = client.request("first", ["x".repeat(128 * 1024)], 1000);
   const second = client.request("second", [], 1000);
   const third = client.request("third", [], 1000);
+  const session = client.session;
+  assert.equal(await client.start(), session);
+  assert.equal(children.length, 1);
+  assert.equal(client.pending.size, 3);
   assert.equal(writes.length, 1);
   writes[0].done();
   assert.equal(writes.length, 1);

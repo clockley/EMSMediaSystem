@@ -7,6 +7,17 @@ import {
 } from "../src/shared/app-media-utils.mjs";
 import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 import { syncPreviewMediaAudioTracks } from "../src/shared/preview-audio-tracks.mjs";
+import { isLiveStream, isNetworkStreamSource } from "../src/control-window/app-media-kind.mjs";
+import { generateMediaFormHTML } from "../src/shared/app-ui-templates.mjs";
+
+test("the schedule uses the timeline for seeking and keeps advance modes and notes", () => {
+  const html = generateMediaFormHTML();
+  assert.match(html, /<input type="range"[^>]*id="timeline"/);
+  assert.doesNotMatch(html, /id="(?:startTimeControls|startSeconds|setStart|resetStart)"/);
+  assert.match(html, /data-queue-start-mode="manual"/);
+  assert.match(html, /data-queue-start-mode="auto"/);
+  assert.match(html, /id="queueNoteEditor"/);
+});
 
 const sourceFiles = await Promise.all([
   "app-queue-items.mjs", "app-queue-playback.mjs", "app-preview-playback.mjs",
@@ -81,7 +92,7 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
   const state = {
     console, document, window: { setTimeout, clearTimeout }, queueMicrotask,
     AbortController, performance, clampMediaTime, clampQueueStartTime, previewPlayheadTime,
-    audienceActive: false, sent: [], pidSeeking: false,
+    audienceActive: false, activeMediaWindowContentType: null, sent: [], pidSeeking: false,
     audiencePlaybackCoordinator: new PlaybackTransitionCoordinator(),
     mediaQueue: [item], currentQueueIndex: 0, previewCueIndex: cue ? 0 : -1,
     previewAudioCueIndex: cue && audio ? 0 : -1,
@@ -331,6 +342,23 @@ for (const audio of [false, true]) {
   }
 }
 
+test("Take Live preserves a paused local videoplayback.mp4 instead of treating it as a live stream", async () => {
+  const { state, item, main } = harness();
+  Object.assign(state, { isLiveStream, isNetworkStreamSource });
+  vm.runInContext(["queueItemIsLiveEdgeStream", "networkPreviewMirrorLiveEdgeMatches"].map(productionFunction).join("\n"), state);
+  item.path = state.mediaFile = "/downloads/videoplayback.mp4";
+  state.activePreviewResolvedMediaFile = "/staged/123.mp4";
+  main.src = "file:///staged/123.mp4?v=123";
+  main.currentTime = 11.85;
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(state.outputStartTime, 11.85);
+  assert.equal(state.outputSeekOnly, true);
+  assert.equal(isNetworkStreamSource(item.path), false);
+  assert.equal(isLiveStream("https://rr1.googlevideo.com/videoplayback?id=123"), true);
+  assert.equal(isLiveStream("https://youtu.be/abc"), true);
+  assert.equal(isLiveStream("/videos/playlist.m3u8"), true);
+});
+
 test("Take Live uses the cue position while the audience is still playing another clip", async () => {
   const { state, main, controlMedia, item } = harness({ cue: true });
   state.mediaQueue.push({ ...item, path: "/on-air.mp4" });
@@ -346,6 +374,28 @@ test("Take Live uses the cue position while the audience is still playing anothe
   await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
   assert.equal(state.outputStartTime, 15.25);
   assert.equal(main.currentTime, 62);
+});
+
+test("Take Live releases a hold at the paused video position without changing its saved start", async () => {
+  const { state, main, item } = harness();
+  state.isPlaying = state.isQueuePlaying = state.audienceActive = true;
+  state.activeMediaWindowContentType = "video";
+  state.isAnyAudienceHoldActive = () => true;
+  state.selectedQueueIndexForDisplay = () => 0;
+  state.releaseOutputHoldsForRecovery = () => {
+    state.isAnyAudienceHoldActive = () => false;
+    main.load();
+  };
+  state.resetAudienceOutputHold = () => {};
+  state.slipstreamQueueItemAtIndex = async (index, options) => {
+    assert.equal(index, 0);
+    state.outputStartTime = options.startTime;
+    return true;
+  };
+  main.currentTime = 33.83;
+  await state.executeLiveCommand(state.LIVE_COMMANDS.GO_LIVE);
+  assert.equal(state.outputStartTime, 33.83);
+  assert.equal(item.cueStartTime, 0);
 });
 
 test("a paused audio cue can report ended even with the playhead midway through the track", async () => {
@@ -433,8 +483,8 @@ test("Browse Media passes the playhead only for the file in its preview", async 
   assert.deepEqual(starts, [["/clip.mp4", 10.5], ["/other.mp4", undefined], ["/clip.mp4", 0]]);
 });
 
-function scheduleMenuHarness() {
-  const context = harness({ audio: true });
+function scheduleMenuHarness({ audio = true } = {}) {
+  const context = harness({ audio });
   const { state } = context;
   Object.assign(state, {
     queueItemLiveTakeInFlight: false, lastQueueItemLiveTakeRequest: null,
@@ -462,6 +512,31 @@ function scheduleMenuHarness() {
   };
   return { ...context, menu };
 }
+
+test("right-click Take Live uses the paused video only for the current row and source", async () => {
+  const { state, menu, item, main } = scheduleMenuHarness({ audio: false });
+  state.isPlaying = state.isQueuePlaying = state.audienceActive = true;
+  state.activeMediaWindowContentType = "video";
+  item.cueStartTime = 7;
+  state.mediaQueue.push({ ...item, cueStartTime: 9 });
+  main.currentTime = 32.5;
+  assert.equal(state.presentationStartTimeForQueueItem(1), 9);
+  main.src = "file:///unrelated.mp4";
+  assert.equal(state.presentationStartTimeForQueueItem(0), 7);
+  main.src = "file:///clip.mp4";
+  main.paused = false;
+  assert.equal(state.presentationStartTimeForQueueItem(0), 7);
+  main.paused = true;
+  state.slipstreamQueueItemAtIndex = async (index, options) => {
+    state.outputStartTime = options.startTime;
+    return true;
+  };
+  state.attachScheduleMenuItems(menu, 0);
+  menu.take.onclick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.outputStartTime, 32.5);
+  assert.equal(item.cueStartTime, 7);
+});
 
 test("right-click Take Live follows the chosen item and its audio seek with double-click off", async () => {
   const { state, menu, elements, item, liveAudio } = scheduleMenuHarness();
@@ -576,7 +651,7 @@ test("a pending seek ignores the target time and older seeked events until the p
   assert.equal(controlMedia.listeners.get("seeked").length, listenerCount);
 });
 
-test("Set Start and Reset Start supersede a temporary audio position", async () => {
+test("applying a saved audio cue supersedes a temporary position", async () => {
   for (const start of [0, 14]) {
     const { state, elements, liveAudio } = harness({ audio: true });
     elements.get("timeline").value = 25;
@@ -675,17 +750,16 @@ test("the countdown follows the audio slider during preview and paused live play
   assert.equal(state.remaining, 30);
 });
 
-test("paused audio cue scrub only changes the saved cue after Set Start", async () => {
+test("scrubbing a paused audio cue sets the next take without changing the saved cue", async () => {
   const { state, item, controlMedia, elements } = harness({ audio: true, cue: true, paused: true });
   elements.get("timeline").value = 25;
   elements.get("timeline").emit("input");
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(controlMedia.currentTime, 30);
   assert.equal(item.cueStartTime, 0);
-  state.setCueStartTime(0, controlMedia.currentTime);
-  assert.equal(item.cueStartTime, 30);
   await state.playMedia();
   assert.equal(state.liveAudio.playedAt, 30);
+  assert.equal(item.cueStartTime, 0);
 });
 
 test("a pending scrub cannot overwrite the newly selected item's saved cue", async () => {
