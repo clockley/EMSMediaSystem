@@ -1023,6 +1023,15 @@ function createWindow() {
     }
     clearIdentifyDisplayBadges();
     win = null;
+    // Let the output renderers release their media and capture sessions
+    // before quit cleanup starts shutting down the services they use.
+    for (const output of [mediaWindow, lowerThirdWindow, stageWindow]) {
+      try {
+        if (output && !output.isDestroyed()) output.close();
+      } catch (error) {
+        console.error("Failed to close output window during shutdown", error);
+      }
+    }
     pptxThumbnailService?.destroy();
     app.quit();
   });

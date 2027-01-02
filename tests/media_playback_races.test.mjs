@@ -36,6 +36,26 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+test("preview time survives a closed output and ignores replies from an older playback", async () => {
+  const context = vm.createContext({
+    liveMediaWindowEpoch: 1, targetTime: 12,
+    invoke: async () => { throw new Error("window closed"); },
+  });
+  vm.runInContext(functionSource(runtimeSource, "async function syncPreviewTimeFromMediaWindow(",
+    "async function pauseMedia("), context);
+  await context.syncPreviewTimeFromMediaWindow();
+  assert.equal(context.targetTime, 12);
+  const stale = deferred();
+  context.invoke = () => stale.promise;
+  const pending = context.syncPreviewTimeFromMediaWindow();
+  context.liveMediaWindowEpoch++;
+  context.invoke = async () => 27;
+  await context.syncPreviewTimeFromMediaWindow();
+  stale.resolve(40);
+  await pending;
+  assert.equal(context.targetTime, 27);
+});
+
 test("media watch notifications follow a cue through reorder and reject another project", () => {
   const registry = createMediaWatchIdentityRegistry();
   const first = { path: "/media/shared.mp4" };

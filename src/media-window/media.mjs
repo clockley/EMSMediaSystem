@@ -124,6 +124,9 @@ let audiencePlaybackId =
   argv.find((arg) => String(arg).startsWith("__audience-playback="))?.split("=")[1] || "";
 const slipstreamActivationQueue = createSerializedAsyncQueue();
 let slipstreamActivationGeneration = 0;
+// Only the activation currently running in the queue can prepare output.
+// Its identity stays separate from the playback visible to other windows.
+let pendingSlipstream = null;
 let pptxIpcHandlersInstalled = false;
 let pptxMediaGeneration = 0;
 let pptxMediaLoad = null;
@@ -323,6 +326,11 @@ let projectionVideoSource = "";
 // publish audio URLs or renderer-owned blob URLs to another window.
 function publishStageLocalMedia(kind, url = "", slideIndex = 0, presentation = null) {
   if (isLowerThirdOutput) return;
+  if (pendingSlipstream) {
+    // Navigation can replace the initial slide before the deck is ready.
+    pendingSlipstream.stageMedia = [kind, url, slideIndex, presentation];
+    return;
+  }
   ipcRenderer.send("stage-local-media", {
     kind, url, slideIndex,
     playbackId: audiencePlaybackId,
@@ -986,6 +994,10 @@ const SLIPSTREAM_TARGET_PPTX = "pptx";
 const SLIPSTREAM_TARGET_IMAGE = "image";
 const SLIPSTREAM_TARGET_VIDEO = "video";
 
+function projectionTargetPlaybackId() {
+  return pendingSlipstream?.playbackId ?? audiencePlaybackId;
+}
+
 function resolveSlipstreamTargetType(data) {
   if (data?.isText) return SLIPSTREAM_TARGET_TEXT;
   if (data?.isPptx) return SLIPSTREAM_TARGET_PPTX;
@@ -1048,6 +1060,10 @@ const projectionTracker = createProjectionTracker((projection) => {
 
 function observeProjectedSong(message, replay = false) {
   if (isLowerThirdOutput) return;
+  if (pendingSlipstream) {
+    pendingSlipstream.observeSong = () => observeProjectedSong(message, replay);
+    return;
+  }
   const visible = outputHoldState.mode === OUTPUT_HOLD_NONE &&
     !audienceCompositorState.layers.clearText?.active &&
     !outputBackgroundOnly &&
@@ -1094,7 +1110,7 @@ function ownsPptxMediaLoad(load) {
     load.activationGeneration === slipstreamActivationGeneration &&
     load.sourceGeneration === videoSourceGeneration &&
     load.file === mediaFile &&
-    load.playbackId === audiencePlaybackId &&
+    load.playbackId === projectionTargetPlaybackId() &&
     isPptx &&
     document.getElementById("pptxCanvas") === load.canvas &&
     load.host.parentNode === load.canvas &&
@@ -1187,7 +1203,7 @@ async function loadPptxInMediaWindow(index = 0, transition = null, clicks = 0, t
     activationGeneration: slipstreamActivationGeneration,
     sourceGeneration: videoSourceGeneration,
     file: mediaFile,
-    playbackId: audiencePlaybackId,
+    playbackId: projectionTargetPlaybackId(),
     canvas: pptxCanvas, host, viewer: null, ready: false,
     queue: createSerializedAsyncQueue(),
     slideRevision: 0, slideIndex: index, clicks, triggers, transition,
@@ -1284,10 +1300,11 @@ async function activateImageTarget() {
   } catch (err) {
     // A newer activation already replaced the source; its own decode owns the
     // outcome and this failure belongs to an image that is no longer on screen.
-    if (img?.src !== activatedSrc) return;
+    if (img?.src !== activatedSrc) return false;
     throw new Error(`Projection image could not be loaded: ${mediaFile}`, { cause: err });
   }
-  if (img?.src === activatedSrc) publishStageLocalMedia("image", activatedSrc);
+  if (img?.src !== activatedSrc) return false;
+  publishStageLocalMedia("image", activatedSrc);
 }
 
 async function activateVideoTarget(data) {
@@ -1563,9 +1580,9 @@ async function applySlipstreamActivation(data, activationGeneration) {
           )
     : null;
   let revealed = false;
+  const activation = { playbackId: nextPlaybackId, stageMedia: ["text"] };
+  pendingSlipstream = activation;
   try {
-    audiencePlaybackId = nextPlaybackId;
-    publishStageLocalMedia("text");
     hideStreamStatus();
     if (data?.clearOutputHold === true) {
       applyOutputHold({ mode: OUTPUT_HOLD_NONE, transitionDurationMs: 0 }, false, {
@@ -1594,6 +1611,7 @@ async function applySlipstreamActivation(data, activationGeneration) {
     if (target !== SLIPSTREAM_TARGET_VIDEO) teardownVideoElement();
 
     try {
+      let activated;
       switch (target) {
         case SLIPSTREAM_TARGET_TEXT:
           activateTextTarget(data, true);
@@ -1602,14 +1620,17 @@ async function applySlipstreamActivation(data, activationGeneration) {
           }
           break;
         case SLIPSTREAM_TARGET_PPTX:
-          await activatePptxTarget(data);
+          activated = await activatePptxTarget(data);
           break;
         case SLIPSTREAM_TARGET_IMAGE:
-          await activateImageTarget();
+          activated = await activateImageTarget();
           break;
         default:
-          await activateVideoTarget(data);
+          activated = await activateVideoTarget(data);
           break;
+      }
+      if (activated === false && ownsActivation()) {
+        throw new Error("Projection target could not be activated");
       }
     } catch (err) {
       // A newer request is queued behind this one. Its target has not started yet,
@@ -1631,14 +1652,23 @@ async function applySlipstreamActivation(data, activationGeneration) {
     }
 
     if (!ownsActivation()) return { playbackId: nextPlaybackId };
+    pendingSlipstream = null;
+    audiencePlaybackId = nextPlaybackId;
+    publishStageLocalMedia(...activation.stageMedia);
+    if (isText) activation.observeSong?.();
+    if (target === SLIPSTREAM_TARGET_VIDEO && activation.playbackState) {
+      ipcRenderer.send("playback-state-change", activation.playbackState);
+    }
     window._emsCommittedIsPptx = isPptx;
     document.body?.classList?.remove?.("is-transparent-output");
     revealed = true;
     reveal?.();
     reapplyOutputHoldIfActive();
     if (isPptx) audienceTransitions?.showDirectPptx?.();
+    activation.onEnded?.();
     return { playbackId: nextPlaybackId };
   } finally {
+    pendingSlipstream = null;
     if (!revealed && ownsActivation()) {
       reveal?.cancel?.();
     }
@@ -2725,7 +2755,7 @@ function installPptxIpcHandlers() {
     if (
       typeof data?.slideIndex === "number" &&
       isPptx &&
-      (!data?.playbackId || data.playbackId === audiencePlaybackId) &&
+      (!data?.playbackId || data.playbackId === projectionTargetPlaybackId()) &&
       (!data?.filePath || data.filePath === mediaFile)
     ) {
       void showPptxSlideInMediaWindow(data.slideIndex, data.transition, data.clickCount, data.live !== false, data.triggers).catch(() => {});
@@ -2760,7 +2790,7 @@ function sendRemainingTime(video) {
     // streams: this loop is installed once for the window's lifetime, so a
     // slipstream into a true live stream must not start emitting bogus
     // (Infinity-duration) remaining-time updates.
-    if (currentTime - lastTime > interval) {
+    if (!pendingSlipstream && currentTime - lastTime > interval) {
       const duration = video.duration;
       const playbackTime = video.currentTime;
       const timestamp = Date.now() + (currentTime - performance.now());
@@ -2835,11 +2865,12 @@ function playbackStateUpdate(options = {}) {
     syncPhase: playbackSyncPhase,
     pauseIntent: consumePauseSyncIntent(),
     ...(positionIntent ? { positionIntent } : {}),
-    playbackId: audiencePlaybackId,
+    playbackId: projectionTargetPlaybackId(),
     audienceSessionId,
     sourceGeneration: videoSourceGeneration,
   };
-  ipcRenderer.send("playback-state-change", playbackState);
+  if (pendingSlipstream) pendingSlipstream.playbackState = playbackState;
+  else ipcRenderer.send("playback-state-change", playbackState);
   if (strtvl != null) {
     video.volume = strtvl;
     strtvl = null;
@@ -2885,10 +2916,15 @@ function seekProjectionMediaFromSession(requestedTime) {
  */
 function bindProjectionVideoEndHandler() {
   if (!video) return;
-  const playbackId = audiencePlaybackId;
+  const playbackId = projectionTargetPlaybackId();
   const endedMediaFile = mediaFile;
   const sourceGeneration = videoSourceGeneration;
-  video.onended = () => {
+  video.onended = function onEnded() {
+    // A short clip can end while we are still waiting for its first frame.
+    if (pendingSlipstream?.playbackId === playbackId && sourceGeneration === videoSourceGeneration) {
+      pendingSlipstream.onEnded = onEnded;
+      return;
+    }
     // An ended task queued for the outgoing resource can run after a source
     // replacement. Require both the captured source identity and the element's
     // current end-of-clip state before it is allowed to advance the schedule.

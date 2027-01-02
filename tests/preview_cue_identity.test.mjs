@@ -525,7 +525,7 @@ test("deferred audience commands are scoped to their playback identity", () => {
   assert.match(pptxSend, /normalizeMediaPathForCompare\(pptxFilePath\)/);
   assert.match(pptxSend, /filePath: activeResolvedMediaFile \|\| livePptxPath/);
   assert.match(mediaWindow, /message\.playbackId !== audiencePlaybackId/);
-  assert.match(mediaWindow, /data\.playbackId === audiencePlaybackId/);
+  assert.match(mediaWindow, /data\.playbackId === projectionTargetPlaybackId\(\)/);
   assert.match(mediaWindow, /data\.filePath === mediaFile/);
 });
 

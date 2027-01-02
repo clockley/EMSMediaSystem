@@ -410,6 +410,7 @@ test("Media Session seeking is projection-owned and publishes explicit position 
   };
   const context = vm.createContext({
     audiencePlaybackId: "playback-1",
+    pendingSlipstream: null,
     audienceSessionId: "session-1",
     consumePauseSyncIntent: () => "implicit",
     ipcRenderer: {
@@ -426,6 +427,7 @@ test("Media Session seeking is projection-owned and publishes explicit position 
     video,
     videoSourceGeneration: 7,
   });
+  vm.runInContext(declaredFunction("projectionTargetPlaybackId"), context);
   vm.runInContext(declaredFunction("playbackStateUpdate"), context);
   vm.runInContext(declaredFunction("seekProjectionMediaFromSession"), context);
 
@@ -621,6 +623,7 @@ test("stale video end handlers cannot report the replacement playback", () => {
   const context = vm.createContext({
     video,
     videoSourceGeneration: 1,
+    pendingSlipstream: null,
     audiencePlaybackId: "playback-1",
     audienceSessionId: "session-1",
     mediaFile: "same.mp4",
@@ -634,6 +637,7 @@ test("stale video end handlers cannot report the replacement playback", () => {
     },
   });
   vm.runInContext(declaredFunction("projectionVideoAtEnd"), context);
+  vm.runInContext(declaredFunction("projectionTargetPlaybackId"), context);
   vm.runInContext(declaredFunction("bindProjectionVideoEndHandler"), context);
   vm.runInContext("bindProjectionVideoEndHandler()", context);
   const staleHandler = video.onended;

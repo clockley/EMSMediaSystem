@@ -129,6 +129,7 @@ async function startProjection(extraArguments, { seekOnly = false, stream = fals
     videoSourceGeneration: 0,
     slipstreamActivationGeneration: 0, explicitPauseRevision: 0,
     audiencePlaybackId: "test-playback",
+    pendingSlipstream: null,
     audienceSessionId: "test-session",
     pptxMediaGeneration: 0,
     pptxMediaLoad: null,

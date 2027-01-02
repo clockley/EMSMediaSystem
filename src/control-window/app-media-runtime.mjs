@@ -745,6 +745,20 @@ function previewMediaControlsLiveProjection(mediaEl) {
   );
 }
 
+async function syncPreviewTimeFromMediaWindow() {
+  const epoch = liveMediaWindowEpoch;
+  let targetTime;
+  try {
+    targetTime = await invoke("get-media-current-time");
+  } catch {
+    // The output can close during a seek or pause. Keep the last good time.
+    return;
+  }
+  if (epoch === liveMediaWindowEpoch && Number.isFinite(targetTime)) {
+    setPreviewState({ targetTime });
+  }
+}
+
 async function pauseMedia(e) {
   if (activeLiveStream) {
     await send("play-ctl", "pause");
@@ -759,9 +773,7 @@ async function pauseMedia(e) {
 
   if (!playingMediaAudioOnly) {
     await send("play-ctl", "pause");
-    invoke("get-media-current-time").then((r) => {
-      setPreviewState({ targetTime: r });
-    });
+    void syncPreviewTimeFromMediaWindow();
   }
   resetPIDOnSeek();
 }
@@ -1532,9 +1544,7 @@ function seekLocalMedia(e) {
       currentTime: e.target.currentTime,
       timestamp: Date.now(),
     });
-    invoke("get-media-current-time").then((r) => {
-      setPreviewState({ targetTime: r });
-    });
+    void syncPreviewTimeFromMediaWindow();
   }
 }
 
@@ -1566,9 +1576,7 @@ function seekingLocalMedia(e) {
       currentTime: e.target.currentTime,
       timestamp: Date.now(),
     });
-    invoke("get-media-current-time").then((r) => {
-      setPreviewState({ targetTime: r });
-    });
+    void syncPreviewTimeFromMediaWindow();
   }
 }
 
@@ -1719,9 +1727,7 @@ function pauseLocalMedia(event) {
     return;
   }
   if (mediaSessionPause) {
-    invoke("get-media-current-time").then((r) => {
-      setPreviewState({ targetTime: r });
-    });
+    void syncPreviewTimeFromMediaWindow();
     return;
   }
   if (fileEnded) {

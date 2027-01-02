@@ -228,6 +228,49 @@ test("a note editor follows the requested item until the next animation frame", 
   assert.deepEqual(actions, [target]);
 });
 
+test("a removed row during click debounce clears stale selection and preserves any new selection", () => {
+  const listeners = {};
+  const list = {
+    dataset: {}, closest: () => null, contains: () => true,
+    addEventListener(name, fn) { listeners[name] = fn; },
+  };
+  const row = { getAttribute: () => "0" };
+  const notices = [], previews = [], selections = [];
+  const context = vm.createContext({
+    document: { getElementById: id => id === "mediaQueueList" ? list : id === "doubleClickLive" ? { checked: true } : null },
+    window: { setTimeout: callback => callback }, performance,
+    mediaQueue: [{}, {}, {}], selectedQueueItems: new Set(), queueItemClickTimer: null,
+    lastQueueItemClick: null, ignoreNextQueueItemClick: false, ignoreQueueItemClicksUntil: 0,
+    queueIndexInRange: i => i >= 0 && i < context.mediaQueue.length,
+    isQueueItemSection: () => false, SCHEDULE_DOUBLE_CLICK_WINDOW_MS: 650,
+    updateQueueSelectionVisual: () => selections.push(context.selectedQueueAnchorIndex),
+    onQueueItemActivate: async i => previews.push(i), showGnomeToast: msg => notices.push(msg),
+  });
+  install(context, view, "setSelectedQueueAnchor");
+  install(context, controller, "cancelPendingQueueItemActivation", "installMediaQueueListDelegation");
+  context.installMediaQueueListDelegation();
+  for (const reselect of [false, true]) {
+    listeners.click({ target: { closest: selector => selector.startsWith(".queue-item") ? row : null } });
+    context.mediaQueue.shift();
+    if (reselect) context.setSelectedQueueAnchor(0);
+    context.queueItemClickTimer();
+    assert.equal(context.queueItemClickTimer, null);
+    assert.equal(context.lastQueueItemClick, null);
+    assert.deepEqual([...context.selectedQueueItems], reselect ? [context.mediaQueue[0]] : []);
+  }
+  assert.deepEqual(selections, [0, -1, 0, 0]);
+  assert.deepEqual(previews, []);
+  assert.equal(notices.length, 2);
+  assert.match(notices[0], /removed/);
+
+  listeners.click({ target: { closest: selector => selector.startsWith(".queue-item") ? row : null } });
+  context.mediaQueue = [];
+  context.setSelectedQueueAnchor(-1);
+  context.queueItemClickTimer();
+  assert.equal(notices.length, 2, "clearing the queue keeps its Undo toast");
+  assert.equal(context.lastQueueItemClick, null);
+});
+
 test("dropping a schedule row follows the dragged item and ignores a replaced schedule", async () => {
   const listeners = {};
   const list = {

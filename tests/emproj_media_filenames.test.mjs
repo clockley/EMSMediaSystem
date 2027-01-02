@@ -165,6 +165,37 @@ test("staging reads verified metadata without streaming packed media or presenta
   await assert.rejects(readEmprojStagingMetadata(projectPath), /integrity mismatch/);
 });
 
+test("concurrent project loads publish complete packed files from distinct temporary paths", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-shared-extraction-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = path.join(root, "image.png");
+  const project = path.join(root, "packed.emproj");
+  const bytes = Buffer.alloc(128 * 1024, 42);
+  await writeFile(source, bytes);
+  await saveEmprojSnapshot(project, { mediaQueue: [{ path: source }] }, {}, { packMedia: true });
+
+  const shared = path.join(root, "shared");
+  const workspace = t.mock.method(fsPromises, "mkdtemp", async () => shared);
+  const rename = fsPromises.rename;
+  const publish = t.mock.method(fsPromises, "rename", async (from, to) => {
+    assert.equal(path.dirname(from), path.dirname(to));
+    assert.notEqual(from, to);
+    assert.deepEqual(await readFile(from), bytes);
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { workspace.mock.restore(); publish.mock.restore(); syncBuiltinESMExports(); });
+  const [a, b] = await Promise.all([loadEmprojSnapshot(project), loadEmprojSnapshot(project)]);
+  t.after(() => cleanupExtractedProjectMedia(a));
+  const destination = a.mediaQueue[0].path;
+  assert.equal(destination, b.mediaQueue[0].path);
+  const calls = publish.mock.calls.map(call => call.arguments);
+  assert.deepEqual(calls.map(([, to]) => to), [destination, destination]);
+  assert.notEqual(calls[0][0], calls[1][0]);
+  assert.deepEqual(await readFile(destination), bytes);
+  assert.deepEqual(await readdir(path.dirname(destination)), [path.basename(destination)]);
+});
+
 test("packed media names stay stable across repeated restore and autosave cycles", async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ems-packed-name-stability-"));
   const sourceName = `${"R".repeat(205)}.png`;

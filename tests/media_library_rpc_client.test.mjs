@@ -153,11 +153,24 @@ test("shutdown cancels a snapshot awaiting its RPC reply", async () => {
   assert.equal(client.pending.size, 0);
 });
 
+function recordingChild(frames) {
+  return {
+    stdin: {
+      write(data, done) {
+        frames.push(JSON.parse(data));
+        queueMicrotask(done);
+        return true;
+      },
+    },
+    kill() {},
+  };
+}
+
 test("relink progress and cancellation stay with their request on a shared media service", async t => {
   const client = new MediaLibraryRpcClient();
   t.after(() => client.close());
   const frames = [];
-  client.child = { stdin: { write: data => frames.push(JSON.parse(data)) }, kill() {} };
+  client.child = recordingChild(frames);
   const input = { searchRoot: "/media", missingItems: [{ index: 0, name: "clip.mp4" }] };
   const controller = new AbortController();
   const first = [], second = [];
@@ -194,7 +207,7 @@ test("cancelling relink during startup leaves the shared library initialization 
   const client = new MediaLibraryRpcClient({ app: { getPath: () => "/profile" } });
   t.after(() => client.close());
   const frames = [];
-  client.child = { stdin: { write: data => frames.push(JSON.parse(data)) }, kill() {} };
+  client.child = recordingChild(frames);
   const controller = new AbortController();
   const request = client.findRelinkMatches({
     searchRoot: "/media", missingItems: [{ index: 0, name: "clip.mp4" }],
@@ -213,7 +226,7 @@ test("a relink timeout cancels only that scan on the shared service", async t =>
   const client = new MediaLibraryRpcClient();
   t.after(() => client.close());
   const frames = [];
-  client.child = { stdin: { write: data => frames.push(JSON.parse(data)) }, kill() {} };
+  client.child = recordingChild(frames);
   const request = client.requestSession.bind(client);
   t.mock.method(client, "requestSession", (session, method, params, timeout, options) =>
     request(session, method, params, method === "media.relink" ? 5 : timeout, options));

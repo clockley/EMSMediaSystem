@@ -70,6 +70,26 @@ async function settle() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
+test("confirmed control close closes all surviving outputs before quitting even if one fails", () => {
+  const code = functionSlice(mainSource, 'win.on("closed", () => {', 'measurePerformanceAsync(');
+  const calls = [];
+  const output = (name, destroyed = false) => ({
+    isDestroyed: () => destroyed,
+    close() {
+      calls.push(name);
+      if (name === "audience") throw new Error("already closing");
+    },
+  });
+  const win = new EventEmitter();
+  vm.runInNewContext(code, {
+    win, allowMainWindowClose: false, clearIdentifyDisplayBadges() {}, pptxThumbnailService: null,
+    mediaWindow: output("audience"), lowerThirdWindow: output("lower-third", true), stageWindow: output("stage"),
+    console: { error() {} }, app: { quit: () => calls.push("quit") },
+  });
+  win.emit("closed");
+  assert.deepEqual(calls, ["audience", "stage", "quit"]);
+});
+
 test("Alt+F4 closes only the receiving window and waits for project autosave", async () => {
   const app = new EventEmitter();
   const shortcut = functionSlice(mainSource, 'app.on("browser-window-created",', "const gotSingleInstanceLock");

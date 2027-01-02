@@ -75,6 +75,9 @@ export class StdioRpcClient {
       child: value,
       buffer: "",
       pending: new Map(),
+      writeQueue: new Map(),
+      writing: false,
+      onDrain: null,
       stderr: "",
       startup: null,
       retired: false,
@@ -227,15 +230,8 @@ export class StdioRpcClient {
       ...(spec.cwd ? { cwd: spec.cwd } : {}),
     };
     const child = spawn(spec.command, spec.args || [], spawnOpts);
-    const session = {
-      child,
-      buffer: "",
-      pending: new Map(),
-      stderr: "",
-      startup: null,
-      retired: false,
-    };
-    this.session = session;
+    this.child = child;
+    const session = this.session;
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
@@ -356,6 +352,33 @@ export class StdioRpcClient {
     }
   }
 
+  // Serialize frames within a child, while allowing replies to arrive in any
+  // order. A backpressured write needs both its callback and the drain event.
+  flushWrites(session) {
+    if (session.writing || session.onDrain || !session.writeQueue.size ||
+        !this.isSessionAlive(session)) return;
+    const [key, payload] = session.writeQueue.entries().next().value;
+    session.writeQueue.delete(key);
+    session.writing = true;
+    const { stdin } = session.child;
+    try {
+      const accepted = stdin.write(`${payload}\n`, error => {
+        if (error) return this.retireSession(session, error);
+        session.writing = false;
+        this.flushWrites(session);
+      });
+      if (accepted === false && !session.retired) {
+        session.onDrain = () => {
+          session.onDrain = null;
+          this.flushWrites(session);
+        };
+        stdin.once("drain", session.onDrain);
+      }
+    } catch (error) {
+      this.retireSession(session, error);
+    }
+  }
+
   request(sessionOrMethod, ...rest) {
     if (typeof sessionOrMethod === "string") {
       return this.requestSession(this.session, sessionOrMethod, rest[0], rest[1]);
@@ -401,20 +424,15 @@ export class StdioRpcClient {
     const key = String(id);
     let onAbort;
     const result = new Promise((resolve, reject) => {
-      const onWrite = (err) => {
-        if (err) this.retireSession(session, err);
-      };
       const cancel = (reason, notify) => {
         if (!session.pending.delete(key)) return;
         clearTimeout(timer);
         reject(reason);
-        if (!notify) return;
+        // An unsent request needs no cancellation frame.
+        if (session.writeQueue.delete(key) || !notify) return;
         const frame = { jsonrpc: "2.0", method: "$/cancelRequest", params: { id } };
-        try {
-          session.child.stdin.write(`${JSON.stringify(frame)}\n`, onWrite);
-        } catch (err) {
-          this.retireSession(session, err);
-        }
+        session.writeQueue.set(key, JSON.stringify(frame));
+        this.flushWrites(session);
       };
       const timer = setTimeout(() => {
         cancel(new Error(`${this.label} RPC timed out: ${method}`), cancelOnTimeout);
@@ -424,11 +442,8 @@ export class StdioRpcClient {
         onAbort = () => cancel(signal.reason, true);
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      try {
-        session.child.stdin.write(`${payload}\n`, onWrite);
-      } catch (err) {
-        this.retireSession(session, err);
-      }
+      session.writeQueue.set(key, payload);
+      this.flushWrites(session);
     });
     return signal ? result.finally(() => signal.removeEventListener("abort", onAbort)) : result;
   }
@@ -437,6 +452,11 @@ export class StdioRpcClient {
 
   rejectSession(session, err, { startupError = err } = {}) {
     if (!session) return;
+    session.writeQueue.clear();
+    if (session.onDrain) {
+      session.child.stdin.removeListener("drain", session.onDrain);
+      session.onDrain = null;
+    }
     session.seed?.reject(err);
     if (session.startup) {
       const { reject } = session.startup;

@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 
 	"emsmediasystem/bible-rpc/internal/biblestore"
+	"emsmediasystem/bible-rpc/internal/ewb"
 )
 
 func deflateEWB(t *testing.T, text string) []byte {
@@ -183,6 +185,40 @@ func insertFixtureVerse(t *testing.T, handle *sql.DB, rowid int64, version, tabl
 	); err != nil {
 		t.Fatalf("insert fts fixture: %v", err)
 	}
+}
+
+func TestEWBBookNamesConcurrentRegistrationAndLookup(t *testing.T) {
+	swapEWBGlobals(t)
+	ewbBookNames, ewbBookAliases, ewbBookAliasKeys = nil, nil, nil
+	cachedBooks = nil
+	cachedBookDetails = map[int]BookMetadata{43: {ID: 43, Name: "John"}}
+	bible := &ewb.Bible{Books: []ewb.Book{{ID: 43, Name: "San Juan"}}}
+	registerEWBBookNames("TEST", bible)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				registerEWBBookNames("TEST", bible)
+				if name := nativeBookName("TEST", 43, "John"); name != "San Juan" {
+					t.Errorf("unexpected native name %q", name)
+					return
+				}
+				if id, ok := resolveBookID("TEST", "SanJuan"); !ok || id != 43 {
+					t.Errorf("unexpected compact alias ID %d", id)
+					return
+				}
+				book, suffix, ok := matchBookReferenceForVersion("TEST", "San Juan 3:16")
+				if !ok || book.ID != 43 || suffix != "3:16" {
+					t.Errorf("unexpected reference match %v %q", book, suffix)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestLoadEWBBiblesServesInPlaceThroughBibleAPI(t *testing.T) {

@@ -70,6 +70,68 @@ async function setup(t, Client, { autoSpawn = true } = {}) {
   return { client, children, notifications, spawn };
 }
 
+test("RPC frames wait for write completion and drain while responses remain concurrent", async t => {
+  const { client, children } = await setup(t, SongsRpcClient);
+  await client.ensureStarted();
+  const child = children[0];
+  const writes = [];
+  t.mock.method(child.stdin, "write", (data, done) => {
+    assert.ok(data.endsWith("\n"));
+    writes.push({ frame: JSON.parse(data), done });
+    return writes.length > 2;
+  });
+  const first = client.request("first", ["x".repeat(128 * 1024)], 1000);
+  const second = client.request("second", [], 1000);
+  const third = client.request("third", [], 1000);
+  assert.equal(writes.length, 1);
+  writes[0].done();
+  assert.equal(writes.length, 1);
+  child.stdin.emit("drain");
+  assert.equal(writes.length, 2);
+  child.stdin.emit("drain");
+  assert.equal(writes.length, 2);
+  writes[1].done();
+  assert.deepEqual(writes.map(w => w.frame.method), ["first", "second", "third"]);
+  writes[2].done();
+  for (const { frame } of writes.reverse()) {
+    child.stdout.write(JSON.stringify({ id: frame.id, result: frame.method }) + "\n");
+  }
+  assert.deepEqual(await Promise.all([first, second, third]), ["first", "second", "third"]);
+});
+
+test("blocked RPC writes drop expired requests and serialize cancellation of sent requests", async t => {
+  const { client, children } = await setup(t, MediaLibraryRpcClient);
+  await client.ensureStarted();
+  const { stdin } = children[0];
+  const writes = [];
+  t.mock.method(stdin, "write", (data, done) => {
+    writes.push({ frame: JSON.parse(data), done });
+    return false;
+  });
+  const sent = new AbortController();
+  const queued = new AbortController();
+  const request = (method, signal) => client.requestSession(client.session, method, [], 1000, { signal });
+  const first = request("sent", sent.signal);
+  const second = request("queued", queued.signal);
+  queued.abort();
+  sent.abort();
+  await Promise.all([first, second].map(call => assert.rejects(call, { name: "AbortError" })));
+  await assert.rejects(client.request("expired", [], 1), /timed out/);
+  assert.equal(writes.length, 1);
+  writes[0].done();
+  stdin.emit("drain");
+  assert.deepEqual(writes[1].frame, {
+    jsonrpc: "2.0", method: "$/cancelRequest", params: { id: writes[0].frame.id },
+  });
+  const last = client.request("last", [], 1000);
+  client.stop();
+  await assert.rejects(last, /stopped/);
+  assert.equal(stdin.listenerCount("drain"), 0);
+  writes[1].done();
+  stdin.emit("drain");
+  assert.equal(writes.length, 2);
+});
+
 for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
   test(`${Client.name} rejects every pending call on a stream-only stdin error`, async t => {
     const { client, children } = await setup(t, Client);
@@ -207,6 +269,8 @@ for (const Client of [SongsRpcClient, MediaLibraryRpcClient, AtemRpcClient]) {
       const error = new Error("write failed without error event");
       const pending = client.request("pending", [], 1000);
       const rejected = assert.rejects(pending, candidate => candidate === error);
+      // Allow the first write to finish, leaving its reply outstanding.
+      await new Promise(setImmediate);
       let callback;
       t.mock.method(child.stdin, "write", (_frame, done) => {
         if (mode === "throw") throw error;

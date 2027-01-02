@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   rename,
   rm,
@@ -826,11 +827,21 @@ export async function readEmprojStagingMetadata(projectPath) {
 }
 
 async function extractEntryToFile(zipfile, entry, outPath) {
-  await mkdir(path.dirname(outPath), { recursive: true });
-  const rs = await openZipReadStream(zipfile, entry);
-  const hasher = sha256Transform();
-  await pipeline(rs, hasher.stream, createWriteStream(outPath));
-  return hasher.digest();
+  const directory = path.dirname(outPath);
+  await mkdir(directory, { recursive: true });
+  const tmpPath = path.join(directory, `.${randomUUID()}.tmp`);
+  const tmpFile = await open(tmpPath, "wx");
+  try {
+    const rs = await openZipReadStream(zipfile, entry);
+    const hasher = sha256Transform();
+    await pipeline(rs, hasher.stream, tmpFile.createWriteStream());
+    await rename(tmpPath, outPath);
+    return hasher.digest();
+  } catch (err) {
+    await tmpFile.close().catch(() => {});
+    await rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 function extractedArchiveEntryPath(extractRoot, archivePath) {

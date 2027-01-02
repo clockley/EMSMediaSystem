@@ -143,7 +143,7 @@ function harness(openingFrame) {
       return { PptxPlayback: Viewer };
     },
     mediaFile: "/deck-a.pptx", audiencePlaybackId: "play-a", audienceSessionId: "session-a",
-    videoSourceGeneration: 7, slipstreamActivationGeneration: 0,
+    videoSourceGeneration: 7, slipstreamActivationGeneration: 0, pendingSlipstream: null,
     slipstreamActivationQueue: createSerializedAsyncQueue(),
     pptxIpcHandlersInstalled: false, pptxMediaGeneration: 0, pptxMediaLoad: null,
     pptxCurrentSlide: 0, pptxStartSlide: 0, pptxStartClicks: 0, hasPptxOpeningTriggers: false,
@@ -168,7 +168,7 @@ function harness(openingFrame) {
     "ownsPptxMediaLoad", "disposePptxMediaLoad", "teardownPptxViewer",
     "syncPptxLiveTextClear", "activatePptxTarget", "loadPptxInMediaWindow", "showPptxSlideInMediaWindow",
     "installPptxIpcHandlers", "publishStageLocalMedia",
-    "resolveSlipstreamTargetType", "applySlipstream", "applySlipstreamActivation",
+    "projectionTargetPlaybackId", "resolveSlipstreamTargetType", "applySlipstream", "applySlipstreamActivation",
     "setProjectionVideoSource", "teardownVideoElement", "loadMedia", "bootstrapMediaWindow",
   ];
   // Only replace the module import boundary; all async control flow, ownership,
@@ -441,11 +441,99 @@ test("navigation while open is pending supersedes the configured initial slide",
   assert.deepEqual(h.publications().map((payload) => payload.slideIndex), [6]);
 });
 
+test("a superseded image decode cannot publish to the stage", async () => {
+  const { context, sends } = harness();
+  const decoding = deferred();
+  const started = deferred();
+  context.img = { style: {}, decode() { started.resolve(); return decoding.promise; } };
+  vm.runInContext([fn("awaitProjectionImageReady"), fn("activateImageTarget")].join("\n"), context);
+  const first = context.applySlipstream({ isImg: true, mediaFile: "/image.png", playbackId: "image" });
+  await started.promise;
+  assert.equal(context.audiencePlaybackId, "play-a");
+  assert.deepEqual(sends, []);
+  const next = context.applySlipstream({ isText: true, playbackId: "text" });
+  decoding.resolve();
+  await Promise.all([first, next]);
+  assert.equal(context.audiencePlaybackId, "text");
+  assert.deepEqual(sends.map(({ payload }) => payload.playbackId), ["text"]);
+});
+
+test("failed teardown and video startup leave playback identity and stage media intact", async () => {
+  const { context, sends } = harness();
+  context.teardownImageElement = () => { throw new Error("teardown failed"); };
+  const data = { mediaFile: "/video.mp4", playbackId: "video" };
+  await assert.rejects(context.applySlipstream(data), /teardown failed/);
+  assert.equal(context.audiencePlaybackId, "play-a");
+  assert.equal(context.pendingSlipstream, null);
+  context.teardownImageElement = () => {};
+  context.activateVideoTarget = async () => {
+    context.publishStageLocalMedia("video", data.mediaFile);
+    throw new Error("startup failed");
+  };
+  await assert.rejects(context.applySlipstream(data), /startup failed/);
+  assert.equal(context.audiencePlaybackId, "play-a");
+  assert.equal(context.pendingSlipstream, null);
+  assert.deepEqual(sends, []);
+});
+
+test("video startup defers the stage descriptor, playback state and a short clip's end until commit", async () => {
+  const { context, sends } = harness();
+  const gate = deferred();
+  const started = deferred();
+  Object.assign(context, {
+    loopFile: false, strtvl: null, playbackSyncPhase: "stable",
+    consumePauseSyncIntent: () => "implicit", projectionVideoUrl: url => url,
+  });
+  vm.runInContext(["bindProjectionVideoEndHandler", "projectionVideoAtEnd", "playbackStateUpdate"]
+    .map(fn).join("\n"), context);
+  context.activateVideoTarget = async data => {
+    context.setProjectionVideoSource(data.mediaFile);
+    context.bindProjectionVideoEndHandler();
+    Object.assign(context.video, { currentTime: 0.1, paused: true, ended: true });
+    context.playbackStateUpdate();
+    context.video.onended();
+    started.resolve();
+    await gate.promise;
+  };
+  const pending = context.applySlipstream({ mediaFile: "/video.mp4", playbackId: "video" });
+  await started.promise;
+  assert.equal(context.audiencePlaybackId, "play-a");
+  assert.deepEqual(sends, []);
+  gate.resolve();
+  await pending;
+  assert.equal(context.audiencePlaybackId, "video");
+  assert.deepEqual(sends.map(({ channel, payload }) => [channel, payload.playbackId]), [
+    ["stage-local-media", "video"], ["playback-state-change", "video"], ["media-playback-ended", "video"],
+  ]);
+  assert.equal(sends[0].payload.kind, "video");
+  assert.equal(sends[0].payload.url, "/video.mp4");
+});
+
+test("PPTX navigation follows the incoming identity before the stage and audience commit together", async () => {
+  const h = harness();
+  const gate = hold(h, "open");
+  const pending = h.context.applySlipstream({ isPptx: true, mediaFile: "/next.pptx", playbackId: "next" });
+  await gate.started;
+  assert.equal(h.context.audiencePlaybackId, "play-a");
+  assert.deepEqual(h.sends, []);
+  const navigate = h.handlers.get("pptx-goto-slide");
+  navigate(null, { slideIndex: 5, playbackId: "next" });
+  navigate(null, { slideIndex: 2, playbackId: "play-a" });
+  gate.resolve();
+  await pending;
+  assert.equal(h.context.audiencePlaybackId, "next");
+  assert.equal(h.context.pptxCurrentSlide, 5);
+  assert.deepEqual(h.sends.map(({ payload }) => [payload.kind, payload.playbackId, payload.slideIndex]),
+    [["pptx", "next", 5]]);
+});
+
 test("a queued non-PPTX take invalidates an in-flight PPTX activation without stale publication", async () => {
   const h = harness();
   const gate = hold(h, "open");
   const old = h.context.applySlipstream({ isPptx: true, mediaFile: "/old.pptx", playbackId: "old", pptxStartSlide: 1 });
   await gate.started;
+  assert.equal(h.context.audiencePlaybackId, "play-a");
+  assert.deepEqual(h.sends, []);
   const viewer = h.viewers[0];
   const next = h.context.applySlipstream({ isText: true, mediaFile: "", playbackId: "new" });
   assert.equal(viewer.host.parentNode, null);
@@ -455,6 +543,7 @@ test("a queued non-PPTX take invalidates an in-flight PPTX activation without st
   assert.equal(h.context.isPptx, false);
   assert.equal(h.context.window._pptxMediaViewer, null);
   assert.deepEqual(h.publications(), []);
+  assert.deepEqual(h.sends.map(({ payload }) => payload.playbackId), ["new"]);
 });
 
 for (const phase of ["import", "read", "open", "render"]) {

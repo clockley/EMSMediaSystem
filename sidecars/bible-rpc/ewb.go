@@ -42,6 +42,10 @@ func closeEWBSources() {
 	}
 }
 
+// Publish each version's names and aliases together. The per-version maps
+// and key slices are immutable once registered, so readers can use a snapshot.
+var ewbBookMu sync.RWMutex
+
 // ewbBookNames maps a registered EasyWorship version key to that
 // translation's own localized book names (canonical book ID → name).
 var ewbBookNames map[string]map[int]string
@@ -103,6 +107,8 @@ func registerEWBBookNames(version string, bible *ewb.Bible) {
 		}
 		return len(keys[i]) > len(keys[j])
 	})
+	ewbBookMu.Lock()
+	defer ewbBookMu.Unlock()
 	if ewbBookNames == nil {
 		ewbBookNames = map[string]map[int]string{}
 		ewbBookAliases = map[string]map[string]int{}
@@ -116,10 +122,11 @@ func registerEWBBookNames(version string, bible *ewb.Bible) {
 // nativeBookName returns the version's own localized name for a book, or
 // fallback when the version has none.
 func nativeBookName(version string, bookID int, fallback string) string {
-	if names, ok := ewbBookNames[defaultVersion(version)]; ok {
-		if name, ok := names[bookID]; ok {
-			return name
-		}
+	ewbBookMu.RLock()
+	name, ok := ewbBookNames[defaultVersion(version)][bookID]
+	ewbBookMu.RUnlock()
+	if ok {
+		return name
 	}
 	return fallback
 }
@@ -129,12 +136,13 @@ func nativeBookName(version string, bookID int, fallback string) string {
 // input keeps working even when a name is ambiguous across translations.
 func matchBookReferenceForVersion(version string, rawReference string) (BookMetadata, string, bool) {
 	key := defaultVersion(version)
-	if keys := ewbBookAliasKeys[key]; len(keys) > 0 {
-		for _, alias := range keys {
-			if suffix, matched := referenceSuffixAfterAlias(rawReference, alias); matched {
-				if book, ok := cachedBookDetails[ewbBookAliases[key][alias]]; ok {
-					return book, suffix, true
-				}
+	ewbBookMu.RLock()
+	keys, aliases := ewbBookAliasKeys[key], ewbBookAliases[key]
+	ewbBookMu.RUnlock()
+	for _, alias := range keys {
+		if suffix, matched := referenceSuffixAfterAlias(rawReference, alias); matched {
+			if book, ok := cachedBookDetails[aliases[alias]]; ok {
+				return book, suffix, true
 			}
 		}
 	}
@@ -147,12 +155,14 @@ func resolveBookID(version string, bookName string) (int, bool) {
 	if id, ok := cachedBooks[bookName]; ok {
 		return id, true
 	}
-	if aliases, ok := ewbBookAliases[defaultVersion(version)]; ok {
-		if id, ok := aliases[normalizeBibleAlias(bookName)]; ok {
-			return id, true
-		}
+	ewbBookMu.RLock()
+	aliases := ewbBookAliases[defaultVersion(version)]
+	ewbBookMu.RUnlock()
+	if aliases == nil {
+		return 0, false
 	}
-	return 0, false
+	id, ok := aliases[normalizeBibleAlias(bookName)]
+	return id, ok
 }
 
 // EasyWorship keeps its Bible plugins in machine-wide application data.

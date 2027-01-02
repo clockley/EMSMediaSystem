@@ -1990,11 +1990,26 @@ function installMediaQueueListDelegation() {
       return;
     }
     cancelPendingQueueItemActivation();
+    const activationQueue = mediaQueue;
     const activationItem = item;
     const previewSelection = () => {
       queueItemClickTimer = null;
+      // Leave a replacement schedule's selection and Clear Undo toast alone.
+      if (mediaQueue !== activationQueue) {
+        if (lastQueueItemClick?.item === activationItem) lastQueueItemClick = null;
+        return;
+      }
       const activationIndex = mediaQueue.indexOf(activationItem);
-      if (activationIndex < 0) return;
+      if (activationIndex < 0) {
+        if (lastQueueItemClick?.item === activationItem) lastQueueItemClick = null;
+        // Removal may already have selected a neighbor. Keep that selection.
+        if (selectedQueueItems.delete(activationItem) && selectedQueueItems.size === 0) {
+          setSelectedQueueAnchor(-1);
+        }
+        updateQueueSelectionVisual();
+        showGnomeToast("Preview skipped because the selected item was removed.");
+        return;
+      }
       void onQueueItemActivate(activationIndex).catch((error) => {
         console.error("Failed to load the selected schedule item:", error);
         showGnomeToast(error?.message || "Could not load the selected schedule item");
