@@ -19,27 +19,7 @@ import { enabledSongSections } from "../shared/app-song-utils.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
 import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
-import {
-  applyBiblePreview, applyBibleReferenceSuggestion, applyBibleStyleToCurrentText,
-  applyBibleStyleToScheduledText, applyRememberedBibleVersion, bibleDesignerState,
-  bibleSearchState, bibleStyleDirtyState, buildBibleTextMessage, changeBibleLowerThirdSegment,
-  chooseBibleVersion, clearRecentScriptures, commitBibleDesignerRenderState,
-  hideBibleReferenceSuggestions, insertBibleInSchedule, installBibleVerseNavigation,
-  isBibleReferenceSuggestionsOpen, isBibleWorkspaceVisible,
-  isPresentationActiveForBibleLowerThird, jumpBibleReferenceToBrowser,
-  loadBibleVersionMetadataFromSidecar, openBibleWorkspaceFromButton,
-  positionBibleReferenceSuggestionsOverlay, reconcileBibleBrowseView, refreshBibleBrowser,
-  renderBibleReferenceSuggestions, renderRecentScriptures, reportVisibleBibleWorkspaceUsage,
-  saveBibleTextLayoutDefaults, scheduleBibleSearch, selectBibleReferenceForVersion,
-  getBibleReferenceSuggestionIndex, setBibleDesignerVersion, setBibleLowerThirdSegmentIndex,
-  setBibleNavigatorMode, setBibleReferenceSuggestionIndex,
-  setBibleStyleEditorVisible, showBibleTextContextMenu, showBibleTextNow,
-  showCuedBibleLowerThird, syncActiveScheduledBiblePresentation, syncBibleBackgroundLabel,
-  syncBibleDesignerStateToPreviewedQueueItem, syncBibleLowerThirdBarBackgroundLabel,
-  syncBibleSearchControlsFromState, syncBibleStateFromControls,
-  syncBibleStyleControlsFromState, syncBibleVersionAttributionDisplay,
-  syncShowNowBiblePresentation, updateBibleReferenceSuggestionActiveState,
-} from "./app-bible-workspace.mjs";
+import { applyBibleReferenceSuggestion, applyBibleStyleToCurrentText, applyBibleStyleToScheduledText, applyRememberedBibleVersion, bibleSearchState, bibleStyleDirtyState, buildBibleTextMessage, changeBibleLowerThirdSegment, chooseBibleVersion, clearRecentScriptures, commitBibleDesignerRenderState, hideBibleReferenceSuggestions, insertBibleInSchedule, installBibleVerseNavigation, isBibleReferenceSuggestionsOpen, isBibleWorkspaceVisible, isPresentationActiveForBibleLowerThird, jumpBibleReferenceToBrowser, loadBibleVersionMetadataFromSidecar, openBibleWorkspaceFromButton, positionBibleReferenceSuggestionsOverlay, reconcileBibleBrowseView, refreshBibleBrowser, renderBibleReferenceSuggestions, renderRecentScriptures, reportVisibleBibleWorkspaceUsage, saveBibleTextLayoutDefaults, scheduleBibleSearch, selectBibleReferenceForVersion, getBibleReferenceSuggestionIndex, setBibleDesignerVersion, setBibleLowerThirdSegmentIndex, setBibleNavigatorMode, setBibleReferenceSuggestionIndex, setBibleStyleEditorVisible, showBibleTextContextMenu, showBibleTextNow, showCuedBibleLowerThird, syncActiveScheduledBiblePresentation, syncBibleBackgroundLabel, syncBibleDesignerStateToPreviewedQueueItem, syncBibleLowerThirdBarBackgroundLabel, syncBibleSearchControlsFromState, syncBibleStateFromControls, syncBibleStyleControlsFromState, syncBibleVersionAttributionDisplay, syncShowNowBiblePresentation, updateBibleReferenceSuggestionActiveState } from "./app-bible-workspace.mjs";
 import {
   addNurseryAlertFromDraft, clearAudienceAlert, clearPrivateStageMessage, closeLiveLayers,
   closeStageControls, ensureStageOutput, handleLiveLayersTabKeydown, insertAlertToken,
@@ -50,21 +30,10 @@ import {
 import {
   hideMediaLibraryWorkspace, openMediaLibraryPicker, showMediaLibraryWorkspace,
 } from "./app-media-library-workspace.mjs";
-import {
-  isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownOverlayVisible,
-  setMediaCountdownText, syncPreviewAudioTrackState,
-} from "./app-media-runtime.mjs";
-import {
-  closeSettingsControls, navigationState, openPreferencesWindow, openSettingsControls,
-  renderGlobalNavigationState,
-} from "./app-operator-chrome.mjs";
+import { setMediaCountdownOverlayVisible } from "./app-media-runtime.mjs";
+import { openPreferencesWindow, openSettingsControls, renderGlobalNavigationState } from "./app-operator-chrome.mjs";
 import { isPptxPreviewVisible } from "./app-preview-controller.mjs";
-import {
-  PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_SLIDES, PREVIEW_SURFACE_SONGS, setPreviewStackSurface,
-  syncPreviewStackSurface,
-} from "./app-preview-surfaces.mjs";
-import { scheduleAutosaveProjectState } from "./app-project-session.mjs";
-import { isQueuePresentationActive } from "./app-queue-playback.mjs";
+import { PREVIEW_SURFACE_SLIDES } from "./app-preview-surfaces.mjs";
 import {
   bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
@@ -76,6 +45,10 @@ import {
 } from "./app-schedule-state.mjs";
 import { addDeckPage, addSlideShapeObject, addSlideTextBox, applySongEditorTextStyle, attachSlideCanvasInteractions, bindSlideUndoControlTransactions, bulkDeleteSelectedSongs, bulkMoveSelectedSongs, bulkScheduleSelectedSongs, chooseSlideObjectImage, clearSongSelection, closeSongEditor, closeSongFolderPrompt, closeSongSlidesOverview, createNewDeck, currentDeck, currentDeckIsSongDocument, currentPage, currentSongEditorStyleScope, currentSongRenderState, currentSongSectionId, currentWorkspaceSong, currentWorkspaceSongDeck, deleteCurrentDeck, deleteDeckPage, deleteSongFromLibrary, duplicateCurrentDeck, duplicateDeckPage, ensureSongFolder, ensureSongsBrowserLoaded, handleSongEditorAddSection, handleSongEditorCanvasTextInput, handleSongEditorDeleteSection, handleSongEditorMoveSectionDown, handleSongEditorMoveSectionUp, handleSongEditorSectionMetaChange, importSongFromDialog, initSongEditorContextMenu, initSongEditorTextBoxDragAndDrop, insertSongInSchedule, installSongLowerThirdPreviewScaleObserver, markSongEditorChanged, navigateSongSection, normalizedCueMatchText, openSlidesWorkspaceFromButton, openSongEditor, openSongFolderPrompt, openSongsWorkspaceFromButton, readSongEditorRenderState, recordSlideUndoCheckpoint, recordSlideUndoForMutation, redoSlideEdit, refreshSlidesFolderList, refreshSlidesList, refreshSongFolders, refreshSongsBrowser, renameCurrentDeck, renderDeckPageStrip, renderSlideCanvas, renderSlideEditorState, renderSongSectionPreview, resetCurrentSongToThemeDefault, saveCurrentDeck, saveSongEditor, saveSongToSchedule, scheduleCurrentDeck, scheduleSongPreviewRerender, setCurrentSongFolderFilter, setCurrentSongRenderState, setCurrentWorkspaceSong, setDeckDirty, setSongLowerThirdCue, showCuedSongLowerThird, showCurrentDeckNow, showSongTextNow, SONG_FOLDER_UNFILED, songDeckDocumentFromSongDocument, songFolderMutationGate, songSectionsFromParsedSections, syncActiveScheduledSongPresentation, syncCurrentWorkspaceSongDefaultRender, syncSlidesWorkspaceTitle, syncSongBackgroundLabel, syncSongEditorWorkspaceStyles, syncSongLowerThirdForSection, syncSongsMoveFolderSelect, toggleSongSlidesOverview, undoSlideEdit, updateCurrentSlideTransitionFromControls, updateScheduleSongsWithUpdatedSong, songLowerThirdCueCount, songLowerThirdCueIndex } from "./app-song-slides-workspace.mjs";
 import { bindSongSidebarResize } from "./song-sidebar-resize.mjs";
+import { bibleDesignerState } from "./app-bible-state.mjs";
+import { navigationState } from "./app-navigation-state.mjs";
+import { PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_SONGS } from "./app-preview-surface-ids.mjs";
+import { isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownText, syncPreviewAudioTrackState, closeSettingsControls, scheduleAutosaveProjectState, applyBiblePreview, setPreviewStackSurface, syncPreviewStackSurface, isQueuePresentationActive } from "./app-late-bound.mjs";
 
 const DECK_PAGES_WIDTH_STORAGE_KEY = "ems.deckPagesWidth";
 
@@ -559,41 +532,6 @@ function pauseInactivePreviewBehindWorkspace() {
   }
   setPlaybackState({ localTimeStampUpdateIsRunning: false });
   syncPreviewAudioTrackState();
-}
-
-function verseNumbersFromSelector(selector, maxVerse) {
-  const selected = [];
-  const seen = new Set();
-  String(selector || "")
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .forEach((part) => {
-      const [rawStart, rawEnd] = part.split("-");
-      const start = Number.parseInt(rawStart, 10);
-      const end = Number.parseInt(rawEnd, 10);
-      if (!Number.isFinite(start) || start < 1) return;
-      const rangeEnd =
-        Number.isFinite(end) && end > 0
-          ? end
-          : start;
-      const from = Math.max(1, Math.min(start, rangeEnd));
-      const to = Math.min(maxVerse, Math.max(start, rangeEnd));
-      for (let verseNumber = from; verseNumber <= to; verseNumber += 1) {
-        if (!seen.has(verseNumber)) {
-          seen.add(verseNumber);
-          selected.push(verseNumber);
-        }
-      }
-    });
-  return selected;
-}
-
-function verseSelectorFromReference(reference) {
-  const verseToken = normalizeScriptureReference(reference)
-    .split(/\s+/)
-    .find((token) => token.includes(":"));
-  return verseToken ? verseToken.split(":").slice(1).join(":") : "";
 }
 
 function installBibleMediaControls() {
@@ -1900,6 +1838,4 @@ export {
   showSlidesWorkspace,
   showSongsWorkspace,
   syncDeckPagesResizeHandleAria,
-  verseNumbersFromSelector,
-  verseSelectorFromReference,
 };

@@ -25,23 +25,12 @@ import {
   refreshStageNotesForLiveItem, sendCachedStageContent, stageNextContentForItem,
 } from "./app-live-outputs.mjs";
 import { mediaReadPayloadForPath, resolveQueueItemMediaPath } from "./app-media-loop.mjs";
-import { isLocalAppWindowPresentationActive, stopLiveAudioPresentation, syncPreviewAudioTrackState } from "./app-media-runtime.mjs";
-import {
-  clearVideoPreviewCueOverlay, currentPreviewCue, stopPreviewAudioCue,
-} from "./app-presentation-playback.mjs";
 import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
 import { previewLoadToken, resolveQueuePresentationVideo } from "./app-preview-playback.mjs";
 import {
-  PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX, restorePreviewToLiveOutput,
-  setPreviewStackSurface, syncPreviewStackSurface,
-} from "./app-preview-surfaces.mjs";
-import { scheduleAutosaveProjectState } from "./app-project-session.mjs";
-import {
   currentLiveQueueItem, isQueueItemPptx, normalizeMediaPathForCompare,
 } from "./app-queue-items.mjs";
-import {
-  findQueueIndexByPath, isQueuePresentationActive, queueItemStageLabel, updateQueueFileLabel,
-} from "./app-queue-playback.mjs";
+import { findQueueIndexByPath, queueItemStageLabel, updateQueueFileLabel } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import { stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
@@ -49,8 +38,9 @@ import { activeResolvedMediaFile, mediaFile, setMediaPlayerFilePaths, video, set
 import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";
-import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 import { isImg } from "./app-media-kind.mjs";
+import { PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX } from "./app-preview-surface-ids.mjs";
+import { isLocalAppWindowPresentationActive, stopLiveAudioPresentation, syncPreviewAudioTrackState, clearVideoPreviewCueOverlay, currentPreviewCue, stopPreviewAudioCue, scheduleAutosaveProjectState, nextPlayableQueueItemStageText, restorePreviewToLiveOutput, setPreviewStackSurface, syncPreviewStackSurface, isQueuePresentationActive } from "./app-late-bound.mjs";
 
 const PPTX_SIDEBAR_STORAGE_KEY = "ems.pptxSidebarWidth";
 const PPTX_SIDEBAR_DEFAULT_WIDTH = 320;

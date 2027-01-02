@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const dir = fileURLToPath(new URL("../src/control-window/", import.meta.url));
-const CYCLE_CEILING = 19; // lower after each cycle-break phase; target 1
+const CYCLE_CEILING = 1; // lower after each cycle-break phase; target 1
 const OWNERS = [
   "app-schedule-state.mjs", "app-preview-state.mjs", "app-playback-state.mjs",
   "app-output-state.mjs", "app-chrome-state.mjs", "app-network-preview-state.mjs",

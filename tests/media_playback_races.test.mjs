@@ -96,6 +96,7 @@ test("a media-library drop cannot finish in a project opened during lookup", asy
   let drop;
   const context = {
     mediaQueue: [],
+    getCurrentProjectGuid: () => context.currentProjectGuid,
     currentProjectGuid: "project-one",
     queueDragFromIndex: -1,
     songDragSongId: "",

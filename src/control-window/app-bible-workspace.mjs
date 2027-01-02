@@ -67,36 +67,13 @@ import {
   syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
   syncStreamRendererPreviewCapture,
 } from "./app-confidence-monitor.mjs";
-import {
-  audienceTextMessageForSend, clearReportedWebBibleViews, clearTextFromPresentationMessage,
-  discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation,
-  hasLiveLowerThirdText, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled,
-  purgeApiBibleStageContent, refreshStageNotesForLiveItem, reportWebBibleUsage,
-  selectedDisplayValueFromSelect, sendAudienceTextMessage, shouldApplyLiveTextClearState,
-  syncLowerThirdFeatureAvailability, syncStageContentFromQueueItem, themedAudienceMessage,
-  themedLowerThirdMessage, themeLowerThirdMessageIfApplied, updateClearLiveTextButtonState,
-} from "./app-live-outputs.mjs";
-import {
-  createMediaWindow, isLocalAppWindowPresentationActive, saveMediaFile,
-} from "./app-media-runtime.mjs";
-import { populateDisplaySelect } from "./app-operator-chrome.mjs";
-import {
-  clearPreviewCue, currentPreviewCue, loadQueueItemIntoControlWindow,
-  loadQueueItemIntoPreviewCue, updatePreviewCueUI,
-} from "./app-presentation-playback.mjs";
+import { clearReportedWebBibleViews, hasLiveLowerThirdText, purgeApiBibleStageContent, refreshStageNotesForLiveItem, reportWebBibleUsage, shouldApplyLiveTextClearState, syncLowerThirdFeatureAvailability, syncStageContentFromQueueItem, themedAudienceMessage, themedLowerThirdMessage, updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
 import { normalizeItemSlideTransitionOverride, openThemeManagerForQueueItem, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import {
   isCurrentPreviewLoad, nextPreviewLoadToken, previewLoadToken,
 } from "./app-preview-playback.mjs";
-import {
-  saveCurrentProjectInStorageMode, scheduleAutosaveProjectState,
-} from "./app-project-session.mjs";
 import { currentLiveQueueItem, isQueueItemBible, queueIndexInRange } from "./app-queue-items.mjs";
-import {
-  dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection,
-  isQueuePresentationActive, matchingLiveQueueItem, queueItemStageLabel,
-  setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel,
-} from "./app-queue-playback.mjs";
+import { dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection, matchingLiveQueueItem, queueItemStageLabel, setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
@@ -104,14 +81,15 @@ import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowM
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, setPlaybackState } from "./app-playback-state.mjs";
 import { mediaFile, setMediaPlayerFilePaths, setPreviewState } from "./app-preview-state.mjs";
 import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem, setScheduleState } from "./app-schedule-state.mjs";
-import { hideScheduleSongContextMenu } from "./app-schedule-controller.mjs";
 import { clearSongShowNowPresentation, renderSongLowerThirdControls, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
-import { markAudiencePreviewTextSelection, verseNumbersFromSelector, verseSelectorFromReference } from "./app-workspace-shell.mjs";
 import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
 import { createBibleVersionPicker } from "./bible-version-picker.mjs";
 import { renderQueue, selectedQueueItems } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { showBibleWorkspace } from "./app-workspace-visibility.mjs";
+import { verseNumbersFromSelector, verseSelectorFromReference } from "./app-verse-selectors.mjs";
+import { bibleDesignerState, projectScriptureOverrides, scripturePresentation } from "./app-bible-state.mjs";
+import { createMediaWindow, isLocalAppWindowPresentationActive, saveMediaFile, populateDisplaySelect, clearPreviewCue, currentPreviewCue, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI, saveCurrentProjectInStorageMode, scheduleAutosaveProjectState, hideScheduleSongContextMenu, markAudiencePreviewTextSelection, audienceTextMessageForSend, clearTextFromPresentationMessage, discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, selectedDisplayValueFromSelect, sendAudienceTextMessage, themeLowerThirdMessageIfApplied, isQueuePresentationActive } from "./app-late-bound.mjs";
 
 let bibleLowerThirdPreviewSourceKey = "";
 let bibleLowerThirdLiveCueKey = "";
@@ -138,40 +116,6 @@ let bibleVerseNavigationTail = Promise.resolve();
 let bibleVerseNavigationEpoch = 0;
 let bibleVerseNavigationPending = 0;
 let bibleVerseNavigationBoundary = null;
-
-const bibleDesignerState = {
-  version: "KJV",
-  attribution: null,
-  reference: "",
-  text: "",
-  book: "John",
-  bookAbbreviation: "John",
-  chapter: 3,
-  verse: 0,
-  verseEnd: 0,
-  fontFamily: SCRIPTURE_FONT_FAMILY,
-  fontFamilyOverride: false,
-  fontSize: SCRIPTURE_BODY_FONT_SIZE,
-  autosizeMode: SCRIPTURE_DEFAULT_AUTOSIZE_MODE,
-  minFontSize: SCRIPTURE_MIN_BODY_FONT_SIZE,
-  autoSplit: true,
-  color: "#ffffff",
-  backgroundColor: "#000000",
-  backgroundPath: "",
-  lowerThirdColor: SCRIPTURE_LOWER_THIRD_TEXT_COLOR,
-  lowerThirdChromaKeyColor: SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
-  lowerThirdFontFamily: "",
-  lowerThirdFontFamilyOverride: false,
-  lowerThirdFontSize: SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
-  lowerThirdBarBackgroundColor: SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
-  lowerThirdBarBackgroundPath: "",
-  look: SCRIPTURE_DEFAULT_LOOK,
-  lowerThirdSegmentIndex: 0,
-  currentLowerThirdSlideId: null,
-  transition: DEFAULT_ITEM_SLIDE_TRANSITION,
-};
-
-const scripturePresentation = createScripturePresentationMachine();
 
 function ensureScriptureScheduleItemId(item) {
   if (!item || typeof item !== "object") return "";
@@ -249,8 +193,6 @@ function confirmScriptureTake(revision, outputs) {
 
 const bibleVersionMetadataByKey = new Map();
 let bibleVersionPicker;
-
-const projectScriptureOverrides = normalizeProjectScriptureOverrides();
 
 const bibleStyleDirtyState = {
   fontFamily: false,
@@ -7591,7 +7533,6 @@ export {
   bibleAutosizeGroupScope,
   bibleBackgroundDisplayName,
   bibleCurrentStylePayload,
-  bibleDesignerState,
   bibleEntryForSingleVerse,
   bibleEntryForVerseRows,
   bibleEntryFromSelectedVerses,
@@ -7698,7 +7639,6 @@ export {
   projectBibleQueueName,
   projectBibleReferenceEntryForQueueItem,
   projectBibleReferenceOnlyEntry,
-  projectScriptureOverrides,
   queueEntriesForBibleScheduleEntry,
   queueEntriesForBibleVerseDragPayload,
   queueEntryFromBibleEntry,
@@ -7738,7 +7678,6 @@ export {
   scheduleSelectedBibleVersePreview,
   scheduledBibleItemHasMultipleVerses,
   scriptureCursorFromPresentation,
-  scripturePresentation,
   scripturePresentationSource,
   scrollBibleViewerToCurrentVerse,
   selectBibleReferenceForVersion,

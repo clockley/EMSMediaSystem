@@ -15,27 +15,14 @@ import { isImagePreviewCueActive, restoreCountdownForLiveMedia } from "../shared
 import { isFileBackedMediaPath, pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import { isSavedPptxSlideIndex } from "../shared/app-pptx-utils.mjs";
 import { resetPreviewWarningState } from "../shared/app-toasts.mjs";
-import { setPrePathname } from "./app-media-runtime.mjs";
-import { loadBibleEntryIntoEditor, resolvedBibleEntryForItem } from "./app-bible-workspace.mjs";
-import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
+import { loadBibleEntryIntoEditor } from "./app-bible-workspace.mjs";
 import {
   queueItemMediaCacheBust, resolveQueueItemMediaPath, syncMediaLoopState,
 } from "./app-media-loop.mjs";
-import {
-  handleImageDisplay, handleMediaPlayback, refreshPreviewControlsForCurrentMedia,
-  setMediaCountdownOverlayVisible, setMediaCountdownText, stopLiveAudioPresentation,
-  syncPlayPauseIconToControlMedia, syncPreviewAudioTrackState,
-} from "./app-media-runtime.mjs";
+import { handleImageDisplay, handleMediaPlayback, setMediaCountdownOverlayVisible, syncPlayPauseIconToControlMedia } from "./app-media-runtime.mjs";
 import {
   networkPreviewRepresentsMediaFile, resetNetworkPreviewStatus, stopNetworkPreviewRtcCapture,
 } from "./app-network-preview.mjs";
-import {
-  openMediaFilesDialog, selectNavigationForQueueItem, syncGtkSliderToCueState,
-} from "./app-operator-chrome.mjs";
-import {
-  clearVideoPreviewCueOverlay, isAudioPreviewCueActive, isVideoPreviewCueActive,
-  loadQueueItemIntoControlWindow, stopPreviewAudioCue, updatePreviewCueUI,
-} from "./app-presentation-playback.mjs";
 import {
   getLivePptxSlideFromMediaWindow, hidePptxPreview, isPptxPreviewVisible, loadPptxPreview,
   pptxStartSlideForItem, restoreNonPptxPreviewSurface,
@@ -48,9 +35,7 @@ import {
   isQueueItemBible, isQueueItemDeck, isQueueItemImage, isQueueItemPptx, isQueueItemSong,
   isQueueItemVideo, normalizeMediaPathForCompare,
 } from "./app-queue-items.mjs";
-import {
-  commitActiveCueVolume, queueItemCueStartTime, queueItemForPath, updateQueueFileLabel,
-} from "./app-queue-playback.mjs";
+import { commitActiveCueVolume, updateQueueFileLabel } from "./app-queue-playback.mjs";
 import { invoke } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
@@ -64,14 +49,10 @@ import { setNetworkPreviewState } from "./app-network-preview-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { renderQueue } from "./app-schedule-view.mjs";
 import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace, isPreviewWorkspaceOverlayVisible, showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
+import { isNetworkStreamSource } from "./app-media-kind.mjs";
+import { PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_CUE_VIDEO, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_AUDIO, PREVIEW_SURFACE_PPTX, PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_SONGS } from "./app-preview-surface-ids.mjs";
+import { setPrePathname, refreshPreviewControlsForCurrentMedia, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewAudioTrackState, openMediaFilesDialog, selectNavigationForQueueItem, syncGtkSliderToCueState, clearVideoPreviewCueOverlay, isAudioPreviewCueActive, isVideoPreviewCueActive, loadQueueItemIntoControlWindow, stopPreviewAudioCue, updatePreviewCueUI, resolvedBibleEntryForItem, queueItemCueStartTime, queueItemForPath } from "./app-late-bound.mjs";
 
-const PREVIEW_SURFACE_LIVE = "live";
-const PREVIEW_SURFACE_CUE_VIDEO = "cue-video";
-const PREVIEW_SURFACE_CUE_IMAGE = "cue-image";
-const PREVIEW_SURFACE_CUE_AUDIO = "cue-audio";
-const PREVIEW_SURFACE_PPTX = "pptx";
-const PREVIEW_SURFACE_BIBLE = "bible";
-const PREVIEW_SURFACE_SONGS = "songs";
 const PREVIEW_SURFACE_SLIDES = "slides";
 
 const videoPosterRequestIds = new WeakMap();

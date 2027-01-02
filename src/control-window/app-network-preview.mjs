@@ -18,19 +18,6 @@ import {
 import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
 import { generateNetworkItemDialogHTML, TAB_PANEL_MEDIA_ID } from "../shared/app-ui-templates.mjs";
 import {
-  getConfidenceMonitorElement, isNetworkStreamSource, setConfidenceMonitorActive,
-} from "./app-confidence-monitor.mjs";
-import {
-  isLocalAppWindowPresentationActive, refreshPreviewControlsForCurrentMedia, saveMediaFile,
-  syncPreviewAudioTrackState, vlCtl, waitForMediaElementBuffer, waitForMediaElementFrame,
-} from "./app-media-runtime.mjs";
-import {
-  setSBFormMediaPlayer, setupCustomMediaControls, syncGtkSliderToCueState,
-} from "./app-operator-chrome.mjs";
-import {
-  currentPreviewCue, isVideoPreviewCueActive, setPreviewCueVideoLocalAudio,
-} from "./app-presentation-playback.mjs";
-import {
   beginPreviewForwardingSuppression, disableNativeVideoControls,
   endPreviewForwardingSuppression, isCurrentPreviewLoad, playVideoSafely,
   seekMediaElementSuppressed,
@@ -50,6 +37,10 @@ import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";
 import { renderQueue } from "./app-schedule-view.mjs";
+import { isNetworkStreamSource, isHlsNetworkSource } from "./app-media-kind.mjs";
+import { matchYouTubeNetworkUrl } from "./app-network-preview-helpers.mjs";
+import { waitForMediaElementFrame } from "./app-media-runtime-helpers.mjs";
+import { isLocalAppWindowPresentationActive, refreshPreviewControlsForCurrentMedia, saveMediaFile, syncPreviewAudioTrackState, vlCtl, waitForMediaElementBuffer, setSBFormMediaPlayer, setupCustomMediaControls, syncGtkSliderToCueState, currentPreviewCue, isVideoPreviewCueActive, setPreviewCueVideoLocalAudio, getConfidenceMonitorElement, setConfidenceMonitorActive } from "./app-late-bound.mjs";
 
 let networkPreviewHlsInstance = null;
 
@@ -83,6 +74,10 @@ let networkPreviewTransportState = {
   muted: false,
   mediaFile: "",
 };
+
+export function getNetworkPreviewTransportState() {
+  return networkPreviewTransportState;
+}
 
 const NETWORK_PREVIEW_PREROLL_BUFFER_SECONDS = 12;
 
@@ -626,23 +621,6 @@ function setNetworkPreviewVolume(volume, muted = false) {
   syncGtkSliderToCueState();
 }
 
-function matchYouTubeNetworkUrl(url) {
-  if (typeof url !== "string" || url.length === 0) return false;
-  if (/^[\w-]{11}$/.test(url.trim())) return true;
-  try {
-    const parsed = new URL(url.includes("://") ? url : `https://${url}`);
-    const host = parsed.hostname.replace(/^www\./, "").toLowerCase();
-    return (
-      host === "youtu.be" ||
-      host === "youtube.com" ||
-      host === "m.youtube.com" ||
-      host === "music.youtube.com"
-    );
-  } catch {
-    return false;
-  }
-}
-
 function networkPreviewSourceHidesScrubber(source) {
   if (typeof source !== "string" || source.trim().length === 0) return false;
   return /\.m3u8(?:[?#]|$)/i.test(
@@ -684,10 +662,6 @@ function activeNetworkPreviewHidesScrubber() {
     activePreviewResolvedMediaFile,
     networkPreviewTransportState.mediaFile,
   ].some((source) => networkPreviewSourceHidesScrubber(source));
-}
-
-function isHlsNetworkSource(url) {
-  return /\.m3u8(?:[?#]|$)/i.test(String(url || ""));
 }
 
 function isDashNetworkSource(url) {
@@ -1358,9 +1332,7 @@ export {
   installNetworkItemDialog,
   installNetworkPreviewStatusHandlers,
   isDashNetworkSource,
-  isHlsNetworkSource,
   isNetworkVideoPreviewCueActive,
-  matchYouTubeNetworkUrl,
   networkItemDialogElements,
   networkItemNameFromUrl,
   networkItemTypeFromKind,

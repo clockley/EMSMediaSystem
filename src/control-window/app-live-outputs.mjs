@@ -36,19 +36,11 @@ import {
 } from "../shared/theme-render-message.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
 import {
-  applyBiblePreview, bibleDesignerState, clearLiveBibleText, currentBibleScheduleOutputSize,
-  ensureBibleLowerThirdOutput, projectScriptureOverrides, resolvedBibleEntryForItem,
-  restoreLiveBibleText, scripturePresentation, sendBibleLowerThirdTextMessage,
-  sendBibleLowerThirdTextToOutput, setBibleLowerThirdLiveCueKey,
-} from "./app-bible-workspace.mjs";
-import {
   syncConfidenceMonitorCarousel, syncStageRendererPreviewCapture,
   syncStreamRendererPreviewCapture,
 } from "./app-confidence-monitor.mjs";
 import { resolveQueueItemMediaPath } from "./app-media-loop.mjs";
 import { appliedPresentationTheme, setPresentationThemeState } from "./app-presentation-theme.mjs";
-import { closeSettingsControls, navigationState } from "./app-operator-chrome.mjs";
-import { currentPreviewCue } from "./app-presentation-playback.mjs";
 import {
   currentLiveQueueItem, isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemImage,
   isQueueItemPptx, isQueueItemSong, isQueueItemVideo, isScheduleItemCurrentlyPlayable,
@@ -60,10 +52,13 @@ import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, songShowNowModeActive, stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
 import { bibleUiEnabled, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
-import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 import { buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation, currentSongActiveSection, currentSongPresentationItem, currentSongRenderState, currentWorkspaceSong, renderSongLowerThirdControls, renderSongSectionPreview, restoreLiveSongText, sendSongLowerThirdForLiveItem, setCurrentSongRenderState, songItemForAudienceResolution, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-visibility.mjs";
+import { populateStageDisplaySelect, liveThemeFields } from "./app-live-outputs-helpers.mjs";
+import { bibleDesignerState, projectScriptureOverrides, scripturePresentation } from "./app-bible-state.mjs";
+import { navigationState } from "./app-navigation-state.mjs";
+import { closeSettingsControls, currentPreviewCue, nextPlayableQueueItemStageText, applyBiblePreview, clearLiveBibleText, currentBibleScheduleOutputSize, ensureBibleLowerThirdOutput, resolvedBibleEntryForItem, restoreLiveBibleText, sendBibleLowerThirdTextMessage, sendBibleLowerThirdTextToOutput, setBibleLowerThirdLiveCueKey } from "./app-late-bound.mjs";
 
 let lowerThirdUiEnabled = true;
 let stageSessionIdCache = "";
@@ -192,6 +187,10 @@ function finishStageContentUpdate(update) {
 }
 
 let currentAlertsSnapshot = { alert: null, queue: [], nurseryAlerts: [] };
+
+export function getCurrentAlertsSnapshot() {
+  return currentAlertsSnapshot;
+}
 
 let activeLiveLayersPage = "nursery";
 
@@ -1184,26 +1183,6 @@ function closeLiveLayers() {
   document.getElementById("liveLayersBackdrop")?.setAttribute("hidden", "");
 }
 
-async function populateStageDisplaySelect() {
-  const select = document.getElementById("stageDisplaySelect");
-  if (!select) return;
-  const result = await invoke("get-all-displays");
-  select.options.length = 1;
-  for (const display of result.displays || []) {
-    const option = document.createElement("option");
-    option.value = display.value;
-    option.textContent = display.label;
-    select.appendChild(option);
-  }
-  const desired = projectStageConfig.display || result.defaultStageDisplayIndex || "";
-  select.value = [...select.options].some(option => option.value === desired) ? desired : "";
-  const mirror = document.getElementById("settingsStageDisplay");
-  if (mirror) {
-    mirror.replaceChildren(...[...select.options].map(option => option.cloneNode(true)));
-    mirror.value = select.value;
-  }
-}
-
 async function ensureStageOutput() {
   const display = document.getElementById("stageDisplaySelect")?.value || "";
   if (!display) {
@@ -1518,37 +1497,6 @@ async function updateLowerThirdForSupportedScheduleItem(item, expectedRevision =
   return false;
 }
 
-function liveThemeFields(resolved) {
-  const typography = resolved.typography || {};
-  const background = resolved.canvas?.background || {};
-  const backgroundMedia = background.assetUrl || background.url || background.path || "";
-  const textFrame = resolved.textFrame || {};
-  return {
-    fontFamily: typography.fontFamily,
-    fontSize: typography.fontSize,
-    minFontSize: typography.minFontSize,
-    fontWeight: typography.fontWeight,
-    lineHeight: typography.lineHeight,
-    color: typography.color,
-    backgroundColor: background.color,
-    backgroundPath: backgroundMedia,
-    backgroundImage: background.type === "image" ? backgroundMedia : "",
-    backgroundVideo: background.type === "video" ? backgroundMedia : "",
-    textBoxPosition: Number.isFinite(textFrame.x)
-      ? {
-          left: `${textFrame.x * 100}%`,
-          top: `${textFrame.y * 100}%`,
-          width: `${textFrame.width * 100}%`,
-          height: `${textFrame.height * 100}%`,
-        }
-      : undefined,
-    themeId: resolved.themeId,
-    themeRevision: resolved.themeRevision,
-    resolvedThemeVersion: resolved.resolvedThemeVersion,
-    resolvedTheme: resolved,
-  };
-}
-
 function themedAudienceMessage(message, resolved) {
   if (!message) return null;
   const fields = liveThemeFields(resolved);
@@ -1718,13 +1666,11 @@ export {
   hasLowerThirdOutputSelected,
   insertAlertToken,
   livePresentationForStage,
-  liveThemeFields,
   mediaSourceSupportsLowerThird,
   nextStageRevision,
   nonTextPresentationObjects,
   openLiveLayers,
   openStageControls,
-  populateStageDisplaySelect,
   recentAlertMessages,
   refreshStageNotesForLiveItem,
   purgeApiBibleStageContent,

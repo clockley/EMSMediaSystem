@@ -18,26 +18,11 @@ import {
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { createMediaWatchIdentityRegistry } from "../shared/media-watch-identity.mjs";
 import { isEmbeddedScheduleItem } from "../shared/schedule-item-availability.mjs";
-import { saveMediaFile } from "./app-media-runtime.mjs";
-import {
-  currentPreviewCue, isAudioPreviewCueActive, isVideoPreviewCueActive,
-  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex,
-} from "./app-presentation-playback.mjs";
 import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
-import { currentPreviewSourcePath } from "./app-preview-surfaces.mjs";
-import {
-  acknowledgePreflightWarningForItem, currentProjectGuid, currentProjectPath,
-  preflightWarningFingerprint, queueItemCanKeepOldMediaVersion, queueItemLiveSource,
-  queueItemNeedsDefaultSnapshotPin, queueItemPreflightCheckPayload, relinkMissingFilesDialog,
-  scheduleAutosaveProjectState, stampBaselineForQueueItems,
-} from "./app-project-session.mjs";
 import {
   isQueueItemBible, isQueueItemDeck, isQueueItemSong, normalizeMediaPathForCompare,
   queueIndexInRange,
 } from "./app-queue-items.mjs";
-import {
-  isQueuePresentationActive, queueItemCueStartTime, queueItemForPath,
-} from "./app-queue-playback.mjs";
 import { invoke, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import { repeatButton, videoWrapper } from "./app-chrome-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, playingMediaAudioOnly } from "./app-playback-state.mjs";
@@ -45,6 +30,8 @@ import { mediaFile, previewAudio, previewCueVideo, video } from "./app-preview-s
 import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, selectedQueueAnchorIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { isImg, isLiveStream } from "./app-media-kind.mjs";
 import { renderQueue, selectedQueueIndexForDisplay } from "./app-schedule-view.mjs";
+import { preflightWarningFingerprint } from "./app-project-session-helpers.mjs";
+import { saveMediaFile, currentPreviewCue, isAudioPreviewCueActive, isVideoPreviewCueActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, acknowledgePreflightWarningForItem, getCurrentProjectGuid, getCurrentProjectPath, queueItemCanKeepOldMediaVersion, queueItemLiveSource, queueItemNeedsDefaultSnapshotPin, queueItemPreflightCheckPayload, relinkMissingFilesDialog, scheduleAutosaveProjectState, stampBaselineForQueueItems, currentPreviewSourcePath, isQueuePresentationActive, queueItemCueStartTime, queueItemForPath } from "./app-late-bound.mjs";
 
 function setMediaLoopEnabled(enabled, options) {
   const target = options?.target || loopControlTarget();
@@ -325,8 +312,8 @@ function mediaPinPayloadForItem(item, opts = {}) {
   return {
     path: item.path,
     type: item.type || classifyQueueMediaType(item.path),
-    projectPath: currentProjectPath || "",
-    projectGuid: currentProjectGuid,
+    projectPath: getCurrentProjectPath() || "",
+    projectGuid: getCurrentProjectGuid(),
     liveSource: {
       ...liveSource,
       ...(opts.liveSource || {}),

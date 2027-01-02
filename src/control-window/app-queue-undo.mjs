@@ -22,13 +22,7 @@ import {
 } from "../shared/schedule-clear-undo.mjs";
 import { closeBibleLowerThirdOutput } from "./app-bible-workspace.mjs";
 import { projectThemeDefaults } from "./app-presentation-theme.mjs";
-import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
-import { saveMediaFile, stopLiveAudioPresentation } from "./app-media-runtime.mjs";
 import { networkPreviewTransportCurrentTime } from "./app-network-preview.mjs";
-import { syncGtkSliderToCueState } from "./app-operator-chrome.mjs";
-import {
-  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, playCurrentQueueItem,
-} from "./app-presentation-playback.mjs";
 import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
 import {
   firstPlayableQueueIndex, isQueueItemAudio, isQueueItemBible, isQueueItemImage,
@@ -42,10 +36,10 @@ import { activeLowerThirdContentType, bibleLowerThirdOutputActive } from "./app-
 import { isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, pendingQueueClearPostClose, playingMediaAudioOnly, setPlaybackState } from "./app-playback-state.mjs";
 import { mediaFile, targetTime, video, setPreviewState } from "./app-preview-state.mjs";
 import { currentQueueIndex, manualBoundaryPauseIndex, mediaQueue, previewCueIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, setScheduleState } from "./app-schedule-state.mjs";
-import { clearMediaQueue } from "./app-schedule-controller.mjs";
-import { isImg } from "./app-media-kind.mjs";
+import { isImg, isNetworkStreamSource } from "./app-media-kind.mjs";
 import { renderQueue, selectedQueueItems } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
+import { saveMediaFile, stopLiveAudioPresentation, syncGtkSliderToCueState, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, playCurrentQueueItem, clearMediaQueue } from "./app-late-bound.mjs";
 
 /** Complete runtime snapshot for the one-shot Undo shown after queue Clear. */
 let queueClearUndoSnapshot = null;

@@ -40,14 +40,7 @@ import {
   syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
   syncStreamRendererPreviewCapture,
 } from "./app-confidence-monitor.mjs";
-import {
-  activeLiveLayersPage, applyLowerThirdOutputPreferences, applyThemeToLivePresentation,
-  clearAudienceAlert, clearLiveText, clearPrivateStageMessage, closeStageControls,
-  isBibleLowerThirdFeatureEnabled, liveBackgroundOnly, openLiveLayers, openStageControls,
-  populateStageDisplaySelect, selectLiveLayersPage, sendStageLayer, setLiveBackgroundOnly,
-  showAudienceAlert, showPrivateStageMessage, syncLowerThirdFeatureAvailability,
-  updateClearLiveTextButtonState,
-} from "./app-live-outputs.mjs";
+import { activeLiveLayersPage, applyLowerThirdOutputPreferences, applyThemeToLivePresentation, clearAudienceAlert, clearLiveText, clearPrivateStageMessage, closeStageControls, liveBackgroundOnly, openLiveLayers, openStageControls, selectLiveLayersPage, sendStageLayer, setLiveBackgroundOnly, showAudienceAlert, showPrivateStageMessage, syncLowerThirdFeatureAvailability, updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
 import { getLastStageCountdownSecond, setLastStageCountdownSecond } from "./app-live-outputs.mjs";
 import { releaseOutputHoldsAndGoLiveQueueIndex } from "./app-logo-hold.mjs";
 import {
@@ -57,22 +50,9 @@ import {
   loopEnabledForLiveMedia, markQueueItemMediaUpdate, syncMediaLoopState,
   toggleMediaLoopEnabled, updateLoopControlState,
 } from "./app-media-loop.mjs";
-import { beginPidSeekSuppression, cleanRefs, endLocalMedia, ensureLiveAudioElement, ensureMediaCountdownDigitNodes, ensurePreviewAudioElement, handlePlaybackState, handlePlayPause, loadedmetadataHandler, loadLocalMediaHandler, pauseLocalMedia, pauseMedia, playLocalMedia, playMedia, previewMediaControlsLiveProjection, refreshPreviewControlsForCurrentMedia, restoreMediaFile, saveMediaFile, seekingLocalMedia, seekLocalMedia, setMediaCountdownText, timelineSync, unPauseMedia, vlCtl } from "./app-media-runtime.mjs";
-import {
-  activeNetworkPreviewHidesScrubber, handleMediaPreviewRtcSignal, installNetworkItemButton,
-  isNetworkVideoPreviewCueActive, networkPreviewSourceHidesScrubber,
-  networkPreviewTransportCurrentTime, networkPreviewTransportDuration,
-  networkPreviewTransportState, networkPreviewUsesRendererCapture, playNetworkPreviewMirror,
-  queueItemHidesNetworkScrubber, refreshNetworkPreviewTransportState,
-  seekNetworkPreviewTransport, setNetworkPreviewTransportPaused, setNetworkPreviewVolume,
-} from "./app-network-preview.mjs";
-import {
-  claimMediaWindowEnd, currentPreviewCue, ensurePreviewCueVideoElement,
-  getActiveQueueSlipstreamPromise,
-  getPreviewCueDisplayVolume, handleMediaWindowClosed, isAudioPreviewCueActive,
-  isPreviewCueVolumeActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
-  releaseMediaWindowEnd, takeQueueItemLive, trySlipstreamNextQueueItem,
-} from "./app-presentation-playback.mjs";
+import { beginPidSeekSuppression, cleanRefs, endLocalMedia, ensureLiveAudioElement, ensureMediaCountdownDigitNodes, ensurePreviewAudioElement, handlePlaybackState, handlePlayPause, loadedmetadataHandler, loadLocalMediaHandler, pauseLocalMedia, pauseMedia, playLocalMedia, playMedia, previewMediaControlsLiveProjection, restoreMediaFile, seekingLocalMedia, seekLocalMedia, timelineSync, unPauseMedia } from "./app-media-runtime.mjs";
+import { activeNetworkPreviewHidesScrubber, handleMediaPreviewRtcSignal, installNetworkItemButton, isNetworkVideoPreviewCueActive, networkPreviewTransportCurrentTime, networkPreviewTransportDuration, playNetworkPreviewMirror, queueItemHidesNetworkScrubber, refreshNetworkPreviewTransportState, seekNetworkPreviewTransport, setNetworkPreviewTransportPaused, setNetworkPreviewVolume } from "./app-network-preview.mjs";
+import { claimMediaWindowEnd, ensurePreviewCueVideoElement, getActiveQueueSlipstreamPromise, getPreviewCueDisplayVolume, handleMediaWindowClosed, isPreviewCueVolumeActive, releaseMediaWindowEnd, trySlipstreamNextQueueItem } from "./app-presentation-playback.mjs";
 import { installGlobalSlideTransitionControls, resolveThemedQueueItemIndex, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { remotePptxStepSlide, restorePptxPreviewForMediaTab } from "./app-preview-controller.mjs";
 import {
@@ -81,26 +61,15 @@ import {
   playLivePreviewMirrorSafely, playVideoSafely, previewLoadToken,
   previewTransportLoadIsPending, rememberPreviewSeek, seekMedia,
 } from "./app-preview-playback.mjs";
-import {
-  currentQueuePreviewItem, installPreviewEmptyStateHandlers, previewMediaSourcePath,
-  queueItemOwnsControlPreview, syncPreviewStackSurface, syncQueuePreviewMediaElements,
-} from "./app-preview-surfaces.mjs";
-import {
-  exportPortableProjectDialog, firstDroppedProjectPath, installProjectStatus,
-  markProjectStartupFailed, markProjectStartupReady, newProject, openProjectByPath,
-  openProjectDialog, relinkMissingFilesDialog, restoreAutosavedProjectState, saveProject,
-  saveProjectAsDialog, scheduleAutosaveProjectState,
-} from "./app-project-session.mjs";
+import { installPreviewEmptyStateHandlers, previewMediaSourcePath } from "./app-preview-surfaces.mjs";
+import { exportPortableProjectDialog, firstDroppedProjectPath, installProjectStatus, markProjectStartupFailed, markProjectStartupReady, newProject, openProjectByPath, openProjectDialog, restoreAutosavedProjectState, saveProject, saveProjectAsDialog } from "./app-project-session.mjs";
 import {
   isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemPptx, isQueueItemSong,
   isQueueItemVideo, isScheduleItemCurrentlyPlayable, mediaPathMatchesCurrentLiveMedia,
   nextPlayableQueueIndexAfter, normalizeMediaPathForCompare, previousPlayableQueueIndexBefore,
   queueIndexInRange, removeFileProtocol,
 } from "./app-queue-items.mjs";
-import {
-  getLivePreviewDisplayVolume, isPreparingSeparateCue, isQueuePresentationActive,
-  liveTakeTarget, queueItemCueStartTime, resolveQueueItemPlaybackVolume, setActiveCueVolume,
-} from "./app-queue-playback.mjs";
+import { getLivePreviewDisplayVolume, isPreparingSeparateCue, liveTakeTarget, resolveQueueItemPlaybackVolume, setActiveCueVolume } from "./app-queue-playback.mjs";
 import { installMobileRemote } from "./app-remote-bridge.mjs";
 import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
@@ -113,9 +82,8 @@ import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerIn
 import {
   bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
-import { captureQueueInsertionPointAfterSelection, enqueuePathsFromFilePicker, installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls, onClearMediaQueueClick } from "./app-schedule-controller.mjs";
+import { enqueuePathsFromFilePicker, installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls } from "./app-schedule-controller.mjs";
 import { closeSongSlidesOverview, currentSongActiveSection, handleSongsDatabaseCleared, renderSongLowerThirdControls, syncSongLowerThirdForSection, syncSongOperatorPreviewState, toggleSongSlidesOverview, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
-import { installBibleMediaControls } from "./app-workspace-shell.mjs";
 import { installOperatorSettings, shortcuts } from "./operator-settings.mjs";
 import { setOutputState } from "./app-output-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
@@ -123,8 +91,9 @@ import { isImg, isLiveStream } from "./app-media-kind.mjs";
 import { renderQueue } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { isPreviewWorkspaceOverlayVisible, isSongsWorkspaceVisible } from "./app-workspace-visibility.mjs";
-
-const navigationState = createNavigationStateMachine(NAVIGATION_STATES.MEDIA);
+import { populateStageDisplaySelect } from "./app-live-outputs-helpers.mjs";
+import { navigationState } from "./app-navigation-state.mjs";
+import { refreshPreviewControlsForCurrentMedia, saveMediaFile, setMediaCountdownText, vlCtl, currentPreviewCue, isAudioPreviewCueActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, takeQueueItemLive, relinkMissingFilesDialog, scheduleAutosaveProjectState, captureQueueInsertionPointAfterSelection, onClearMediaQueueClick, installBibleMediaControls, isBibleLowerThirdFeatureEnabled, currentQueuePreviewItem, queueItemOwnsControlPreview, syncPreviewStackSurface, syncQueuePreviewMediaElements, isQueuePresentationActive, queueItemCueStartTime, networkPreviewSourceHidesScrubber, getNetworkPreviewTransportState, networkPreviewUsesRendererCapture } from "./app-late-bound.mjs";
 
 let navigationStateBeforeSettings = NAVIGATION_STATES.MEDIA;
 
@@ -527,7 +496,7 @@ function setupCustomMediaControls() {
         : 0;
   const controlMediaPaused = (mediaEl) =>
     mediaIsNetworkTransport(mediaEl)
-      ? networkPreviewTransportState.paused
+      ? getNetworkPreviewTransportState().paused
       : mediaEl?.paused !== false;
   const controlMediaHidesTimeline = (mediaEl) => {
     if (!mediaEl || mediaEl === previewAudio || mediaEl === liveAudio) return false;
@@ -1183,7 +1152,7 @@ function setupGtkVolumeControl() {
     const mutedForIcon = isPreviewCueVolumeActive()
       ? v == 0
       : networkPreviewUsesRendererCapture()
-        ? networkPreviewTransportState.muted
+        ? getNetworkPreviewTransportState().muted
         : video.muted && !isLivePreviewMirrorInternallyMuted(video);
     if (mutedForIcon || v == 0) {
       // Muted Icon: Cone + Mute Cross
@@ -1277,16 +1246,16 @@ function setupGtkVolumeControl() {
       slider.value = Math.round(pendingCueVolume * 100);
       updateIcon(slider.value);
     } else if (networkPreviewUsesRendererCapture()) {
-      const currentVol = networkPreviewTransportState.muted
+      const currentVol = getNetworkPreviewTransportState().muted
         ? 0
-        : networkPreviewTransportState.volume;
+        : getNetworkPreviewTransportState().volume;
       if (currentVol === 0) {
         const restored = lastVolume > 0 ? lastVolume : 1;
         setNetworkPreviewVolume(restored, false);
         slider.value = Math.round(restored * 100);
       } else {
         lastVolume = currentVol;
-        setNetworkPreviewVolume(networkPreviewTransportState.volume, true);
+        setNetworkPreviewVolume(getNetworkPreviewTransportState().volume, true);
         slider.value = 0;
       }
       updateIcon(slider.value);
@@ -2468,7 +2437,6 @@ export {
   loadOpMode,
   modeChangeFixups,
   modeSwitchHandler,
-  navigationState,
   navigationStateBeforeSettings,
   openMediaFilesDialog,
   openPreferencesWindow,

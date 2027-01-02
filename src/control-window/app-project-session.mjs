@@ -38,24 +38,13 @@ import {
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { clearBackgroundAudio, loadBackgroundAudioTrack } from "./app-background-audio.mjs";
-import {
-  applyProjectBibleStyle, applyRememberedBibleVersion,
-  fallbackUnavailableBibleTranslationsOnLoad, parseBibleQueuePath, projectBibleQueueName,
-  projectBibleReferenceEntryForQueueItem, projectBibleReferenceOnlyEntry,
-  projectScriptureOverrides, resolvedBibleStyleDefaults, syncBibleStyleControlsFromState,
-} from "./app-bible-workspace.mjs";
-import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
+import { applyProjectBibleStyle, applyRememberedBibleVersion, fallbackUnavailableBibleTranslationsOnLoad, parseBibleQueuePath, projectBibleQueueName, projectBibleReferenceEntryForQueueItem, projectBibleReferenceOnlyEntry, resolvedBibleStyleDefaults, syncBibleStyleControlsFromState } from "./app-bible-workspace.mjs";
 import { resetStageContentForProjectChange } from "./app-live-outputs.mjs";
 import {
   applyPinnedMediaSource, invalidateQueueMediaChecks, liveSourcePinnedModifiedTime, loopEnabledForQueueItem,
   mediaPathSupportsLoop, mediaPinPayloadForItem, queueItemUsesPackagedMedia,
   refreshMissingFlagsAndWarn, scheduleMediaWatchSync,
 } from "./app-media-loop.mjs";
-import { isLocalAppWindowPresentationActive } from "./app-media-runtime.mjs";
-import { installPreviewEventHandlers, setSBFormMediaPlayer } from "./app-operator-chrome.mjs";
-import {
-  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI,
-} from "./app-presentation-playback.mjs";
 import { normalizeItemSlideTransitionOverride, projectThemeDefaults, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { syncCurrentPptxSlideForProjectSnapshot } from "./app-preview-controller.mjs";
 import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
@@ -64,10 +53,7 @@ import {
   isQueueItemBible, isQueueItemSong, isQueueItemTransitionCapable,
   isScheduleItemCurrentlyPlayable, queueIndexInRange,
 } from "./app-queue-items.mjs";
-import {
-  isQueuePresentationActive, queueClearBlockedByLivePresentation, queueItemCueStartTime,
-  setSelectedQueueAnchor,
-} from "./app-queue-playback.mjs";
+import { queueClearBlockedByLivePresentation, setSelectedQueueAnchor } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
@@ -79,6 +65,9 @@ import { setPreviewState } from "./app-preview-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { renderQueue } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
+import { isNetworkStreamSource } from "./app-media-kind.mjs";
+import { projectScriptureOverrides } from "./app-bible-state.mjs";
+import { isLocalAppWindowPresentationActive, installPreviewEventHandlers, setSBFormMediaPlayer, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI, isQueuePresentationActive, queueItemCueStartTime } from "./app-late-bound.mjs";
 
 function queueItemLiveSource(item) {
   if (!item || isQueueItemBible(item) || !isFileBackedMediaPath(item.path)) {
@@ -114,6 +103,10 @@ let committedAutosaveRevision = -1;
 
 let currentProjectPath = "";
 
+export function getCurrentProjectPath() {
+  return currentProjectPath;
+}
+
 // Unnamed projects and unverified copies need an explicit save destination.
 let currentProjectNeedsSaveAs = false;
 
@@ -121,6 +114,10 @@ let currentProjectStorageMode = "working";
 let projectBackgroundAudio = null;
 
 let currentProjectGuid = generateProjectGuid();
+
+export function getCurrentProjectGuid() {
+  return currentProjectGuid;
+}
 
 let currentProjectCreated = new Date().toISOString();
 
@@ -1238,26 +1235,6 @@ function refreshBaselinesAfterSave() {
   void stampBaselineForQueueItems(fileItems, { force: true });
 }
 
-function preflightWarningFingerprint(result) {
-  if (!result || typeof result !== "object") return "";
-  if (
-    typeof result.currentFileHash === "string" &&
-    result.currentFileHash.length > 0
-  ) {
-    return `${result.currentFileHashAlg || "xxh3-64"}:${result.currentFileHash}`;
-  }
-  const size = Number.isFinite(result.currentSizeBytes)
-    ? String(result.currentSizeBytes)
-    : "";
-  const modified =
-    typeof result.currentModifiedTime === "string" && result.currentModifiedTime.length > 0
-      ? result.currentModifiedTime
-      : Number.isFinite(result.currentMtimeMs)
-        ? String(result.currentMtimeMs)
-        : "";
-  return size || modified ? `meta:${size}:${modified}` : "";
-}
-
 function acknowledgePreflightWarningForItem(item) {
   if (!item) return false;
   let changed = false;
@@ -1678,7 +1655,6 @@ export {
   openProjectByPath,
   openProjectDialog,
   pinQueueMediaSources,
-  preflightWarningFingerprint,
   projectSessionIsActive,
   queueItemCanKeepOldMediaVersion,
   queueItemFingerprintSnapshotFields,

@@ -34,20 +34,9 @@ import { syncPreviewMediaAudioTracks } from "../shared/preview-audio-tracks.mjs"
 import { waitForTextFonts } from "../shared/text-measure.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
 import { runPresentationUpdate, notifyPresentationChanged } from "./app-presentation-events.mjs";
-import {
-  beginScriptureTake, buildBibleTextMessage, cleanBibleVerseTextForDisplay,
-  closeBibleLowerThirdOutput, confirmScriptureTake, isBiblePresentationActive,
-  loadBibleEntryIntoEditor, resolvedBibleEntryForItem, scripturePresentation,
-} from "./app-bible-workspace.mjs";
-import { isNetworkStreamSource, stopStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
-import {
-  audienceTextMessageForSend, clearLowerThirdForUnsupportedMediaSource,
-  hasAudienceOutputSelected, hasLowerThirdOutputSelected, refreshStageNotesForLiveItem,
-  sendAudienceTextMessage, syncStageContentFromQueueItem,
-  updateLowerThirdForSupportedScheduleItem,
-} from "./app-live-outputs.mjs";
-import { clearLogoHoldFlags, prepareQueueItemUnderLogoHold } from "./app-logo-hold.mjs";
-import { setMasterPauseState } from "./app-operator-chrome.mjs";
+import { beginScriptureTake, buildBibleTextMessage, cleanBibleVerseTextForDisplay, closeBibleLowerThirdOutput, confirmScriptureTake, isBiblePresentationActive, loadBibleEntryIntoEditor } from "./app-bible-workspace.mjs";
+import { stopStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
+import { clearLowerThirdForUnsupportedMediaSource, refreshStageNotesForLiveItem, syncStageContentFromQueueItem, updateLowerThirdForSupportedScheduleItem } from "./app-live-outputs.mjs";
 import { setDesiredProjectionPreviewPlayback, setLatestExplicitProjectionPauseState } from "./app-preview-playback.mjs";
 import { setFileEnded } from "./app-media-runtime.mjs";
 import { hideMediaLibraryWorkspaceForSchedulePreview } from "./app-media-library-workspace.mjs";
@@ -56,17 +45,8 @@ import {
   queueItemMediaCacheBust, queueItemNeedsPendingUpdateApproval, recheckMissingItemForTake,
   resolveQueueItemMediaPath, stagedMediaUrlForItem, syncMediaLoopState,
 } from "./app-media-loop.mjs";
-import { createMediaWindow, ensurePreviewAudioElement, handleImageDisplay, handleMediaPlayback, isAudioOnlyQueuePresentationActive, isLocalAppWindowPresentationActive, playAudioOnlyLocally, refreshPreviewControlsForCurrentMedia, resetVideoState, saveMediaFile, setMediaCountdownOverlayVisible, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewAudioCueAudibility, syncPreviewAudioTrackState, syncPreviewMediaAfterPresentationStateChange, waitForMetadata } from "./app-media-runtime.mjs";
-import {
-  attachNetworkMediaSourceToElement, attachNetworkPreviewMirrorSource,
-  beginNetworkPreviewStatus, hideNetworkPreviewStatus, installNetworkPreviewStatusHandlers,
-  networkPreviewMirrorLiveEdgeMatches, networkPreviewSourceHidesScrubber,
-  primeNetworkPreviewElement, resetNetworkPreviewStatus, setNetworkPreviewCueAudio,
-  showNetworkPreviewError, stopNetworkPreviewRtcCapture,
-  teardownNetworkPreviewCueStreamingPlayers, teardownNetworkPreviewStreamingPlayers,
-  updateNetworkPreviewTransportState,
-} from "./app-network-preview.mjs";
-import { consumePendingCueVolume, selectNavigationForQueueItem, setupCustomMediaControls, syncGtkSliderToCueState } from "./app-operator-chrome.mjs";
+import { ensurePreviewAudioElement, handleImageDisplay, handleMediaPlayback, isAudioOnlyQueuePresentationActive, playAudioOnlyLocally, resetVideoState, setMediaCountdownOverlayVisible, syncPreviewAudioCueAudibility, waitForMetadata } from "./app-media-runtime.mjs";
+import { attachNetworkMediaSourceToElement, attachNetworkPreviewMirrorSource, beginNetworkPreviewStatus, hideNetworkPreviewStatus, installNetworkPreviewStatusHandlers, primeNetworkPreviewElement, resetNetworkPreviewStatus, setNetworkPreviewCueAudio, showNetworkPreviewError, stopNetworkPreviewRtcCapture, teardownNetworkPreviewCueStreamingPlayers, teardownNetworkPreviewStreamingPlayers, updateNetworkPreviewTransportState } from "./app-network-preview.mjs";
 import { slideTransitionPayloadForQueueItem, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import {
   hasLoadedPptxPreview, hidePptxPreviewIfNeeded, loadPptxPreview, pptxPositionForItem,
@@ -81,27 +61,13 @@ import {
   resolveQueuePresentationVideo, restoreLivePreviewMirrorMuteState, seekMedia,
   waitForCueVideoMetadata,
 } from "./app-preview-playback.mjs";
-import {
-  applyVideoPoster, clearVideoPoster, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_VIDEO,
-  restorePreviewToLiveOutput, restoreStagedPreviewPlayback,
-  restoreWorkspacePreviewForQueueItem, setPreviewStackSurface, syncPreviewStackSurface,
-} from "./app-preview-surfaces.mjs";
+import { restoreStagedPreviewPlayback, restoreWorkspacePreviewForQueueItem } from "./app-preview-surfaces.mjs";
 import {
   currentLiveQueueItem, isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemImage,
   isQueueItemPptx, isQueueItemSong, isQueueItemVideo, isScheduleItemCurrentlyPlayable,
   mediaPathMatchesCurrentLiveMedia, nextPlayableQueueIndexAfter, queueIndexInRange,
 } from "./app-queue-items.mjs";
-import {
-  activePresentationOwnsPreviewAudio, commitActiveCueVolume, currentImplicitNextItem,
-  currentImplicitPreviousItem, currentLivePresentationLabel, getLivePreviewDisplayVolume,
-  isQueuePresentationActive, liveTakeTarget, nextQueueBoundaryIndex,
-  normalizeLiveEdgeQueueItemsForSources, pauseQueuePresentationAtBoundary,
-  previewShowsSameClipAsPath, queueIndexIsCurrentLivePresentation, queueItemCueStartTime,
-  queueItemIsLiveEdgeStream, queueItemSupportsCueStartTime, setCueStartTime,
-  setSelectedQueueAnchor, shouldAdvanceAfterCurrentItemEnds, shouldAutoTransitionToIndex,
-  updateQueueFileLabel, validMediaStartTime,
-} from "./app-queue-playback.mjs";
-import { finalizeQueueClearAfterAudienceClose } from "./app-queue-undo.mjs";
+import { activePresentationOwnsPreviewAudio, commitActiveCueVolume, currentImplicitNextItem, currentImplicitPreviousItem, currentLivePresentationLabel, getLivePreviewDisplayVolume, liveTakeTarget, nextQueueBoundaryIndex, normalizeLiveEdgeQueueItemsForSources, pauseQueuePresentationAtBoundary, previewShowsSameClipAsPath, queueIndexIsCurrentLivePresentation, queueItemIsLiveEdgeStream, queueItemSupportsCueStartTime, setCueStartTime, setSelectedQueueAnchor, shouldAdvanceAfterCurrentItemEnds, shouldAutoTransitionToIndex, updateQueueFileLabel, validMediaStartTime } from "./app-queue-playback.mjs";
 import { invoke, send, tracePlayback } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, currentTimeDisplay, durationTimeDisplay, timeline, setChromeState } from "./app-chrome-state.mjs";
@@ -114,10 +80,13 @@ import {
   songItemForAudienceResolution,
 } from "./app-song-slides-workspace.mjs";
 import { setOutputState } from "./app-output-state.mjs";
-import { isImg, isLiveStream } from "./app-media-kind.mjs";
+import { isImg, isLiveStream, isNetworkStreamSource } from "./app-media-kind.mjs";
 import { renderQueue } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { hideBiblePreview, hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace, showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
+import { scripturePresentation } from "./app-bible-state.mjs";
+import { PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_VIDEO } from "./app-preview-surface-ids.mjs";
+import { createMediaWindow, isLocalAppWindowPresentationActive, refreshPreviewControlsForCurrentMedia, saveMediaFile, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewAudioTrackState, syncPreviewMediaAfterPresentationStateChange, setMasterPauseState, consumePendingCueVolume, selectNavigationForQueueItem, setupCustomMediaControls, syncGtkSliderToCueState, audienceTextMessageForSend, hasAudienceOutputSelected, hasLowerThirdOutputSelected, sendAudienceTextMessage, resolvedBibleEntryForItem, applyVideoPoster, clearVideoPoster, restorePreviewToLiveOutput, setPreviewStackSurface, syncPreviewStackSurface, isQueuePresentationActive, queueItemCueStartTime, clearLogoHoldFlags, prepareQueueItemUnderLogoHold, finalizeQueueClearAfterAudienceClose, networkPreviewMirrorLiveEdgeMatches, networkPreviewSourceHidesScrubber } from "./app-late-bound.mjs";
 
 function isAudioPreviewCueActive() {
   const cue = currentPreviewCue();

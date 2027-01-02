@@ -5,13 +5,7 @@ import {
 } from "../shared/app-ui-templates.mjs";
 import { LocalVideoRelay } from "../shared/local-video-relay.mjs";
 import { createStagePreviewSnapshot } from "../shared/stage-preview-snapshot.mjs";
-import { currentAlertsSnapshot, populateStageDisplaySelect } from "./app-live-outputs.mjs";
-import {
-  ensureNetworkItemDialog, networkPreviewUsesRendererCapture, syncNetworkPreviewMirrorCapture,
-} from "./app-network-preview.mjs";
-import {
-  handleVolumeChange, populateDisplaySelect, reportDisplayConflicts,
-} from "./app-operator-chrome.mjs";
+import { ensureNetworkItemDialog, syncNetworkPreviewMirrorCapture } from "./app-network-preview.mjs";
 import { disableNativeVideoControls } from "./app-preview-playback.mjs";
 import { invoke, on, send } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER, STREAMPLAYER } from "../shared/operating-mode.mjs";
@@ -19,7 +13,9 @@ import { currentMode } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive, lastLowerThirdBibleTextMessage, latestOutputStatus } from "./app-output-state.mjs";
 import { activeLiveStream, isActiveMediaWindow } from "./app-playback-state.mjs";
 import { mediaFile } from "./app-preview-state.mjs";
-import { isLiveStream } from "./app-media-kind.mjs";
+import { isLiveStream, isNetworkStreamSource } from "./app-media-kind.mjs";
+import { populateStageDisplaySelect } from "./app-live-outputs-helpers.mjs";
+import { handleVolumeChange, populateDisplaySelect, reportDisplayConflicts, getCurrentAlertsSnapshot, networkPreviewUsesRendererCapture } from "./app-late-bound.mjs";
 
 const presentationPreviewSnapshots = new WeakMap();
 
@@ -216,21 +212,21 @@ let confidenceMonitorPopoutActive = false;
 let confidenceMonitorPopoutWindow = null;
 
 function audienceAlertActiveForConfidence() {
-  const liveAlert = currentAlertsSnapshot.alert;
+  const liveAlert = getCurrentAlertsSnapshot().alert;
   const audienceMessageActive = Boolean(
     liveAlert && liveAlert.routes?.audience !== false,
   );
   return Boolean(
-    currentAlertsSnapshot.nurseryAlerts.length ||
+    getCurrentAlertsSnapshot().nurseryAlerts.length ||
       audienceMessageActive ||
       latestOutputStatus?.audience?.alert === "live"
   );
 }
 
 function activeAlertConfidencePage() {
-  const liveAlert = currentAlertsSnapshot.alert;
+  const liveAlert = getCurrentAlertsSnapshot().alert;
   if (
-    currentAlertsSnapshot.nurseryAlerts.length ||
+    getCurrentAlertsSnapshot().nurseryAlerts.length ||
     (liveAlert && liveAlert.routes?.audience !== false) ||
     latestOutputStatus?.audience?.alert === "live"
   ) {
@@ -528,21 +524,6 @@ function syncConfidenceMonitorCarousel() {
     document.getElementById("confidenceMonitorPopout")?.addEventListener("click", () => {
       void toggleConfidenceMonitorPopout().catch(console.error);
     });
-  }
-}
-
-function isNetworkStreamSource(source) {
-  if (source === undefined || source === null || isBiblePath(source) || isSongPath(source)) {
-    return false;
-  }
-  const text = String(source).trim();
-  if (!text) return false;
-  if (isLiveStream(text)) return true;
-  try {
-    const url = new URL(text);
-    return ["http:", "https:", "rtsp:", "rtmp:"].includes(url.protocol);
-  } catch {
-    return false;
   }
 }
 
@@ -1334,7 +1315,6 @@ export {
   getConfidenceMonitorElement,
   getLowerThirdConfidenceMonitorElement,
   installDisplayChangeHandler,
-  isNetworkStreamSource,
   restoreLivePreview,
   restoreLivePreviewIntoPanel,
   setConfidenceMonitorActive,

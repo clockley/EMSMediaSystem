@@ -51,23 +51,12 @@ import {
 } from "../shared/theme-item-overrides.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
 import { runPresentationUpdate, notifyPresentationChanged } from "./app-presentation-events.mjs";
-import { bibleDesignerState, sendBibleLowerThirdTextMessage, setBibleLowerThirdLiveCueKey } from "./app-bible-workspace.mjs";
 import { syncStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
-import {
-  audienceTextMessageForSend, clearTextFromPresentationMessage,
-  discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation,
-  hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, liveThemeFields,
-  selectedDisplayValueFromSelect, sendAudienceTextMessage, themeLowerThirdMessageIfApplied,
-} from "./app-live-outputs.mjs";
 import { openMediaLibraryPicker } from "./app-media-library-workspace.mjs";
-import { createMediaWindow, saveMediaFile } from "./app-media-runtime.mjs";
 import { normalizeItemSlideTransitionOverride, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import { isCurrentPreviewLoad } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemDeck, isQueueItemSong } from "./app-queue-items.mjs";
-import {
-  clearSongDragVisualState, insertQueueEntriesAfterSelection, queueItemCueStartTime,
-  queueItemStageLabel, queueItemSupportsCueStartTime,
-} from "./app-queue-playback.mjs";
+import { clearSongDragVisualState, insertQueueEntriesAfterSelection, queueItemStageLabel, queueItemSupportsCueStartTime } from "./app-queue-playback.mjs";
 import {
   getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
   slidesAPI, songsAPI,
@@ -76,8 +65,6 @@ import { songDragSongId, setChromeState } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive, setOutputState } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, setPlaybackState } from "./app-playback-state.mjs";
 import { currentQueueIndex, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
-import { captureQueueInsertionPointAfterSelection } from "./app-schedule-controller.mjs";
-import { markSongAudiencePreviewSelection } from "./app-workspace-shell.mjs";
 import { createSlideContextMenu } from "./slide-editor-context-menu.mjs";
 import {
   readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput,
@@ -87,6 +74,9 @@ import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
 import { renderQueue } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { isSlidesWorkspaceVisible, isSongsWorkspaceVisible, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
+import { liveThemeFields } from "./app-live-outputs-helpers.mjs";
+import { bibleDesignerState } from "./app-bible-state.mjs";
+import { createMediaWindow, saveMediaFile, captureQueueInsertionPointAfterSelection, markSongAudiencePreviewSelection, audienceTextMessageForSend, clearTextFromPresentationMessage, discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, selectedDisplayValueFromSelect, sendAudienceTextMessage, themeLowerThirdMessageIfApplied, sendBibleLowerThirdTextMessage, setBibleLowerThirdLiveCueKey, queueItemCueStartTime } from "./app-late-bound.mjs";
 
 // Song lower-third cue state. Other modules reset or read it through the
 // functions below instead of touching the fields.

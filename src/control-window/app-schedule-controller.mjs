@@ -26,12 +26,7 @@ import {
 import {
   SCHEDULE_NOTE_MAX_LENGTH, scheduleItemHasNote, scheduleItemNoteText, scheduleNotePreview,
 } from "../shared/schedule-item-notes.mjs";
-import {
-  BIBLE_VERSE_DRAG_MIME, bibleQueueItemDisplayNames, bibleVerseDragPayload,
-  bibleVerseDragPayloadFromDataTransfer, clearBibleVerseDragVisualState,
-  hideScheduleBibleContextMenu, queueEntriesForBibleVerseDragPayload,
-  showScheduleBibleContextMenu,
-} from "./app-bible-workspace.mjs";
+import { BIBLE_VERSE_DRAG_MIME, bibleVerseDragPayload, bibleVerseDragPayloadFromDataTransfer, clearBibleVerseDragVisualState, hideScheduleBibleContextMenu, queueEntriesForBibleVerseDragPayload, showScheduleBibleContextMenu } from "./app-bible-workspace.mjs";
 import { refreshStageNotesForLiveItem } from "./app-live-outputs.mjs";
 import { releaseOutputHoldsAndGoLiveQueueIndex } from "./app-logo-hold.mjs";
 import {
@@ -42,16 +37,7 @@ import {
   approvePendingMediaUpdate, keepPendingMediaUpdate, scheduleMediaWatchSync,
   syncMediaLoopState,
 } from "./app-media-loop.mjs";
-import {
-  isLocalAppWindowPresentationActive, saveMediaFile, syncPlayPauseIconToControlMedia,
-  syncPreviewAudioTrackState,
-} from "./app-media-runtime.mjs";
-import { setSBFormMediaPlayer } from "./app-operator-chrome.mjs";
-import { setPrePathname } from "./app-media-runtime.mjs";
-import {
-  clearVideoPreviewCueOverlay, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
-  playCurrentQueueItem, stopPreviewAudioCue, updatePreviewCueUI,
-} from "./app-presentation-playback.mjs";
+import { syncPlayPauseIconToControlMedia } from "./app-media-runtime.mjs";
 import { slideTransitionBadgeMarkup } from "./app-presentation-theme.mjs";
 import { hidePptxPreviewIfNeeded, schedulePptxThumbnailRefresh } from "./app-preview-controller.mjs";
 import {
@@ -59,23 +45,13 @@ import {
   presentationStartTimeForQueueItem, previewLoadToken, refreshLiveAudioControls,
 } from "./app-preview-playback.mjs";
 import { resetPreviewSurfaceToEmptyState, updatePreviewEmptyState } from "./app-preview-surfaces.mjs";
-import {
-  currentProjectGuid, firstDroppedProjectPath, openProjectByPath,
-  queueItemCanKeepOldMediaVersion, scheduleAutosaveProjectState, stampBaselineForQueueItems,
-} from "./app-project-session.mjs";
+import { firstDroppedProjectPath, openProjectByPath } from "./app-project-session.mjs";
 import {
   isQueueItemAudio, isQueueItemBible, isQueueItemSection, isQueueItemSong,
   isScheduleItemCurrentlyPlayable, isScheduleItemCurrentlyVisible, nextPlayableQueueIndexAfter,
   queueIndexInRange,
 } from "./app-queue-items.mjs";
-import {
-  clearSongDragVisualState, currentCueEditableQueueIndex, dataTransferHasType,
-  hideQueueDropIndicator, insertQueueEntriesAfterSelection, isPreparingSeparateCue,
-  isQueuePresentationActive, onQueueItemActivate, queueClearBlockedByLivePresentation,
-  queueIndexIsLiveForDisplay, queueItemCueStartTime, queueItemStageLabel,
-  queueItemSupportsCueStartTime, queueStartIndexForPresent, setCueStartTime,
-  setSelectedQueueAnchor,
-} from "./app-queue-playback.mjs";
+import { clearSongDragVisualState, currentCueEditableQueueIndex, dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection, isPreparingSeparateCue, onQueueItemActivate, queueClearBlockedByLivePresentation, queueIndexIsLiveForDisplay, queueItemStageLabel, queueItemSupportsCueStartTime, queueStartIndexForPresent, setCueStartTime, setSelectedQueueAnchor } from "./app-queue-playback.mjs";
 import { captureQueueClearUndoState, finalizeQueueClearDestructive } from "./app-queue-undo.mjs";
 import {
   getPathForFile, invoke, prewarmScheduleMediaPaths, showRendererPrompt, songsAPI,
@@ -93,6 +69,7 @@ import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { selectedQueueItems } from "./app-schedule-view.mjs";
 import { showMediaWorkspace } from "./app-workspace-visibility.mjs";
+import { isLocalAppWindowPresentationActive, saveMediaFile, syncPreviewAudioTrackState, setPrePathname, setSBFormMediaPlayer, clearVideoPreviewCueOverlay, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, playCurrentQueueItem, stopPreviewAudioCue, updatePreviewCueUI, getCurrentProjectGuid, queueItemCanKeepOldMediaVersion, scheduleAutosaveProjectState, stampBaselineForQueueItems, bibleQueueItemDisplayNames, isQueuePresentationActive, queueItemCueStartTime } from "./app-late-bound.mjs";
 
 function nextPlayableQueueItemStageText(fromIndex = currentQueueIndex) {
   const index = nextPlayableQueueIndexAfter(fromIndex);
@@ -124,6 +101,10 @@ const recentlyAddedQueueItems = new Set();
 let recentlyAddedQueueItemsTimer = null;
 
 let queueDropIndicator = null;
+
+export function getQueueDropIndicator() {
+  return queueDropIndicator;
+}
 
 const DEFAULT_SCHEDULE_SECTION_NAME = DEFAULT_SCHEDULE_GROUP_NAME;
 
@@ -1321,7 +1302,7 @@ async function renameScheduleSection(index) {
 
 async function addScheduleSectionAfterSelection() {
   const scheduleAtPrompt = mediaQueue;
-  const projectAtPrompt = currentProjectGuid;
+  const projectAtPrompt = getCurrentProjectGuid();
   const insertionPoint = captureQueueInsertionPointAfterSelection();
   const name = await showRendererPrompt("Group name", DEFAULT_SCHEDULE_SECTION_NAME, {
     title: "Add Group",
@@ -1329,7 +1310,7 @@ async function addScheduleSectionAfterSelection() {
     required: true,
     maxLength: 80,
   });
-  if (name === null || mediaQueue !== scheduleAtPrompt || currentProjectGuid !== projectAtPrompt) return;
+  if (name === null || mediaQueue !== scheduleAtPrompt || getCurrentProjectGuid() !== projectAtPrompt) return;
   invalidateQueueUndoToastAfterMutation();
   const insertIndex = resolveQueueInsertionPoint(insertionPoint);
   insertQueueEntriesAt([createScheduleSectionEntry(name)], insertIndex);
@@ -2904,9 +2885,9 @@ function installMediaQueueListDelegation() {
 
   scheduleDropRoot.addEventListener("drop", async (e) => {
     const scheduleAtDrop = mediaQueue;
-    const projectAtDrop = currentProjectGuid;
+    const projectAtDrop = getCurrentProjectGuid();
     const dropStillTargetsSchedule = () =>
-      mediaQueue === scheduleAtDrop && currentProjectGuid === projectAtDrop;
+      mediaQueue === scheduleAtDrop && getCurrentProjectGuid() === projectAtDrop;
     const hasInternalQueueDrag = queueDragFromIndex >= 0;
     const droppedSongId = songDragSongId;
     const droppedBibleVersePayload = bibleVerseDragPayloadFromDataTransfer(e.dataTransfer);

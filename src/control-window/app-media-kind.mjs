@@ -17,3 +17,22 @@ export function isLiveStream(mediaFile) {
     String(mediaFile),
   );
 }
+
+export function isNetworkStreamSource(source) {
+  if (source === undefined || source === null || isBiblePath(source) || isSongPath(source)) {
+    return false;
+  }
+  const text = String(source).trim();
+  if (!text) return false;
+  if (isLiveStream(text)) return true;
+  try {
+    const url = new URL(text);
+    return ["http:", "https:", "rtsp:", "rtmp:"].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
+export function isHlsNetworkSource(url) {
+  return /\.m3u8(?:[?#]|$)/i.test(String(url || ""));
+}

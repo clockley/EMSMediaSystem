@@ -23,34 +23,15 @@ import { isAnyAudienceHoldActive, isAudienceLogoHoldActive } from "../shared/app
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import { scheduleSectionIndexForInsertion } from "../shared/schedule-item-availability.mjs";
-import { bibleQueueItemDisplayNames } from "./app-bible-workspace.mjs";
-import { prepareQueueItemUnderLogoHold } from "./app-logo-hold.mjs";
 import { hideMediaLibraryWorkspaceForSchedulePreview } from "./app-media-library-workspace.mjs";
 import {
   ensurePendingMediaUpdateApproved, loopEnabledForLiveMedia, recheckMissingItemForTake,
   refreshMissingFlagsAndWarn, scheduleMediaWatchSync, syncMediaLoopState,
 } from "./app-media-loop.mjs";
-import { isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewMediaAfterPresentationStateChange } from "./app-media-runtime.mjs";
-import {
-  matchYouTubeNetworkUrl, networkPreviewMirrorLiveEdgeMatches,
-  networkPreviewSourceHidesScrubber, networkPreviewTransportState,
-  networkPreviewUsesRendererCapture,
-} from "./app-network-preview.mjs";
-import { setMasterPauseState, syncGtkSliderToCueState } from "./app-operator-chrome.mjs";
-import { setPrePathname } from "./app-media-runtime.mjs";
-import {
-  clearPreviewCue, clearVideoPreviewCueOverlay, currentPreviewCue, isVideoPreviewCueActive,
-  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, stopPreviewAudioCue,
-  takeQueueItemLive, updatePlayButtonOnMediaWindow, updatePreviewCueUI,
-} from "./app-presentation-playback.mjs";
 import {
   clearPreviewSeekForItem, isCurrentPreviewLoad, isLivePreviewMirrorInternallyMuted,
   nextPreviewLoadToken, presentationStartTimeForQueueItem, previewMediaForQueueItem, seekMedia,
 } from "./app-preview-playback.mjs";
-import {
-  beginSchedulePreviewChange, restorePreviewToLiveOutput, syncPreviewStackSurface,
-} from "./app-preview-surfaces.mjs";
-import { scheduleAutosaveProjectState } from "./app-project-session.mjs";
 import {
   currentLiveQueueItem, firstPlayableQueueIndex, isQueueItemAudio, isQueueItemBible,
   isQueueItemDeck, isQueueItemImage, isQueueItemPptx, isQueueItemSong, isQueueItemVideo,
@@ -64,11 +45,12 @@ import { bibleLowerThirdOutputActive, bibleShowNowModeActive, liveTextTitle, son
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
 import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, queueInsertionSelectionExplicit, selectedQueueAnchorIndex, insertScheduleItems, setScheduleState } from "./app-schedule-state.mjs";
-import { queueDropIndicator, queueInsertionIndexAfterSelection, resolveQueueInsertionPoint, revealNewQueueEntries } from "./app-schedule-controller.mjs";
 import { isImg, isLiveStream } from "./app-media-kind.mjs";
 import { renderQueue, selectedQueueIndexForDisplay, selectedQueueItems, updateQueueSelectionVisual } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace } from "./app-workspace-visibility.mjs";
+import { matchYouTubeNetworkUrl } from "./app-network-preview-helpers.mjs";
+import { isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewMediaAfterPresentationStateChange, setPrePathname, setMasterPauseState, syncGtkSliderToCueState, clearPreviewCue, clearVideoPreviewCueOverlay, currentPreviewCue, isVideoPreviewCueActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, stopPreviewAudioCue, takeQueueItemLive, updatePlayButtonOnMediaWindow, updatePreviewCueUI, scheduleAutosaveProjectState, getQueueDropIndicator, queueInsertionIndexAfterSelection, resolveQueueInsertionPoint, revealNewQueueEntries, bibleQueueItemDisplayNames, beginSchedulePreviewChange, restorePreviewToLiveOutput, syncPreviewStackSurface, prepareQueueItemUnderLogoHold, networkPreviewMirrorLiveEdgeMatches, networkPreviewSourceHidesScrubber, getNetworkPreviewTransportState, networkPreviewUsesRendererCapture } from "./app-late-bound.mjs";
 
 function queueItemStageLabel(item) {
   if (!item) return "";
@@ -525,9 +507,9 @@ function setActiveCueVolume(vol) {
 
 function getLivePreviewDisplayVolume() {
   if (networkPreviewUsesRendererCapture()) {
-    return networkPreviewTransportState.muted
+    return getNetworkPreviewTransportState().muted
       ? 0
-      : networkPreviewTransportState.volume;
+      : getNetworkPreviewTransportState().volume;
   }
   // An autoplay-workaround mute on the mirror does not change the audience
   // volume, so it must not read as 0 on the operator's slider either.
@@ -635,7 +617,7 @@ function insertQueueEntriesAfterSelection(entries, insertionPoint = null) {
 }
 
 function hideQueueDropIndicator() {
-  if (queueDropIndicator) queueDropIndicator.hidden = true;
+  if (getQueueDropIndicator()) getQueueDropIndicator().hidden = true;
   document.querySelectorAll(".queue-item--section.is-drop-target").forEach((row) => {
     row.classList.remove("is-drop-target");
   });

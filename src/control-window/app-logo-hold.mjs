@@ -20,24 +20,12 @@ import {
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
-import { restoreLiveBibleText } from "./app-bible-workspace.mjs";
-import {
-  applyLowerThirdOutputPreferences, backgroundOnlyReleaseForTake,
-  hasLiveAudienceTextPresentation, isBibleLowerThirdFeatureEnabled, liveBackgroundOnly,
-  updateClearLiveTextButtonState,
-} from "./app-live-outputs.mjs";
+import { applyLowerThirdOutputPreferences, backgroundOnlyReleaseForTake, liveBackgroundOnly, updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
 import { ensurePendingMediaUpdateApproved, recheckMissingItemForTake } from "./app-media-loop.mjs";
-import {
-  loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive,
-  updatePreviewCueUI,
-} from "./app-presentation-playback.mjs";
 import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
 import { playLivePreviewMirrorSafely } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemAudio } from "./app-queue-items.mjs";
-import {
-  queueIndexIsCurrentLivePresentation, queueItemCueStartTime, queueItemSupportsCueStartTime,
-  setSelectedQueueAnchor,
-} from "./app-queue-playback.mjs";
+import { queueIndexIsCurrentLivePresentation, queueItemSupportsCueStartTime, setSelectedQueueAnchor } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import { STREAMPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, itc } from "./app-chrome-state.mjs";
@@ -54,6 +42,7 @@ import {
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { isLiveStream } from "./app-media-kind.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
+import { loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive, updatePreviewCueUI, hasLiveAudienceTextPresentation, isBibleLowerThirdFeatureEnabled, restoreLiveBibleText, queueItemCueStartTime } from "./app-late-bound.mjs";
 
 function configureOutputHoldBridge() {
   configureOutputHold({
