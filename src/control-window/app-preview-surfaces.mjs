@@ -52,9 +52,9 @@ import {
   commitActiveCueVolume, queueItemCueStartTime, queueItemForPath, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { invoke } from "./app-renderer-bridge.mjs";
-import {
-  activePreviewResolvedMediaFile, activeResolvedMediaFile, currentMode, liveAudio, mediaFile, MEDIAPLAYER, mediaPlayerInputState, setSharedRendererState, video,
-} from "./app-renderer-state.mjs";
+import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { liveAudio } from "./app-playback-state.mjs";
+import { activePreviewResolvedMediaFile, activeResolvedMediaFile, clearMediaPlayerInput, mediaFile, setMediaPlayerFilePaths, video } from "./app-preview-state.mjs";
 import {
   currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
@@ -269,7 +269,7 @@ function resetPreviewSurfaceToEmptyState() {
   setSharedRendererState({ audioOnlyFile: false });
   setSharedRendererState({ playingMediaAudioOnly: false });
   setSharedRendererState({ localTimeStampUpdateIsRunning: false });
-  mediaPlayerInputState.clear();
+  clearMediaPlayerInput();
   setMediaCountdownText("");
   setSharedRendererState({ pendingCueVolume: null });
   setSharedRendererState({ cueVolumeDirty: false });
@@ -506,7 +506,7 @@ async function restoreWorkspacePreviewForQueueItem(item, options = {}) {
       : queueItemCueStartTime(item);
 
   setSharedRendererState({ mediaFile: item.path });
-  mediaPlayerInputState.filePaths = [item.path];
+  setMediaPlayerFilePaths([item.path]);
   updateQueueFileLabel(item.name);
 
   if (options.preserveCue !== true) {
@@ -576,7 +576,7 @@ async function restorePreviewToLiveOutput(index) {
       ? liveSlide
       : pptxStartSlideForItem(item);
     setSharedRendererState({ mediaFile: item.path });
-    mediaPlayerInputState.filePaths = [item.path];
+    setMediaPlayerFilePaths([item.path]);
     updateQueueFileLabel(item.name);
     commitActiveCueVolume();
     setSharedRendererState({ previewCueIndex: -1 });
@@ -598,7 +598,7 @@ async function restorePreviewToLiveOutput(index) {
     const liveBibleEntry = await resolvedBibleEntryForItem(item);
     if (!isCurrentPreviewLoad(token)) return;
     setSharedRendererState({ mediaFile: item.path });
-    mediaPlayerInputState.filePaths = [item.path];
+    setMediaPlayerFilePaths([item.path]);
     updateQueueFileLabel(item.name);
     commitActiveCueVolume();
     setSharedRendererState({ previewCueIndex: -1 });
@@ -623,7 +623,7 @@ async function restorePreviewToLiveOutput(index) {
   } else if (isQueueItemDeck(item)) {
     if (!isCurrentPreviewLoad(token)) return;
     setSharedRendererState({ mediaFile: item.path });
-    mediaPlayerInputState.filePaths = [item.path];
+    setMediaPlayerFilePaths([item.path]);
     updateQueueFileLabel(item.name);
     commitActiveCueVolume();
     setSharedRendererState({ previewCueIndex: -1 });
@@ -646,7 +646,7 @@ async function restorePreviewToLiveOutput(index) {
   } else if (isQueueItemSong(item)) {
     if (!isCurrentPreviewLoad(token)) return;
     setSharedRendererState({ mediaFile: item.path });
-    mediaPlayerInputState.filePaths = [item.path];
+    setMediaPlayerFilePaths([item.path]);
     updateQueueFileLabel(item.name);
     commitActiveCueVolume();
     setSharedRendererState({ previewCueIndex: -1 });

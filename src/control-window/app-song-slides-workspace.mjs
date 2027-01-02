@@ -75,9 +75,8 @@ import {
   getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
   slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import {
-  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, isActiveMediaWindow, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive,
-} from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive } from "./app-renderer-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow } from "./app-playback-state.mjs";
 import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";

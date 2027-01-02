@@ -18,6 +18,7 @@ const CATALOG_TTL = 30 * 60_000;
 const CONTENT_TTL = 6 * 60 * 60_000;
 
 const installation = newInstallation();
+let envSerial = 0;
 
 async function serve(request, env, runtime, signer = installation) {
   if (request.method === "POST") await signRequest(request, signer, runtime.now());
@@ -35,6 +36,8 @@ function sha256(value) {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+const buffered = new WeakMap();
+
 function createMemoryCache() {
   const store = new Map();
   return {
@@ -42,15 +45,14 @@ function createMemoryCache() {
     async match(req) {
       const hit = store.get(req.url);
       if (!hit) return undefined;
-      // Cloning a stored body repeatedly can trip undici's "already consumed"
-      // check. Buffer once and hand out fresh Responses instead.
-      const bytes = await hit.arrayBuffer();
-      const init = { headers: hit.headers };
-      store.set(req.url, new Response(bytes, init));
-      return new Response(bytes, init);
+      // Buffer at put time so concurrent reads never consume a shared body.
+      return new Response(buffered.get(hit), { headers: hit.headers });
     },
     async put(req, res) {
-      store.set(req.url, res);
+      const bytes = await res.arrayBuffer();
+      const stored = new Response(bytes, { headers: res.headers });
+      buffered.set(stored, bytes);
+      store.set(req.url, stored);
     },
     async delete(req) {
       return store.delete(req.url);
@@ -67,7 +69,9 @@ function createEnv(overrides = {}) {
       WORKER_DOMAIN: "bible-api.ems.church",
       PLAN_KIND: "commercial",
       CACHE_REVISION: "1",
-      API_BIBLE_KEY: "commercial-api-bible-secret-key",
+      // The Worker single-flights loads per cache key in module state; a unique
+      // key keeps an earlier test's in-flight fill from serving a later test.
+      API_BIBLE_KEY: `commercial-api-bible-secret-key-${++envSerial}`,
       REQUEST_NONCES: nonceStore(),
       UPSTREAM_BREAKER: { getByName: () => ({ reserve: async () => ({ status: "ok" }) }) },
       ALTCHA_SECRET: "test-only-ems-altcha-challenge-signing-secret",

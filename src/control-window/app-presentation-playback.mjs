@@ -112,9 +112,9 @@ import {
 } from "./app-queue-playback.mjs";
 import { finalizeQueueClearAfterAudienceClose } from "./app-queue-undo.mjs";
 import { invoke, send, tracePlayback } from "./app-renderer-bridge.mjs";
-import {
-  activeLiveStream, activeMediaWindowContentType, appliedPresentationTheme, audioOnlyFile, consumedMediaWindowEndEpoch, currentMode, currentTimeDisplay, durationTimeDisplay, isActiveMediaWindow, isActiveMediaWindowCache, isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState, networkPreviewCueSource, networkPreviewMirrorLiveEdge, pendingCueVolume, pendingQueueClearPostClose, playbackStateSyncGeneration, playingMediaAudioOnly, previewAudio, previewCueVideo, queueSlipstreamTransitionInProgress, setSharedRendererState, startTime, timeline, userStopPresentationPending, video,
-} from "./app-renderer-state.mjs";
+import { appliedPresentationTheme, currentMode, currentTimeDisplay, durationTimeDisplay, MEDIAPLAYER, networkPreviewCueSource, networkPreviewMirrorLiveEdge, setSharedRendererState, timeline } from "./app-renderer-state.mjs";
+import { activeLiveStream, activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isActiveMediaWindowCache, isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaPlaybackEndedPending, pendingQueueClearPostClose, playbackStateSyncGeneration, playingMediaAudioOnly, queueSlipstreamTransitionInProgress, userStopPresentationPending } from "./app-playback-state.mjs";
+import { audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, startTime, video } from "./app-preview-state.mjs";
 import {
   currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex,
 } from "./app-schedule-state.mjs";
@@ -477,7 +477,7 @@ async function restorePreviewCueAfterPresentationStopped() {
   const currentCueIndex = () => previewCueIndexForItem(cue.item, token);
 
   setSharedRendererState({ mediaFile: cue.item.path });
-  mediaPlayerInputState.filePaths = [mediaFile];
+  setMediaPlayerFilePaths([mediaFile]);
   updateQueueFileLabel(cue.item.name);
 
   if (
@@ -1032,7 +1032,7 @@ async function stopQueuePresentationUserClosed() {
     currentQueueIndex >= 0
   ) {
     setSharedRendererState({ mediaFile: mediaQueue[currentQueueIndex].path });
-    mediaPlayerInputState.filePaths = [mediaFile];
+    setMediaPlayerFilePaths([mediaFile]);
     updateQueueFileLabel(mediaQueue[currentQueueIndex].name);
   } else if (
     currentMode === MEDIAPLAYER &&
@@ -1161,7 +1161,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   }
 
   setSharedRendererState({ mediaFile: item.path });
-  mediaPlayerInputState.filePaths = [item.path];
+  setMediaPlayerFilePaths([item.path]);
   updateQueueFileLabel(item.name);
   syncMediaLoopState({ notify: false });
   if (itemIsBible) {

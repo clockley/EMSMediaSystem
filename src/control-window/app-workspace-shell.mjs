@@ -68,9 +68,9 @@ import { isQueuePresentationActive } from "./app-queue-playback.mjs";
 import {
   bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import {
-  isActiveMediaWindow, projectStageConfig, setSharedRendererState, songLowerThirdState, stageContentCache, video,
-} from "./app-renderer-state.mjs";
+import { projectStageConfig, setSharedRendererState, songLowerThirdState, stageContentCache } from "./app-renderer-state.mjs";
+import { isActiveMediaWindow } from "./app-playback-state.mjs";
+import { video } from "./app-preview-state.mjs";
 import {
   bibleUiEnabled,
 } from "./app-schedule-state.mjs";

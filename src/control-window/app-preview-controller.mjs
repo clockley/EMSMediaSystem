@@ -46,9 +46,9 @@ import {
   findQueueIndexByPath, isQueuePresentationActive, queueItemStageLabel, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
-import {
-  activeMediaWindowContentType, activeResolvedMediaFile, isActiveMediaWindow, isQueuePlaying, mediaFile, mediaPlayerInputState, setSharedRendererState, stageContentCache, video,
-} from "./app-renderer-state.mjs";
+import { setSharedRendererState, stageContentCache } from "./app-renderer-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
+import { activeResolvedMediaFile, mediaFile, setMediaPlayerFilePaths, video } from "./app-preview-state.mjs";
 import {
   currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";
@@ -1239,7 +1239,7 @@ async function restorePptxPreviewForMediaTab() {
   if (!pptxPath) return;
 
   setSharedRendererState({ mediaFile: pptxPath });
-  mediaPlayerInputState.filePaths = [pptxPath];
+  setMediaPlayerFilePaths([pptxPath]);
   const liveItem = currentLiveQueueItem();
   const queueItem = [currentPreviewCue()?.item, liveItem, pptxPreviewItem].find(item =>
     item && mediaQueue.includes(item) && normalizeMediaPathForCompare(item.path) === normalizeMediaPathForCompare(pptxPath),

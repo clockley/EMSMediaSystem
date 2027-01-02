@@ -71,9 +71,8 @@ import {
   setSelectedQueueAnchor,
 } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import {
-  activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow, MEDIAPLAYER, projectStageConfig, projectThemeDefaults, setSharedRendererState, stageContentCache,
-} from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, MEDIAPLAYER, projectStageConfig, projectThemeDefaults, setSharedRendererState, stageContentCache } from "./app-renderer-state.mjs";
+import { isActiveMediaWindow } from "./app-playback-state.mjs";
 import {
   currentQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";

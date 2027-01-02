@@ -101,9 +101,9 @@ import {
   setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
-import {
-  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, mediaFile, MEDIAPLAYER, mediaPlayerInputState, nextLowerThirdOutputUpdateToken, setSharedRendererState, songLowerThirdState,
-} from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, MEDIAPLAYER, nextLowerThirdOutputUpdateToken, setSharedRendererState, songLowerThirdState } from "./app-renderer-state.mjs";
+import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
+import { mediaFile, setMediaPlayerFilePaths } from "./app-preview-state.mjs";
 import {
   bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem,
 } from "./app-schedule-state.mjs";
@@ -5273,12 +5273,12 @@ async function changeScheduledBibleVersion(item, path, chosen) {
           await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
         } else {
           setSharedRendererState({ mediaFile: item.path });
-          mediaPlayerInputState.filePaths = [item.path];
+          setMediaPlayerFilePaths([item.path]);
           updateQueueFileLabel(item.name);
         }
       } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === path) {
         setSharedRendererState({ mediaFile: item.path });
-        mediaPlayerInputState.filePaths = [item.path];
+        setMediaPlayerFilePaths([item.path]);
         updateQueueFileLabel(item.name);
       }
       void refreshStageNotesForLiveItem().catch(() => {});
@@ -5383,12 +5383,12 @@ async function changeScheduledBibleVersions(targets, chosenEntries) {
             await loadQueueItemIntoControlWindow(item, { previewLoadToken: nextPreviewLoadToken() });
           } else {
             setSharedRendererState({ mediaFile: item.path });
-            mediaPlayerInputState.filePaths = [item.path];
+            setMediaPlayerFilePaths([item.path]);
             updateQueueFileLabel(item.name);
           }
         } else if (previewCueIndex < 0 && currentQueueIndex < 0 && mediaFile === oldPath) {
           setSharedRendererState({ mediaFile: item.path });
-          mediaPlayerInputState.filePaths = [item.path];
+          setMediaPlayerFilePaths([item.path]);
           updateQueueFileLabel(item.name);
         }
       }

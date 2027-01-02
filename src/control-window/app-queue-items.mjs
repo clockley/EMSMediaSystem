@@ -23,9 +23,7 @@ import {
   firstPlayableScheduleIndex, isScheduleItemPlayable, isScheduleItemVisible,
   isScheduleSectionItem, nextPlayableScheduleIndex, previousPlayableScheduleIndex,
 } from "../shared/schedule-item-availability.mjs";
-import {
-  activeResolvedMediaFile, mediaFile,
-} from "./app-renderer-state.mjs";
+import { activeResolvedMediaFile, mediaFile } from "./app-preview-state.mjs";
 import {
   bibleUiEnabled, currentQueueIndex, mediaQueue,
 } from "./app-schedule-state.mjs";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
+import vm from "./helpers/owner-vm.mjs";
 import { normalizeSnapshotId } from "../src/main-process/staging-index.mjs";
 import { baselineFileHashFields } from "../src/shared/media-file-hash.mjs";
 import { mediaSourceAsLocalPath, pathToMediaUrl } from "../src/shared/app-media-utils.mjs";

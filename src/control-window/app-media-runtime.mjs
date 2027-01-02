@@ -104,9 +104,9 @@ import {
 import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
 } from "./app-renderer-bridge.mjs";
-import {
-  activeLiveStream, activeMediaWindowContentType, audioOnlyFile, bibleLowerThirdOutputActive, currentMode, img, isActiveMediaWindow, isPlaying, isQueuePlaying, itc, liveAudio, liveMediaWindowEpoch, mediaFile, MEDIAPLAYER, mediaPlayerInputState, networkPreviewMirrorSource, pendingCueVolume, pidController, playbackStateSyncGeneration, playingMediaAudioOnly, playPauseIcon, presentationStartInProgress, previewAudio, previewCueVideo, setSharedRendererState, startTime, STREAMPLAYER, streamVolume, timeline, video,
-} from "./app-renderer-state.mjs";
+import { bibleLowerThirdOutputActive, currentMode, img, itc, MEDIAPLAYER, networkPreviewMirrorSource, pidController, playPauseIcon, setSharedRendererState, STREAMPLAYER, streamVolume, timeline } from "./app-renderer-state.mjs";
+import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, playbackStateSyncGeneration, playingMediaAudioOnly, presentationStartInProgress } from "./app-playback-state.mjs";
+import { audioOnlyFile, clearMediaPlayerInput, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, setMediaPlayerUrl, startTime, video } from "./app-preview-state.mjs";
 import {
   currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewAudioCueIndex, previewCueIndex,
 } from "./app-schedule-state.mjs";
@@ -1252,22 +1252,22 @@ function saveMediaFile() {
       return;
     }
 
-    mediaPlayerInputState.clear();
+    clearMediaPlayerInput();
 
     if (mediaQueue.length > 0) {
       const qi =
         currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
           ? currentQueueIndex
           : 0;
-      mediaPlayerInputState.filePaths = [mediaQueue[qi].path];
+      setMediaPlayerFilePaths([mediaQueue[qi].path]);
     }
-    mediaPlayerInputState.urlInpt = val.toLowerCase();
+    setMediaPlayerUrl(val.toLowerCase());
   } else if (mediaQueue.length > 0) {
     const qi =
       currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
         ? currentQueueIndex
         : 0;
-    mediaPlayerInputState.filePaths = [mediaQueue[qi].path];
+    setMediaPlayerFilePaths([mediaQueue[qi].path]);
   }
   const isActiveMW = isActiveMediaWindow();
   if (isActiveMW) {
