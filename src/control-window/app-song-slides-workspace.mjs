@@ -81,7 +81,6 @@ import {
   lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken,
   lowerThirdPreferenceChromaKeyColor, mediaQueue, nextLowerThirdOutputUpdateToken,
   setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive,
-  songShowNowSourceId,
 } from "./app-renderer-state.mjs";
 import { captureQueueInsertionPointAfterSelection, renderQueue } from "./app-schedule-controller.mjs";
 import {
@@ -2887,17 +2886,19 @@ function songPresentationSourceId(item) {
   );
 }
 
+let songShowNowSourceId = null;
+
 function markSongShowNowPresentation(item) {
   const sourceId = songPresentationSourceId(item);
   setSharedRendererState({ liveTextTitle: item?.name || item?.deckSnapshot?.title || item?.songSnapshot?.title || "" });
   setSharedRendererState({ songShowNowModeActive: Boolean(sourceId) });
-  setSharedRendererState({ songShowNowSourceId: sourceId });
+  songShowNowSourceId = sourceId;
   syncSlidesShowNowButton();
 }
 
 function clearSongShowNowPresentation() {
   setSharedRendererState({ songShowNowModeActive: false });
-  setSharedRendererState({ songShowNowSourceId: null });
+  songShowNowSourceId = null;
   syncSlidesShowNowButton();
 }
 

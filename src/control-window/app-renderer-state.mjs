@@ -16,7 +16,6 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
 import { SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR } from "../shared/app-bible-scripture-render.mjs";
-import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
 import { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER } from "../shared/operating-mode.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
@@ -25,12 +24,10 @@ import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 
 export { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER };
 
-export let stageSessionIdCache = "";
 export let stageContentCache = { current: "Waiting for live content", next: "", profile: "current-next" };
 export let latestOutputStatus = null;
 export let lastStageCountdownSecond = -1;
 export let projectStageConfig = { display: "", profile: "current-next" };
-export let navigationStateBeforeStage = NAVIGATION_STATES.MEDIA;
 
 export let streamVolume = 1;
 export let video = null;
@@ -65,9 +62,6 @@ export let networkPreviewCueSource = "";
 export let networkPreviewMirrorSource = "";
 export let networkPreviewMirrorLiveEdge = false;
 export let networkPreviewCueLiveEdge = false;
-export let liveStartToken = 0;
-export let isHandlingLiveEnded = false;
-export let isAdvancingQueue = false;
 export let masterPauseState = false;
 export let activeLiveStream = false;
 export let targetTime = 0;
@@ -81,7 +75,6 @@ export let mediaFile;
 export let activeResolvedMediaFile = "";
 export let activePreviewResolvedMediaFile = "";
 export let fileEnded = false;
-export let mediaSessionPause = false;
 export let isPlaying = false;
 export let img = null;
 export let itc = 0;
@@ -95,7 +88,6 @@ export let repeatButton;
 export let isActiveMediaWindowCache = false;
 export let logoHoldOnlyPresentation = false;
 export let logoHoldStagedPlayback = false;
-export let outputHoldRecoveryGeneration = 0;
 
 export let videoWrapper;
 export let controlsOverlay;
@@ -114,7 +106,6 @@ export let lastLowerThirdBibleTextMessage = null;
 export let liveTextClearActive = false;
 export let bibleShowNowModeActive = false;
 export let songShowNowModeActive = false;
-export let songShowNowSourceId = null;
 export let liveTextTitle = "";
 export let bibleLowerThirdOutputActive = false;
 export let activeLowerThirdContentType = null;
@@ -136,7 +127,6 @@ export let lowerThirdPreferenceChromaKeyColor = SCRIPTURE_LOWER_THIRD_CHROMA_KEY
 export let appliedPresentationTheme = null;
 export let projectThemeDefaults = null;
 export let bibleUiEnabled = true;
-export let lowerThirdUiEnabled = true;
 
 export let bibleReferenceSuggestionIndex = -1;
 /** @type {{ path: string, name: string, type: string, cueStartTime?: number, cueVolume?: number, loop?: boolean, pptxSlideIndex?: number }[]} */
@@ -185,20 +175,10 @@ export let pendingQueueClearPostClose = false;
 export let queueInsertionSelectionExplicit = false;
 export let songDragSongId = "";
 
-/** Last <video> element that received cubic waveshaper wiring. */
-export let cubicWaveShaperAttachedVideo = null;
-
-export let mediaWatchSyncTimer = null;
-
 export let pidController;
 
 export function isActiveMediaWindow() {
   return isActiveMediaWindowCache;
-}
-
-export function nextLiveStartToken() {
-  liveStartToken += 1;
-  return liveStartToken;
 }
 
 export function nextLowerThirdOutputUpdateToken() {
@@ -236,10 +216,7 @@ const presentationKeys = [
 export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "previewAudio")) previewAudio = patch.previewAudio;
   if (Object.hasOwn(patch, "liveAudio")) liveAudio = patch.liveAudio;
-  if (Object.hasOwn(patch, "liveStartToken")) liveStartToken = patch.liveStartToken;
-  if (Object.hasOwn(patch, "isHandlingLiveEnded")) isHandlingLiveEnded = patch.isHandlingLiveEnded;
   if (Object.hasOwn(patch, "activeLiveStream")) activeLiveStream = patch.activeLiveStream;
-  if (Object.hasOwn(patch, "mediaSessionPause")) mediaSessionPause = patch.mediaSessionPause;
   if (Object.hasOwn(patch, "presentationStartInProgress")) presentationStartInProgress = patch.presentationStartInProgress;
   if (Object.hasOwn(patch, "playbackStateSyncGeneration")) playbackStateSyncGeneration = patch.playbackStateSyncGeneration;
   if (Object.hasOwn(patch, "desiredProjectionPreviewPlayback")) desiredProjectionPreviewPlayback = patch.desiredProjectionPreviewPlayback;
@@ -255,24 +232,17 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "repeatButton")) repeatButton = patch.repeatButton;
   if (Object.hasOwn(patch, "videoWrapper")) videoWrapper = patch.videoWrapper;
   if (Object.hasOwn(patch, "controlsOverlay")) controlsOverlay = patch.controlsOverlay;
-  if (Object.hasOwn(patch, "cubicWaveShaperAttachedVideo")) cubicWaveShaperAttachedVideo = patch.cubicWaveShaperAttachedVideo;
   if (Object.hasOwn(patch, "pidController")) pidController = patch.pidController;
   if (Object.hasOwn(patch, "prePathname")) prePathname = patch.prePathname;
-  if (Object.hasOwn(patch, "mediaWatchSyncTimer")) mediaWatchSyncTimer = patch.mediaWatchSyncTimer;
-  if (Object.hasOwn(patch, "outputHoldRecoveryGeneration")) outputHoldRecoveryGeneration = patch.outputHoldRecoveryGeneration;
-  if (Object.hasOwn(patch, "stageSessionIdCache")) stageSessionIdCache = patch.stageSessionIdCache;
   if (Object.hasOwn(patch, "latestOutputStatus")) latestOutputStatus = patch.latestOutputStatus;
-  if (Object.hasOwn(patch, "navigationStateBeforeStage")) navigationStateBeforeStage = patch.navigationStateBeforeStage;
   if (Object.hasOwn(patch, "lastAudienceBibleTextMessage")) lastAudienceBibleTextMessage = patch.lastAudienceBibleTextMessage;
   if (Object.hasOwn(patch, "lastAudienceSongTextMessage")) lastAudienceSongTextMessage = patch.lastAudienceSongTextMessage;
   if (Object.hasOwn(patch, "lowerThirdOutputUpdateToken")) lowerThirdOutputUpdateToken = patch.lowerThirdOutputUpdateToken;
   if (Object.hasOwn(patch, "lowerThirdPreferenceChromaKeyColor")) lowerThirdPreferenceChromaKeyColor = patch.lowerThirdPreferenceChromaKeyColor;
   if (Object.hasOwn(patch, "bibleUiEnabled")) bibleUiEnabled = patch.bibleUiEnabled;
-  if (Object.hasOwn(patch, "lowerThirdUiEnabled")) lowerThirdUiEnabled = patch.lowerThirdUiEnabled;
   if (Object.hasOwn(patch, "previewCueVideo")) previewCueVideo = patch.previewCueVideo;
   if (Object.hasOwn(patch, "pendingCueVolume")) pendingCueVolume = patch.pendingCueVolume;
   if (Object.hasOwn(patch, "cueVolumeDirty")) cueVolumeDirty = patch.cueVolumeDirty;
-  if (Object.hasOwn(patch, "isAdvancingQueue")) isAdvancingQueue = patch.isAdvancingQueue;
   if (Object.hasOwn(patch, "masterPauseState")) masterPauseState = patch.masterPauseState;
   if (Object.hasOwn(patch, "targetTime")) targetTime = patch.targetTime;
   if (Object.hasOwn(patch, "startTime")) startTime = patch.startTime;
@@ -345,9 +315,6 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "songDragSongId")) songDragSongId = patch.songDragSongId;
   if (Object.hasOwn(patch, "songShowNowModeActive")) {
     songShowNowModeActive = patch.songShowNowModeActive;
-  }
-  if (Object.hasOwn(patch, "songShowNowSourceId")) {
-    songShowNowSourceId = patch.songShowNowSourceId;
   }
   if (Object.hasOwn(patch, "userStopPresentationPending")) {
     userStopPresentationPending = patch.userStopPresentationPending;

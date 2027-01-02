@@ -393,8 +393,8 @@ test("cue-clearing and queue-mutating operations trigger a stage Next refresh", 
 });
 
 function stageLayerHarness(sessionId = "old-session") {
+  let stageSessionIdCache = sessionId;
   const state = {
-    stageSessionIdCache: sessionId,
     stageLayerRevisions: new Map(),
     commands: [], sessionWrites: [], createOutputCommand,
     async getStatus() { return { sessionId: "new-session" }; },
@@ -406,12 +406,17 @@ function stageLayerHarness(sessionId = "old-session") {
       return state.deliverCommand(command);
     },
     setSharedRendererState(patch) {
-      if (Object.hasOwn(patch, "stageSessionIdCache")) {
-        state.sessionWrites.push(patch.stageSessionIdCache);
-      }
       Object.assign(state, patch);
     },
   };
+  Object.defineProperty(state, "stageSessionIdCache", {
+    enumerable: true,
+    get: () => stageSessionIdCache,
+    set(value) {
+      state.sessionWrites.push(value);
+      stageSessionIdCache = value;
+    },
+  });
   vm.createContext(state);
   for (const name of ["nextStageRevision", "sendStageLayer"]) {
     vm.runInContext(productionFunction(name), state);

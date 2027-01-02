@@ -112,7 +112,7 @@ import { invoke, send, tracePlayback } from "./app-renderer-bridge.mjs";
 import {
   activeLiveStream, activeMediaWindowContentType, appliedPresentationTheme, audioOnlyFile,
   consumedMediaWindowEndEpoch, currentMode, currentQueueIndex, currentTimeDisplay,
-  durationTimeDisplay, isActiveMediaWindow, isActiveMediaWindowCache, isAdvancingQueue,
+  durationTimeDisplay, isActiveMediaWindow, isActiveMediaWindowCache,
   isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaFile, mediaPlaybackEndedPending,
   MEDIAPLAYER, mediaPlayerInputState, mediaQueue, networkPreviewCueSource,
   networkPreviewMirrorLiveEdge, pendingCueVolume, pendingQueueClearPostClose,
@@ -1679,6 +1679,8 @@ async function playCurrentQueueItem(opts) {
   return true;
 }
 
+let isAdvancingQueue = false;
+
 async function advanceQueueAfterMediaWindowClosed() {
   tracePlayback(
     "advanceQueueAfterMediaWindowClosed",
@@ -1692,7 +1694,7 @@ async function advanceQueueAfterMediaWindowClosed() {
     syncMediaLoopState();
     return;
   }
-  setSharedRendererState({ isAdvancingQueue: true });
+  isAdvancingQueue = true;
   let transitionToken;
   try {
     setSharedRendererState({ isPlaying: false });
@@ -1742,7 +1744,7 @@ async function advanceQueueAfterMediaWindowClosed() {
     if (transitionToken && audiencePlaybackCoordinator.owns(transitionToken)) {
       audiencePlaybackCoordinator.cancel();
     }
-    setSharedRendererState({ isAdvancingQueue: false });
+    isAdvancingQueue = false;
   }
 }
 

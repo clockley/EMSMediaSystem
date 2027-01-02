@@ -44,7 +44,7 @@ import { invoke, send } from "./app-renderer-bridge.mjs";
 import {
   activeLowerThirdContentType, activeMediaWindowContentType, bibleLowerThirdOutputActive,
   currentMode, isActiveMediaWindow, isQueuePlaying, itc, liveTextClearActive,
-  logoHoldOnlyPresentation, logoHoldStagedPlayback, mediaQueue, outputHoldRecoveryGeneration,
+  logoHoldOnlyPresentation, logoHoldStagedPlayback, mediaQueue,
   setSharedRendererState, STREAMPLAYER,
 } from "./app-renderer-state.mjs";
 import {
@@ -70,6 +70,7 @@ function configureOutputHoldBridge() {
 
 let logoHoldPresentationStartPromise = null;
 let logoHoldStagingPromise = null;
+let outputHoldRecoveryGeneration = 0;
 
 function startLogoHoldOnlyPresentation() {
   if (logoHoldPresentationStartPromise) return logoHoldPresentationStartPromise;
@@ -181,7 +182,7 @@ async function handleLogoHoldDeactivated() {
     await logoHoldStagingPromise.catch(() => false);
     if (revision !== getAudienceHoldRevision() || !isActiveMediaWindow()) return;
   }
-  setSharedRendererState({ outputHoldRecoveryGeneration: outputHoldRecoveryGeneration + 1 });
+  outputHoldRecoveryGeneration += 1;
   if (logoHoldStagedPlayback) {
     setSharedRendererState({ logoHoldStagedPlayback: false });
     setSharedRendererState({ logoHoldOnlyPresentation: false });
@@ -283,7 +284,7 @@ function hasActiveOutputRecoveryState() {
 
 async function releaseOutputHoldsForRecovery() {
   const deferAudienceHoldSend = Boolean(arguments[0]?.deferAudienceHoldSend);
-  setSharedRendererState({ outputHoldRecoveryGeneration: outputHoldRecoveryGeneration + (1) });
+  outputHoldRecoveryGeneration += 1;
   let changed = false;
   if (liveTextClearActive) {
     const hasBibleText =

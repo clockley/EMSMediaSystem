@@ -105,10 +105,10 @@ import {
 } from "./app-renderer-bridge.mjs";
 import {
   activeLiveStream, activeMediaWindowContentType, audioOnlyFile, bibleLowerThirdOutputActive, currentMode,
-  currentQueueIndex, fileEnded, img, isActiveMediaWindow, isHandlingLiveEnded, isPlaying,
-  isQueuePlaying, itc, liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch, liveStartToken,
-  mediaFile, MEDIAPLAYER, mediaPlayerInputState, mediaQueue, mediaSessionPause,
-  networkPreviewMirrorSource, nextLiveStartToken, pendingCueVolume, pidController,
+  currentQueueIndex, fileEnded, img, isActiveMediaWindow, isPlaying,
+  isQueuePlaying, itc, liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
+  mediaFile, MEDIAPLAYER, mediaPlayerInputState, mediaQueue,
+  networkPreviewMirrorSource, pendingCueVolume, pidController,
   playbackStateSyncGeneration, playingMediaAudioOnly, playPauseIcon, prePathname,
   presentationStartInProgress, previewAudio, previewAudioCueIndex, previewCueIndex,
   previewCueVideo, setSharedRendererState, startTime, STREAMPLAYER, streamVolume, timeline,
@@ -121,6 +121,17 @@ import {
 import { isPreviewWorkspaceOverlayVisible } from "./app-workspace-shell.mjs";
 
 var pidSeeking = false;
+
+let liveStartToken = 0;
+
+let isHandlingLiveEnded = false;
+
+let mediaSessionPause = false;
+
+function nextLiveStartToken() {
+  liveStartToken += 1;
+  return liveStartToken;
+}
 
 var pidSeekingResetTimer = null;
 
@@ -184,7 +195,7 @@ function ensureLiveAudioElement() {
 }
 
 function stopLiveAudioPresentation() {
-  setSharedRendererState({ liveStartToken: liveStartToken + (1) });
+  liveStartToken += 1;
   if (liveAudio) {
     try {
       liveAudio.pause();
@@ -623,7 +634,7 @@ async function handlePlaybackState(event, playbackState) {
 }
 
 function handlePlayPause(event, arg) {
-  setSharedRendererState({ mediaSessionPause: arg });
+  mediaSessionPause = arg;
 }
 
 function handleMediaPlayback(isImgFile, sourcePath = mediaFile, cacheBust) {
@@ -1488,7 +1499,7 @@ function playLocalMedia(event) {
   }
 
   syncPreviewAudioTrackState();
-  setSharedRendererState({ mediaSessionPause: false });
+  mediaSessionPause = false;
   if (
     !audioOnlyFile &&
     (isLikelyAudioItem(currentPreviewSourcePath()) ||
@@ -1894,7 +1905,7 @@ async function endLiveAudioPresentation(event) {
     "loop=" + loopEnabledForLiveMedia(),
   );
   if (isHandlingLiveEnded) return;
-  setSharedRendererState({ isHandlingLiveEnded: true });
+  isHandlingLiveEnded = true;
   setMediaCountdownText("");
   try {
     if (loopEnabledForLiveMedia()) {
@@ -1932,7 +1943,7 @@ async function endLiveAudioPresentation(event) {
   } catch (err) {
     console.error("Queue transition after audio-only end failed:", err);
   } finally {
-    setSharedRendererState({ isHandlingLiveEnded: false });
+    isHandlingLiveEnded = false;
   }
 }
 

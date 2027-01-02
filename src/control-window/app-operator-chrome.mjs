@@ -115,7 +115,7 @@ import {
 import {
   activeMediaWindowContentType, activePreviewResolvedMediaFile, activeQueueSlipstreamPromise,
   audioOnlyFile, bibleUiEnabled, consumedMediaWindowEndEpoch, controlsOverlay,
-  cubicWaveShaperAttachedVideo, currentMode, currentQueueIndex, currentTimeDisplay,
+  currentMode, currentQueueIndex, currentTimeDisplay,
   durationTimeDisplay, img, isActiveMediaWindow, isPlaying, isQueuePlaying,
   lastStageCountdownSecond, liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
   masterPauseState, mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState,
@@ -148,6 +148,8 @@ let navigationStateBeforeSettings = NAVIGATION_STATES.MEDIA;
 let gtkUpdateVolIcon = null;
 
 /** Electron open dialog preserves multi-selection order better than <input type="file">. */
+let cubicWaveShaperAttachedVideo = null;
+
 function installMediaOpenButton() {
   // The Add Media affordance lives in the headerbar (static markup), not the
   // dynamic sidebar. Bind once on first call; subsequent calls (from mode
@@ -1840,7 +1842,7 @@ function setSBFormMediaPlayer() {
     .then((operatingSystem) => {
       if (video && video !== cubicWaveShaperAttachedVideo) {
         attachCubicWaveShaper(video, undefined, undefined, operatingSystem);
-        setSharedRendererState({ cubicWaveShaperAttachedVideo: video });
+        cubicWaveShaperAttachedVideo = video;
       }
     })
     .catch((error) => {

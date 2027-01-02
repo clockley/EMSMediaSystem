@@ -41,7 +41,7 @@ import {
 import { invoke, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import {
   activeMediaWindowContentType, currentQueueIndex, isActiveMediaWindow, liveAudio,
-  liveAudioQueueIndex, mediaFile, mediaQueue, mediaWatchSyncTimer, playingMediaAudioOnly,
+  liveAudioQueueIndex, mediaFile, mediaQueue, playingMediaAudioOnly,
   previewAudio, previewCueIndex, previewCueVideo, repeatButton, selectedQueueAnchorIndex,
   setSharedRendererState, video, videoWrapper,
 } from "./app-renderer-state.mjs";
@@ -335,16 +335,18 @@ function mediaPinPayloadForItem(item, opts = {}) {
   };
 }
 
+let mediaWatchSyncTimer = null;
+
 function scheduleMediaWatchSync() {
   if (mediaWatchSyncTimer !== null) {
     clearTimeout(mediaWatchSyncTimer);
   }
-  setSharedRendererState({ mediaWatchSyncTimer: setTimeout(() => {
-    setSharedRendererState({ mediaWatchSyncTimer: null });
+  mediaWatchSyncTimer = setTimeout(() => {
+    mediaWatchSyncTimer = null;
     void syncMediaWatches().catch((err) =>
       console.error("register-media-watches failed:", err),
     );
-  }, 250) });
+  }, 250);
 }
 
 async function syncMediaWatches() {

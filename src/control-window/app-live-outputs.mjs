@@ -60,9 +60,9 @@ import {
   bibleUiEnabled, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying,
   lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage,
   latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken,
-  lowerThirdPreferenceChromaKeyColor, lowerThirdUiEnabled, mediaQueue,
-  navigationStateBeforeStage, projectStageConfig, setSharedRendererState, songLowerThirdState,
-  songShowNowModeActive, stageContentCache, stageSessionIdCache, STREAMPLAYER,
+  lowerThirdPreferenceChromaKeyColor, mediaQueue,
+  projectStageConfig, setSharedRendererState, songLowerThirdState,
+  songShowNowModeActive, stageContentCache, STREAMPLAYER,
 } from "./app-renderer-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 import {
@@ -73,6 +73,10 @@ import {
   songItemForAudienceResolution,
 } from "./app-song-slides-workspace.mjs";
 import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-shell.mjs";
+
+let lowerThirdUiEnabled = true;
+let stageSessionIdCache = "";
+let navigationStateBeforeStage = NAVIGATION_STATES.MEDIA;
 
 function isBibleLowerThirdFeatureEnabled() {
   return isBuiltInBibleLowerThirdFeatureEnabled() && lowerThirdUiEnabled;
@@ -221,7 +225,7 @@ function syncLowerThirdFeatureAvailability() {
 
 function applyLowerThirdOutputPreferences(prefs = {}) {
   setSharedRendererState({ bibleUiEnabled: prefs?.bibleUiEnabled !== false });
-  setSharedRendererState({ lowerThirdUiEnabled: prefs?.lowerThirdUiEnabled !== false });
+  lowerThirdUiEnabled = prefs?.lowerThirdUiEnabled !== false;
   syncLowerThirdFeatureAvailability();
   syncScheduleAfterBibleFeatureChange();
   const color = String(prefs?.lowerThirdChromaKeyColor || "").trim();
@@ -350,7 +354,7 @@ function livePresentationForStage(type, message = {}, item = currentLiveQueueIte
 async function sendCachedStageContent() {
   const status = await invoke("get-output-status").catch(() => null);
   if (status?.stage?.window !== "open") return false;
-  setSharedRendererState({ stageSessionIdCache: status.sessionId || stageSessionIdCache });
+  stageSessionIdCache = status.sessionId || stageSessionIdCache;
   return sendStageLayer("content", stageContentCache);
 }
 
@@ -401,7 +405,7 @@ async function resetStageContentForProjectChange(profile = "current-next") {
   setSharedRendererState({ stageContentCache: empty, lastStageCountdownSecond: -1 });
   const status = await invoke("get-output-status").catch(() => null);
   if (updateRevision !== stageContentUpdateRevision) return false;
-  if (status?.sessionId) setSharedRendererState({ stageSessionIdCache: status.sessionId });
+  if (status?.sessionId) stageSessionIdCache = status.sessionId;
   await sendStageLayer("widgets", {}, "layer.clear").catch((error) =>
     console.error("Could not clear stage widgets for project change:", error),
   );
@@ -813,7 +817,7 @@ async function sendStageLayer(
     if (stageLayerRevisions.get(layer) !== reservedRevision || (apiBible && usage !== stageWebBibleUsage)) {
       return { delivered: false, reason: "superseded" };
     }
-    setSharedRendererState({ stageSessionIdCache: status?.sessionId || "" });
+    stageSessionIdCache = status?.sessionId || "";
   }
   if (!stageSessionIdCache) return { delivered: false, reason: "stage-closed" };
   const showsScripture = usage && payload.profile !== "clock";
@@ -839,7 +843,7 @@ async function sendStageLayer(
     // example the operator enabled the stage output mid-presentation). Adopt
     // the new session and resend once with the original revision so an older
     // payload cannot overtake a newer update to the same layer.
-    setSharedRendererState({ stageSessionIdCache: result.sessionId || "" });
+    stageSessionIdCache = result.sessionId || "";
     return sendStageLayer(layer, payload, type, false, reservedRevision);
   }
   if (result?.delivered === true && showsScripture) {
@@ -851,7 +855,7 @@ async function sendStageLayer(
 function updateStageStatusUi(status) {
   setSharedRendererState({ latestOutputStatus: status || latestOutputStatus });
   const stage = status?.stage || {};
-  if (status?.sessionId) setSharedRendererState({ stageSessionIdCache: status.sessionId });
+  if (status?.sessionId) stageSessionIdCache = status.sessionId;
   const open = stage.window === "open";
   const text = open
     ? `Stage output open · ${stage.privateMessage === "live" ? "private message live" : stage.profile || "ready"}`
@@ -1213,7 +1217,7 @@ async function ensureStageOutput() {
   try {
     const created = await invoke("create-stage-window", display);
     if (!created) return false;
-    setSharedRendererState({ stageSessionIdCache: created.sessionId || stageSessionIdCache });
+    stageSessionIdCache = created.sessionId || stageSessionIdCache;
     await sendStageLayer("content", {
       ...stageContentCache,
       profile: document.getElementById("stageProfileSelect")?.value || "current-next",
@@ -1267,7 +1271,7 @@ async function openStageControls() {
   updateStageStatusUi(await invoke("get-output-status").catch(() => null));
   document.getElementById("stageControlsBackdrop")?.removeAttribute("hidden");
   if (navigationState.state !== NAVIGATION_STATES.STAGE) {
-    setSharedRendererState({ navigationStateBeforeStage: navigationState.state });
+    navigationStateBeforeStage = navigationState.state;
   }
   navigationState.transition(NAVIGATION_STATES.STAGE);
   document.getElementById("stageMessageText")?.focus();
