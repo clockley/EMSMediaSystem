@@ -21,42 +21,73 @@ import { pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import {
   configureToasts, invalidateQueueUndoToastAfterMutation, showGnomeToast,
 } from "../shared/app-toasts.mjs";
-import * as lbMediaRuntime from "./app-media-runtime.mjs";
-import * as lbOperatorChrome from "./app-operator-chrome.mjs";
-import * as lbPresentationPlayback from "./app-presentation-playback.mjs";
-import * as lbProjectSession from "./app-project-session.mjs";
-import * as lbScheduleController from "./app-schedule-controller.mjs";
-import * as lbWorkspaceShell from "./app-workspace-shell.mjs";
-import * as lbLiveOutputs from "./app-live-outputs.mjs";
-import * as lbBibleWorkspace from "./app-bible-workspace.mjs";
-import * as lbPreviewSurfaces from "./app-preview-surfaces.mjs";
-import * as lbQueuePlayback from "./app-queue-playback.mjs";
-import * as lbConfidenceMonitor from "./app-confidence-monitor.mjs";
-import * as lbLogoHold from "./app-logo-hold.mjs";
-import * as lbQueueUndo from "./app-queue-undo.mjs";
-import * as lbNetworkPreview from "./app-network-preview.mjs";
-import { configureLateBound } from "./app-late-bound.mjs";
-import { configureBackgroundAudio, installBackgroundAudioControls } from "./app-background-audio.mjs";
-import { buildBibleTextMessage, closeBibleLowerThirdOutput, purgeApiBibleWorkspace, resolvedBibleStyleDefaults } from "./app-bible-workspace.mjs";
 import {
-  configureOutputHoldBridge, loadOutputHoldPreferencesFromSettings,
+  configureMediaRuntime, hybridSync, refreshPreviewControlsForCurrentMedia, saveMediaFile,
+  setMediaCountdownFromCodes, setMediaCountdownOverlayVisible, setMediaCountdownText,
+  stopLiveAudioPresentation, syncPreviewAudioTrackState, vlCtl,
+} from "./app-media-runtime.mjs";
+import {
+  closeSettingsControls, configureOperatorChrome, handleVolumeChange, installEvents,
+  installIPCHandler, installPreviewEventHandlers, loadOpMode, openMediaFilesDialog,
+  populateDisplaySelect, renderGlobalNavigationState, reportDisplayConflicts, setSBFormMediaPlayer,
+  setupCustomMediaControls,
+} from "./app-operator-chrome.mjs";
+import {
+  advanceQueueAfterMediaWindowClosed, clearCueAfterTake, clearPreviewCue, clearVideoPreviewCueOverlay,
+  configurePresentationPlayback, handleRemoteMediaWindowTimeTick, loadQueueItemIntoControlWindow,
+  loadQueueItemIntoPreviewCue, playCurrentQueueItem, setPreviewCueVideoLocalAudio,
+  slipstreamQueueItemAtIndex, stopPreviewAudioCue, takeQueueItemLive, updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import {
+  configureProjectSession, editProjectBackgroundAudio, flushAutosaveOnClose, markProjectStartupFailed,
+  saveCurrentProjectInStorageMode, scheduleAutosaveProjectState, shouldFlushProjectOnClose,
+} from "./app-project-session.mjs";
+import {
+  applyDroppedMediaPaths, clearMediaQueue, configureScheduleController, hideScheduleSongContextMenu,
+  onClearMediaQueueClick, syncScheduleNoteEditor, trackScheduleOrder,
+} from "./app-schedule-controller.mjs";
+import { installBibleMediaControls } from "./app-workspace-shell.mjs";
+import {
+  audienceTextMessageForSend, configureLiveOutputs, refreshStageNotesForLiveItem,
+  sendAudienceTextMessage, sendCachedStageContent,
+  syncStageContentFromQueueItem, updateClearLiveTextButtonState,
+} from "./app-live-outputs.mjs";
+import {
+  applyBiblePreview, buildBibleTextMessage, clearLiveBibleText, closeBibleLowerThirdOutput,
+  configureBibleWorkspace, currentBibleScheduleOutputSize, ensureBibleLowerThirdOutput,
+  loadBibleEntryIntoEditor, purgeApiBibleWorkspace, resolvedBibleEntryForItem,
+  resolvedBibleStyleDefaults, restoreLiveBibleText, sendBibleLowerThirdTextMessage,
+  sendBibleLowerThirdTextToOutput, sendBibleTextToOutput, syncBibleOperatorPreviewState,
+} from "./app-bible-workspace.mjs";
+import {
+  configurePreviewSurfaces, restorePreviewToLiveOutput, setPreviewStackSurface,
+  syncPreviewStackSurface, syncQueuePreviewMediaElements, updatePreviewEmptyState,
+} from "./app-preview-surfaces.mjs";
+import {
+  normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate, pauseQueuePresentationAtBoundary,
+  revealSchedulePreviewForLibraryPath, setCueStartTime, switchQueueItemLive,
+  syncScheduleAfterBibleFeatureChange,
+} from "./app-queue-playback.mjs";
+import {
+  configureConfidenceMonitor, setConfidenceMonitorActive,
+} from "./app-confidence-monitor.mjs";
+import {
+  configureLogoHold, configureOutputHoldBridge, loadOutputHoldPreferencesFromSettings,
   releaseOutputHoldsAndGoLiveQueueIndex,
 } from "./app-logo-hold.mjs";
-import { configureMediaLibraryWorkspace } from "./app-media-library-workspace.mjs";
-import { hybridSync, setMediaCountdownFromCodes, setMediaCountdownOverlayVisible } from "./app-media-runtime.mjs";
-import { installEvents, installIPCHandler, loadOpMode, renderGlobalNavigationState } from "./app-operator-chrome.mjs";
-import { handleRemoteMediaWindowTimeTick } from "./app-presentation-playback.mjs";
-import { loadActiveThemeFromSettings } from "./app-presentation-theme.mjs";
-import { suppressPreviewForwarding } from "./app-preview-playback.mjs";
 import {
-  flushAutosaveOnClose, markProjectStartupFailed, shouldFlushProjectOnClose,
-} from "./app-project-session.mjs";
+  configureQueueUndo, discardQueueClearUndoSnapshot, finalizeQueueClearAfterAudienceClose,
+  queueClearUndoSnapshot,
+} from "./app-queue-undo.mjs";
+import { configureNetworkPreview } from "./app-network-preview.mjs";
+import { configureBackgroundAudio, installBackgroundAudioControls } from "./app-background-audio.mjs";
+import { configureMediaLibraryWorkspace } from "./app-media-library-workspace.mjs";
+import { loadActiveThemeFromSettings } from "./app-presentation-theme.mjs";
+import { configurePreviewPlayback, suppressPreviewForwarding } from "./app-preview-playback.mjs";
 import {
   currentLiveQueueItem, isQueueItemAudio, isQueueItemBible, isQueueItemImage, isQueueItemPptx,
   isQueueItemSong, mediaPathMatchesCurrentLiveMedia,
 } from "./app-queue-items.mjs";
-import { findQueueIndexByPath, normalizedQueueItemCueStartTime, queueIndexIsLiveForDisplay, revealSchedulePreviewForLibraryPath } from "./app-queue-playback.mjs";
-import { discardQueueClearUndoSnapshot, queueClearUndoSnapshot } from "./app-queue-undo.mjs";
 import {
   attachElectronBridge, getPathForFile, invoke, on, send, timeRemaining, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
@@ -68,28 +99,27 @@ import { mediaFile, previewAudio, previewCueVideo, video, setPreviewState } from
 import {
   mediaQueue,
 } from "./app-schedule-state.mjs";
-import { applyDroppedMediaPaths } from "./app-schedule-controller.mjs";
-import { refreshSongFolders, refreshSongsBrowser } from "./app-song-slides-workspace.mjs";
+import {
+  clearSongShowNowPresentation, configureSongSlidesWorkspace, loadDeckQueueItemIntoWorkspace,
+  loadSongItemIntoWorkspace, markSongShowNowPresentation, refreshSongFolders, refreshSongsBrowser,
+  sendSongTextToOutput, syncSongOperatorPreviewState,
+} from "./app-song-slides-workspace.mjs";
 import { isImg } from "./app-media-kind.mjs";
 import { showMediaWorkspace, configureWorkspaceVisibility } from "./app-workspace-visibility.mjs";
 import { configureScheduleView } from "./app-schedule-view.mjs";
 import { configureOperatorRefresh } from "./app-operator-refresh.mjs";
-import { editProjectBackgroundAudio } from "./app-project-session.mjs";
-import { configurePreviewHooks } from "./app-preview-hooks.mjs";
-import * as mediaRuntime from "./app-media-runtime.mjs";
-import * as networkPreview from "./app-network-preview.mjs";
-import * as presentationPlayback from "./app-presentation-playback.mjs";
-import * as previewController from "./app-preview-controller.mjs";
-import * as queuePlayback from "./app-queue-playback.mjs";
-import * as scheduleController from "./app-schedule-controller.mjs";
-import * as workspaceShell from "./app-workspace-shell.mjs";
-import { updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
-import { syncMediaLoopState } from "./app-media-loop.mjs";
-import { syncBibleOperatorPreviewState } from "./app-bible-workspace.mjs";
-import { syncSongOperatorPreviewState } from "./app-song-slides-workspace.mjs";
+import { cancelPendingPptxPreviewLoad, configurePreviewController } from "./app-preview-controller.mjs";
+import { configureMediaLoop, refreshMissingFlagsAndWarn } from "./app-media-loop.mjs";
 import { bibleDesignerState } from "./app-bible-state.mjs";
 import { navigationState } from "./app-navigation-state.mjs";
-import { isLocalAppWindowPresentationActive, setMediaCountdownText, currentPreviewCue, isAudioPreviewCueActive, isVideoPreviewCueActive, isQueuePresentationActive, queueItemForPath } from "./app-late-bound.mjs";
+import { syncMediaLoopState } from "./app-loop-state.mjs";
+import { isLocalAppWindowPresentationActive } from "./app-media-queries.mjs";
+import {
+  currentPreviewCue, findQueueIndexByPath, isAudioPreviewCueActive, isQueuePresentationActive,
+  isVideoPreviewCueActive, normalizedQueueItemCueStartTime, queueIndexIsLiveForDisplay,
+  queueItemForPath,
+} from "./app-queue-queries.mjs";
+import * as workspaceShell from "./app-workspace-shell.mjs";
 
 navigationState.subscribe(renderGlobalNavigationState);
 
@@ -147,133 +177,74 @@ configureBibleScriptureRender({
 });
 
 function configureRenderer() {
-  configureLateBound({
-    createMediaWindow: lbMediaRuntime.createMediaWindow,
-    isLocalAppWindowPresentationActive: lbMediaRuntime.isLocalAppWindowPresentationActive,
-    saveMediaFile: lbMediaRuntime.saveMediaFile,
-    refreshPreviewControlsForCurrentMedia: lbMediaRuntime.refreshPreviewControlsForCurrentMedia,
-    syncPreviewAudioTrackState: lbMediaRuntime.syncPreviewAudioTrackState,
-    vlCtl: lbMediaRuntime.vlCtl,
-    waitForMediaElementBuffer: lbMediaRuntime.waitForMediaElementBuffer,
-    stopLiveAudioPresentation: lbMediaRuntime.stopLiveAudioPresentation,
-    setMediaCountdownText: lbMediaRuntime.setMediaCountdownText,
-    syncPreviewMediaAfterPresentationStateChange: lbMediaRuntime.syncPreviewMediaAfterPresentationStateChange,
-    setPrePathname: lbMediaRuntime.setPrePathname,
-    populateDisplaySelect: lbOperatorChrome.populateDisplaySelect,
-    handleVolumeChange: lbOperatorChrome.handleVolumeChange,
-    reportDisplayConflicts: lbOperatorChrome.reportDisplayConflicts,
-    closeSettingsControls: lbOperatorChrome.closeSettingsControls,
-    consumePendingCueVolume: lbOperatorChrome.consumePendingCueVolume,
-    setMasterPauseState: lbOperatorChrome.setMasterPauseState,
-    setupCustomMediaControls: lbOperatorChrome.setupCustomMediaControls,
-    syncGtkSliderToCueState: lbOperatorChrome.syncGtkSliderToCueState,
-    setSBFormMediaPlayer: lbOperatorChrome.setSBFormMediaPlayer,
-    selectNavigationForQueueItem: lbOperatorChrome.selectNavigationForQueueItem,
-    openMediaFilesDialog: lbOperatorChrome.openMediaFilesDialog,
-    installPreviewEventHandlers: lbOperatorChrome.installPreviewEventHandlers,
-    clearPreviewCue: lbPresentationPlayback.clearPreviewCue,
-    currentPreviewCue: lbPresentationPlayback.currentPreviewCue,
-    loadQueueItemIntoControlWindow: lbPresentationPlayback.loadQueueItemIntoControlWindow,
-    loadQueueItemIntoPreviewCue: lbPresentationPlayback.loadQueueItemIntoPreviewCue,
-    updatePreviewCueUI: lbPresentationPlayback.updatePreviewCueUI,
-    isAudioPreviewCueActive: lbPresentationPlayback.isAudioPreviewCueActive,
-    isVideoPreviewCueActive: lbPresentationPlayback.isVideoPreviewCueActive,
-    slipstreamQueueItemAtIndex: lbPresentationPlayback.slipstreamQueueItemAtIndex,
-    advanceQueueAfterMediaWindowClosed: lbPresentationPlayback.advanceQueueAfterMediaWindowClosed,
-    beginLiveMediaWindowEpoch: lbPresentationPlayback.beginLiveMediaWindowEpoch,
-    clearCueAfterTake: lbPresentationPlayback.clearCueAfterTake,
-    clearVideoPreviewCueOverlay: lbPresentationPlayback.clearVideoPreviewCueOverlay,
-    playCurrentQueueItem: lbPresentationPlayback.playCurrentQueueItem,
-    setPreviewCueVideoLocalAudio: lbPresentationPlayback.setPreviewCueVideoLocalAudio,
-    stopPreviewAudioCue: lbPresentationPlayback.stopPreviewAudioCue,
-    takeQueueItemLive: lbPresentationPlayback.takeQueueItemLive,
-    updatePlayButtonOnMediaWindow: lbPresentationPlayback.updatePlayButtonOnMediaWindow,
-    saveCurrentProjectInStorageMode: lbProjectSession.saveCurrentProjectInStorageMode,
-    scheduleAutosaveProjectState: lbProjectSession.scheduleAutosaveProjectState,
-    acknowledgePreflightWarningForItem: lbProjectSession.acknowledgePreflightWarningForItem,
-    getCurrentProjectGuid: lbProjectSession.getCurrentProjectGuid,
-    getCurrentProjectPath: lbProjectSession.getCurrentProjectPath,
-    queueItemCanKeepOldMediaVersion: lbProjectSession.queueItemCanKeepOldMediaVersion,
-    queueItemLiveSource: lbProjectSession.queueItemLiveSource,
-    queueItemNeedsDefaultSnapshotPin: lbProjectSession.queueItemNeedsDefaultSnapshotPin,
-    queueItemPreflightCheckPayload: lbProjectSession.queueItemPreflightCheckPayload,
-    relinkMissingFilesDialog: lbProjectSession.relinkMissingFilesDialog,
-    stampBaselineForQueueItems: lbProjectSession.stampBaselineForQueueItems,
-    hideScheduleSongContextMenu: lbScheduleController.hideScheduleSongContextMenu,
-    nextPlayableQueueItemStageText: lbScheduleController.nextPlayableQueueItemStageText,
-    onClearMediaQueueClick: lbScheduleController.onClearMediaQueueClick,
-    getQueueDropIndicator: lbScheduleController.getQueueDropIndicator,
-    queueInsertionIndexAfterSelection: lbScheduleController.queueInsertionIndexAfterSelection,
-    resolveQueueInsertionPoint: lbScheduleController.resolveQueueInsertionPoint,
-    revealNewQueueEntries: lbScheduleController.revealNewQueueEntries,
-    clearMediaQueue: lbScheduleController.clearMediaQueue,
-    captureQueueInsertionPointAfterSelection: lbScheduleController.captureQueueInsertionPointAfterSelection,
-    markAudiencePreviewTextSelection: lbWorkspaceShell.markAudiencePreviewTextSelection,
-    installBibleMediaControls: lbWorkspaceShell.installBibleMediaControls,
-    markSongAudiencePreviewSelection: lbWorkspaceShell.markSongAudiencePreviewSelection,
-    getCurrentAlertsSnapshot: lbLiveOutputs.getCurrentAlertsSnapshot,
-    audienceTextMessageForSend: lbLiveOutputs.audienceTextMessageForSend,
-    clearTextFromPresentationMessage: lbLiveOutputs.clearTextFromPresentationMessage,
-    discardUnclaimedLowerThirdWindow: lbLiveOutputs.discardUnclaimedLowerThirdWindow,
-    hasAudienceOutputSelected: lbLiveOutputs.hasAudienceOutputSelected,
-    hasLiveAudienceTextPresentation: lbLiveOutputs.hasLiveAudienceTextPresentation,
-    hasLowerThirdOutputSelected: lbLiveOutputs.hasLowerThirdOutputSelected,
-    isBibleLowerThirdFeatureEnabled: lbLiveOutputs.isBibleLowerThirdFeatureEnabled,
-    selectedDisplayValueFromSelect: lbLiveOutputs.selectedDisplayValueFromSelect,
-    sendAudienceTextMessage: lbLiveOutputs.sendAudienceTextMessage,
-    themeLowerThirdMessageIfApplied: lbLiveOutputs.themeLowerThirdMessageIfApplied,
-    applyBiblePreview: lbBibleWorkspace.applyBiblePreview,
-    clearLiveBibleText: lbBibleWorkspace.clearLiveBibleText,
-    currentBibleScheduleOutputSize: lbBibleWorkspace.currentBibleScheduleOutputSize,
-    ensureBibleLowerThirdOutput: lbBibleWorkspace.ensureBibleLowerThirdOutput,
-    resolvedBibleEntryForItem: lbBibleWorkspace.resolvedBibleEntryForItem,
-    restoreLiveBibleText: lbBibleWorkspace.restoreLiveBibleText,
-    sendBibleLowerThirdTextMessage: lbBibleWorkspace.sendBibleLowerThirdTextMessage,
-    sendBibleLowerThirdTextToOutput: lbBibleWorkspace.sendBibleLowerThirdTextToOutput,
-    setBibleLowerThirdLiveCueKey: lbBibleWorkspace.setBibleLowerThirdLiveCueKey,
-    bibleQueueItemDisplayNames: lbBibleWorkspace.bibleQueueItemDisplayNames,
-    currentPreviewSourcePath: lbPreviewSurfaces.currentPreviewSourcePath,
-    applyVideoPoster: lbPreviewSurfaces.applyVideoPoster,
-    clearVideoPoster: lbPreviewSurfaces.clearVideoPoster,
-    currentQueuePreviewItem: lbPreviewSurfaces.currentQueuePreviewItem,
-    previewElementSourceMatchesMediaFile: lbPreviewSurfaces.previewElementSourceMatchesMediaFile,
-    queueItemOwnsControlPreview: lbPreviewSurfaces.queueItemOwnsControlPreview,
-    syncQueuePreviewMediaElements: lbPreviewSurfaces.syncQueuePreviewMediaElements,
-    restorePreviewToLiveOutput: lbPreviewSurfaces.restorePreviewToLiveOutput,
-    setPreviewStackSurface: lbPreviewSurfaces.setPreviewStackSurface,
-    syncPreviewStackSurface: lbPreviewSurfaces.syncPreviewStackSurface,
-    beginSchedulePreviewChange: lbPreviewSurfaces.beginSchedulePreviewChange,
-    isQueuePresentationActive: lbQueuePlayback.isQueuePresentationActive,
-    queueItemCueStartTime: lbQueuePlayback.queueItemCueStartTime,
-    queueItemForPath: lbQueuePlayback.queueItemForPath,
-    getConfidenceMonitorElement: lbConfidenceMonitor.getConfidenceMonitorElement,
-    setConfidenceMonitorActive: lbConfidenceMonitor.setConfidenceMonitorActive,
-    clearLogoHoldFlags: lbLogoHold.clearLogoHoldFlags,
-    prepareQueueItemUnderLogoHold: lbLogoHold.prepareQueueItemUnderLogoHold,
-    finalizeQueueClearAfterAudienceClose: lbQueueUndo.finalizeQueueClearAfterAudienceClose,
-    networkPreviewMirrorLiveEdgeMatches: lbNetworkPreview.networkPreviewMirrorLiveEdgeMatches,
-    networkPreviewSourceHidesScrubber: lbNetworkPreview.networkPreviewSourceHidesScrubber,
-    getNetworkPreviewTransportState: lbNetworkPreview.getNetworkPreviewTransportState,
-    networkPreviewUsesRendererCapture: lbNetworkPreview.networkPreviewUsesRendererCapture,
+  configureScheduleView({
+    refreshStageNotesForLiveItem, syncScheduleNoteEditor, trackScheduleOrder, updatePreviewCueUI,
+    updatePreviewEmptyState,
   });
+  configurePreviewPlayback({
+    cancelPendingPptxPreviewLoad, refreshPreviewControlsForCurrentMedia,
+  });
+  configureMediaRuntime({
+    advanceQueueAfterMediaWindowClosed, clearCueAfterTake, clearSongShowNowPresentation,
+    clearVideoPreviewCueOverlay, closeBibleLowerThirdOutput, handleVolumeChange,
+    markSongShowNowPresentation, normalizeLiveEdgeQueueItemsForSources, onClearMediaQueueClick,
+    pauseQueuePresentationAtBoundary, playCurrentQueueItem, resolvedBibleEntryForItem,
+    scheduleAutosaveProjectState, sendBibleTextToOutput, sendSongTextToOutput, setupCustomMediaControls,
+    syncQueuePreviewMediaElements, syncStageContentFromQueueItem, updateClearLiveTextButtonState,
+    updatePreviewCueUI,
+  });
+  configurePreviewSurfaces({
+    clearVideoPreviewCueOverlay, loadBibleEntryIntoEditor, loadDeckQueueItemIntoWorkspace,
+    loadQueueItemIntoControlWindow, loadSongItemIntoWorkspace, openMediaFilesDialog,
+    resolvedBibleEntryForItem, stopPreviewAudioCue, updatePreviewCueUI,
+  });
+  configurePreviewController({
+    clearVideoPreviewCueOverlay, refreshStageNotesForLiveItem, restorePreviewToLiveOutput,
+    scheduleAutosaveProjectState, sendCachedStageContent, setPreviewStackSurface,
+    stopLiveAudioPresentation, stopPreviewAudioCue, syncPreviewAudioTrackState,
+    syncPreviewStackSurface,
+  });
+  configureNetworkPreview({
+    normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate,
+    refreshPreviewControlsForCurrentMedia, saveMediaFile, setConfidenceMonitorActive,
+    setPreviewCueVideoLocalAudio, setSBFormMediaPlayer, setupCustomMediaControls,
+    syncPreviewAudioTrackState, vlCtl,
+  });
+  configureConfidenceMonitor({
+    handleVolumeChange, populateDisplaySelect, reportDisplayConflicts,
+  });
+  configureBibleWorkspace({
+    clearPreviewCue, hideScheduleSongContextMenu, loadQueueItemIntoControlWindow,
+    loadQueueItemIntoPreviewCue, populateDisplaySelect, saveCurrentProjectInStorageMode,
+    scheduleAutosaveProjectState, switchQueueItemLive, updatePreviewCueUI,
+  });
+  configureSongSlidesWorkspace({
+    audienceTextMessageForSend, sendAudienceTextMessage, sendBibleLowerThirdTextMessage,
+  });
+  configureLiveOutputs({
+    applyBiblePreview, clearLiveBibleText, closeSettingsControls, currentBibleScheduleOutputSize,
+    ensureBibleLowerThirdOutput, resolvedBibleEntryForItem, restoreLiveBibleText,
+    sendBibleLowerThirdTextMessage, sendBibleLowerThirdTextToOutput,
+    syncScheduleAfterBibleFeatureChange,
+  });
+  configureLogoHold({
+    loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive, updatePreviewCueUI,
+  });
+  configureMediaLoop({
+    loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex,
+  });
+  configureProjectSession({
+    installPreviewEventHandlers, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
+    refreshMissingFlagsAndWarn, setSBFormMediaPlayer, updatePreviewCueUI,
+  });
+  configureScheduleController({ setSBFormMediaPlayer });
+  configureQueueUndo({ clearMediaQueue });
+  configurePresentationPlayback({
+    finalizeQueueClearAfterAudienceClose, normalizeLiveEdgeQueueItemsForSources,
+    pauseQueuePresentationAtBoundary, setCueStartTime, setupCustomMediaControls,
+  });
+  configureOperatorChrome({ installBibleMediaControls });
   configureBackgroundAudio({ editProjectBackgroundAudio });
-  configurePreviewHooks({
-    refreshPreviewControlsForCurrentMedia: mediaRuntime.refreshPreviewControlsForCurrentMedia,
-    waitForMediaElementBuffer: mediaRuntime.waitForMediaElementBuffer,
-    waitForMediaElementSource: mediaRuntime.waitForMediaElementSource,
-    isNetworkVideoPreviewCueActive: networkPreview.isNetworkVideoPreviewCueActive,
-    networkPreviewUsesRendererCapture: networkPreview.networkPreviewUsesRendererCapture,
-    isAudioPreviewCueActive: presentationPlayback.isAudioPreviewCueActive,
-    isVideoPreviewCueActive: presentationPlayback.isVideoPreviewCueActive,
-    cancelPendingPptxPreviewLoad: previewController.cancelPendingPptxPreviewLoad,
-    activePresentationOwnsPreviewAudio: queuePlayback.activePresentationOwnsPreviewAudio,
-    isPreparingSeparateCue: queuePlayback.isPreparingSeparateCue,
-    mediaSourcesMatch: queuePlayback.mediaSourcesMatch,
-    normalizedQueueItemCueStartTime: queuePlayback.normalizedQueueItemCueStartTime,
-    queueItemCueStartTime: queuePlayback.queueItemCueStartTime,
-    queueItemSupportsCueStartTime: queuePlayback.queueItemSupportsCueStartTime,
-  });
-  configureScheduleView(scheduleController);
   configureWorkspaceVisibility(workspaceShell);
   configureOperatorRefresh({
     setMediaCountdownText,

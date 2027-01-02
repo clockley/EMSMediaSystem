@@ -282,12 +282,13 @@ test("the audience renderer cannot let song blocks override Scripture body text"
   );
 });
 
+const bibleQueue = await readFile(new URL("../src/control-window/app-bible-queue.mjs", import.meta.url), "utf8");
 test("the renderer keeps no Bible metadata cache", () => {
   assert.doesNotMatch(bibleWorkspace, /bibleBookAbbreviationCache/);
   const displayName = functionSource(
-    bibleWorkspace,
+    bibleQueue,
     "function bibleQueueItemDisplayNames",
-    "function isBiblePresentationActive",
+    "function referenceForBibleVerseNumbers",
   );
   assert.match(displayName, /bible\.bookAbbreviation/);
   assert.doesNotMatch(displayName, /getBookMetadata|new Map/);
@@ -303,7 +304,7 @@ test("scheduled Scripture uses the row's verse and human-readable translation in
     "parseBibleQueuePath", "bibleQueueItemDisplayNames", "referenceForBibleVerseNumbers",
     "bibleSelectedVersesForEntry", "normalizedProjectBibleSelectedVerses",
   ]) {
-    vm.runInContext(bibleWorkspace.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
+    vm.runInContext(bibleQueue.match(new RegExp(`^function ${name}\\([\\s\\S]*?^}`, "m"))[0], context);
   }
   const labels = item => ({ ...context.bibleQueueItemDisplayNames(item) });
   const version = "apibible.a556c5305ee15c3f-01";

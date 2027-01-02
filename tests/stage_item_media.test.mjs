@@ -15,6 +15,7 @@ const [
   main,
   css,
   liveOutputs,
+  queueQueries,
   previewController,
   mediaLibrary,
   projectSession,
@@ -27,6 +28,7 @@ const [
   readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/main.css", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-live-outputs.mjs", import.meta.url), "utf8"),
+  readFile(new URL("../src/control-window/app-queue-queries.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-preview-controller.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8"),
@@ -167,8 +169,8 @@ test("live PowerPoint sends the following rendered slide, then the next cue", ()
   assert.match(previewController, /const nextIsItem = !hasNextSlide && Boolean\(nextItemText\)/);
   assert.match(previewController, /nextPptxSlideIndex: hasNextSlide \? slideIndex \+ 1 : null/);
   assert.match(previewController, /currentMediaSourcePath: activeResolvedMediaFile \|\| livePptxPath/);
-  assert.match(liveOutputs, /pptxSlideIndex: nextPptxSlideIndex,/);
-  assert.match(liveOutputs, /nextMedia: stageContentCache\.nextMedia \|\| null/);
+  assert.match(queueQueries, /pptxSlideIndex: nextPptxSlideIndex,/);
+  assert.match(queueQueries, /nextMedia: stageContentCache\.nextMedia \|\| null/);
 });
 
 test("stage media previews resolve pinned snapshots before reading files", () => {
@@ -179,7 +181,7 @@ test("stage media previews resolve pinned snapshots before reading files", () =>
 
 test("project changes clear stale stage content before auto-start", () => {
   const reset = projectSession.indexOf("await resetStageContentForProjectChange(nextStageProfile)");
-  const activate = projectSession.indexOf("currentProjectPath = nextProjectPath", reset);
+  const activate = projectSession.indexOf("setCurrentProjectPath(nextProjectPath)", reset);
   assert.ok(reset >= 0 && activate > reset);
   assert.match(liveOutputs, /async function resetStageContentForProjectChange\(profile = "current-next"\)/);
   assert.match(liveOutputs, /await sendStageLayer\("widgets", \{\}, "layer\.clear"\)/);

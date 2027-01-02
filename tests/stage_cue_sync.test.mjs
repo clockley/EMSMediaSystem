@@ -7,7 +7,7 @@ import { mergeStageNotes } from "../src/shared/schedule-item-notes.mjs";
 import { createOutputCommand } from "../src/shared/output-compositor.mjs";
 
 const sources = await Promise.all([
-  "app-live-outputs.mjs", "app-preview-controller.mjs",
+  "app-live-outputs.mjs", "app-preview-controller.mjs", "app-queue-queries.mjs",
 ].map((name) => readFile(new URL(`../src/control-window/${name}`, import.meta.url), "utf8")));
 
 function productionFunction(name) {

@@ -11,6 +11,10 @@ function installOwnerAccessors(context) {
   field("fileEnded", "setFileEnded");
   field("prePathname", "setPrePathname");
   field("masterPauseState", "setMasterPauseState");
+  field("gtkUpdateVolIcon", "setGtkUpdateVolIcon");
+  field("currentProjectGuid", "setCurrentProjectGuid", "getCurrentProjectGuid");
+  field("currentProjectPath", "setCurrentProjectPath", "getCurrentProjectPath");
+  field("currentProjectStorageMode", "setCurrentProjectStorageMode");
   field("desiredProjectionPreviewPlayback", "setDesiredProjectionPreviewPlayback");
   field("latestExplicitProjectionPauseState", "setLatestExplicitProjectionPauseState");
   field("lastStageCountdownSecond", "setLastStageCountdownSecond", "getLastStageCountdownSecond");

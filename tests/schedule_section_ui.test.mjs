@@ -8,9 +8,10 @@ import {
   ungroupScheduleSectionMembers,
 } from "../src/shared/schedule-item-availability.mjs";
 
+const scheduleView = await readFile(new URL("../src/control-window/app-schedule-view.mjs", import.meta.url), "utf8");
 test("schedule sections render as compact native hierarchy rows", async () => {
   const source = await readFile(
-    new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url),
+    new URL("../src/control-window/app-schedule-view.mjs", import.meta.url),
     "utf8",
   );
   const css = await readFile(new URL("../src/main.css", import.meta.url), "utf8");
@@ -73,7 +74,7 @@ test("schedule section options are discoverable without a context click", async 
   assert.match(source, /title: "Add Group"/);
   assert.match(source, /title: "Rename Group"/);
   assert.match(source, />Remove Group<\/button>/);
-  assert.match(source, /Move out of group/);
+  assert.match(scheduleView, /Move out of group/);
 });
 
 test("schedule group wording is user-facing while section identifiers stay internal", async () => {
@@ -88,16 +89,16 @@ test("schedule group wording is user-facing while section identifiers stay inter
 
   assert.match(template, /aria-label="Add schedule group"/);
   assert.match(template, /<span>Group<\/span>/);
-  assert.match(source, /const DEFAULT_SCHEDULE_SECTION_NAME = DEFAULT_SCHEDULE_GROUP_NAME/);
+  assert.match(scheduleView, /const DEFAULT_SCHEDULE_SECTION_NAME = DEFAULT_SCHEDULE_GROUP_NAME/);
   assert.match(source, /function createScheduleSectionEntry/);
   assert.match(source, /type: "section"/);
-  assert.match(source, /data-queue-section-toggle/);
+  assert.match(scheduleView, /data-queue-section-toggle/);
 });
 
 test("default group name has a single shared definition", async () => {
   assert.equal(DEFAULT_SCHEDULE_GROUP_NAME, "New Group");
   const files = [
-    "../src/control-window/app-schedule-controller.mjs",
+    "../src/control-window/app-schedule-view.mjs",
     "../src/control-window/app-project-session.mjs",
     "../src/main-process/emproj.mjs",
   ];
@@ -191,9 +192,9 @@ test("schedule drag and drop uses section-aware insertion boundaries", async () 
   assert.match(source, /function queueDropPlacementFromEvent\(/);
   assert.match(source, /scheduleDropPlacementForTarget\(mediaQueue, idx/);
   assert.match(source, /scheduleSectionBlockDropPlacement\(mediaQueue, idx/);
-  assert.match(source, /scheduleInsertionIndexAfterItem\(mediaQueue, selectedIndex\)/);
+  assert.match(scheduleView, /scheduleInsertionIndexAfterItem\(mediaQueue, selectedIndex\)/);
   assert.match(source, /reorderScheduleItemsAtInsertion\(/);
-  assert.match(source, /to end of “\$\{sectionName\}”/);
+  assert.match(scheduleView, /to end of “\$\{sectionName\}”/);
   assert.match(source, /sectionBlock: isQueueItemSection\(mediaQueue\[queueDragFromIndex\]\)/);
   assert.match(source, /allowBeforeSection: !isQueueItemSection\(mediaQueue\[queueDragFromIndex\]\)/);
   assert.match(source, /destinationGroupId: scheduleGroupIdForDropPlacement\(placement\)/);

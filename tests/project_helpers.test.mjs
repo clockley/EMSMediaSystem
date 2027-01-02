@@ -1,3 +1,4 @@
+import { normalizedProjectBibleSelectedVerses } from "../src/control-window/app-bible-queue.mjs";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -121,6 +122,7 @@ for (const packMedia of [false, true]) {
     };
     const workspace = await readFile(new URL("../src/control-window/app-bible-workspace.mjs", import.meta.url), "utf8");
     const state = vm.createContext({
+      normalizedProjectBibleSelectedVerses,
       scriptureCueStyle, bibleVersionValue: x => x, normalizeScriptureReference: x => x,
       resolvedBibleStyleDefaults: () => ({ lowerThirdFontSize: 60, lowerThirdBarBackgroundPath: backdrop }),
     });

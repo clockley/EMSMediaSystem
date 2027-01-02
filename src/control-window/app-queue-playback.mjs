@@ -15,164 +15,56 @@ You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-import { getHostnameOrBasename } from "../shared/app-controls-utils.mjs";
-import {
-  clampQueueStartTime, formatCueTime, isNonVideoPresentationPath,
-} from "../shared/app-media-utils.mjs";
+import { clampQueueStartTime } from "../shared/app-media-utils.mjs";
 import { isAnyAudienceHoldActive, isAudienceLogoHoldActive } from "../shared/app-output-hold.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
-import { scheduleSectionIndexForInsertion } from "../shared/schedule-item-availability.mjs";
 import { hideMediaLibraryWorkspaceForSchedulePreview } from "./app-media-library-workspace.mjs";
 import {
-  ensurePendingMediaUpdateApproved, loopEnabledForLiveMedia, recheckMissingItemForTake,
-  refreshMissingFlagsAndWarn, scheduleMediaWatchSync, syncMediaLoopState,
+  ensurePendingMediaUpdateApproved, recheckMissingItemForTake, refreshMissingFlagsAndWarn,
 } from "./app-media-loop.mjs";
 import {
-  clearPreviewSeekForItem, isCurrentPreviewLoad, isLivePreviewMirrorInternallyMuted,
-  nextPreviewLoadToken, presentationStartTimeForQueueItem, previewMediaForQueueItem, seekMedia,
+  clearPreviewSeekForItem, isCurrentPreviewLoad, nextPreviewLoadToken, previewMediaForQueueItem,
+  seekMedia, setMasterPauseState, syncGtkSliderToCueState,
 } from "./app-preview-playback.mjs";
 import {
-  currentLiveQueueItem, firstPlayableQueueIndex, isQueueItemAudio, isQueueItemBible,
-  isQueueItemDeck, isQueueItemImage, isQueueItemPptx, isQueueItemSong, isQueueItemVideo,
-  isScheduleItemCurrentlyPlayable, nextPlayableQueueIndexAfter, normalizeMediaPathForCompare,
-  previousPlayableQueueIndexBefore, queueIndexInRange,
+  isQueueItemBible, isQueueItemDeck, isQueueItemSong, isScheduleItemCurrentlyPlayable,
+  nextPlayableQueueIndexAfter, normalizeMediaPathForCompare, previousPlayableQueueIndexBefore,
+  queueIndexInRange,
 } from "./app-queue-items.mjs";
-import { prewarmScheduleMediaPaths } from "./app-renderer-bridge.mjs";
-import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
-import { currentMode, setChromeState } from "./app-chrome-state.mjs";
-import { bibleLowerThirdOutputActive, bibleShowNowModeActive, liveTextTitle, songShowNowModeActive } from "./app-output-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, activeResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
-import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, queueInsertionSelectionExplicit, selectedQueueAnchorIndex, insertScheduleItems, setScheduleState } from "./app-schedule-state.mjs";
-import { isImg, isLiveStream } from "./app-media-kind.mjs";
-import { renderQueue, selectedQueueIndexForDisplay, selectedQueueItems, updateQueueSelectionVisual } from "./app-schedule-view.mjs";
+import { isActiveMediaWindow, setPlaybackState } from "./app-playback-state.mjs";
+import { setPreviewState } from "./app-preview-state.mjs";
+import {
+  bibleUiEnabled, currentQueueIndex, mediaQueue, previewCueIndex, selectedQueueAnchorIndex,
+  setScheduleState,
+} from "./app-schedule-state.mjs";
+import {
+  renderQueue, setSelectedQueueAnchor, updateQueueItemCueStartDisplay, updateQueueSelectionVisual,
+} from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace } from "./app-workspace-visibility.mjs";
-import { matchYouTubeNetworkUrl } from "./app-network-preview-helpers.mjs";
-import { isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewMediaAfterPresentationStateChange, setPrePathname, setMasterPauseState, syncGtkSliderToCueState, clearPreviewCue, clearVideoPreviewCueOverlay, currentPreviewCue, isVideoPreviewCueActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, stopPreviewAudioCue, takeQueueItemLive, updatePlayButtonOnMediaWindow, updatePreviewCueUI, scheduleAutosaveProjectState, getQueueDropIndicator, queueInsertionIndexAfterSelection, resolveQueueInsertionPoint, revealNewQueueEntries, bibleQueueItemDisplayNames, beginSchedulePreviewChange, restorePreviewToLiveOutput, syncPreviewStackSurface, prepareQueueItemUnderLogoHold, networkPreviewMirrorLiveEdgeMatches, networkPreviewSourceHidesScrubber, getNetworkPreviewTransportState, networkPreviewUsesRendererCapture } from "./app-late-bound.mjs";
-
-function queueItemStageLabel(item) {
-  if (!item) return "";
-  return String(
-    isQueueItemBible(item) ? bibleQueueItemDisplayNames(item).label : item.name || "",
-  ).trim();
-}
-
-function isNonVideoPresentationItem(filePath) {
-  return isNonVideoPresentationPath(filePath, isImg);
-}
-
-function isQueueItemAutoAdvanceEnabled(index) {
-  if (index < 0 || index >= mediaQueue.length) return true;
-  return mediaQueue[index]?.autoAdvance !== false;
-}
-
-function shouldAutoTransitionToIndex(nextIndex) {
-  if (!Number.isInteger(nextIndex) || nextIndex < 0 || nextIndex >= mediaQueue.length) {
-    return false;
-  }
-  if (!isScheduleItemCurrentlyPlayable(mediaQueue[nextIndex])) return false;
-  return isQueueItemAutoAdvanceEnabled(nextIndex);
-}
-
-function shouldAdvanceAfterCurrentItemEnds() {
-  if (loopEnabledForLiveMedia()) return false;
-  return shouldAutoTransitionToIndex(nextQueueBoundaryIndex());
-}
-
-function nextQueueBoundaryIndex() {
-  const cue = currentPreviewCue();
-  if (
-    cue &&
-    cue.index !== currentQueueIndex &&
-    isScheduleItemCurrentlyPlayable(cue.item)
-  ) {
-    return cue.index;
-  }
-  return nextPlayableQueueIndexAfter(currentQueueIndex);
-}
-
-function queueItemSupportsCueStartTime(item) {
-  return Boolean(
-    item &&
-      !isQueueItemBible(item) &&
-      !isQueueItemImage(item) &&
-      !isQueueItemPptx(item) &&
-      !queueItemIsLiveEdgeStream(item) &&
-      (isQueueItemAudio(item) || isQueueItemVideo(item) || item.type === "file"),
-  );
-}
-
-function queueItemIsLiveEdgeStream(item) {
-  if (!item) return false;
-  const network = item.networkSource;
-  if (
-    networkPreviewMirrorLiveEdgeMatches(
-      item.path,
-      item.originalPath,
-      item.liveSource?.originalPath,
-    )
-  ) {
-    return true;
-  }
-  if (
-    networkPreviewSourceHidesScrubber(item.path) ||
-    networkPreviewSourceHidesScrubber(item.originalPath) ||
-    networkPreviewSourceHidesScrubber(item.liveSource?.originalPath)
-  ) {
-    return true;
-  }
-  if (network?.kind === "stream" || network?.isLive === true) return true;
-  if (network?.kind === "video" || network?.kind === "audio") return false;
-  if (network && matchYouTubeNetworkUrl(item.path)) return false;
-  return isLiveStream(item.path);
-}
-
-function queueItemCueStartTime(item) {
-  return normalizedQueueItemCueStartTime(item);
-}
-
-function normalizedQueueItemCueStartTime(item, value = item?.cueStartTime) {
-  if (!queueItemSupportsCueStartTime(item)) return 0;
-  const duration =
-    Number.isFinite(item?.duration) && item.duration > 0 ? item.duration : 0;
-  return clampQueueStartTime(value, duration);
-}
-
-function clearUnsupportedQueueItemCueStartTime(item) {
-  if (!item || queueItemSupportsCueStartTime(item)) return false;
-  if (!Number.isFinite(item.cueStartTime) || item.cueStartTime === 0) {
-    item.cueStartTime = 0;
-    return false;
-  }
-  item.cueStartTime = 0;
-  return true;
-}
-
-function validMediaStartTime(value) {
-  return Number.isFinite(value) && value >= 0 ? value : 0;
-}
-
-function mediaSourcesMatch(left, right) {
-  return Boolean(
-    left &&
-      right &&
-      normalizeMediaPathForCompare(left) === normalizeMediaPathForCompare(right),
-  );
-}
-
-function queueItemMatchesAnySource(item, sources) {
-  if (!item || !Array.isArray(sources) || sources.length === 0) return false;
-  const candidates = [
-    item.path,
-    item.originalPath,
-    item.liveSource?.originalPath,
-  ];
-  return candidates.some((candidate) =>
-    sources.some((source) => mediaSourcesMatch(candidate, source)),
-  );
-}
+import { prepareQueueItemUnderLogoHold } from "./app-logo-hold.mjs";
+import { syncMediaLoopState } from "./app-loop-state.mjs";
+import { isLocalAppWindowPresentationActive } from "./app-media-queries.mjs";
+import {
+  saveMediaFile, setMediaCountdownText, setPrePathname, stopLiveAudioPresentation,
+  syncPreviewMediaAfterPresentationStateChange,
+} from "./app-media-runtime.mjs";
+import { scheduleMediaWatchSync } from "./app-media-sources.mjs";
+import {
+  clearPreviewCue, clearVideoPreviewCueOverlay, loadQueueItemIntoControlWindow,
+  loadQueueItemIntoPreviewCue, stopPreviewAudioCue, takeQueueItemLive, updatePlayButtonOnMediaWindow,
+  updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import {
+  beginSchedulePreviewChange, restorePreviewToLiveOutput, syncPreviewStackSurface,
+} from "./app-preview-surfaces.mjs";
+import { scheduleAutosaveProjectState } from "./app-project-session.mjs";
+import {
+  clearUnsupportedQueueItemCueStartTime, isQueuePresentationActive,
+  queueIndexIsCurrentLivePresentation, queueIndexMatchesCurrentLiveOutput, queueItemCueStartTime,
+  queueItemMatchesAnySource, queueItemSupportsCueStartTime,
+} from "./app-queue-queries.mjs";
 
 function normalizeLiveEdgeQueueItemsForSources(...sources) {
   let changed = false;
@@ -194,263 +86,6 @@ function normalizeLiveEdgeQueueItemsForSources(...sources) {
     scheduleAutosaveProjectState();
   }
   return changed;
-}
-
-function queueIndexIsCurrentLivePresentation(index) {
-  return Boolean(
-    index >= 0 &&
-      index < mediaQueue.length &&
-      index === currentQueueIndex &&
-      (isQueuePresentationActive() ||
-        isActiveMediaWindow() ||
-        isLocalAppWindowPresentationActive()),
-  );
-}
-
-function queueIndexMatchesCurrentLiveOutput(index) {
-  if (!isQueuePresentationActive()) return false;
-  if (index < 0 || index >= mediaQueue.length) return false;
-  const item = mediaQueue[index];
-  if (!item?.path || !mediaFile) return false;
-  if (isQueueItemPptx(item) && currentQueueIndex >= 0 && index !== currentQueueIndex) return false;
-  return (
-    normalizeMediaPathForCompare(mediaFile) ===
-    normalizeMediaPathForCompare(item.path)
-  );
-}
-
-function matchingLiveQueueItem() {
-  return queueIndexMatchesCurrentLiveOutput(currentQueueIndex)
-    ? currentLiveQueueItem()
-    : null;
-}
-
-// Best-effort human name for whatever is currently live: the queue item's name
-// (a Bible reference for scripture, otherwise the file name), or the basename of
-// the live media/stream. Returns "" when nothing identifiable is live so callers
-// can fall back to a generic phrase rather than a quoted placeholder.
-function currentLivePresentationLabel() {
-  const liveItem = matchingLiveQueueItem();
-  if (liveItem?.name) return liveItem.name;
-  if (!isQueuePlaying && (songShowNowModeActive || bibleShowNowModeActive) && liveTextTitle) {
-    return liveTextTitle;
-  }
-  if (mediaFile) return getHostnameOrBasename(mediaFile);
-  return "";
-}
-
-function findQueueIndexByPath(filePath) {
-  const normalized = normalizeMediaPathForCompare(filePath);
-  if (!normalized) return -1;
-  return mediaQueue.findIndex(
-    (item) => normalizeMediaPathForCompare(item.path) === normalized,
-  );
-}
-
-function queueItemForPath(filePath) {
-  const index = findQueueIndexByPath(filePath);
-  return index >= 0 ? mediaQueue[index] : null;
-}
-
-function queueStartIndexForPresent() {
-  const cue = currentPreviewCue();
-  if (cue && isScheduleItemCurrentlyPlayable(cue.item)) {
-    return cue.index;
-  }
-  if (
-    currentQueueIndex >= 0 &&
-    currentQueueIndex < mediaQueue.length &&
-    isScheduleItemCurrentlyPlayable(mediaQueue[currentQueueIndex])
-  ) {
-    return currentQueueIndex;
-  }
-  if (currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length) {
-    const afterCurrent = nextPlayableQueueIndexAfter(currentQueueIndex);
-    if (afterCurrent >= 0) return afterCurrent;
-  }
-  const firstPlayable = firstPlayableQueueIndex();
-  return firstPlayable;
-}
-
-function liveTakeTarget() {
-  let index = previewCueIndex;
-  if (isAnyAudienceHoldActive() && isActiveMediaWindow()) {
-    const selected = selectedQueueIndexForDisplay();
-    if (isScheduleItemCurrentlyPlayable(mediaQueue[selected])) index = selected;
-  }
-  const item = mediaQueue[index];
-  if (!item || !isScheduleItemCurrentlyPlayable(item)) return null;
-  return { item, index, startTime: presentationStartTimeForQueueItem(index) };
-}
-
-function currentCueEditableQueueIndex() {
-  const explicitCue = currentPreviewCue();
-  if (explicitCue && queueItemSupportsCueStartTime(explicitCue.item)) {
-    return explicitCue.index;
-  }
-
-  // Before pressing Present, the selected/previewed queue item is still
-  // allowed to receive a cue start time. This lets the operator prep the
-  // queue before going live.
-  if (
-    currentMode === MEDIAPLAYER &&
-    !isQueuePresentationActive() &&
-    currentQueueIndex >= 0 &&
-    currentQueueIndex < mediaQueue.length &&
-    queueItemSupportsCueStartTime(mediaQueue[currentQueueIndex])
-  ) {
-    return currentQueueIndex;
-  }
-
-  return -1;
-}
-
-/**
- * Fallback "next up" when the operator has not explicitly cued anything.
- *
- * Without this, the Presentation status card said "No item cued" forever
- * once a show was running — even after the operator added five more files
- * to the queue. The status card is the operator's single source of truth
- * for "what plays after this"; if it lies, they reach for the queue list
- * to double-check every time they add a file.
- *
- * Rules:
- *   - If something is actively playing, the implicit next is the item
- *     directly after `currentQueueIndex`.
- *   - If nothing is playing yet, the implicit next is the Take Live selection.
- *   - Returns null at the end of the queue or when empty.
- *
- * Returned shape mirrors {@link currentPreviewCue} so callers can treat
- * the two interchangeably for label rendering.
- */
-function currentImplicitNextItem() {
-  if (mediaQueue.length === 0) return null;
-  let nextIdx = -1;
-  if (!isQueuePresentationActive()) nextIdx = queueStartIndexForPresent();
-  else if (currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length) {
-    nextIdx = nextPlayableQueueIndexAfter(currentQueueIndex);
-  } else if (currentQueueIndex < 0) {
-    nextIdx = firstPlayableQueueIndex();
-  }
-  if (nextIdx < 0) return null;
-  const item = mediaQueue[nextIdx];
-  if (!item) return null;
-  return {
-    index: nextIdx,
-    item,
-    startTime: queueItemCueStartTime(item),
-    implicit: true,
-  };
-}
-
-function currentImplicitPreviousItem() {
-  if (mediaQueue.length === 0 || currentQueueIndex <= 0) return null;
-  const prevIdx = previousPlayableQueueIndexBefore(currentQueueIndex);
-  if (prevIdx < 0) return null;
-  const item = mediaQueue[prevIdx];
-  if (!item) return null;
-  return {
-    index: prevIdx,
-    item,
-    startTime: queueItemCueStartTime(item),
-    implicit: true,
-  };
-}
-
-function isQueuePresentationActive() {
-  return Boolean(
-    isQueuePlaying &&
-      (isPlaying || isActiveMediaWindow() || isLocalAppWindowPresentationActive()),
-  );
-}
-
-/**
- * Clear is refused while the schedule owns a live output: an item is playing
- * or paused on an output, starting, switching, or stopping. Show Now output is
- * not schedule-owned and does not block Clear.
- */
-function queueClearBlockedByLivePresentation() {
-  if (isQueuePresentationActive()) return true;
-  if (userStopPresentationPending || pendingQueueSwitchIndex !== null) return true;
-  if (audiencePlaybackCoordinator.pendingCloseItem()) return true;
-  if (mediaQueue.some((item) => audiencePlaybackCoordinator.isTransitioningItem(item))) return true;
-  // A schedule item can remain on an output after queue playback is flagged
-  // stopped; the queue already shows that row as Live.
-  return queueIndexIsLiveForDisplay(currentQueueIndex);
-}
-
-function queueIndexIsLiveForDisplay(index) {
-  if (!queueIndexInRange(index) || index !== currentQueueIndex) return false;
-  if (isQueuePresentationActive()) return true;
-  if (userStopPresentationPending || pendingQueueSwitchIndex !== null) return false;
-
-  const item = mediaQueue[index];
-  if (!item || !(isPlaying || isActiveMediaWindow() || isLocalAppWindowPresentationActive())) {
-    return false;
-  }
-
-  const activePath = activeResolvedMediaFile || activePreviewResolvedMediaFile || mediaFile;
-  if (
-    activePath &&
-    item.path &&
-    normalizeMediaPathForCompare(activePath) === normalizeMediaPathForCompare(item.path)
-  ) {
-    return true;
-  }
-
-  if (isQueueItemSong(item)) return activeMediaWindowContentType === "song";
-  if (isQueueItemBible(item)) {
-    return activeMediaWindowContentType === "bible" || bibleLowerThirdOutputActive;
-  }
-  if (isQueueItemPptx(item)) return activeMediaWindowContentType === "pptx";
-  if (isQueueItemImage(item)) return activeMediaWindowContentType === "image";
-  if (isQueueItemAudio(item)) return isLocalAppWindowPresentationActive();
-  if (isQueueItemVideo(item)) return activeMediaWindowContentType === "video";
-  return false;
-}
-
-function isPreparingSeparateCue() {
-  const presentationActive =
-    isQueuePresentationActive() || isActiveMediaWindow() || isLocalAppWindowPresentationActive();
-  return Boolean(
-    currentMode === MEDIAPLAYER &&
-      presentationActive &&
-      previewCueIndex >= 0 &&
-      previewCueIndex < mediaQueue.length &&
-      (currentQueueIndex < 0 || previewCueIndex !== currentQueueIndex),
-  );
-}
-
-function updateQueueItemCueStartDisplay(index) {
-  const item = mediaQueue[index];
-  const row = document.querySelector(`.queue-item[data-queue-index="${index}"]`);
-  const itemText = row?.querySelector(".item-text");
-  if (!item || !row || !itemText) return false;
-
-  const cueStartTime = queueItemCueStartTime(item);
-  let statusRow = row.querySelector(".item-status-row");
-  let cueStartEl = row.querySelector(".item-cue-start");
-
-  if (cueStartTime > 0) {
-    if (!statusRow) {
-      statusRow = document.createElement("span");
-      statusRow.className = "item-status-row";
-      itemText.appendChild(statusRow);
-    }
-    if (!cueStartEl) {
-      cueStartEl = document.createElement("span");
-      cueStartEl.className = "item-cue-start";
-      statusRow.appendChild(cueStartEl);
-    }
-    cueStartEl.textContent = `Start @ ${formatCueTime(cueStartTime)}`;
-  } else if (cueStartEl) {
-    cueStartEl.remove();
-    if (statusRow && !statusRow.querySelector(".state-badge, .item-cue-start")) {
-      statusRow.remove();
-    }
-  }
-
-  return true;
 }
 
 function setCueStartTime(index, start, opts = {}) {
@@ -492,63 +127,6 @@ function setCueStartTime(index, start, opts = {}) {
   return true;
 }
 
-function setActiveCueVolume(vol) {
-  setPreviewState({ pendingCueVolume: vol, cueVolumeDirty: true });
-  if (previewCueIndex >= 0 && previewCueIndex < mediaQueue.length) {
-    mediaQueue[previewCueIndex].cueVolume = vol;
-  }
-  if (isVideoPreviewCueActive()) {
-    const safe = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 1));
-    previewCueVideo.volume = safe;
-    previewCueVideo.muted = safe === 0;
-    previewCueVideo.defaultMuted = false;
-  }
-}
-
-function getLivePreviewDisplayVolume() {
-  if (networkPreviewUsesRendererCapture()) {
-    return getNetworkPreviewTransportState().muted
-      ? 0
-      : getNetworkPreviewTransportState().volume;
-  }
-  // An autoplay-workaround mute on the mirror does not change the audience
-  // volume, so it must not read as 0 on the operator's slider either.
-  if (video?.muted && !isLivePreviewMirrorInternallyMuted(video)) return 0;
-  return video?.volume ?? 1;
-}
-
-/** Persist the in-memory cue slider value onto the active queue entry. */
-function commitActiveCueVolume() {
-  if (
-    !cueVolumeDirty ||
-    previewCueIndex < 0 ||
-    previewCueIndex >= mediaQueue.length ||
-    pendingCueVolume === null
-  ) {
-    return;
-  }
-  mediaQueue[previewCueIndex].cueVolume = pendingCueVolume;
-  setPreviewState({ cueVolumeDirty: false });
-}
-
-function resolveQueueItemPlaybackVolume(index) {
-  if (index >= 0 && index < mediaQueue.length) {
-    const itemVol = mediaQueue[index].cueVolume;
-    if (Number.isFinite(itemVol)) return itemVol;
-  }
-  if (pendingCueVolume !== null) return pendingCueVolume;
-  return null;
-}
-
-function activePresentationOwnsPreviewAudio() {
-  return Boolean(
-    isQueuePresentationActive() ||
-      isActiveMediaWindow() ||
-      isLocalAppWindowPresentationActive() ||
-      isPlaying,
-  );
-}
-
 function syncScheduleAfterBibleFeatureChange() {
   if (!bibleUiEnabled) {
     const liveBible =
@@ -575,70 +153,6 @@ function syncScheduleAfterBibleFeatureChange() {
     }
   }
   renderQueue();
-}
-
-function setSelectedQueueAnchor(index, options = {}) {
-  const nextIndex = queueIndexInRange(index) ? index : -1;
-  const explicit = options.explicit === true
-    ? nextIndex >= 0
-    : options.explicit !== false && nextIndex === selectedQueueAnchorIndex && queueInsertionSelectionExplicit;
-  setScheduleState({
-    selectedQueueAnchorIndex: nextIndex,
-    queueSelectionRangeAnchorIndex: nextIndex,
-    queueInsertionSelectionExplicit: explicit,
-  }, { notify: false });
-  selectedQueueItems.clear();
-  if (selectedQueueAnchorIndex >= 0) {
-    selectedQueueItems.add(mediaQueue[selectedQueueAnchorIndex]);
-  }
-}
-
-function insertQueueEntriesAfterSelection(entries, insertionPoint = null) {
-  const nextEntries = Array.isArray(entries) ? entries.filter(Boolean) : [];
-  if (!nextEntries.length) return -1;
-  const requestedIndex = insertionPoint
-    ? resolveQueueInsertionPoint(insertionPoint)
-    : queueInsertionIndexAfterSelection();
-  const insertIndex = Math.max(
-    0,
-    Math.min(requestedIndex, mediaQueue.length),
-  );
-  const sectionIndex = scheduleSectionIndexForInsertion(mediaQueue, insertIndex);
-  const destinationGroupId = sectionIndex >= 0
-    ? mediaQueue[sectionIndex]?.id || null
-    : null;
-  for (const entry of nextEntries) {
-    if (entry?.type !== "section") entry.groupId = destinationGroupId;
-  }
-  insertScheduleItems(insertIndex, nextEntries);
-  revealNewQueueEntries(nextEntries);
-  void prewarmScheduleMediaPaths(nextEntries);
-  return insertIndex;
-}
-
-function hideQueueDropIndicator() {
-  if (getQueueDropIndicator()) getQueueDropIndicator().hidden = true;
-  document.querySelectorAll(".queue-item--section.is-drop-target").forEach((row) => {
-    row.classList.remove("is-drop-target");
-  });
-}
-
-function clearSongDragVisualState() {
-  setChromeState({ songDragSongId: "" });
-  hideQueueDropIndicator();
-  document.querySelectorAll(".songs-list-item--dragging").forEach((el) => {
-    el.classList.remove("songs-list-item--dragging");
-  });
-  document.querySelectorAll(".songs-folder-item--drag-over").forEach((el) => {
-    el.classList.remove("songs-folder-item--drag-over");
-  });
-}
-
-function dataTransferHasType(dataTransfer, mimeType) {
-  return Boolean(
-    dataTransfer?.types &&
-      Array.from(dataTransfer.types).includes(mimeType),
-  );
 }
 
 async function switchQueueItemLive(index, startTime = 0) {
@@ -848,42 +362,8 @@ async function pauseQueuePresentationAtBoundary(index) {
   syncPreviewMediaAfterPresentationStateChange();
 }
 
-function updateQueueFileLabel(name) {
-  const fileNameSpan = document.querySelector(
-    ".file-input-label:not(.bible-background-picker) span",
-  );
-  if (fileNameSpan) {
-    fileNameSpan.textContent = name;
-    fileNameSpan.title = name;
-  }
-}
-
-/** True when the preview <video> is showing the same local file as `filePath`. */
-function previewShowsSameClipAsPath(filePath) {
-  if (!video || !video.src) return false;
-  if (!filePath || isNonVideoPresentationItem(filePath) || isLiveStream(filePath)) return false;
-  if (isImg(video.src) || isLiveStream(video.src)) return false;
-  return (
-    normalizeMediaPathForCompare(video.src) ===
-    normalizeMediaPathForCompare(filePath)
-  );
-}
-
 export {
-  activePresentationOwnsPreviewAudio, clearSongDragVisualState, commitActiveCueVolume,
-  currentCueEditableQueueIndex, currentImplicitNextItem, currentImplicitPreviousItem,
-  currentLivePresentationLabel, dataTransferHasType, findQueueIndexByPath,
-  getLivePreviewDisplayVolume, hideQueueDropIndicator, insertQueueEntriesAfterSelection,
-  isNonVideoPresentationItem, isPreparingSeparateCue, isQueuePresentationActive,
-  liveTakeTarget, matchingLiveQueueItem, mediaSourcesMatch, nextQueueBoundaryIndex,
-  normalizedQueueItemCueStartTime, normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate,
-  pauseQueuePresentationAtBoundary, previewShowsSameClipAsPath,
-  queueClearBlockedByLivePresentation, queueIndexIsCurrentLivePresentation,
-  queueIndexIsLiveForDisplay, queueItemCueStartTime, queueItemForPath,
-  queueItemIsLiveEdgeStream, queueItemStageLabel, queueItemSupportsCueStartTime,
-  queueStartIndexForPresent, resolveQueueItemPlaybackVolume,
-  revealSchedulePreviewForLibraryPath, setActiveCueVolume, setCueStartTime,
-  setSelectedQueueAnchor, shouldAdvanceAfterCurrentItemEnds, shouldAutoTransitionToIndex,
-  switchQueueItemLive, syncScheduleAfterBibleFeatureChange, updateQueueFileLabel,
-  validMediaStartTime,
+  normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate, pauseQueuePresentationAtBoundary,
+  revealSchedulePreviewForLibraryPath, setCueStartTime, switchQueueItemLive,
+  syncScheduleAfterBibleFeatureChange,
 };

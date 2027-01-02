@@ -1,7 +1,7 @@
-import { isBiblePath, isSongPath } from "../shared/app-media-utils.mjs";
+import { getConfidenceMonitorElement } from "./app-preview-selection.mjs";
 import {
-  generateDyneTabShellHTML, generateMediaFormHTML, generateStreamsPanelHTML, PREVIEW_STASH_ID,
-  TAB_PANEL_MEDIA_ID, TAB_PANEL_STREAMS_ID,
+  PREVIEW_STASH_ID, TAB_PANEL_MEDIA_ID, TAB_PANEL_STREAMS_ID, generateDyneTabShellHTML,
+  generateMediaFormHTML, generateStreamsPanelHTML,
 } from "../shared/app-ui-templates.mjs";
 import { LocalVideoRelay } from "../shared/local-video-relay.mjs";
 import { createStagePreviewSnapshot } from "../shared/stage-preview-snapshot.mjs";
@@ -13,9 +13,16 @@ import { currentMode } from "./app-chrome-state.mjs";
 import { bibleLowerThirdOutputActive, lastLowerThirdBibleTextMessage, latestOutputStatus } from "./app-output-state.mjs";
 import { activeLiveStream, isActiveMediaWindow } from "./app-playback-state.mjs";
 import { mediaFile } from "./app-preview-state.mjs";
-import { isLiveStream, isNetworkStreamSource } from "./app-media-kind.mjs";
+import { isNetworkStreamSource } from "./app-media-kind.mjs";
 import { populateStageDisplaySelect } from "./app-live-outputs-helpers.mjs";
-import { handleVolumeChange, populateDisplaySelect, reportDisplayConflicts, getCurrentAlertsSnapshot, networkPreviewUsesRendererCapture } from "./app-late-bound.mjs";
+import { getCurrentAlertsSnapshot } from "./app-output-queries.mjs";
+import { networkPreviewUsesRendererCapture } from "./app-queue-queries.mjs";
+
+let handleVolumeChange, populateDisplaySelect, reportDisplayConflicts;
+
+export function configureConfidenceMonitor(actions) {
+  ({ handleVolumeChange, populateDisplaySelect, reportDisplayConflicts } = actions);
+}
 
 const presentationPreviewSnapshots = new WeakMap();
 
@@ -193,10 +200,6 @@ function restoreLivePreview() {
 
 function getStreamRendererPreviewElement() {
   return document.getElementById("streamRendererPreview");
-}
-
-function getConfidenceMonitorElement() {
-  return document.getElementById("confidenceMonitorPreview");
 }
 
 function getLowerThirdConfidenceMonitorElement() {
@@ -1309,24 +1312,6 @@ function installDisplayChangeHandler() {
   installDisplayChangeHandler.initialized = true;
 }
 
-export {
-  ensureMediaPanelBuilt,
-  ensureStreamsPanelBuilt,
-  getConfidenceMonitorElement,
-  getLowerThirdConfidenceMonitorElement,
-  installDisplayChangeHandler,
-  restoreLivePreview,
-  restoreLivePreviewIntoPanel,
-  setConfidenceMonitorActive,
-  stashLivePreview,
-  stopLowerThirdRendererPreviewCapture,
-  stopStreamRendererPreviewCapture,
-  syncConfidenceMonitorCarousel,
-  syncLowerThirdRendererPreviewCapture,
-  syncStageRendererPreviewCapture,
-  syncStreamRendererPreviewCapture,
-};
-
 let streamRendererPreviewStream = null;
 let streamRendererPreviewStartPromise = null;
 let streamRendererPreviewQualityMode = null;
@@ -1337,3 +1322,12 @@ let lowerThirdRendererPreviewStream = null;
 let lowerThirdRendererPreviewStartPromise = null;
 let stageRendererPreviewConnection = null;
 let displayMediaCaptureRequestChain = Promise.resolve();
+
+export {
+  ensureMediaPanelBuilt, ensureStreamsPanelBuilt,
+  getLowerThirdConfidenceMonitorElement, installDisplayChangeHandler, restoreLivePreview,
+  restoreLivePreviewIntoPanel, setConfidenceMonitorActive, stashLivePreview,
+  stopLowerThirdRendererPreviewCapture, stopStreamRendererPreviewCapture,
+  syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
+  syncStageRendererPreviewCapture, syncStreamRendererPreviewCapture,
+};

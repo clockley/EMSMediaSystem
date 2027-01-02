@@ -330,7 +330,7 @@ test("async UI handlers validate stable ownership after awaits", async () => {
   const sectionAdd = functionSource(
     schedule,
     "async function addScheduleSectionAfterSelection(",
-    "function fallbackSelectedQueueIndex(",
+    "function visibleQueueIndices(",
   );
   assert.match(sectionAdd, /captureQueueInsertionPointAfterSelection/);
   assert.match(sectionAdd, /resolveQueueInsertionPoint/);

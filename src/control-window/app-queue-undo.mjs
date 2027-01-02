@@ -23,23 +23,36 @@ import {
 import { closeBibleLowerThirdOutput } from "./app-bible-workspace.mjs";
 import { projectThemeDefaults } from "./app-presentation-theme.mjs";
 import { networkPreviewTransportCurrentTime } from "./app-network-preview.mjs";
-import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
+import { nextPreviewLoadToken, syncGtkSliderToCueState } from "./app-preview-playback.mjs";
 import {
-  firstPlayableQueueIndex, isQueueItemAudio, isQueueItemBible, isQueueItemImage,
-  isQueueItemPptx, isQueueItemSong, isScheduleItemCurrentlyPlayable, queueIndexInRange,
+  firstPlayableQueueIndex, isQueueItemAudio, isQueueItemBible, isQueueItemImage, isQueueItemPptx,
+  isQueueItemSong, isScheduleItemCurrentlyPlayable, queueIndexInRange,
 } from "./app-queue-items.mjs";
-import { queueItemIsLiveEdgeStream } from "./app-queue-playback.mjs";
 import { prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
 import { activeLowerThirdContentType, bibleLowerThirdOutputActive } from "./app-output-state.mjs";
 import { isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, pendingQueueClearPostClose, playingMediaAudioOnly, setPlaybackState } from "./app-playback-state.mjs";
 import { mediaFile, targetTime, video, setPreviewState } from "./app-preview-state.mjs";
-import { currentQueueIndex, manualBoundaryPauseIndex, mediaQueue, previewCueIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, setScheduleState } from "./app-schedule-state.mjs";
+import {
+  currentQueueIndex, manualBoundaryPauseIndex, mediaQueue, previewCueIndex,
+  queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex,
+  setScheduleState,
+} from "./app-schedule-state.mjs";
 import { isImg, isNetworkStreamSource } from "./app-media-kind.mjs";
 import { renderQueue, selectedQueueItems } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
-import { saveMediaFile, stopLiveAudioPresentation, syncGtkSliderToCueState, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, playCurrentQueueItem, clearMediaQueue } from "./app-late-bound.mjs";
+import { saveMediaFile, stopLiveAudioPresentation } from "./app-media-runtime.mjs";
+import {
+  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, playCurrentQueueItem,
+} from "./app-presentation-playback.mjs";
+import { queueItemIsLiveEdgeStream } from "./app-queue-queries.mjs";
+
+let clearMediaQueue;
+
+export function configureQueueUndo(actions) {
+  ({ clearMediaQueue } = actions);
+}
 
 /** Complete runtime snapshot for the one-shot Undo shown after queue Clear. */
 let queueClearUndoSnapshot = null;
@@ -400,6 +413,6 @@ async function restoreQueueClearUndoSnapshot() {
 }
 
 export {
-  captureQueueClearUndoState, discardQueueClearUndoSnapshot,
-  finalizeQueueClearAfterAudienceClose, finalizeQueueClearDestructive, queueClearUndoSnapshot,
+  captureQueueClearUndoState, discardQueueClearUndoSnapshot, finalizeQueueClearAfterAudienceClose,
+  finalizeQueueClearDestructive, queueClearUndoSnapshot,
 };

@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const [html, renderer, preload, main, css, liveOutputs, scheduleController, confidenceMonitor, mediaWindow] = await Promise.all([
+const [html, renderer, preload, main, css, liveOutputs, scheduleView, queueQueries, confidenceMonitor, mediaWindow] = await Promise.all([
   readFile(new URL("../src/stage-window/stage.html", import.meta.url), "utf8"),
   readFile(new URL("../src/stage-window/stage.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/stage-window/stage_preload.js", import.meta.url), "utf8"),
   readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/main.css", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-live-outputs.mjs", import.meta.url), "utf8"),
-  readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8"),
+  readFile(new URL("../src/control-window/app-schedule-view.mjs", import.meta.url), "utf8"),
+  readFile(new URL("../src/control-window/app-queue-queries.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-confidence-monitor.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8"),
 ]);
@@ -82,8 +83,8 @@ test("stage content owns service item and notes; widgets only add the countdown"
 });
 
 test("stage Next and notes refresh after schedule edits for the live cue", () => {
-  assert.match(liveOutputs, /function stageNextContentForItem\(item = currentLiveQueueItem\(\), options = \{\}\)/);
-  assert.match(scheduleController, /if \(hasLiveItem\) \{[\s\S]*?void refreshStageNotesForLiveItem\(\)/);
+  assert.match(queueQueries, /function stageNextContentForItem\(item = currentLiveQueueItem\(\), options = \{\}\)/);
+  assert.match(scheduleView, /if \(hasLiveItem\) \{[\s\S]*?void refreshStageNotesForLiveItem\(\)/);
 });
 
 test("stage preload exposes audience RTC peer signaling alongside local snapshots, playback and PPTX", () => {

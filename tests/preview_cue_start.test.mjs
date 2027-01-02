@@ -10,6 +10,7 @@ import { syncPreviewMediaAudioTracks } from "../src/shared/preview-audio-tracks.
 
 const sourceFiles = await Promise.all([
   "app-queue-items.mjs", "app-queue-playback.mjs", "app-preview-playback.mjs",
+  "app-queue-queries.mjs", "app-loop-state.mjs", "app-media-queries.mjs", "app-schedule-view.mjs",
   "app-media-runtime.mjs", "app-presentation-playback.mjs",
   "app-operator-chrome.mjs", "app-logo-hold.mjs", "app-schedule-controller.mjs",
   "app-preview-surfaces.mjs", "app-media-library-workspace.mjs",

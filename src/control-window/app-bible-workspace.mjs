@@ -5,39 +5,40 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-/*
- * Bible workspace: browser, verse selection, scripture editor, lower thirds,
- * and scripture scheduling helpers.
- */
-
 import {
-  bibleChapterNumbers, bibleTextVerseRows, normalizeScriptureReference,
-  parseScriptureReference, scriptureDisplayReference, selectBibleVerseRows,
+  bibleChapterNumbers, bibleTextVerseRows, normalizeScriptureReference, parseScriptureReference,
+  scriptureDisplayReference, selectBibleVerseRows,
 } from "../shared/app-bible-reference-utils.mjs";
 import {
+  SCRIPTURE_ABSOLUTE_MIN_BODY_FONT_SIZE, SCRIPTURE_AUTOSIZE_FIT, SCRIPTURE_AUTOSIZE_NORMALIZE,
+  SCRIPTURE_BODY_FONT_SIZE, SCRIPTURE_DEFAULT_LOOK, SCRIPTURE_FONT_FAMILY, SCRIPTURE_FONT_WEIGHT,
+  SCRIPTURE_HEADING_FONT_SIZE, SCRIPTURE_LABEL_FONT_SIZE, SCRIPTURE_LINE_HEIGHT,
+  SCRIPTURE_LOOK_FULLSCREEN, SCRIPTURE_LOOK_LOWER_THIRD, SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
+  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR, SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
+  SCRIPTURE_LOWER_THIRD_TEXT_COLOR, SCRIPTURE_MIN_BODY_FONT_SIZE, SCRIPTURE_REFERENCE_FONT_SIZE,
   applyScriptureRenderToPreview, bibleStyleSnapshot, clampLowerThirdSegmentIndex,
   currentBibleBackgroundVideoSync, enrichLowerThirdPresentationMessage, getBibleDesignerStyle,
   measureBibleEntryAutofit, mergedBibleShowNowStyle, normalizeBiblePreviewOutputSize,
   normalizeLowerThirdSegments, normalizeScriptureAutosizeMode, normalizeScriptureFontSize,
-  normalizeScriptureLook, normalizeScriptureMinFontSize,
-  queueBiblePreviewMediaWindowSizeRefresh, refreshBiblePreviewMediaWindowSize,
-  SCRIPTURE_ABSOLUTE_MIN_BODY_FONT_SIZE, SCRIPTURE_AUTOSIZE_FIT, SCRIPTURE_AUTOSIZE_NORMALIZE,
-  SCRIPTURE_BODY_FONT_SIZE, SCRIPTURE_DEFAULT_AUTOSIZE_MODE, SCRIPTURE_DEFAULT_LOOK,
-  SCRIPTURE_FONT_FAMILY, SCRIPTURE_FONT_WEIGHT, SCRIPTURE_HEADING_FONT_SIZE,
-  SCRIPTURE_LABEL_FONT_SIZE, SCRIPTURE_LINE_HEIGHT, SCRIPTURE_LOOK_FULLSCREEN,
-  SCRIPTURE_LOOK_LOWER_THIRD, SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
-  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR, SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
-  SCRIPTURE_LOWER_THIRD_TEXT_COLOR, SCRIPTURE_MIN_BODY_FONT_SIZE,
-  SCRIPTURE_REFERENCE_FONT_SIZE, scriptureReferencePresentationForBackground,
+  normalizeScriptureLook, normalizeScriptureMinFontSize, queueBiblePreviewMediaWindowSizeRefresh,
+  refreshBiblePreviewMediaWindowSize, scriptureReferencePresentationForBackground,
   selectedBiblePreviewOutputSize, setLastShownBibleStyleOverrides, syncBiblePreviewOutputScale,
   waitForScriptureFonts,
 } from "../shared/app-bible-scripture-render.mjs";
 import { appCssUrl } from "../shared/app-local-url.mjs";
 import {
-  bibleQueuePath, bibleUriPrefix, bibleVersionValue, DEFAULT_ITEM_SLIDE_TRANSITION, escapeHtml,
-  imageRegex, isBiblePath, normalizedBibleVersions, pathToMediaUrl, queueBasename,
+  DEFAULT_ITEM_SLIDE_TRANSITION, bibleQueuePath, bibleVersionValue, escapeHtml, imageRegex,
+  normalizedBibleVersions, pathToMediaUrl, queueBasename,
 } from "../shared/app-media-utils.mjs";
 import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
 import { createAsyncActionCoalescer } from "../shared/async-operation-ownership.mjs";
@@ -51,11 +52,10 @@ import {
 import { applyOperatorSelectionContrast } from "../shared/operator-selection-contrast.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import { generateProjectGuid } from "../shared/project-guid.mjs";
-import { normalizeProjectScriptureOverrides, scriptureCueStyle } from "../shared/project-scripture.mjs";
+import { scriptureCueStyle } from "../shared/project-scripture.mjs";
 import { copyScheduleNoteFields } from "../shared/schedule-item-notes.mjs";
 import {
-  createScripturePresentationMachine, resolveScriptureSlideForCursor, SCRIPTURE_FOLLOW_MODE,
-  scriptureCursorForSlide,
+  SCRIPTURE_FOLLOW_MODE, resolveScriptureSlideForCursor, scriptureCursorForSlide,
 } from "../shared/scripture-presentation-state.mjs";
 import { waitForTextFonts } from "../shared/text-measure.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
@@ -67,37 +67,74 @@ import {
   syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
   syncStreamRendererPreviewCapture,
 } from "./app-confidence-monitor.mjs";
-import { clearReportedWebBibleViews, hasLiveLowerThirdText, purgeApiBibleStageContent, refreshStageNotesForLiveItem, reportWebBibleUsage, shouldApplyLiveTextClearState, syncLowerThirdFeatureAvailability, syncStageContentFromQueueItem, themedAudienceMessage, themedLowerThirdMessage, updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
-import { normalizeItemSlideTransitionOverride, openThemeManagerForQueueItem, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
+import {
+  audienceTextMessageForSend, clearReportedWebBibleViews, hasLiveLowerThirdText,
+  purgeApiBibleStageContent, refreshStageNotesForLiveItem, reportWebBibleUsage,
+  sendAudienceTextMessage, syncLowerThirdFeatureAvailability, syncStageContentFromQueueItem,
+  themedAudienceMessage, updateClearLiveTextButtonState,
+} from "./app-live-outputs.mjs";
+import {
+  appliedPresentationTheme, normalizeItemSlideTransitionOverride, openThemeManagerForQueueItem,
+  readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem,
+  syncSlideTransitionControls,
+} from "./app-presentation-theme.mjs";
 import {
   isCurrentPreviewLoad, nextPreviewLoadToken, previewLoadToken,
 } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemBible, queueIndexInRange } from "./app-queue-items.mjs";
-import { dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection, matchingLiveQueueItem, queueItemStageLabel, setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setOutputState } from "./app-output-state.mjs";
+import {
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive,
+  lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken,
+  lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setOutputState,
+} from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, setPlaybackState } from "./app-playback-state.mjs";
 import { mediaFile, setMediaPlayerFilePaths, setPreviewState } from "./app-preview-state.mjs";
 import { bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem, setScheduleState } from "./app-schedule-state.mjs";
 import { clearSongShowNowPresentation, renderSongLowerThirdControls, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
 import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
 import { createBibleVersionPicker } from "./bible-version-picker.mjs";
-import { renderQueue, selectedQueueItems } from "./app-schedule-view.mjs";
+import {
+  dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection, renderQueue,
+  selectedQueueItems, setSelectedQueueAnchor, updateQueueFileLabel,
+} from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { showBibleWorkspace } from "./app-workspace-visibility.mjs";
 import { verseNumbersFromSelector, verseSelectorFromReference } from "./app-verse-selectors.mjs";
 import { bibleDesignerState, projectScriptureOverrides, scripturePresentation } from "./app-bible-state.mjs";
-import { createMediaWindow, isLocalAppWindowPresentationActive, saveMediaFile, populateDisplaySelect, clearPreviewCue, currentPreviewCue, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI, saveCurrentProjectInStorageMode, scheduleAutosaveProjectState, hideScheduleSongContextMenu, markAudiencePreviewTextSelection, audienceTextMessageForSend, clearTextFromPresentationMessage, discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, selectedDisplayValueFromSelect, sendAudienceTextMessage, themeLowerThirdMessageIfApplied, isQueuePresentationActive } from "./app-late-bound.mjs";
+import {
+  bibleSelectedVersesForEntry, bibleVersionMetadataByKey, normalizedProjectBibleSelectedVerses,
+  parseBibleQueuePath, referenceForBibleVerseNumbers,
+} from "./app-bible-queue.mjs";
+import { isLocalAppWindowPresentationActive } from "./app-media-queries.mjs";
+import { createMediaWindow, saveMediaFile } from "./app-media-runtime.mjs";
+import {
+  bibleLowerThirdLiveCueKey, clearTextFromPresentationMessage, discardUnclaimedLowerThirdWindow,
+  hasAudienceOutputSelected, hasLiveAudienceTextPresentation, hasLowerThirdOutputSelected,
+  isBibleLowerThirdFeatureEnabled, selectedDisplayValueFromSelect, shouldApplyLiveTextClearState,
+  setBibleLowerThirdLiveCueKey, themeLowerThirdMessageIfApplied, themedLowerThirdMessage,
+} from "./app-output-queries.mjs";
+import { markAudiencePreviewTextSelection } from "./app-preview-selection.mjs";
+import {
+  currentPreviewCue, isQueuePresentationActive, matchingLiveQueueItem, queueItemStageLabel,
+} from "./app-queue-queries.mjs";
+
+let clearPreviewCue, hideScheduleSongContextMenu, loadQueueItemIntoControlWindow,
+  loadQueueItemIntoPreviewCue, populateDisplaySelect, saveCurrentProjectInStorageMode,
+  scheduleAutosaveProjectState, switchQueueItemLive, updatePreviewCueUI;
+
+export function configureBibleWorkspace(actions) {
+  ({
+    clearPreviewCue, hideScheduleSongContextMenu, loadQueueItemIntoControlWindow,
+    loadQueueItemIntoPreviewCue, populateDisplaySelect, saveCurrentProjectInStorageMode,
+    scheduleAutosaveProjectState, switchQueueItemLive, updatePreviewCueUI,
+  } = actions);
+}
 
 let bibleLowerThirdPreviewSourceKey = "";
-let bibleLowerThirdLiveCueKey = "";
 let bibleReferenceSuggestionIndex = -1;
-
-function setBibleLowerThirdLiveCueKey(value) {
-  bibleLowerThirdLiveCueKey = value;
-}
 
 function getBibleReferenceSuggestionIndex() {
   return bibleReferenceSuggestionIndex;
@@ -190,8 +227,6 @@ function confirmScriptureTake(revision, outputs) {
     setSelectedQueueAnchor(scheduleIndex);
   }
 }
-
-const bibleVersionMetadataByKey = new Map();
 let bibleVersionPicker;
 
 const bibleStyleDirtyState = {
@@ -1013,52 +1048,6 @@ async function renderBibleReferenceSuggestions(options = {}) {
 function isBibleReferenceSuggestionsOpen() {
   const suggestionsEl = document.getElementById("bibleReferenceSuggestions");
   return Boolean(suggestionsEl && suggestionsEl.hidden === false);
-}
-
-function bibleQueueItemDisplayNames(item) {
-  const bible = item?.bible || {};
-  // item.path is the identity of a scheduled scripture, so the reference it
-  // encodes decides the label. Verse metadata stored on the entry can describe a
-  // wider passage than this row, which would otherwise label sibling rows alike.
-  const pathEntry = parseBibleQueuePath(item?.path);
-  const reference = normalizeScriptureReference(pathEntry?.reference || bible.reference);
-  const parsedReference = parseScriptureReference(reference);
-  const book = String(parsedReference.book || bible.book || "").trim();
-  const chapter = Number.isFinite(parsedReference.chapter)
-    ? parsedReference.chapter
-    : Number.isFinite(bible.chapter)
-      ? bible.chapter
-      : null;
-  let fullReference = reference || "Bible";
-  if (book && chapter && !parsedReference.verseSelector) {
-    fullReference = referenceForBibleVerseNumbers(book, chapter, bibleSelectedVersesForEntry(bible));
-  }
-  // Keep short names like John readable and save space for longer books.
-  const abbreviation = String(bible.bookAbbreviation || "").trim();
-  const shortenBook = book.length > 8 && abbreviation && abbreviation.length < book.length &&
-    String(bible.book || "").trim().toLowerCase() === book.toLowerCase();
-  const shortReference = shortenBook
-    ? abbreviation + fullReference.slice(book.length)
-    : fullReference;
-
-  // Reopened projects store the version key only. Fresh entries can also
-  // supply their translation directly while the version list is loading.
-  const version = String(pathEntry?.version || bible.version || "").trim();
-  const metadata = bibleVersionMetadataByKey.get(version);
-  const saved = bible.version === version ? bible.attribution : null;
-  const official = [metadata?.attribution?.abbreviation, saved?.abbreviation]
-    .find(value => value && value !== version);
-  const name = [metadata?.version, saved?.version].find(value => value && value !== version);
-  const translation = isWebBibleVersion(version)
-    ? official || name || metadata?.providerLabel || "API.Bible"
-    : scriptureDisplayReference("", version, { abbreviation: official });
-  const fullTranslation = name && translation && name !== translation
-    ? `${name} (${translation})`
-    : translation;
-  return {
-    label: [shortReference, translation].filter(Boolean).join(" · "),
-    title: [fullReference, fullTranslation].filter(Boolean).join(" · "),
-  };
 }
 
 function isBiblePresentationActive() {
@@ -2595,27 +2584,6 @@ function isBibleWorkspaceVisible() {
   return document.getElementById("bibleWorkspace")?.hidden === false;
 }
 
-function referenceForBibleVerseNumbers(book, chapter, selectedVerses) {
-  if (!Array.isArray(selectedVerses) || selectedVerses.length === 0) {
-    return `${book} ${chapter}`;
-  }
-  const ranges = [];
-  let start = selectedVerses[0];
-  let previous = selectedVerses[0];
-  for (let index = 1; index < selectedVerses.length; index += 1) {
-    const verse = selectedVerses[index];
-    if (verse === previous + 1) {
-      previous = verse;
-      continue;
-    }
-    ranges.push(start === previous ? `${start}` : `${start}-${previous}`);
-    start = verse;
-    previous = verse;
-  }
-  ranges.push(start === previous ? `${start}` : `${start}-${previous}`);
-  return `${book} ${chapter}:${ranges.join(",")}`;
-}
-
 async function lookupBibleReference(reference, version) {
   try {
     const passage = await bibleAPI.getPassage(version || "KJV", reference);
@@ -3147,22 +3115,6 @@ function bibleEntryTextForVerseRows(rows) {
     : rows.map(({ verseNumber, text }) => `${verseNumber}. ${text}`).join("\n");
 }
 
-function bibleSelectedVersesForEntry(entry = {}) {
-  const explicit = normalizedProjectBibleSelectedVerses(entry.selectedVerses);
-  if (explicit.length > 0) return explicit;
-  const start = Number.isFinite(entry.verse) && entry.verse > 0 ? Math.trunc(entry.verse) : 0;
-  const end =
-    Number.isFinite(entry.verseEnd) && entry.verseEnd > start
-      ? Math.trunc(entry.verseEnd)
-      : start;
-  if (start <= 0) return [];
-  const verses = [];
-  for (let verseNumber = start; verseNumber <= end; verseNumber += 1) {
-    verses.push(verseNumber);
-  }
-  return verses;
-}
-
 async function bibleVerseRowsForEntry(entry = {}) {
   const selectedVerses = bibleSelectedVersesForEntry(entry);
   if (selectedVerses.length <= 1) return [];
@@ -3552,7 +3504,7 @@ async function sendBibleLowerThirdTextToOutput(
   const message = buildBibleLowerThirdOutputMessage(entry);
   sendBibleLowerThirdTextMessage(message);
   setOutputState({ activeLowerThirdContentType: "bible" });
-  bibleLowerThirdLiveCueKey = bibleLowerThirdCueKey(message.lowerThirdSegmentIndex, entry);
+  setBibleLowerThirdLiveCueKey(bibleLowerThirdCueKey(message.lowerThirdSegmentIndex, entry));
   clearSongLowerThirdLiveKey();
   renderSongLowerThirdControls();
   syncBibleLookControls(message);
@@ -3695,7 +3647,7 @@ async function closeBibleLowerThirdOutput() {
   setOutputState({ bibleLowerThirdOutputActive: false });
   notifyPresentationChanged();
   setOutputState({ activeLowerThirdContentType: null });
-  bibleLowerThirdLiveCueKey = "";
+  setBibleLowerThirdLiveCueKey("");
   setOutputState({ lastLowerThirdBibleTextMessage: null });
   clearSongLowerThirdLiveKey();
   stopLowerThirdRendererPreviewCapture();
@@ -3798,26 +3750,6 @@ function syncBibleLowerThirdBarBackgroundLabel(filePath = bibleDesignerState.low
   if (label) label.textContent = bibleLowerThirdBarBackgroundDisplayName(filePath);
 }
 
-function parseBibleQueuePath(filePath) {
-  if (!isBiblePath(filePath)) return null;
-  try {
-    const payload = decodeURIComponent(filePath.slice(bibleUriPrefix.length));
-    const separatorIndex = payload.indexOf(":");
-    if (separatorIndex < 0) {
-      return {
-        version: "KJV",
-        reference: payload,
-      };
-    }
-    return {
-      version: payload.slice(0, separatorIndex) || "KJV",
-      reference: payload.slice(separatorIndex + 1),
-    };
-  } catch {
-    return null;
-  }
-}
-
 function bibleQueueItemBaseEntry(item) {
   if (!isQueueItemBible(item)) return null;
   const pathEntry = parseBibleQueuePath(item.path);
@@ -3910,21 +3842,6 @@ function applyProjectBibleStyle(overrides, defaults) {
 function normalizedProjectBibleVersion(value, fallback = "KJV") {
   const version = bibleVersionValue(value || fallback || "KJV");
   return typeof version === "string" && version.trim() ? version.trim() : "KJV";
-}
-
-function normalizedProjectBibleSelectedVerses(values) {
-  if (!Array.isArray(values)) return [];
-  const seen = new Set();
-  const result = [];
-  values.forEach((value) => {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return;
-    const verseNumber = Math.trunc(n);
-    if (verseNumber <= 0 || seen.has(verseNumber)) return;
-    seen.add(verseNumber);
-    result.push(verseNumber);
-  });
-  return result;
 }
 
 function projectBibleReferenceOnlyEntry(entry = {}, opts = {}) {
@@ -5617,7 +5534,7 @@ export async function purgeApiBibleWorkspace({ audience, lowerThird, stage }) {
   }
   if (lowerThird || affected(lastLowerThirdBibleTextMessage?.version)) {
     setOutputState({ lastLowerThirdBibleTextMessage: null });
-    bibleLowerThirdLiveCueKey = "";
+    setBibleLowerThirdLiveCueKey("");
   }
   const stageReset = purgeApiBibleStageContent({ stage, audience });
   for (const item of mediaQueue) {
@@ -7502,223 +7419,76 @@ function remoteScriptureItemGuard(item) {
 }
 
 export {
-  getBibleReferenceSuggestionIndex, setBibleLowerThirdLiveCueKey, setBibleReferenceSuggestionIndex,
-  BIBLE_RECENT_LIMIT,
-  BIBLE_RECENT_STORAGE_KEY,
-  BIBLE_VERSE_DRAG_MIME,
-  DEFAULT_BIBLE_VERSION,
-  LAST_BIBLE_VERSION_SETTING_KEY,
-  addEachSelectedBibleVerseToSchedule,
-  addSelectedBibleVersesToSchedule,
-  advanceBibleDesignerToNextVerse,
-  advanceBibleLowerThirdCursor,
-  advanceToNextScheduledBibleText,
-  applyBibleBackgroundToAllProjectText,
-  applyBibleFontSizeToAllProjectText,
-  applyBibleFontToAllProjectText,
-  applyBiblePreview,
-  applyBibleReferenceSuggestion,
-  applyRememberedBibleVersion,
-  applyBibleSearchResult,
-  applyBibleStylePayloadToEntry,
-  applyBibleStyleToCurrentText,
-  applyBibleStyleToScheduledText,
-  applyBibleTextColorToAllProjectText,
-  applySelectedBibleVersePreview,
-  beginScriptureTake,
-  bibleAttributionFooterText,
-  bibleAttributionForResult,
-  bibleAttributionForVersion,
-  bibleAttributionText,
-  bibleAutosizeGroupScope,
-  bibleBackgroundDisplayName,
-  bibleCurrentStylePayload,
-  bibleEntryForSingleVerse,
-  bibleEntryForVerseRows,
-  bibleEntryFromSelectedVerses,
-  bibleEntryFromVerseDragPayload,
-  bibleEntryMatchesQueueItem,
-  bibleEntryMatchesQueueItemShallow,
-  bibleEntryTextForVerseRows,
-  bibleEntryWithLookupText,
-  bibleEntryWithShowNowStyle,
-  bibleLowerThirdBarBackgroundDisplayName,
-  bibleLowerThirdCueKey,
-  bibleLowerThirdPreviewSourceKey,
-  biblePreviewMirrorsLiveOutput,
-  biblePreviewRenderToken,
-  bibleQueueItemBaseEntry,
-  bibleQueueItemDisplayNames,
-  bibleRecentScriptures,
-  bibleReferenceAllBooks,
-  bibleReferenceSuggestionsForInput,
-  bibleSearchResultKey,
-  bibleSearchScopeVersion,
-  bibleSearchState,
-  bibleSearchTimer,
-  bibleSelectedVersesForEntry,
-  bibleStyleDirtyState,
-  bibleVerseDragPayload,
-  bibleVerseDragPayloadFromDataTransfer,
-  bibleVerseListRequestId,
-  bibleVerseNumberIsSelected,
-  bibleVersePreviewTimer,
-  bibleVerseRowsForEntry,
-  bibleVerseSelection,
-  bibleVersionIsInstalled,
-  bibleVersionMetadata,
-  bibleVersionMetadataByKey,
-  browseCurrentBibleChapter,
-  browseFromBibleSearchResult,
-  buildBibleLowerThirdOutputMessage,
-  buildBibleTextMessage,
-  buildBibleVerseDragPayload,
-  cancelBibleVersePreviewSync,
-  centerBibleVerseRowInList,
-  changeBibleLowerThirdSegment,
-  cleanBibleVerseTextForDisplay,
-  clearBibleSearchTimer,
-  applyProjectBibleStyle,
-  clearBibleStyleDirtyState,
-  clearBibleVerseDragVisualState,
-  clearLiveBibleText,
-  clearRecentScriptures,
-  closeBibleLowerThirdOutput,
-  collapseBibleDisplayLineWhitespace,
-  commitBibleDesignerRenderState,
-  confirmScriptureTake,
-  currentBibleEditorTargetIndex,
-  currentBibleEditorTargetItem,
-  currentBibleQueueEntry,
-  currentBibleScheduleOutputSize,
-  currentBibleTextOnlyEntry,
-  ensureBibleLowerThirdOutput,
-  ensureBibleTextContextMenu,
-  ensureRecentScriptureContextMenu,
-  ensureScheduleBibleContextMenu,
-  ensureScriptureScheduleItemId,
-  fallbackUnavailableBibleTranslationsOnLoad,
-  findNextScheduledBibleTextIndex,
-  firstBibleReferenceForVersion,
-  hideBibleReferenceSuggestions,
-  hideBibleTextContextMenu,
-  hideRecentScriptureContextMenu,
-  hideScheduleBibleContextMenu,
-  hydrateBibleEntryStyle,
-  insertBibleInSchedule,
-  isBibleEditorShowOnlyTextMode,
-  isBibleEditorTargetLiveItem,
-  isBiblePresentationActive,
-  isBibleReferenceSuggestionsOpen,
-  isBibleShowNowLiveMode,
-  isBibleWorkspaceVisible,
-  isPresentationActiveForBibleLowerThird,
-  isScheduledBiblePresentationActive,
-  isScripturePresentationLive,
-  jumpBibleReferenceToBrowser,
-  liveBibleAudienceTextMessageForClear,
-  loadBibleEntryIntoEditor,
-  loadBibleVersionMetadataFromSidecar,
-  loadRecentScriptures,
-  lookupBibleReference,
-  nextBibleVerseEntryFromDesigner,
-  normalizeBibleReferenceInput,
-  normalizeBibleScheduleEntryGroup,
-  normalizeBibleVerseDragPayload,
-  normalizeBibleVersionMetadata,
-  normalizedProjectBibleSelectedVerses,
-  normalizedProjectBibleVersion,
-  openBibleWorkspaceFromButton,
-  openRecentScripture,
-  parseBibleQueuePath,
-  persistBibleLowerThirdCueState,
-  persistBibleVersion,
-  persistRecentScriptures,
-  positionBibleReferenceSuggestionsOverlay,
-  presentBibleSelectionFromDoubleClick,
-  projectBibleQueueName,
-  projectBibleReferenceEntryForQueueItem,
-  projectBibleReferenceOnlyEntry,
-  queueEntriesForBibleScheduleEntry,
-  queueEntriesForBibleVerseDragPayload,
-  queueEntryFromBibleEntry,
-  readStoredBibleVersion,
-  reconcileBibleBrowseView,
-  referenceForBibleVerseNumbers,
-  referenceForSelectedBibleVerses,
-  refreshBibleBrowser,
-  refreshBibleLookupPreview,
-  rememberRecentScripture,
-  remoteBibleBooks,
-  remoteBibleChapter,
-  remoteBiblePresent,
-  remoteBibleVersions,
-  remoteScriptureListSlides,
-  remoteScriptureSelectSlide,
-  remoteScriptureStep,
-  renderBibleLowerThirdCueList,
-  renderBibleReferenceSuggestions,
-  renderBibleSearchPlaceholder,
-  renderBibleSearchResults,
-  renderBibleSlideNavigator,
-  renderBibleVerseList,
-  renderRecentScriptures,
-  reportVisibleBibleWorkspaceUsage,
-  chooseBibleVersion,
-  resolveBibleQueueItemEntry,
-  resolveBibleQueueItemEntryShallow,
-  resolveStoredBibleVersion,
-  resolvedBibleEntryForItem,
-  resolvedBibleStyleDefaults,
-  restoreBibleVersionFromSettings,
-  restoreLiveBibleText,
-  runBibleSearch,
-  saveBibleTextLayoutDefaults,
-  scheduleBibleSearch,
-  scheduleSelectedBibleVersePreview,
-  scheduledBibleItemHasMultipleVerses,
-  scriptureCursorFromPresentation,
-  scripturePresentationSource,
-  scrollBibleViewerToCurrentVerse,
-  selectBibleReferenceForVersion,
-  selectFirstBibleReferenceForVersion,
-  selectScriptureResolvedSlide,
-  selectedBibleVerseNumbers,
-  sendBibleLowerThirdTextMessage,
-  sendBibleLowerThirdTextToOutput,
-  sendBibleTextToOutput,
-  setBibleDesignerVersion,
-  setBibleLowerThirdSegmentIndex,
-  setBibleNavigatorMode,
-  setBiblePreviewText,
-  setBibleSearchStatus,
-  setBibleStyleEditorVisible,
-  setBibleVerseSelectionFromEntry,
-  setBibleVersionMetadata,
-  showBibleTextContextMenu,
-  installBibleVerseNavigation,
-  showBibleTextNow,
-  showCuedBibleLowerThird,
-  showRecentScriptureContextMenu,
-  showScheduleBibleContextMenu,
-  slipstreamBiblePresentation,
-  splitScheduledBiblePassageIntoVerses,
-  syncActiveScheduledBiblePresentation,
-  syncBibleBackgroundLabel,
-  syncBibleDesignerStateToPreviewedQueueItem,
-  syncBibleLookControls,
-  syncBibleLowerThirdBarBackgroundLabel,
-  syncBibleOperatorPreviewState,
-  syncBibleSearchControlsFromState,
-  syncBibleSearchResultActiveState,
-  syncBibleSelectorsFromState,
-  syncBibleStateFromControls,
-  syncBibleStyleControlsFromState,
-  syncBibleVerseListSelection,
-  syncBibleVersionAttributionDisplay,
-  syncLiveBibleAudienceForLowerThirdCue,
-  syncLiveBiblePresentation,
-  syncShowNowBiblePresentation,
-  updateBibleReferenceSuggestionActiveState,
+  BIBLE_RECENT_LIMIT, BIBLE_RECENT_STORAGE_KEY, BIBLE_VERSE_DRAG_MIME, DEFAULT_BIBLE_VERSION,
+  LAST_BIBLE_VERSION_SETTING_KEY, addEachSelectedBibleVerseToSchedule,
+  addSelectedBibleVersesToSchedule, advanceBibleDesignerToNextVerse, advanceBibleLowerThirdCursor,
+  advanceToNextScheduledBibleText, applyBibleBackgroundToAllProjectText,
+  applyBibleFontSizeToAllProjectText, applyBibleFontToAllProjectText, applyBiblePreview,
+  applyBibleReferenceSuggestion, applyBibleSearchResult, applyBibleStylePayloadToEntry,
+  applyBibleStyleToCurrentText, applyBibleStyleToScheduledText, applyBibleTextColorToAllProjectText,
+  applyProjectBibleStyle, applyRememberedBibleVersion, applySelectedBibleVersePreview,
+  beginScriptureTake, bibleAttributionFooterText, bibleAttributionForResult,
+  bibleAttributionForVersion, bibleAttributionText, bibleAutosizeGroupScope,
+  bibleBackgroundDisplayName, bibleCurrentStylePayload, bibleEntryForSingleVerse,
+  bibleEntryForVerseRows, bibleEntryFromSelectedVerses, bibleEntryFromVerseDragPayload,
+  bibleEntryMatchesQueueItem, bibleEntryMatchesQueueItemShallow, bibleEntryTextForVerseRows,
+  bibleEntryWithLookupText, bibleEntryWithShowNowStyle, bibleLowerThirdBarBackgroundDisplayName,
+  bibleLowerThirdCueKey, bibleLowerThirdPreviewSourceKey, biblePreviewMirrorsLiveOutput,
+  biblePreviewRenderToken, bibleQueueItemBaseEntry, bibleRecentScriptures, bibleReferenceAllBooks,
+  bibleReferenceSuggestionsForInput, bibleSearchResultKey, bibleSearchScopeVersion, bibleSearchState,
+  bibleSearchTimer, bibleStyleDirtyState, bibleVerseDragPayload,
+  bibleVerseDragPayloadFromDataTransfer, bibleVerseListRequestId, bibleVerseNumberIsSelected,
+  bibleVersePreviewTimer, bibleVerseRowsForEntry, bibleVerseSelection, bibleVersionIsInstalled,
+  bibleVersionMetadata, browseCurrentBibleChapter, browseFromBibleSearchResult,
+  buildBibleLowerThirdOutputMessage, buildBibleTextMessage, buildBibleVerseDragPayload,
+  cancelBibleVersePreviewSync, centerBibleVerseRowInList, changeBibleLowerThirdSegment,
+  chooseBibleVersion, cleanBibleVerseTextForDisplay, clearBibleSearchTimer, clearBibleStyleDirtyState,
+  clearBibleVerseDragVisualState, clearLiveBibleText, clearRecentScriptures,
+  closeBibleLowerThirdOutput, collapseBibleDisplayLineWhitespace, commitBibleDesignerRenderState,
+  confirmScriptureTake, currentBibleEditorTargetIndex, currentBibleEditorTargetItem,
+  currentBibleQueueEntry, currentBibleScheduleOutputSize, currentBibleTextOnlyEntry,
+  ensureBibleLowerThirdOutput, ensureBibleTextContextMenu, ensureRecentScriptureContextMenu,
+  ensureScheduleBibleContextMenu, ensureScriptureScheduleItemId,
+  fallbackUnavailableBibleTranslationsOnLoad, findNextScheduledBibleTextIndex,
+  firstBibleReferenceForVersion, getBibleReferenceSuggestionIndex, hideBibleReferenceSuggestions,
+  hideBibleTextContextMenu, hideRecentScriptureContextMenu, hideScheduleBibleContextMenu,
+  hydrateBibleEntryStyle, insertBibleInSchedule, installBibleVerseNavigation,
+  isBibleEditorShowOnlyTextMode, isBibleEditorTargetLiveItem, isBiblePresentationActive,
+  isBibleReferenceSuggestionsOpen, isBibleShowNowLiveMode, isBibleWorkspaceVisible,
+  isPresentationActiveForBibleLowerThird, isScheduledBiblePresentationActive,
+  isScripturePresentationLive, jumpBibleReferenceToBrowser, liveBibleAudienceTextMessageForClear,
+  loadBibleEntryIntoEditor, loadBibleVersionMetadataFromSidecar, loadRecentScriptures,
+  lookupBibleReference, nextBibleVerseEntryFromDesigner, normalizeBibleReferenceInput,
+  normalizeBibleScheduleEntryGroup, normalizeBibleVerseDragPayload, normalizeBibleVersionMetadata,
+  normalizedProjectBibleVersion, openBibleWorkspaceFromButton, openRecentScripture,
+  persistBibleLowerThirdCueState, persistBibleVersion, persistRecentScriptures,
+  positionBibleReferenceSuggestionsOverlay, presentBibleSelectionFromDoubleClick,
+  projectBibleQueueName, projectBibleReferenceEntryForQueueItem, projectBibleReferenceOnlyEntry,
+  queueEntriesForBibleScheduleEntry, queueEntriesForBibleVerseDragPayload, queueEntryFromBibleEntry,
+  readStoredBibleVersion, reconcileBibleBrowseView, referenceForSelectedBibleVerses,
+  refreshBibleBrowser, refreshBibleLookupPreview, rememberRecentScripture, remoteBibleBooks,
+  remoteBibleChapter, remoteBiblePresent, remoteBibleVersions, remoteScriptureListSlides,
+  remoteScriptureSelectSlide, remoteScriptureStep, renderBibleLowerThirdCueList,
+  renderBibleReferenceSuggestions, renderBibleSearchPlaceholder, renderBibleSearchResults,
+  renderBibleSlideNavigator, renderBibleVerseList, renderRecentScriptures,
+  reportVisibleBibleWorkspaceUsage, resolveBibleQueueItemEntry, resolveBibleQueueItemEntryShallow,
+  resolveStoredBibleVersion, resolvedBibleEntryForItem, resolvedBibleStyleDefaults,
+  restoreBibleVersionFromSettings, restoreLiveBibleText, runBibleSearch, saveBibleTextLayoutDefaults,
+  scheduleBibleSearch, scheduleSelectedBibleVersePreview, scheduledBibleItemHasMultipleVerses,
+  scriptureCursorFromPresentation, scripturePresentationSource, scrollBibleViewerToCurrentVerse,
+  selectBibleReferenceForVersion, selectFirstBibleReferenceForVersion, selectScriptureResolvedSlide,
+  selectedBibleVerseNumbers, sendBibleLowerThirdTextMessage, sendBibleLowerThirdTextToOutput,
+  sendBibleTextToOutput, setBibleDesignerVersion, setBibleLowerThirdSegmentIndex,
+  setBibleNavigatorMode, setBiblePreviewText, setBibleReferenceSuggestionIndex, setBibleSearchStatus,
+  setBibleStyleEditorVisible, setBibleVerseSelectionFromEntry, setBibleVersionMetadata,
+  showBibleTextContextMenu, showBibleTextNow, showCuedBibleLowerThird, showRecentScriptureContextMenu,
+  showScheduleBibleContextMenu, slipstreamBiblePresentation, splitScheduledBiblePassageIntoVerses,
+  syncActiveScheduledBiblePresentation, syncBibleBackgroundLabel,
+  syncBibleDesignerStateToPreviewedQueueItem, syncBibleLookControls,
+  syncBibleLowerThirdBarBackgroundLabel, syncBibleOperatorPreviewState,
+  syncBibleSearchControlsFromState, syncBibleSearchResultActiveState, syncBibleSelectorsFromState,
+  syncBibleStateFromControls, syncBibleStyleControlsFromState, syncBibleVerseListSelection,
+  syncBibleVersionAttributionDisplay, syncLiveBibleAudienceForLowerThirdCue,
+  syncLiveBiblePresentation, syncShowNowBiblePresentation, updateBibleReferenceSuggestionActiveState,
   waitForBibleLowerThirdFonts,
 };

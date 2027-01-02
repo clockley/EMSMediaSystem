@@ -69,6 +69,10 @@ const mainProcess = await readFile(
   "utf8",
 );
 
+const mediaSources = await readFile(new URL("../src/control-window/app-media-sources.mjs", import.meta.url), "utf8");
+const projectMedia = await readFile(new URL("../src/control-window/app-project-media.mjs", import.meta.url), "utf8");
+const queueQueries = await readFile(new URL("../src/control-window/app-queue-queries.mjs", import.meta.url), "utf8");
+const scheduleView = await readFile(new URL("../src/control-window/app-schedule-view.mjs", import.meta.url), "utf8");
 function functionSource(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
@@ -191,14 +195,14 @@ test("Scripture splitting re-resolves item identity after its asynchronous work"
 
 test("deferred schedule insertion follows its captured after-anchor", () => {
   const capture = functionSource(
-    scheduleController,
+    scheduleView,
     "function captureQueueInsertionPoint(",
     "function captureQueueInsertionPointAfterSelection(",
   );
   const resolve = functionSource(
-    scheduleController,
+    scheduleView,
     "function resolveQueueInsertionPoint(",
-    "function extendQueueSelectionTo(",
+    "function revealNewQueueEntries(",
   );
   const section = { id: "section" };
   const child = { id: "child" };
@@ -307,7 +311,7 @@ test("staged preview restore cannot overwrite a newer selected item", () => {
   const restore = functionSource(
     previewSurfaces,
     "async function restoreStagedPreviewPlayback(",
-    "function clearVideoPoster(",
+    "function updatePreviewEmptyState(",
   );
   const resolve = restore.indexOf("await resolveQueueItemMediaPath(previewItem)");
   const ownershipCheck = restore.indexOf("if (!requestStillOwnsPreview())", resolve);
@@ -389,7 +393,7 @@ test("every deferred main-preview load has token and item ownership", () => {
   const boundary = functionSource(
     renderer,
     "async function pauseQueuePresentationAtBoundary(",
-    "function updateQueueFileLabel(",
+    "export {",
   );
 
   assert.match(loader, /if \(!previewRequestStillOwnsMainSurface\(\)\) return false;/);
@@ -581,28 +585,28 @@ test("PPTX preview cue and live-restore resolve staged path before loadPptxPrevi
 
 test("resolveQueueItemMediaPath and mediaReadPayloadForPath avoid full-file re-pinning for warn-only and staged items", async () => {
   const resolveFn = functionSource(
-    mediaLoop,
+    mediaSources,
     "async function resolveQueueItemMediaPath(",
     "async function resolveQueueMediaPathByPath(",
   );
   const readPayloadFn = functionSource(
-    mediaLoop,
+    mediaSources,
     "async function mediaReadPayloadForPath(",
-    "function mediaUpdateWarningFingerprint(",
+    "export {",
   );
   const needsDefaultPinFn = functionSource(
-    projectSession,
+    projectMedia,
     "function queueItemNeedsDefaultSnapshotPin(",
-    "async function pinQueueMediaSources(",
+    "function queueItemHasSafeSnapshotPin(",
   );
   const queueItemLiveSourceFn = "function queueItemLiveSource(item) { return item?.liveSource; }";
   const queueItemHasSafeSnapshotPinFn = functionSource(
-    projectSession,
+    projectMedia,
     "function queueItemHasSafeSnapshotPin(",
     "function queueItemCanKeepOldMediaVersion(",
   );
   const resolveByPathFn = functionSource(
-    mediaLoop,
+    mediaSources,
     "async function resolveQueueMediaPathByPath(",
     "function queueItemMediaCacheBust(",
   );
@@ -774,8 +778,9 @@ test("live detection distinguishes YouTube videos and duplicate PowerPoint cues"
   });
   vm.runInContext([
     functionSource(queueItems, "function normalizeMediaPathForCompare(", "function mediaPathMatchesCurrentLiveMedia("),
-    functionSource(renderer, "function mediaSourcesMatch(", "function queueIndexIsCurrentLivePresentation("),
-    functionSource(renderer, "function queueIndexMatchesCurrentLiveOutput(", "function matchingLiveQueueItem("),
+    functionSource(queueQueries, "function mediaSourcesMatch(", "function queueIndexIsCurrentLivePresentation("),
+    functionSource(renderer, "function normalizeLiveEdgeQueueItemsForSources(", "function setCueStartTime("),
+    functionSource(queueQueries, "function queueIndexMatchesCurrentLiveOutput(", "function matchingLiveQueueItem("),
   ].join("\n"), context);
   assert.equal(context.queueIndexMatchesCurrentLiveOutput(1), false);
   context.normalizeLiveEdgeQueueItemsForSources(mediaQueue[0].path);
@@ -851,7 +856,7 @@ test("relink discards stale paths and stops follow-up work when another project 
 
 test("preflight checks the bytes again for a pending media warning", () => {
   const context = vm.createContext({ queueItemLiveSource: item => item.liveSource, liveSourcePinnedModifiedTime: () => undefined });
-  vm.runInContext(functionSource(projectSession, "function queueItemPreflightCheckPayload(", "function queueItemNeedsDefaultSnapshotPin("), context);
+  vm.runInContext(functionSource(projectMedia, "function queueItemPreflightCheckPayload(", "function queueItemNeedsDefaultSnapshotPin("), context);
   const item = { path: "/clip.mp4", fileHash: "9555e8555c62dcfd", fileHashAlg: "xxh3-64" };
   assert.equal(context.queueItemPreflightCheckPayload(item).verifyHash, false);
   item.pendingMediaUpdate = { status: "ready" };

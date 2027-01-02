@@ -206,6 +206,7 @@ test("schedule notes never flow into audience or lower-third outputs", async () 
     "control-window/app-song-slides-workspace.mjs",
     "control-window/app-bible-workspace.mjs",
     "control-window/app-live-outputs.mjs",
+    "control-window/app-schedule-view.mjs",
     "control-window/app-schedule-controller.mjs",
     "shared/stage-content.mjs",
   ]);

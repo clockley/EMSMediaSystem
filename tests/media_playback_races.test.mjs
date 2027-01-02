@@ -9,6 +9,7 @@ import { createLatestRequestGate } from "../src/shared/async-operation-ownership
 import { createMediaWatchIdentityRegistry } from "../src/shared/media-watch-identity.mjs";
 import { createScripturePresentationMachine, scriptureCursorForSlide, resolveScriptureSlideForCursor } from "../src/shared/scripture-presentation-state.mjs";
 
+const mediaSources = await readFile(new URL("../src/control-window/app-media-sources.mjs", import.meta.url), "utf8");
 const [runtimeSource, playbackSource, mediaLoopSource, scheduleSource, songSource, bibleSource] = await Promise.all([
   readFile(new URL("../src/control-window/app-media-runtime.mjs", import.meta.url), "utf8"),
   readFile(new URL("../src/control-window/app-presentation-playback.mjs", import.meta.url), "utf8"),
@@ -470,7 +471,7 @@ function installBibleShowNow(state) {
     clearSongShowNowPresentation() {}, rememberRecentScripture() {},
   });
   for (const [start, end] of [
-    ["function scripturePresentationSource(", "const bibleVersionMetadataByKey"],
+    ["function scripturePresentationSource(", "let bibleVersionPicker"],
     ["function showBibleTextNow()", "async function syncLiveBiblePresentation("],
   ]) vm.runInContext(functionSource(bibleSource, start, end), state);
 }
@@ -666,7 +667,7 @@ function installHeaderStop({ state, output }) {
   });
   vm.runInContext(functionSource(runtimeSource, "async function playMedia(e)", "function saveMediaFile("), state);
   vm.runInContext(functionSource(runtimeSource, "async function toggleLocalAudioOnlyPlaybackFromControls(", "function timelineSync("), state);
-  vm.runInContext(functionSource(runtimeSource, "function stopLiveAudioPresentation(", "function waitForMediaElementSource("), state);
+  vm.runInContext(functionSource(runtimeSource, "function stopLiveAudioPresentation(", "function previewAudioCueShouldBeAudible("), state);
 }
 
 for (const phase of ["clock", "bootstrap", "live"]) {
@@ -982,7 +983,7 @@ test("selecting or taking a reconnected file rechecks the selected item before p
 });
 
 test("an unavailable preview cue cannot block the next playable Auto item", async () => {
-  const renderer = await readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8");
+  const renderer = await readFile(new URL("../src/control-window/app-queue-queries.mjs", import.meta.url), "utf8");
   const boundary = functionSource(renderer, "function nextQueueBoundaryIndex(", "function queueItemSupportsCueStartTime(");
   const slipstream = functionSource(playbackSource, "async function trySlipstreamNextQueueItem(", "function handleRemoteMediaWindowTimeTick(");
   const advance = functionSource(playbackSource, "async function advanceQueueAfterMediaWindowClosed(", "async function slipstreamQueueItemAtIndex(");
@@ -1064,7 +1065,7 @@ for (const action of ["pin-media-source", "resolve-staged-media-path"]) {
           return `/staged/${payload.liveSource.snapshotId}.wav`;
         },
       });
-      vm.runInContext(functionSource(mediaLoopSource, "async function resolveQueueItemMediaPath(", "async function resolveQueueMediaPathByPath("), context);
+      vm.runInContext(functionSource(mediaSources, "async function resolveQueueItemMediaPath(", "async function resolveQueueMediaPathByPath("), context);
       const resolving = context.resolveQueueItemMediaPath(item);
       if (action === "pin-media-source") item.path = "/music/relinked.wav";
       item.liveSource.snapshotId = "new";
@@ -1091,8 +1092,8 @@ test("repinning invalidates old preflight results and warning acknowledgements",
     normalizeLiveSource: (_path, source) => source,
   });
   vm.runInContext(
-    functionSource(mediaLoopSource, "function applyPinnedMediaSource(", "function mediaPinPayloadForItem(") +
-    functionSource(mediaLoopSource, "function mediaPinStillCurrent(", "async function resolveQueueMediaPathByPath("),
+    functionSource(mediaSources, "function applyPinnedMediaSource(", "function mediaPinPayloadForItem(") +
+    functionSource(mediaSources, "function mediaPinStillCurrent(", "async function resolveQueueMediaPathByPath("),
     context,
   );
   const request = { path: item.path, liveSource: { ...item.liveSource } };

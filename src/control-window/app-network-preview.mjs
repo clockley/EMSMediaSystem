@@ -5,12 +5,17 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
 */
 
-/*
- * Network preview: HLS, DASH, WebRTC, transport state, and schedule-item dialogs.
- */
-
+import { getConfidenceMonitorElement } from "./app-preview-selection.mjs";
 import {
   clampMediaTime, classifyQueueMediaType, createQueueEntry, isPlayInterruptedError,
   pathToMediaUrl, queueBasename,
@@ -18,29 +23,46 @@ import {
 import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
 import { generateNetworkItemDialogHTML, TAB_PANEL_MEDIA_ID } from "../shared/app-ui-templates.mjs";
 import {
-  beginPreviewForwardingSuppression, disableNativeVideoControls,
-  endPreviewForwardingSuppression, isCurrentPreviewLoad, playVideoSafely,
-  seekMediaElementSuppressed,
+  beginPreviewForwardingSuppression, disableNativeVideoControls, endPreviewForwardingSuppression,
+  isCurrentPreviewLoad, playVideoSafely, seekMediaElementSuppressed, syncGtkSliderToCueState,
+  waitForMediaElementBuffer,
 } from "./app-preview-playback.mjs";
-import { currentLiveQueueItem, normalizeMediaPathForCompare } from "./app-queue-items.mjs";
-import {
-  activePresentationOwnsPreviewAudio, insertQueueEntriesAfterSelection, mediaSourcesMatch,
-  normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate, queueItemIsLiveEdgeStream,
-} from "./app-queue-playback.mjs";
+import { currentLiveQueueItem } from "./app-queue-items.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, setChromeState } from "./app-chrome-state.mjs";
-import { networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer, networkPreviewCueHlsInstance, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, setNetworkPreviewState } from "./app-network-preview-state.mjs";
-import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, activeResolvedMediaFile, mediaFile, previewCueVideo, video } from "./app-preview-state.mjs";
 import {
-  currentQueueIndex, mediaQueue,
-} from "./app-schedule-state.mjs";
-import { renderQueue } from "./app-schedule-view.mjs";
-import { isNetworkStreamSource, isHlsNetworkSource } from "./app-media-kind.mjs";
+  networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer, networkPreviewCueHlsInstance,
+  networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, setNetworkPreviewState,
+} from "./app-network-preview-state.mjs";
+import { activeLiveStream, isActiveMediaWindow } from "./app-playback-state.mjs";
+import { activePreviewResolvedMediaFile, activeResolvedMediaFile, mediaFile, previewCueVideo, video } from "./app-preview-state.mjs";
+import { mediaQueue } from "./app-schedule-state.mjs";
+import { insertQueueEntriesAfterSelection, renderQueue } from "./app-schedule-view.mjs";
+import { isHlsNetworkSource } from "./app-media-kind.mjs";
 import { matchYouTubeNetworkUrl } from "./app-network-preview-helpers.mjs";
 import { waitForMediaElementFrame } from "./app-media-runtime-helpers.mjs";
-import { isLocalAppWindowPresentationActive, refreshPreviewControlsForCurrentMedia, saveMediaFile, syncPreviewAudioTrackState, vlCtl, waitForMediaElementBuffer, setSBFormMediaPlayer, setupCustomMediaControls, syncGtkSliderToCueState, currentPreviewCue, isVideoPreviewCueActive, setPreviewCueVideoLocalAudio, getConfidenceMonitorElement, setConfidenceMonitorActive } from "./app-late-bound.mjs";
+import {
+  isLocalAppWindowPresentationActive, networkPreviewTransportState, setNetworkPreviewTransportState,
+} from "./app-media-queries.mjs";
+import {
+  activeNetworkPreviewSource, activePresentationOwnsPreviewAudio, networkPreviewSourceHidesScrubber,
+  networkPreviewUsesRendererCapture, queueItemIsLiveEdgeStream,
+} from "./app-queue-queries.mjs";
+
+let normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate,
+  refreshPreviewControlsForCurrentMedia, saveMediaFile, setConfidenceMonitorActive,
+  setPreviewCueVideoLocalAudio, setSBFormMediaPlayer, setupCustomMediaControls,
+  syncPreviewAudioTrackState, vlCtl;
+
+export function configureNetworkPreview(actions) {
+  ({
+    normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate,
+    refreshPreviewControlsForCurrentMedia, saveMediaFile, setConfidenceMonitorActive,
+    setPreviewCueVideoLocalAudio, setSBFormMediaPlayer, setupCustomMediaControls,
+    syncPreviewAudioTrackState, vlCtl,
+  } = actions);
+}
 
 let networkPreviewHlsInstance = null;
 
@@ -65,58 +87,8 @@ let networkPreviewStatusState = "";
 let networkPreviewStatusShownAt = 0;
 
 let transportRevision = 0;
-let networkPreviewTransportState = {
-  currentTime: 0,
-  duration: 0,
-  updatedAt: 0,
-  paused: true,
-  volume: 1,
-  muted: false,
-  mediaFile: "",
-};
-
-export function getNetworkPreviewTransportState() {
-  return networkPreviewTransportState;
-}
-
-const NETWORK_PREVIEW_PREROLL_BUFFER_SECONDS = 12;
-
-const NETWORK_PREVIEW_PREROLL_TIMEOUT_MS = 12000;
 
 const NETWORK_PREVIEW_MIN_LOADING_STATUS_MS = 500;
-
-function networkPreviewRepresentsMediaFile(filePath) {
-  if (!isNetworkStreamSource(filePath)) return false;
-  const liveItem =
-    currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
-      ? mediaQueue[currentQueueIndex]
-      : null;
-  return [
-    liveItem?.path,
-    networkPreviewMirrorSource,
-    activePreviewResolvedMediaFile,
-    activeResolvedMediaFile,
-  ].some(
-    (candidate) =>
-      candidate &&
-      normalizeMediaPathForCompare(candidate) === normalizeMediaPathForCompare(filePath),
-  );
-}
-
-function networkPreviewMirrorLiveEdgeMatches(...sources) {
-  if (!networkPreviewMirrorLiveEdge || !networkPreviewMirrorSource) return false;
-  return sources.some((source) => mediaSourcesMatch(networkPreviewMirrorSource, source));
-}
-
-function isNetworkVideoPreviewCueActive() {
-  const cue = currentPreviewCue();
-  return Boolean(
-    isVideoPreviewCueActive() &&
-      cue &&
-      (isNetworkStreamSource(cue.item?.path) ||
-        isNetworkStreamSource(networkPreviewCueSource)),
-  );
-}
 
 function setNetworkPreviewCueAudio(el = previewCueVideo) {
   setPreviewCueVideoLocalAudio(el);
@@ -441,26 +413,6 @@ function installNetworkItemButton() {
   button.addEventListener("click", openNetworkItemDialog);
 }
 
-function activeNetworkPreviewSource() {
-  const liveItem = currentLiveQueueItem();
-  const candidates = [
-    mediaFile,
-    activeResolvedMediaFile,
-    activePreviewResolvedMediaFile,
-    liveItem?.path,
-  ];
-  return candidates.find((source) => isNetworkStreamSource(source)) || "";
-}
-
-function networkPreviewUsesRendererCapture() {
-  return Boolean(
-    currentMode === MEDIAPLAYER &&
-      isActiveMediaWindow() &&
-      activeMediaWindowContentType === "video" &&
-      activeNetworkPreviewSource(),
-  );
-}
-
 function networkPreviewTransportDuration() {
   return Number.isFinite(networkPreviewTransportState.duration) &&
     networkPreviewTransportState.duration > 0
@@ -502,7 +454,7 @@ function resetNetworkPreviewTransportState(source = activeNetworkPreviewSource()
         : networkPreviewTransportState.volume,
     ),
   );
-  networkPreviewTransportState = {
+  setNetworkPreviewTransportState({
     currentTime: 0,
     duration: 0,
     updatedAt: Date.now(),
@@ -510,7 +462,7 @@ function resetNetworkPreviewTransportState(source = activeNetworkPreviewSource()
     volume,
     muted: volume === 0,
     mediaFile: source || "",
-  };
+  });
   refreshNetworkPreviewTransportControls();
 }
 
@@ -619,13 +571,6 @@ function setNetworkPreviewVolume(volume, muted = false) {
     setNetworkPreviewElementCaptureMuted();
   }
   syncGtkSliderToCueState();
-}
-
-function networkPreviewSourceHidesScrubber(source) {
-  if (typeof source !== "string" || source.trim().length === 0) return false;
-  return /\.m3u8(?:[?#]|$)/i.test(
-    source,
-  );
 }
 
 function queueItemHidesNetworkScrubber(item) {
@@ -1308,83 +1253,29 @@ async function handleMediaPreviewRtcSignal(_event, message = {}) {
 }
 
 export {
-  NETWORK_ITEM_KINDS,
-  NETWORK_ITEM_PROTOCOLS,
-  NETWORK_PREVIEW_MIN_LOADING_STATUS_MS,
-  NETWORK_PREVIEW_PREROLL_BUFFER_SECONDS,
-  NETWORK_PREVIEW_PREROLL_TIMEOUT_MS,
-  activeNetworkPreviewHidesScrubber,
-  activeNetworkPreviewSource,
-  attachNetworkMediaSourceToElement,
-  attachNetworkPreviewMirrorSource,
-  beginNetworkPreviewStatus,
-  cleanupNetworkPreviewStatusHandlers,
-  clearNetworkPreviewMirrorStream,
-  closeNetworkItemDialog,
-  configureNetworkPreviewDashPlayer,
-  createNetworkPreviewHls,
-  createNetworkQueueEntry,
-  enqueueNetworkScheduleItem,
-  ensureNetworkItemDialog,
-  handleMediaPreviewRtcSignal,
-  hideNetworkPreviewStatus,
-  installNetworkItemButton,
-  installNetworkItemDialog,
-  installNetworkPreviewStatusHandlers,
-  isDashNetworkSource,
-  isNetworkVideoPreviewCueActive,
-  networkItemDialogElements,
-  networkItemNameFromUrl,
-  networkItemTypeFromKind,
-  networkPreviewDashManifestObjectUrl,
-  networkPreviewDashPlayer,
-  networkPreviewHlsInstance,
-  networkPreviewMirrorLiveEdgeMatches,
-  networkPreviewMirrorStream,
-  networkPreviewRepresentsMediaFile,
-  networkPreviewRtcPeer,
-  networkPreviewRtcPendingCandidates,
-  networkPreviewRtcSessionId,
-  networkPreviewSourceHidesScrubber,
-  networkPreviewStatusCleanup,
-  networkPreviewStatusElements,
-  networkPreviewStatusShownAt,
-  networkPreviewStatusState,
-  networkPreviewStatusToken,
-  networkPreviewTransportCurrentTime,
-  networkPreviewTransportDuration,
-  networkPreviewTransportSeekable,
-  networkPreviewTransportState,
-  networkPreviewUsesRendererCapture,
-  normalizeNetworkScheduleUrl,
-  openNetworkItemDialog,
-  playNetworkPreviewMirror,
-  prepareNetworkPreviewRtcStream,
-  primeNetworkPreviewElement,
-  queueItemHidesNetworkScrubber,
-  refreshNetworkPreviewTransportControls,
-  refreshNetworkPreviewTransportState,
-  resetNetworkItemDialog,
-  resetNetworkPreviewStatus,
-  resetNetworkPreviewTransportState,
-  resolveNetworkItemDetails,
-  resolveNetworkItemDisplayName,
-  seekNetworkPreviewTransport,
-  selectedNetworkItemKind,
-  setNetworkPreviewCueAudio,
-  setNetworkPreviewElementCaptureMuted,
-  setNetworkPreviewElementLocalAudio,
-  setNetworkPreviewStatus,
-  setNetworkPreviewTransportPaused,
-  setNetworkPreviewVolume,
-  showNetworkPreviewError,
-  showNetworkPreviewLoading,
-  startNetworkPreviewRtcCapture,
-  stopNetworkPreviewRtcCapture,
-  syncNetworkPreviewMirrorCapture,
-  teardownNetworkMediaSourceResources,
-  teardownNetworkPreviewCueStreamingPlayers,
-  teardownNetworkPreviewStreamingPlayers,
-  updateNetworkItemDialogState,
-  updateNetworkPreviewTransportState,
+  NETWORK_ITEM_KINDS, NETWORK_ITEM_PROTOCOLS, NETWORK_PREVIEW_MIN_LOADING_STATUS_MS,
+  activeNetworkPreviewHidesScrubber, attachNetworkMediaSourceToElement,
+  attachNetworkPreviewMirrorSource, beginNetworkPreviewStatus, cleanupNetworkPreviewStatusHandlers,
+  clearNetworkPreviewMirrorStream, closeNetworkItemDialog, configureNetworkPreviewDashPlayer,
+  createNetworkPreviewHls, createNetworkQueueEntry, enqueueNetworkScheduleItem,
+  ensureNetworkItemDialog, handleMediaPreviewRtcSignal, hideNetworkPreviewStatus,
+  installNetworkItemButton, installNetworkItemDialog, installNetworkPreviewStatusHandlers,
+  isDashNetworkSource, networkItemDialogElements, networkItemNameFromUrl, networkItemTypeFromKind,
+  networkPreviewDashManifestObjectUrl, networkPreviewDashPlayer, networkPreviewHlsInstance,
+  networkPreviewMirrorStream, networkPreviewRtcPeer, networkPreviewRtcPendingCandidates,
+  networkPreviewRtcSessionId, networkPreviewStatusCleanup, networkPreviewStatusElements,
+  networkPreviewStatusShownAt, networkPreviewStatusState, networkPreviewStatusToken,
+  networkPreviewTransportCurrentTime, networkPreviewTransportDuration,
+  networkPreviewTransportSeekable, normalizeNetworkScheduleUrl, openNetworkItemDialog,
+  playNetworkPreviewMirror, prepareNetworkPreviewRtcStream, primeNetworkPreviewElement,
+  queueItemHidesNetworkScrubber, refreshNetworkPreviewTransportControls,
+  refreshNetworkPreviewTransportState, resetNetworkItemDialog, resetNetworkPreviewStatus,
+  resetNetworkPreviewTransportState, resolveNetworkItemDetails, resolveNetworkItemDisplayName,
+  seekNetworkPreviewTransport, selectedNetworkItemKind, setNetworkPreviewCueAudio,
+  setNetworkPreviewElementCaptureMuted, setNetworkPreviewElementLocalAudio, setNetworkPreviewStatus,
+  setNetworkPreviewTransportPaused, setNetworkPreviewVolume, showNetworkPreviewError,
+  showNetworkPreviewLoading, startNetworkPreviewRtcCapture, stopNetworkPreviewRtcCapture,
+  syncNetworkPreviewMirrorCapture, teardownNetworkMediaSourceResources,
+  teardownNetworkPreviewCueStreamingPlayers, teardownNetworkPreviewStreamingPlayers,
+  updateNetworkItemDialogState, updateNetworkPreviewTransportState,
 };

@@ -1,28 +1,19 @@
 /*
-Copyright (C) 2026 Christian Lockley
+Copyright (C) 2019-2024 Christian Lockley
 
 This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
-*/
 
-/*
- * Mobile remote: control-window side.
- *
- * Two jobs, both deliberately narrow:
- *  1. Publish a read-only snapshot of the schedule (stable item IDs, kind,
- *     name, a one-line content preview, the local file for supported media so
- *     main can make a thumbnail), which item is selected/live, and the
- *     scripture that is on the audience screen right now.
- *  2. Execute the few requests main may forward: select an item, show or stop
- *     a playable item through the same code paths as the operator's own
- *     double-click and Stop button, read Bible text, present a passage from the
- *     Bible tab, and step the live scripture back or forward.
- *
- * No clicks are simulated and no renderer methods are exposed. The renderer
- * remains the single owner of presentation state.
- */
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
 
 import { blocksToText } from "../shared/app-slide-utils.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
@@ -34,8 +25,7 @@ import {
 import { scriptureViewFromAudienceMessage } from "../shared/remote-scripture-view.mjs";
 import {
   isBiblePresentationActive, remoteBibleBooks, remoteBibleChapter, remoteBiblePresent,
-  remoteBibleVersions, remoteScriptureListSlides, remoteScriptureSelectSlide,
-  remoteScriptureStep,
+  remoteBibleVersions, remoteScriptureListSlides, remoteScriptureSelectSlide, remoteScriptureStep,
 } from "./app-bible-workspace.mjs";
 import { playMedia } from "./app-media-runtime.mjs";
 import {
@@ -47,9 +37,7 @@ import {
   isQueueItemSection, isQueueItemSong, isQueueItemVideo, isScheduleItemCurrentlyPlayable,
   queueIndexInRange,
 } from "./app-queue-items.mjs";
-import {
-  queueIndexIsLiveForDisplay, queueItemStageLabel, setSelectedQueueAnchor, switchQueueItemLive,
-} from "./app-queue-playback.mjs";
+import { switchQueueItemLive } from "./app-queue-playback.mjs";
 import { bibleShowNowModeActive, lastAudienceBibleTextMessage } from "./app-output-state.mjs";
 import { isPlaying } from "./app-playback-state.mjs";
 import {
@@ -60,7 +48,10 @@ import {
   remoteSongOrDeckStepSlide,
 } from "./app-song-slides-workspace.mjs";
 import { waitForPresentation } from "./remote-stop.mjs";
-import { selectedQueueIndexForDisplay, updateQueueSelectionVisual } from "./app-schedule-view.mjs";
+import {
+  selectedQueueIndexForDisplay, setSelectedQueueAnchor, updateQueueSelectionVisual,
+} from "./app-schedule-view.mjs";
+import { queueIndexIsLiveForDisplay, queueItemStageLabel } from "./app-queue-queries.mjs";
 
 const SCHEDULE_RECHECK_MS = 5000;
 const PRESENTATION_WAIT_MS = 4000;

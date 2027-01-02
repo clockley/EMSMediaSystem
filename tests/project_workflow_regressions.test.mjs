@@ -1,3 +1,4 @@
+import { normalizedProjectBibleSelectedVerses } from "../src/control-window/app-bible-queue.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -7,7 +8,7 @@ import * as scriptureRender from "../src/shared/app-bible-scripture-render.mjs";
 import { overridesFromProjectScriptureText, scriptureCueStyle } from "../src/shared/project-scripture.mjs";
 
 const source = await readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
-const queueSource = await readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8");
+const queueSource = await readFile(new URL("../src/control-window/app-schedule-view.mjs", import.meta.url), "utf8");
 
 function slice(first, next) {
   const start = source.indexOf(first);
@@ -25,6 +26,10 @@ function sessionHarness() {
   const calls = [];
   const header = { textContent: "old.emproj" };
   Object.assign(context, {
+    normalizedProjectBibleSelectedVerses, updatePreviewCueUI() {},
+    setCurrentProjectGuid(value) { context.currentProjectGuid = value; },
+    setCurrentProjectPath(value) { context.currentProjectPath = value; },
+    setCurrentProjectStorageMode(value) { context.currentProjectStorageMode = value; },
     console: { error() {} }, structuredClone,
     currentProjectPath: "/projects/old.emproj", currentProjectGuid: "old-guid",
     currentProjectCreated: "old-created", currentProjectStorageMode: "working",

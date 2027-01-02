@@ -292,7 +292,7 @@ test("one web jump resolves once and reuses the displayed chapter for its previe
   });
   vm.runInContext([
     section("async function syncBibleStateFromControls", "async function setBiblePreviewText"),
-    section("function bibleEntryTextForVerseRows(", "function bibleSelectedVersesForEntry("),
+    section("function bibleEntryTextForVerseRows(", "async function bibleVerseRowsForEntry("),
     section("function setBibleVerseSelectionFromEntry(", "function scrollBibleViewerToCurrentVerse("),
     section("function previewFromBibleChapter(", "async function currentBibleQueueEntry"),
     section("async function refreshBibleBrowser(", "async function openBibleWorkspaceFromButton"),

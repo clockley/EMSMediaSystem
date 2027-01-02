@@ -256,7 +256,7 @@ test("adding media opens only the destination group and clears older highlights"
   const other = { type: "section", id: "music", collapsed: true };
   const batch = [{ groupId: group.id }, { groupId: group.id }];
   let expire;
-  const c = await controller("schedule-controller", "function revealNewQueueEntries(", "function updateQueueSelectionVisual(", {
+  const c = await controller("schedule-view", "function revealNewQueueEntries(", "function updateQueueSelectionVisual(", {
     mediaQueue: [group, ...batch, other], isQueueItemSection: item => item.type === "section",
     selectedQueueItems: new Set(), recentlyAddedQueueItems: new Set([{}]), recentlyAddedQueueItemsTimer: 1,
     setSharedRendererState() {}, requestAnimationFrame() {}, document: { querySelectorAll: () => [] },
@@ -371,7 +371,7 @@ test("restoreScheduleOrder reloads preview without calling saveMediaFile concurr
   const selectedQueueItems = new Set([a]);
   const text = await readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8");
   const start = text.indexOf("const undoRows = [];");
-  const end = text.indexOf("function renderQueue(", start + 1);
+  const end = text.indexOf("function setScheduleSectionCollapsed(", start + 1);
   const c = vm.createContext({
     mediaQueue,
     isQueueItemSection: () => false,
@@ -606,7 +606,7 @@ test("mediaQueueList supports GNOME Shift/Ctrl pointer and keyboard multi-select
   const source = await readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8");
   const selCode = source.slice(
     source.indexOf("function visibleQueueIndices("),
-    source.indexOf("function revealNewQueueEntries("),
+    source.indexOf("function scheduleGroupIdForSectionIndex("),
   );
   const delCode = source.slice(
     source.indexOf("function installMediaQueueListDelegation("),

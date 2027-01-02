@@ -614,7 +614,7 @@ test("stage content identifies a next cue and gives current content priority", (
 
 test("opening a project clears stage content and countdown before changing project identity", async () => {
   const resetAt = projectSource.indexOf("await resetStageContentForProjectChange(nextStageProfile)");
-  const identityAt = projectSource.indexOf("currentProjectPath = nextProjectPath", resetAt);
+  const identityAt = projectSource.indexOf("setCurrentProjectPath(nextProjectPath)", resetAt);
   assert.ok(resetAt >= 0 && identityAt > resetAt);
 
   const layers = [];

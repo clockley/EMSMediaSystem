@@ -5,61 +5,78 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
-*/
 
-/*
- * Preview stack surfaces, video posters, empty-state, and restore-to-live helpers.
- */
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
 
 import { isImagePreviewCueActive, restoreCountdownForLiveMedia } from "../shared/app-countdown.mjs";
 import { isFileBackedMediaPath, pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import { isSavedPptxSlideIndex } from "../shared/app-pptx-utils.mjs";
 import { resetPreviewWarningState } from "../shared/app-toasts.mjs";
-import { loadBibleEntryIntoEditor } from "./app-bible-workspace.mjs";
 import {
-  queueItemMediaCacheBust, resolveQueueItemMediaPath, syncMediaLoopState,
-} from "./app-media-loop.mjs";
-import { handleImageDisplay, handleMediaPlayback, setMediaCountdownOverlayVisible, syncPlayPauseIconToControlMedia } from "./app-media-runtime.mjs";
-import {
-  networkPreviewRepresentsMediaFile, resetNetworkPreviewStatus, stopNetworkPreviewRtcCapture,
-} from "./app-network-preview.mjs";
+  handleImageDisplay, handleMediaPlayback, refreshPreviewControlsForCurrentMedia,
+  setMediaCountdownOverlayVisible, setMediaCountdownText, setPrePathname, stopLiveAudioPresentation,
+  syncPlayPauseIconToControlMedia, syncPreviewAudioTrackState,
+} from "./app-media-runtime.mjs";
+import { resetNetworkPreviewStatus, stopNetworkPreviewRtcCapture } from "./app-network-preview.mjs";
 import {
   getLivePptxSlideFromMediaWindow, hidePptxPreview, isPptxPreviewVisible, loadPptxPreview,
   pptxStartSlideForItem, restoreNonPptxPreviewSurface,
 } from "./app-preview-controller.mjs";
 import {
-  isCurrentPreviewLoad, mediaElementComparableSource, nextPreviewLoadToken,
-  refreshLiveAudioControls,
+  commitActiveCueVolume, isCurrentPreviewLoad, nextPreviewLoadToken, refreshLiveAudioControls,
+  syncGtkSliderToCueState,
 } from "./app-preview-playback.mjs";
 import {
   isQueueItemBible, isQueueItemDeck, isQueueItemImage, isQueueItemPptx, isQueueItemSong,
-  isQueueItemVideo, normalizeMediaPathForCompare,
+  isQueueItemVideo,
 } from "./app-queue-items.mjs";
-import { commitActiveCueVolume, updateQueueFileLabel } from "./app-queue-playback.mjs";
-import { invoke } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
 import { liveAudio, setPlaybackState } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, activeResolvedMediaFile, clearMediaPlayerInput, mediaFile, setMediaPlayerFilePaths, video, setPreviewState } from "./app-preview-state.mjs";
-import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
 import {
-  loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,
-} from "./app-song-slides-workspace.mjs";
+  activePreviewResolvedMediaFile, activeResolvedMediaFile, clearMediaPlayerInput, mediaFile,
+  setMediaPlayerFilePaths, setPreviewState, video,
+} from "./app-preview-state.mjs";
+import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { setNetworkPreviewState } from "./app-network-preview-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
-import { renderQueue } from "./app-schedule-view.mjs";
-import { hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace, isPreviewWorkspaceOverlayVisible, showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
-import { isNetworkStreamSource } from "./app-media-kind.mjs";
-import { PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_CUE_VIDEO, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_AUDIO, PREVIEW_SURFACE_PPTX, PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_SONGS } from "./app-preview-surface-ids.mjs";
-import { setPrePathname, refreshPreviewControlsForCurrentMedia, setMediaCountdownText, stopLiveAudioPresentation, syncPreviewAudioTrackState, openMediaFilesDialog, selectNavigationForQueueItem, syncGtkSliderToCueState, clearVideoPreviewCueOverlay, isAudioPreviewCueActive, isVideoPreviewCueActive, loadQueueItemIntoControlWindow, stopPreviewAudioCue, updatePreviewCueUI, resolvedBibleEntryForItem, queueItemCueStartTime, queueItemForPath } from "./app-late-bound.mjs";
+import { renderQueue, updateQueueFileLabel } from "./app-schedule-view.mjs";
+import {
+  hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace, isPreviewWorkspaceOverlayVisible,
+  showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace,
+} from "./app-workspace-visibility.mjs";
+import {
+  PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_CUE_AUDIO, PREVIEW_SURFACE_CUE_IMAGE,
+  PREVIEW_SURFACE_CUE_VIDEO, PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX, PREVIEW_SURFACE_SONGS,
+} from "./app-preview-surface-ids.mjs";
+import { syncMediaLoopState } from "./app-loop-state.mjs";
+import { queueItemMediaCacheBust, resolveQueueItemMediaPath } from "./app-media-sources.mjs";
+import { selectNavigationForQueueItem } from "./app-preview-selection.mjs";
+import {
+  currentQueuePreviewItem, isAudioPreviewCueActive, isVideoPreviewCueActive, queueItemCueStartTime,
+  queueItemForPath, queueItemOwnsControlPreview,
+} from "./app-queue-queries.mjs";
+
+let clearVideoPreviewCueOverlay, loadBibleEntryIntoEditor, loadDeckQueueItemIntoWorkspace,
+  loadQueueItemIntoControlWindow, loadSongItemIntoWorkspace, openMediaFilesDialog,
+  resolvedBibleEntryForItem, stopPreviewAudioCue, updatePreviewCueUI;
+
+export function configurePreviewSurfaces(actions) {
+  ({
+    clearVideoPreviewCueOverlay, loadBibleEntryIntoEditor, loadDeckQueueItemIntoWorkspace,
+    loadQueueItemIntoControlWindow, loadSongItemIntoWorkspace, openMediaFilesDialog,
+    resolvedBibleEntryForItem, stopPreviewAudioCue, updatePreviewCueUI,
+  } = actions);
+}
 
 const PREVIEW_SURFACE_SLIDES = "slides";
-
-const videoPosterRequestIds = new WeakMap();
-
-const videoPosterSourcePaths = new WeakMap();
-
-let nextVideoPosterRequestId = 1;
 
 function previewStackElement() {
   return document.getElementById("previewStack");
@@ -267,41 +284,10 @@ function resetPreviewSurfaceToEmptyState() {
   updatePreviewEmptyState();
 }
 
-function currentPreviewSourcePath() {
-  const src = video?.src || "";
-  return mediaFile || mediaElementComparableSource(video);
-}
-
-function previewElementSourceMatchesMediaFile(
-  sourcePath = mediaElementComparableSource(video),
-  filePath = mediaFile,
-) {
-  if (!filePath) return !sourcePath;
-  if (networkPreviewRepresentsMediaFile(filePath)) return true;
-  return normalizeMediaPathForCompare(sourcePath) === normalizeMediaPathForCompare(filePath);
-}
-
 function previewMediaSourcePath() {
   if (activePreviewResolvedMediaFile) return activePreviewResolvedMediaFile;
   if (activeResolvedMediaFile) return activeResolvedMediaFile;
   return mediaFile;
-}
-
-function queueItemOwnsControlPreview(item) {
-  return (
-    item &&
-    isFileBackedMediaPath(item.path) &&
-    !isQueueItemPptx(item) &&
-    !isQueueItemBible(item) &&
-    !isQueueItemSong(item)
-  );
-}
-
-function currentQueuePreviewItem() {
-  if (currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length) {
-    return mediaQueue[currentQueueIndex];
-  }
-  return queueItemForPath(mediaFile);
 }
 
 async function syncQueuePreviewMediaElements(item = null) {
@@ -373,40 +359,6 @@ async function restoreStagedPreviewPlayback(
     if (controls) controls.dataset.audio = "false";
   }
   return true;
-}
-
-function clearVideoPoster(mediaEl) {
-  if (!mediaEl) return;
-  videoPosterRequestIds.set(mediaEl, nextVideoPosterRequestId++);
-  videoPosterSourcePaths.delete(mediaEl);
-  mediaEl.removeAttribute("poster");
-}
-
-async function applyVideoPoster(mediaEl, sourcePath) {
-  if (!mediaEl || !sourcePath || isNetworkStreamSource(sourcePath)) {
-    clearVideoPoster(mediaEl);
-    return;
-  }
-  if (videoPosterSourcePaths.get(mediaEl) === sourcePath) return;
-  const requestId = nextVideoPosterRequestId++;
-  videoPosterRequestIds.set(mediaEl, requestId);
-  videoPosterSourcePaths.set(mediaEl, sourcePath);
-  mediaEl.removeAttribute("poster");
-  try {
-    const poster = await invoke("generate-video-poster", sourcePath);
-    if (videoPosterRequestIds.get(mediaEl) !== requestId) return;
-    if (!poster?.ok || typeof poster.output !== "string" || !poster.output) {
-      videoPosterSourcePaths.delete(mediaEl);
-      return;
-    }
-    const cacheVersion = Number.isFinite(poster.mtime) ? String(poster.mtime) : undefined;
-    mediaEl.poster = pathToMediaUrl(poster.output, cacheVersion);
-  } catch (error) {
-    if (videoPosterRequestIds.get(mediaEl) === requestId) {
-      videoPosterSourcePaths.delete(mediaEl);
-      console.warn("Failed to generate video poster:", error);
-    }
-  }
 }
 
 function updatePreviewEmptyState() {
@@ -686,29 +638,11 @@ async function restorePreviewToLiveOutput(index) {
 }
 
 export {
-  PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_VIDEO,
-  PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX, PREVIEW_SURFACE_SLIDES, PREVIEW_SURFACE_SONGS,
-  applyVideoPoster,
-  beginSchedulePreviewChange,
-  cancelSchedulePreviewChange,
-  clearVideoPoster,
-  currentPreviewSourcePath,
-  currentQueuePreviewItem,
-  installPreviewEmptyStateHandlers,
-  nextVideoPosterRequestId,
-  previewElementSourceMatchesMediaFile,
-  previewMediaSourcePath,
-  previewStackElement,
-  queueItemOwnsControlPreview,
-  queueItemUsesWorkspacePreview,
-  resetPreviewSurfaceToEmptyState,
-  restorePreviewToLiveOutput,
-  restoreStagedPreviewPlayback,
-  restoreWorkspacePreviewForQueueItem,
-  setPreviewStackSurface,
-  syncPreviewStackSurface,
-  syncQueuePreviewMediaElements,
+  PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_VIDEO, PREVIEW_SURFACE_LIVE,
+  PREVIEW_SURFACE_PPTX, PREVIEW_SURFACE_SLIDES, PREVIEW_SURFACE_SONGS, beginSchedulePreviewChange,
+  cancelSchedulePreviewChange, installPreviewEmptyStateHandlers, previewMediaSourcePath,
+  previewStackElement, queueItemUsesWorkspacePreview, resetPreviewSurfaceToEmptyState,
+  restorePreviewToLiveOutput, restoreStagedPreviewPlayback, restoreWorkspacePreviewForQueueItem,
+  setPreviewStackSurface, syncPreviewStackSurface, syncQueuePreviewMediaElements,
   updatePreviewEmptyState,
-  videoPosterRequestIds,
-  videoPosterSourcePaths,
 };

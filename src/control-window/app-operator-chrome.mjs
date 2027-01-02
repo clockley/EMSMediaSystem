@@ -5,11 +5,15 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
-*/
 
-/*
- * Operator chrome: custom transport controls, volume, IPC, shortcuts, and operating-mode UI.
- */
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
 
 import { commandForShortcut, LIVE_COMMANDS } from "../shared/alert-shortcuts.mjs";
 import {
@@ -26,7 +30,7 @@ import {
 } from "../shared/app-output-hold.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { TAB_PANEL_MEDIA_ID, TAB_PANEL_STREAMS_ID } from "../shared/app-ui-templates.mjs";
-import { createNavigationStateMachine, NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
+import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import { setItemThemeRole } from "../shared/theme-item-overrides.mjs";
 import {
@@ -36,74 +40,119 @@ import {
 import { installCcliReport } from "./app-ccli-report.mjs";
 import {
   ensureMediaPanelBuilt, ensureStreamsPanelBuilt, installDisplayChangeHandler,
-  restoreLivePreviewIntoPanel, stopLowerThirdRendererPreviewCapture,
-  syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
-  syncStreamRendererPreviewCapture,
+  restoreLivePreviewIntoPanel, stopLowerThirdRendererPreviewCapture, syncConfidenceMonitorCarousel,
+  syncLowerThirdRendererPreviewCapture, syncStreamRendererPreviewCapture,
 } from "./app-confidence-monitor.mjs";
-import { activeLiveLayersPage, applyLowerThirdOutputPreferences, applyThemeToLivePresentation, clearAudienceAlert, clearLiveText, clearPrivateStageMessage, closeStageControls, liveBackgroundOnly, openLiveLayers, openStageControls, selectLiveLayersPage, sendStageLayer, setLiveBackgroundOnly, showAudienceAlert, showPrivateStageMessage, syncLowerThirdFeatureAvailability, updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
-import { getLastStageCountdownSecond, setLastStageCountdownSecond } from "./app-live-outputs.mjs";
+import {
+  activeLiveLayersPage, applyLowerThirdOutputPreferences, applyThemeToLivePresentation,
+  clearAudienceAlert, clearLiveText, clearPrivateStageMessage, closeStageControls,
+  getLastStageCountdownSecond, liveBackgroundOnly, openLiveLayers, openStageControls,
+  selectLiveLayersPage, sendStageLayer, setLastStageCountdownSecond, setLiveBackgroundOnly,
+  showAudienceAlert, showPrivateStageMessage, syncLowerThirdFeatureAvailability,
+} from "./app-live-outputs.mjs";
 import { releaseOutputHoldsAndGoLiveQueueIndex } from "./app-logo-hold.mjs";
 import {
   hideMediaLibraryWorkspace, recordScheduledMediaPaths, showMediaLibraryWorkspace,
 } from "./app-media-library-workspace.mjs";
+import { markQueueItemMediaUpdate, toggleMediaLoopEnabled } from "./app-media-loop.mjs";
 import {
-  loopEnabledForLiveMedia, markQueueItemMediaUpdate, syncMediaLoopState,
-  toggleMediaLoopEnabled, updateLoopControlState,
-} from "./app-media-loop.mjs";
-import { beginPidSeekSuppression, cleanRefs, endLocalMedia, ensureLiveAudioElement, ensureMediaCountdownDigitNodes, ensurePreviewAudioElement, handlePlaybackState, handlePlayPause, loadedmetadataHandler, loadLocalMediaHandler, pauseLocalMedia, pauseMedia, playLocalMedia, playMedia, previewMediaControlsLiveProjection, restoreMediaFile, seekingLocalMedia, seekLocalMedia, timelineSync, unPauseMedia } from "./app-media-runtime.mjs";
-import { activeNetworkPreviewHidesScrubber, handleMediaPreviewRtcSignal, installNetworkItemButton, isNetworkVideoPreviewCueActive, networkPreviewTransportCurrentTime, networkPreviewTransportDuration, playNetworkPreviewMirror, queueItemHidesNetworkScrubber, refreshNetworkPreviewTransportState, seekNetworkPreviewTransport, setNetworkPreviewTransportPaused, setNetworkPreviewVolume } from "./app-network-preview.mjs";
-import { claimMediaWindowEnd, ensurePreviewCueVideoElement, getActiveQueueSlipstreamPromise, getPreviewCueDisplayVolume, handleMediaWindowClosed, isPreviewCueVolumeActive, releaseMediaWindowEnd, trySlipstreamNextQueueItem } from "./app-presentation-playback.mjs";
+  beginPidSeekSuppression, cleanRefs, endLocalMedia, ensureLiveAudioElement,
+  ensureMediaCountdownDigitNodes, ensurePreviewAudioElement, handlePlayPause, handlePlaybackState,
+  loadLocalMediaHandler, loadedmetadataHandler, pauseLocalMedia, pauseMedia, playLocalMedia,
+  playMedia, previewMediaControlsLiveProjection, refreshPreviewControlsForCurrentMedia,
+  restoreMediaFile, saveMediaFile, seekLocalMedia, seekingLocalMedia, timelineSync, unPauseMedia,
+  vlCtl,
+} from "./app-media-runtime.mjs";
+import {
+  activeNetworkPreviewHidesScrubber, handleMediaPreviewRtcSignal, installNetworkItemButton,
+  networkPreviewTransportCurrentTime, networkPreviewTransportDuration, playNetworkPreviewMirror,
+  queueItemHidesNetworkScrubber, refreshNetworkPreviewTransportState, seekNetworkPreviewTransport,
+  setNetworkPreviewTransportPaused, setNetworkPreviewVolume,
+} from "./app-network-preview.mjs";
+import {
+  claimMediaWindowEnd, ensurePreviewCueVideoElement, getActiveQueueSlipstreamPromise,
+  handleMediaWindowClosed, isPreviewCueVolumeActive, loadQueueItemIntoControlWindow,
+  loadQueueItemIntoPreviewCue, releaseMediaWindowEnd, takeQueueItemLive, trySlipstreamNextQueueItem,
+} from "./app-presentation-playback.mjs";
 import { installGlobalSlideTransitionControls, resolveThemedQueueItemIndex, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { remotePptxStepSlide, restorePptxPreviewForMediaTab } from "./app-preview-controller.mjs";
 import {
-  disableNativeVideoControls, getPreviewControlMediaElement,
-  isLivePreviewMirrorInternallyMuted, nextPreviewLoadToken, pauseMediaElementSuppressed,
-  playLivePreviewMirrorSafely, playVideoSafely, previewLoadToken,
-  previewTransportLoadIsPending, rememberPreviewSeek, seekMedia,
+  disableNativeVideoControls, getLivePreviewDisplayVolume, getPreviewControlMediaElement,
+  getPreviewCueDisplayVolume, gtkUpdateVolIcon, isLivePreviewMirrorInternallyMuted, liveTakeTarget,
+  masterPauseState, nextPreviewLoadToken, pauseMediaElementSuppressed, playLivePreviewMirrorSafely,
+  playVideoSafely, previewLoadToken, previewTransportLoadIsPending, rememberPreviewSeek, seekMedia,
+  setActiveCueVolume, setGtkUpdateVolIcon, setMasterPauseState,
 } from "./app-preview-playback.mjs";
-import { installPreviewEmptyStateHandlers, previewMediaSourcePath } from "./app-preview-surfaces.mjs";
-import { exportPortableProjectDialog, firstDroppedProjectPath, installProjectStatus, markProjectStartupFailed, markProjectStartupReady, newProject, openProjectByPath, openProjectDialog, restoreAutosavedProjectState, saveProject, saveProjectAsDialog } from "./app-project-session.mjs";
 import {
-  isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemPptx, isQueueItemSong,
-  isQueueItemVideo, isScheduleItemCurrentlyPlayable, mediaPathMatchesCurrentLiveMedia,
-  nextPlayableQueueIndexAfter, normalizeMediaPathForCompare, previousPlayableQueueIndexBefore,
-  queueIndexInRange, removeFileProtocol,
+  installPreviewEmptyStateHandlers, previewMediaSourcePath, syncPreviewStackSurface,
+  syncQueuePreviewMediaElements,
+} from "./app-preview-surfaces.mjs";
+import {
+  exportPortableProjectDialog, firstDroppedProjectPath, installProjectStatus,
+  markProjectStartupFailed, markProjectStartupReady, newProject, openProjectByPath, openProjectDialog,
+  relinkMissingFilesDialog, restoreAutosavedProjectState, saveProject, saveProjectAsDialog,
+  scheduleAutosaveProjectState,
+} from "./app-project-session.mjs";
+import {
+  isQueueItemAudio, isQueueItemBible, isQueueItemPptx, isQueueItemVideo,
+  isScheduleItemCurrentlyPlayable, mediaPathMatchesCurrentLiveMedia, nextPlayableQueueIndexAfter,
+  normalizeMediaPathForCompare, previousPlayableQueueIndexBefore, queueIndexInRange,
+  removeFileProtocol,
 } from "./app-queue-items.mjs";
-import { getLivePreviewDisplayVolume, isPreparingSeparateCue, liveTakeTarget, resolveQueueItemPlaybackVolume, setActiveCueVolume } from "./app-queue-playback.mjs";
 import { installMobileRemote } from "./app-remote-bridge.mjs";
 import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER } from "../shared/operating-mode.mjs";
-import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, pidController, playPauseBtn, playPauseIcon, repeatButton, streamVolume, timeline, videoWrapper, setChromeState } from "./app-chrome-state.mjs";
-import { networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
-import { activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaPlaybackEndedPending, playingMediaAudioOnly, presentationStartInProgress, queueSlipstreamTransitionInProgress, userStopPresentationPending, setPlaybackState } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, targetTime, video, setPreviewState } from "./app-preview-state.mjs";
 import {
-  bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
-} from "./app-schedule-state.mjs";
-import { enqueuePathsFromFilePicker, installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls } from "./app-schedule-controller.mjs";
-import { closeSongSlidesOverview, currentSongActiveSection, handleSongsDatabaseCleared, renderSongLowerThirdControls, syncSongLowerThirdForSection, syncSongOperatorPreviewState, toggleSongSlidesOverview, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
+  controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, pidController,
+  playPauseBtn, playPauseIcon, repeatButton, setChromeState, streamVolume, timeline, videoWrapper,
+} from "./app-chrome-state.mjs";
+import { networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
+import {
+  activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isPlaying,
+  isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaPlaybackEndedPending, playingMediaAudioOnly,
+  queueSlipstreamTransitionInProgress, setPlaybackState, userStopPresentationPending,
+} from "./app-playback-state.mjs";
+import {
+  activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume,
+  previewAudio, setPreviewState, targetTime, video,
+} from "./app-preview-state.mjs";
+import { currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex } from "./app-schedule-state.mjs";
+import {
+  enqueuePathsFromFilePicker, installAddQueueSectionButton, installMediaQueueListDelegation,
+  installQueueStartControls, onClearMediaQueueClick,
+} from "./app-schedule-controller.mjs";
+import {
+  clearSongLowerThirdLiveKey, closeSongSlidesOverview, currentSongActiveSection,
+  handleSongsDatabaseCleared, renderSongLowerThirdControls, syncSongLowerThirdForSection,
+  syncSongOperatorPreviewState, toggleSongSlidesOverview,
+} from "./app-song-slides-workspace.mjs";
 import { installOperatorSettings, shortcuts } from "./operator-settings.mjs";
 import { setOutputState } from "./app-output-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { isImg, isLiveStream } from "./app-media-kind.mjs";
-import { renderQueue } from "./app-schedule-view.mjs";
+import { captureQueueInsertionPointAfterSelection, renderQueue } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { isPreviewWorkspaceOverlayVisible, isSongsWorkspaceVisible } from "./app-workspace-visibility.mjs";
 import { populateStageDisplaySelect } from "./app-live-outputs-helpers.mjs";
 import { navigationState } from "./app-navigation-state.mjs";
-import { refreshPreviewControlsForCurrentMedia, saveMediaFile, setMediaCountdownText, vlCtl, currentPreviewCue, isAudioPreviewCueActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, takeQueueItemLive, relinkMissingFilesDialog, scheduleAutosaveProjectState, captureQueueInsertionPointAfterSelection, onClearMediaQueueClick, installBibleMediaControls, isBibleLowerThirdFeatureEnabled, currentQueuePreviewItem, queueItemOwnsControlPreview, syncPreviewStackSurface, syncQueuePreviewMediaElements, isQueuePresentationActive, queueItemCueStartTime, networkPreviewSourceHidesScrubber, getNetworkPreviewTransportState, networkPreviewUsesRendererCapture } from "./app-late-bound.mjs";
+import { loopEnabledForLiveMedia, syncMediaLoopState, updateLoopControlState } from "./app-loop-state.mjs";
+import { getNetworkPreviewTransportState } from "./app-media-queries.mjs";
+import { isBibleLowerThirdFeatureEnabled } from "./app-output-queries.mjs";
+import {
+  currentPreviewCue, currentQueuePreviewItem, isAudioPreviewCueActive, isNetworkVideoPreviewCueActive,
+  isPreparingSeparateCue, isQueuePresentationActive, networkPreviewSourceHidesScrubber,
+  networkPreviewUsesRendererCapture, queueItemCueStartTime, queueItemOwnsControlPreview,
+} from "./app-queue-queries.mjs";
 
-let navigationStateBeforeSettings = NAVIGATION_STATES.MEDIA;
+let installBibleMediaControls;
 
-let masterPauseState = false;
-
-function setMasterPauseState(value) {
-  masterPauseState = value;
+export function configureOperatorChrome(actions) {
+  ({ installBibleMediaControls } = actions);
 }
 
-let gtkUpdateVolIcon = null;
+let navigationStateBeforeSettings = NAVIGATION_STATES.MEDIA;
 
 /** Electron open dialog preserves multi-selection order better than <input type="file">. */
 let cubicWaveShaperAttachedVideo = null;
@@ -264,24 +313,6 @@ function openPreferencesWindow(options) {
     console.error("Failed to open Preferences:", error);
     showGnomeToast("Could not open Preferences");
   });
-}
-
-function selectNavigationForQueueItem(item) {
-  if (isQueueItemBible(item)) {
-    if (!bibleUiEnabled) {
-      navigationState.transition(NAVIGATION_STATES.MEDIA);
-      return;
-    }
-    navigationState.transition(NAVIGATION_STATES.BIBLE);
-  } else if (isQueueItemDeck(item)) {
-    navigationState.transition(NAVIGATION_STATES.SLIDES);
-  } else if (isQueueItemSong(item)) {
-    navigationState.transition(NAVIGATION_STATES.SONGS);
-  } else {
-    // PowerPoint remains externally-authored presentation media. It uses its
-    // contextual PPT/PPTX viewer inside Media, not the native Slides editor.
-    navigationState.transition(NAVIGATION_STATES.MEDIA);
-  }
 }
 
 function modeChangeFixups(error) {
@@ -1189,7 +1220,7 @@ function setupGtkVolumeControl() {
     }
   }
 
-  gtkUpdateVolIcon = updateIcon;
+  setGtkUpdateVolIcon(updateIcon);
 
   slider.addEventListener("input", () => {
     const v = slider.value / 100;
@@ -1275,26 +1306,6 @@ function setupGtkVolumeControl() {
 
   // Initial icon setup on load
   updateIcon(slider.value);
-}
-
-function syncGtkSliderToCueState() {
-  const slider = document.getElementById("gtkVolSlider");
-  if (!slider) return;
-  const cueVol = getPreviewCueDisplayVolume();
-  const displayVol = cueVol !== null ? cueVol : getLivePreviewDisplayVolume();
-  slider.value = Math.round(displayVol * 100);
-  gtkUpdateVolIcon?.(slider.value);
-}
-
-function consumePendingCueVolume(playbackIndex) {
-  const index =
-    typeof playbackIndex === "number" ? playbackIndex : currentQueueIndex;
-  const vol = resolveQueueItemPlaybackVolume(index) ?? 1;
-  setPreviewState({ pendingCueVolume: null });
-  setPreviewState({ cueVolumeDirty: false });
-
-  if (video) video.volume = vol;
-  syncGtkSliderToCueState();
 }
 
 function getAudioDevices() {
@@ -2415,42 +2426,12 @@ async function loadOpMode(mode) {
 }
 
 export {
-  setMasterPauseState,
-  audioContext,
-  audioOutputs,
-  audioSource,
-  cachedGetPlatformPromise,
-  changeAudioOutput,
-  closeSettingsControls,
-  closeVolumePopup,
-  consumePendingCueVolume,
-  executeLiveCommand,
-  getAudioDevices,
-  getCachedPlatformOS,
-  gtkUpdateVolIcon,
-  handleVolumeChange,
-  handleWindowMax,
-  installEvents,
-  installIPCHandler,
-  installMediaOpenButton,
-  installPreviewEventHandlers,
-  loadOpMode,
-  modeChangeFixups,
-  modeSwitchHandler,
-  navigationStateBeforeSettings,
-  openMediaFilesDialog,
-  openPreferencesWindow,
-  openSettingsControls,
-  populateDisplaySelect,
-  preModeChangeFixups,
-  renderGlobalNavigationState,
-  reportDisplayConflicts,
-  selectNavigationForQueueItem,
-  setSBFormMediaPlayer,
-  setSBFormStreamPlayer,
-  setupCustomMediaControls,
-  setupGtkVolumeControl,
-  shortcutHandler,
-  syncGtkSliderToCueState,
-  updateHeaderAddMediaButtonVisibility,
+  audioContext, audioOutputs, audioSource, cachedGetPlatformPromise, changeAudioOutput,
+  closeSettingsControls, closeVolumePopup, executeLiveCommand, getAudioDevices, getCachedPlatformOS,
+  handleVolumeChange, handleWindowMax, installEvents, installIPCHandler, installMediaOpenButton,
+  installPreviewEventHandlers, loadOpMode, modeChangeFixups, modeSwitchHandler,
+  navigationStateBeforeSettings, openMediaFilesDialog, openPreferencesWindow, openSettingsControls,
+  populateDisplaySelect, preModeChangeFixups, renderGlobalNavigationState, reportDisplayConflicts,
+  setSBFormMediaPlayer, setSBFormStreamPlayer, setupCustomMediaControls, setupGtkVolumeControl,
+  shortcutHandler, updateHeaderAddMediaButtonVisibility,
 };

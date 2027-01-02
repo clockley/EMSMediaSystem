@@ -6,6 +6,8 @@ import { isQueueItemPptx } from "../src/control-window/app-queue-items.mjs";
 import { classifyQueueMediaType } from "../src/shared/app-media-utils.mjs";
 import { getPptxContainLayout } from "../src/shared/app-pptx-utils.mjs";
 
+const mediaQueries = await readFile(new URL("../src/control-window/app-media-queries.mjs", import.meta.url), "utf8");
+
 function functionSource(source, name, nextName) {
   const starts = [
     source.indexOf(`function ${name}(`),
@@ -182,7 +184,7 @@ test("PPTX preview clicks do not bubble to video-wrapper or trigger saveMediaFil
 
   // 3. isPreviewWorkspaceOverlayVisible includes isPptxPreviewVisible, and mediaElementLoadedAudioOnly excludes PPTX/deck.
   const overlayFn = functionSource(workspaceShell, "isPreviewWorkspaceOverlayVisible", "pauseInactivePreviewBehindWorkspace");
-  const audioOnlyFn = functionSource(renderer, "mediaElementLoadedAudioOnly", "disableNativeVideoControls");
+  const audioOnlyFn = functionSource(mediaQueries, "mediaElementLoadedAudioOnly", "isLocalAppWindowPresentationActive");
   const helperCtx = vm.createContext({
     isBibleWorkspaceVisible: () => false,
     isSongsWorkspaceVisible: () => false,

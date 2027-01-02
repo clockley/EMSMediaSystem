@@ -18,21 +18,45 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { paintTransportTimeDisplay } from "../shared/app-controls-utils.mjs";
 import { waitForLoadedMetadata } from "../shared/app-media-loading-utils.mjs";
 import {
-  clampMediaTime, classifyQueueMediaType, isBiblePath, isPlayInterruptedError, isSongPath,
-  mediaSourceAsLocalPath, previewPlayheadTime,
+  clampMediaTime, isBiblePath, isPlayInterruptedError, isSongPath, previewPlayheadTime,
 } from "../shared/app-media-utils.mjs";
-import { isDeckPath } from "../shared/app-slide-utils.mjs";
 import { PREVIEW_STASH_ID } from "../shared/app-ui-templates.mjs";
 import { MediaElementForwardingSuppression } from "../shared/media-element-forwarding-suppression.mjs";
 import { currentTimeDisplay, durationTimeDisplay, playPauseIcon, timeline } from "./app-chrome-state.mjs";
 import { networkPreviewCueLiveEdge, networkPreviewMirrorSource } from "./app-network-preview-state.mjs";
-import { activeMediaWindowContentType, isActiveMediaWindow, liveAudio, playbackStateSyncGeneration } from "./app-playback-state.mjs";
-import { activePreviewResolvedMediaFile, mediaFile, previewAudio, previewCueVideo, video, setPreviewState } from "./app-preview-state.mjs";
+import {
+  activeMediaWindowContentType, isActiveMediaWindow, liveAudio, liveMediaWindowEpoch,
+  playbackStateSyncGeneration, setPlaybackState,
+} from "./app-playback-state.mjs";
+import {
+  activePreviewResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewAudio,
+  previewCueVideo, setPreviewState, video,
+} from "./app-preview-state.mjs";
 import {
   currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
 } from "./app-schedule-state.mjs";
-import { isImg, isNetworkStreamSource, isHlsNetworkSource } from "./app-media-kind.mjs";
-import { refreshPreviewControlsForCurrentMedia, waitForMediaElementBuffer, waitForMediaElementSource, isNetworkVideoPreviewCueActive, networkPreviewUsesRendererCapture, isAudioPreviewCueActive, isVideoPreviewCueActive, cancelPendingPptxPreviewLoad, activePresentationOwnsPreviewAudio, isPreparingSeparateCue, mediaSourcesMatch, normalizedQueueItemCueStartTime, queueItemCueStartTime, queueItemSupportsCueStartTime } from "./app-preview-hooks.mjs";
+import { isHlsNetworkSource, isImg, isLiveStream, isNetworkStreamSource } from "./app-media-kind.mjs";
+import { isAnyAudienceHoldActive } from "../shared/app-output-hold.mjs";
+import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
+import {
+  NETWORK_PREVIEW_PREROLL_BUFFER_SECONDS, NETWORK_PREVIEW_PREROLL_TIMEOUT_MS,
+  getNetworkPreviewTransportState,
+} from "./app-media-queries.mjs";
+import { isScheduleItemCurrentlyPlayable, normalizeMediaPathForCompare } from "./app-queue-items.mjs";
+import {
+  activePresentationOwnsPreviewAudio, isAudioPreviewCueActive, isNetworkVideoPreviewCueActive,
+  isNonVideoPresentationItem, isPreparingSeparateCue, isVideoPreviewCueActive, mediaSourcesMatch,
+  networkPreviewUsesRendererCapture, normalizedQueueItemCueStartTime, queueItemCueStartTime,
+  queueItemSupportsCueStartTime, resolveQueueItemPlaybackVolume,
+} from "./app-queue-queries.mjs";
+import { tracePlayback } from "./app-renderer-bridge.mjs";
+import { selectedQueueIndexForDisplay } from "./app-schedule-view.mjs";
+
+let cancelPendingPptxPreviewLoad, refreshPreviewControlsForCurrentMedia;
+
+export function configurePreviewPlayback(actions) {
+  ({ cancelPendingPptxPreviewLoad, refreshPreviewControlsForCurrentMedia } = actions);
+}
 
 let previewSeek = null;
 
@@ -368,29 +392,6 @@ function presentationStartTimeForQueueItem(index) {
   return normalizedQueueItemCueStartTime(item, time);
 }
 
-function isLikelyAudioItem(filePath) {
-  return classifyQueueMediaType(filePath) === "audio";
-}
-
-function mediaElementComparableSource(mediaEl = video) {
-  const src = mediaEl?.src || "";
-  if (!src) return "";
-  return mediaSourceAsLocalPath(src);
-}
-
-function mediaElementLoadedAudioOnly(mediaEl, filePath) {
-  if (isLikelyAudioItem(filePath)) return true;
-  if (isBiblePath(filePath) || isSongPath(filePath) || isDeckPath(filePath)) return false;
-  if (isImg(filePath) || classifyQueueMediaType(filePath) === "pptx") return false;
-
-  const videoTracks = mediaEl?.videoTracks;
-  if (!videoTracks || typeof videoTracks.length !== "number") {
-    return false;
-  }
-
-  return videoTracks.length === 0;
-}
-
 function disableNativeVideoControls(el) {
   if (!el) return;
   el.controls = false;
@@ -511,20 +512,207 @@ function refreshLiveAudioControls() {
     : `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
 }
 
+function waitForMediaElementSource(mediaEl, timeoutMs = 750) {
+  if (!mediaEl || mediaEl.src) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      mediaEl.removeEventListener("loadstart", finish);
+      mediaEl.removeEventListener("loadedmetadata", finish);
+      if (timer !== null) window.clearTimeout(timer);
+      resolve();
+    };
+    mediaEl.addEventListener("loadstart", finish, { once: true });
+    mediaEl.addEventListener("loadedmetadata", finish, { once: true });
+    timer = window.setTimeout(finish, timeoutMs);
+  });
+}
+
+function waitForMediaElementBuffer(
+  mediaEl,
+  targetSeconds = NETWORK_PREVIEW_PREROLL_BUFFER_SECONDS,
+  timeoutMs = NETWORK_PREVIEW_PREROLL_TIMEOUT_MS,
+) {
+  if (!mediaEl || !Number.isFinite(targetSeconds) || targetSeconds <= 0) {
+    return Promise.resolve();
+  }
+  if (mediaElementBufferedAhead(mediaEl) >= targetSeconds) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      mediaEl.removeEventListener("progress", check);
+      mediaEl.removeEventListener("canplay", check);
+      mediaEl.removeEventListener("canplaythrough", check);
+      mediaEl.removeEventListener("timeupdate", check);
+      mediaEl.removeEventListener("stalled", check);
+      mediaEl.removeEventListener("waiting", check);
+      if (timer !== null) window.clearTimeout(timer);
+      resolve();
+    };
+    const check = () => {
+      const remaining =
+        Number.isFinite(mediaEl.duration) && mediaEl.duration > 0
+          ? Math.max(0, mediaEl.duration - (mediaEl.currentTime || 0))
+          : targetSeconds;
+      const effectiveTarget = Math.min(targetSeconds, remaining || targetSeconds);
+      if (mediaElementBufferedAhead(mediaEl) >= effectiveTarget) {
+        finish();
+      }
+    };
+    mediaEl.addEventListener("progress", check);
+    mediaEl.addEventListener("canplay", check);
+    mediaEl.addEventListener("canplaythrough", check);
+    mediaEl.addEventListener("timeupdate", check);
+    mediaEl.addEventListener("stalled", check);
+    mediaEl.addEventListener("waiting", check);
+    timer = window.setTimeout(finish, timeoutMs);
+    check();
+  });
+}
+
+function liveTakeTarget() {
+  let index = previewCueIndex;
+  if (isAnyAudienceHoldActive() && isActiveMediaWindow()) {
+    const selected = selectedQueueIndexForDisplay();
+    if (isScheduleItemCurrentlyPlayable(mediaQueue[selected])) index = selected;
+  }
+  const item = mediaQueue[index];
+  if (!item || !isScheduleItemCurrentlyPlayable(item)) return null;
+  return { item, index, startTime: presentationStartTimeForQueueItem(index) };
+}
+
+function setActiveCueVolume(vol) {
+  setPreviewState({ pendingCueVolume: vol, cueVolumeDirty: true });
+  if (previewCueIndex >= 0 && previewCueIndex < mediaQueue.length) {
+    mediaQueue[previewCueIndex].cueVolume = vol;
+  }
+  if (isVideoPreviewCueActive()) {
+    const safe = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 1));
+    previewCueVideo.volume = safe;
+    previewCueVideo.muted = safe === 0;
+    previewCueVideo.defaultMuted = false;
+  }
+}
+
+function getLivePreviewDisplayVolume() {
+  if (networkPreviewUsesRendererCapture()) {
+    return getNetworkPreviewTransportState().muted
+      ? 0
+      : getNetworkPreviewTransportState().volume;
+  }
+  // An autoplay-workaround mute on the mirror does not change the audience
+  // volume, so it must not read as 0 on the operator's slider either.
+  if (video?.muted && !isLivePreviewMirrorInternallyMuted(video)) return 0;
+  return video?.volume ?? 1;
+}
+
+/** Persist the in-memory cue slider value onto the active queue entry. */
+function commitActiveCueVolume() {
+  if (
+    !cueVolumeDirty ||
+    previewCueIndex < 0 ||
+    previewCueIndex >= mediaQueue.length ||
+    pendingCueVolume === null
+  ) {
+    return;
+  }
+  mediaQueue[previewCueIndex].cueVolume = pendingCueVolume;
+  setPreviewState({ cueVolumeDirty: false });
+}
+
+/** True when the preview <video> is showing the same local file as `filePath`. */
+function previewShowsSameClipAsPath(filePath) {
+  if (!video || !video.src) return false;
+  if (!filePath || isNonVideoPresentationItem(filePath) || isLiveStream(filePath)) return false;
+  if (isImg(video.src) || isLiveStream(video.src)) return false;
+  return (
+    normalizeMediaPathForCompare(video.src) ===
+    normalizeMediaPathForCompare(filePath)
+  );
+}
+
+/** Slider level while a cue is loaded — stored cueVolume wins over live mirror. */
+function getPreviewCueDisplayVolume() {
+  if (previewCueIndex < 0 || previewCueIndex >= mediaQueue.length) {
+    return null;
+  }
+  const item = mediaQueue[previewCueIndex];
+  if (Number.isFinite(item?.cueVolume)) return item.cueVolume;
+  if (pendingCueVolume !== null) return pendingCueVolume;
+  return getLivePreviewDisplayVolume();
+}
+
+function beginLiveMediaWindowEpoch(playbackId) {
+  if (
+    !audiencePlaybackCoordinator.matchesActivePlayback({ playbackId }) &&
+    !audiencePlaybackCoordinator.commitStagedPlayback(playbackId)
+  ) {
+    audiencePlaybackCoordinator.activatePlayback(playbackId);
+  }
+  setPlaybackState({ liveMediaWindowEpoch: liveMediaWindowEpoch + (1) });
+  tracePlayback(
+    "beginLiveMediaWindowEpoch",
+    liveMediaWindowEpoch,
+    "idx=" + currentQueueIndex,
+    mediaFile,
+  );
+}
+
+let masterPauseState = false;
+
+function setMasterPauseState(value) {
+  masterPauseState = value;
+}
+
+let gtkUpdateVolIcon = null;
+
+function syncGtkSliderToCueState() {
+  const slider = document.getElementById("gtkVolSlider");
+  if (!slider) return;
+  const cueVol = getPreviewCueDisplayVolume();
+  const displayVol = cueVol !== null ? cueVol : getLivePreviewDisplayVolume();
+  slider.value = Math.round(displayVol * 100);
+  gtkUpdateVolIcon?.(slider.value);
+}
+
+function consumePendingCueVolume(playbackIndex) {
+  const index =
+    typeof playbackIndex === "number" ? playbackIndex : currentQueueIndex;
+  const vol = resolveQueueItemPlaybackVolume(index) ?? 1;
+  setPreviewState({ pendingCueVolume: null });
+  setPreviewState({ cueVolumeDirty: false });
+
+  if (video) video.volume = vol;
+  syncGtkSliderToCueState();
+}
+
+function setGtkUpdateVolIcon(value) {
+  gtkUpdateVolIcon = value;
+}
+
 export {
-  setDesiredProjectionPreviewPlayback, setLatestExplicitProjectionPauseState,
-  beginPreviewForwardingSuppression, beginPreviewTransportLoad,
-  beginProjectionPlaybackStartupSync, clearPreviewSeekForItem, disableNativeVideoControls,
-  endPreviewForwardingSuppression, finishPreviewTransportLoad,
-  finishProjectionPlaybackStartupSync, getPreviewControlMediaElement, isCurrentPreviewLoad,
-  isLikelyAudioItem, isLivePreviewMirrorInternallyMuted, mediaElementBufferedAhead,
-  mediaElementComparableSource, mediaElementLoadedAudioOnly, nextPreviewLoadToken,
-  pauseLivePreviewMirrorFromProjection, pauseMediaElementSuppressed,
+  beginLiveMediaWindowEpoch, beginPreviewForwardingSuppression, beginPreviewTransportLoad,
+  beginProjectionPlaybackStartupSync, clearPreviewSeekForItem, commitActiveCueVolume,
+  consumePendingCueVolume, disableNativeVideoControls, endPreviewForwardingSuppression,
+  finishPreviewTransportLoad, finishProjectionPlaybackStartupSync, getLivePreviewDisplayVolume,
+  getPreviewControlMediaElement, getPreviewCueDisplayVolume, gtkUpdateVolIcon, isCurrentPreviewLoad,
+  isLivePreviewMirrorInternallyMuted, liveTakeTarget, masterPauseState, mediaElementBufferedAhead,
+  nextPreviewLoadToken, pauseLivePreviewMirrorFromProjection, pauseMediaElementSuppressed,
   playLivePreviewMirrorSafely, playVideoSafely, presentationStartTimeForQueueItem,
   previewForwardingSuppressionDepth, previewLoadToken, previewMediaForQueueItem,
-  previewTransportLoadIsPending, projectionPlaybackStartupPending, reconcileStalePlaybackSync,
-  refreshLiveAudioControls, rememberPreviewSeek, resolveQueuePresentationVideo,
-  restoreLivePreviewMirrorMuteState, seekMedia, seekMediaElementSuppressed,
-  shouldSuppressMediaElementForwarding, shouldSuppressPreviewForwarding,
-  suppressPreviewForwarding, waitForCueVideoMetadata,
+  previewShowsSameClipAsPath, previewTransportLoadIsPending, projectionPlaybackStartupPending,
+  reconcileStalePlaybackSync, refreshLiveAudioControls, rememberPreviewSeek,
+  resolveQueuePresentationVideo, restoreLivePreviewMirrorMuteState, seekMedia,
+  seekMediaElementSuppressed, setActiveCueVolume, setDesiredProjectionPreviewPlayback,
+  setGtkUpdateVolIcon, setLatestExplicitProjectionPauseState, setMasterPauseState,
+  shouldSuppressMediaElementForwarding, shouldSuppressPreviewForwarding, suppressPreviewForwarding,
+  syncGtkSliderToCueState, waitForCueVideoMetadata, waitForMediaElementBuffer,
 };

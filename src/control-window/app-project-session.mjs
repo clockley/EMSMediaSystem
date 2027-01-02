@@ -5,11 +5,15 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
-*/
 
-/*
- * Project save/load/autosave, snapshots, relinking, and preflight checks.
- */
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
 
 import {
   bibleQueuePath, classifyQueueMediaType, isBiblePath, isFileBackedMediaPath, isSongPath,
@@ -38,13 +42,12 @@ import {
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { clearBackgroundAudio, loadBackgroundAudioTrack } from "./app-background-audio.mjs";
-import { applyProjectBibleStyle, applyRememberedBibleVersion, fallbackUnavailableBibleTranslationsOnLoad, parseBibleQueuePath, projectBibleQueueName, projectBibleReferenceEntryForQueueItem, projectBibleReferenceOnlyEntry, resolvedBibleStyleDefaults, syncBibleStyleControlsFromState } from "./app-bible-workspace.mjs";
-import { resetStageContentForProjectChange } from "./app-live-outputs.mjs";
 import {
-  applyPinnedMediaSource, invalidateQueueMediaChecks, liveSourcePinnedModifiedTime, loopEnabledForQueueItem,
-  mediaPathSupportsLoop, mediaPinPayloadForItem, queueItemUsesPackagedMedia,
-  refreshMissingFlagsAndWarn, scheduleMediaWatchSync,
-} from "./app-media-loop.mjs";
+  applyProjectBibleStyle, applyRememberedBibleVersion, fallbackUnavailableBibleTranslationsOnLoad,
+  projectBibleQueueName, projectBibleReferenceEntryForQueueItem, projectBibleReferenceOnlyEntry,
+  resolvedBibleStyleDefaults, syncBibleStyleControlsFromState,
+} from "./app-bible-workspace.mjs";
+import { resetStageContentForProjectChange } from "./app-live-outputs.mjs";
 import { normalizeItemSlideTransitionOverride, projectThemeDefaults, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { syncCurrentPptxSlideForProjectSnapshot } from "./app-preview-controller.mjs";
 import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
@@ -53,33 +56,46 @@ import {
   isQueueItemBible, isQueueItemSong, isQueueItemTransitionCapable,
   isScheduleItemCurrentlyPlayable, queueIndexInRange,
 } from "./app-queue-items.mjs";
-import { queueClearBlockedByLivePresentation, setSelectedQueueAnchor } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setStageDisplay, setStageProfile, stageContentCache, setOutputState } from "./app-output-state.mjs";
+import {
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setOutputState,
+  setStageDisplay, setStageProfile,
+} from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
 import { currentQueueIndex, mediaQueue, previewCueIndex, setScheduleState } from "./app-schedule-state.mjs";
 import { clearSlideUndoHistory, closeSongEditor } from "./app-song-slides-workspace.mjs";
 import { setPreviewState } from "./app-preview-state.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
-import { renderQueue } from "./app-schedule-view.mjs";
+import { renderQueue, setSelectedQueueAnchor } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { isNetworkStreamSource } from "./app-media-kind.mjs";
 import { projectScriptureOverrides } from "./app-bible-state.mjs";
-import { isLocalAppWindowPresentationActive, installPreviewEventHandlers, setSBFormMediaPlayer, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI, isQueuePresentationActive, queueItemCueStartTime } from "./app-late-bound.mjs";
+import { parseBibleQueuePath } from "./app-bible-queue.mjs";
+import { loopEnabledForQueueItem, mediaPathSupportsLoop } from "./app-loop-state.mjs";
+import { isLocalAppWindowPresentationActive } from "./app-media-queries.mjs";
+import {
+  applyPinnedMediaSource, invalidateQueueMediaChecks, mediaPinPayloadForItem,
+  queueItemUsesPackagedMedia, scheduleMediaWatchSync,
+} from "./app-media-sources.mjs";
+import {
+  currentProjectGuid, currentProjectPath, currentProjectStorageMode, queueItemHasSafeSnapshotPin,
+  queueItemNeedsDefaultSnapshotPin, setCurrentProjectGuid, setCurrentProjectPath,
+  setCurrentProjectStorageMode,
+} from "./app-project-media.mjs";
+import {
+  isQueuePresentationActive, queueClearBlockedByLivePresentation, queueItemCueStartTime,
+} from "./app-queue-queries.mjs";
 
-function queueItemLiveSource(item) {
-  if (!item || isQueueItemBible(item) || !isFileBackedMediaPath(item.path)) {
-    return undefined;
-  }
-  const normalized = normalizeLiveSource(item.path, item.liveSource, {
-    type: item.type || classifyQueueMediaType(item.path),
-    originalPath: item.originalPath || item.path,
-    mode: currentProjectStorageMode === "packed" ? "packaged" : undefined,
-  });
-  item.liveSource = normalized;
-  return normalized;
+let installPreviewEventHandlers, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
+  refreshMissingFlagsAndWarn, setSBFormMediaPlayer, updatePreviewCueUI;
+
+export function configureProjectSession(actions) {
+  ({
+    installPreviewEventHandlers, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
+    refreshMissingFlagsAndWarn, setSBFormMediaPlayer, updatePreviewCueUI,
+  } = actions);
 }
 
 function restoreOperatingMode(mode) {
@@ -101,23 +117,9 @@ let autosaveWriteWaiters = [];
 let autosaveRevision = 0;
 let committedAutosaveRevision = -1;
 
-let currentProjectPath = "";
-
-export function getCurrentProjectPath() {
-  return currentProjectPath;
-}
-
 // Unnamed projects and unverified copies need an explicit save destination.
 let currentProjectNeedsSaveAs = false;
-
-let currentProjectStorageMode = "working";
 let projectBackgroundAudio = null;
-
-let currentProjectGuid = generateProjectGuid();
-
-export function getCurrentProjectGuid() {
-  return currentProjectGuid;
-}
 
 let currentProjectCreated = new Date().toISOString();
 
@@ -186,43 +188,6 @@ function liveSourceSnapshotFields(liveSource) {
         : undefined,
     reason: typeof liveSource.reason === "string" ? liveSource.reason : undefined,
   };
-}
-
-function queueItemPreflightCheckPayload(item) {
-  const liveSource = queueItemLiveSource(item);
-  const sourcePath =
-    liveSource?.mode === "linked"
-      ? liveSource.originalPath || item.originalPath || item.path
-      : item.path;
-  return {
-    path: sourcePath,
-    queuePath: item.path,
-    sizeBytes: Number.isFinite(liveSource?.pinnedSizeBytes)
-      ? liveSource.pinnedSizeBytes
-      : item.sizeBytes,
-    modifiedTime: liveSourcePinnedModifiedTime(liveSource) || item.modifiedTime,
-    fileHash: liveSource?.pinnedFileHash || item.fileHash,
-    fileHashAlg: item.fileHashAlg,
-    verifyHash: Boolean(item.pendingMediaUpdate || item.changedSinceSave),
-  };
-}
-
-function queueItemNeedsDefaultSnapshotPin(item) {
-  const liveSource = queueItemLiveSource(item);
-  if (!liveSource || liveSource.mode !== "linked") return false;
-  if (
-    liveSource.strategy === "snapshot" &&
-    liveSource.stagingTier === "full" &&
-    typeof liveSource.snapshotId === "string" &&
-    liveSource.snapshotId.length > 0
-  ) {
-    return false;
-  }
-  if (liveSource.strategy !== "snapshot") {
-    return liveSource.stagingTier === "full" || !liveSource.reason;
-  }
-  // createLiveSource defaults strategy to "snapshot" before pin completes.
-  return !liveSource.snapshotId || liveSource.snapshotId.length === 0;
 }
 
 async function pinQueueMediaSources(items, opts = {}) {
@@ -295,22 +260,6 @@ async function pinQueueMediaSources(items, opts = {}) {
   return changed;
 }
 
-function queueItemHasSafeSnapshotPin(item) {
-  const liveSource = queueItemLiveSource(item);
-  return Boolean(
-    liveSource &&
-      liveSource.mode === "linked" &&
-      liveSource.strategy === "snapshot" &&
-      liveSource.stagingTier === "full" &&
-      typeof liveSource.snapshotId === "string" &&
-      liveSource.snapshotId.length > 0,
-  );
-}
-
-function queueItemCanKeepOldMediaVersion(item) {
-  return queueItemHasSafeSnapshotPin(item);
-}
-
 async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio = projectBackgroundAudio } = {}) {
   if (!currentProjectPath || currentProjectNeedsSaveAs) {
     scheduleAutosaveProjectState();
@@ -332,7 +281,7 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
       mode: currentProjectStorageMode === "packed" ? "packed" : "working",
       activateProject: true,
     });
-    currentProjectGuid = normalizeProjectGuid(result?.projectGuid) || currentProjectGuid;
+    setCurrentProjectGuid(normalizeProjectGuid(result?.projectGuid) || currentProjectGuid);
     if (typeof result?.projectCreated === "string" && result.projectCreated.length > 0) {
       currentProjectCreated = result.projectCreated;
     }
@@ -903,18 +852,18 @@ function applyProjectStateSnapshot(state, opts = {}) {
       closeSongEditor({ preserveDraft: true });
     }
     projectSessionRevision++;
-    currentProjectPath = nextProjectPath;
+    setCurrentProjectPath(nextProjectPath);
     recoveredProject = opts.session?.recovered === true;
     currentProjectNeedsSaveAs = opts.session ? opts.session.needsSaveAs !== false : !opts.commitOpen;
     updateProjectWindowTitle(opts.session?.modified === true);
-    currentProjectGuid = nextProjectGuid;
+    setCurrentProjectGuid(nextProjectGuid);
     currentProjectCreated =
       typeof state.projectCreated === "string" && state.projectCreated.length > 0
         ? state.projectCreated
         : typeof state.project?.created === "string" && state.project.created.length > 0
           ? state.project.created
           : new Date().toISOString();
-    currentProjectStorageMode = nextStorageMode;
+    setCurrentProjectStorageMode(nextStorageMode);
     projectBackgroundAudio = state.backgroundAudio?.path ? state.backgroundAudio : null;
     if (projectBackgroundAudio) {
       void loadBackgroundAudioTrack(projectBackgroundAudio.path, projectBackgroundAudio.name, false);
@@ -1470,8 +1419,8 @@ async function saveProjectAsDialog() {
       mode: snapshot.projectStorageMode,
       activateProject: true,
     });
-    currentProjectPath = res.filePath;
-    currentProjectGuid = normalizeProjectGuid(result?.projectGuid) || snapshot.projectGuid;
+    setCurrentProjectPath(res.filePath);
+    setCurrentProjectGuid(normalizeProjectGuid(result?.projectGuid) || snapshot.projectGuid);
     currentProjectCreated = result?.projectCreated || snapshot.projectCreated;
     currentProjectNeedsSaveAs = false;
     recoveredProject = false;
@@ -1630,47 +1579,15 @@ const requestPortableExport = forCurrentProject(exportPortableProjectDialog);
 const restoreProjectOnStartup = () => projectOpenQueue.run(restoreAutosavedProjectState);
 
 export {
-  queueItemLiveSource,
-  AUTOSAVE_WRITE_DEBOUNCE_MS,
-  PROJECT_SCHEMA_VERSION,
-  acknowledgePreflightWarningForItem,
-  applyProjectStateSnapshot,
-  autosaveWriteTimer,
-  buildProjectOutputHoldSnapshot,
-  buildProjectOutputsSnapshot,
-  buildProjectQueueItemSnapshot,
-  buildProjectStateSnapshot,
-  cleanupStagingForCurrentProjectBeforeSwitch,
-  currentProjectCreated,
-  currentProjectGuid,
-  currentProjectPath,
-  currentProjectStorageMode,
-  editProjectBackgroundAudio,
-  requestPortableExport as exportPortableProjectDialog,
-  firstDroppedProjectPath,
-  flushAfterProjectOperations as flushAutosaveOnClose,
-  liveSourceSnapshotFields,
-  markProjectStartupFailed,
-  markProjectStartupReady,
-  openProjectByPath,
-  openProjectDialog,
-  pinQueueMediaSources,
-  projectSessionIsActive,
-  queueItemCanKeepOldMediaVersion,
-  queueItemFingerprintSnapshotFields,
-  queueItemHasSafeSnapshotPin,
-  queueItemHasStoredFileHash,
-  queueItemNeedsDefaultSnapshotPin,
-  queueItemPreflightCheckPayload,
-  refreshBaselinesAfterSave,
-  relinkMissingFilesDialog,
-  restoreProjectOnStartup as restoreAutosavedProjectState,
-  restoredQueueMediaType,
-  requestStorageModeSave as saveCurrentProjectInStorageMode,
-  requestProjectSave as saveProject,
-  requestProjectSaveAs as saveProjectAsDialog,
-  scheduleAutosaveProjectState,
-  shouldFlushProjectOnClose,
-  stampBaselineForQueueItems,
-  syncActiveProjectPathToMain,
+  AUTOSAVE_WRITE_DEBOUNCE_MS, PROJECT_SCHEMA_VERSION, acknowledgePreflightWarningForItem,
+  applyProjectStateSnapshot, autosaveWriteTimer, buildProjectOutputHoldSnapshot,
+  buildProjectOutputsSnapshot, buildProjectQueueItemSnapshot, buildProjectStateSnapshot,
+  cleanupStagingForCurrentProjectBeforeSwitch, currentProjectCreated, editProjectBackgroundAudio,
+  exportPortableProjectDialog, firstDroppedProjectPath, flushAutosaveOnClose,
+  liveSourceSnapshotFields, markProjectStartupFailed, markProjectStartupReady, openProjectByPath,
+  openProjectDialog, pinQueueMediaSources, projectSessionIsActive, queueItemFingerprintSnapshotFields,
+  queueItemHasStoredFileHash, refreshBaselinesAfterSave, relinkMissingFilesDialog,
+  restoreAutosavedProjectState, restoredQueueMediaType, saveCurrentProjectInStorageMode, saveProject,
+  saveProjectAsDialog, scheduleAutosaveProjectState, shouldFlushProjectOnClose,
+  stampBaselineForQueueItems, syncActiveProjectPathToMain,
 };

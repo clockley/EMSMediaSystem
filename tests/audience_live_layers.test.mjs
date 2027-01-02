@@ -121,7 +121,7 @@ test("leaving text output clears the audience Clear Text compositor layer", asyn
 
 test("Clear Text removes text payloads without hiding audience graphics", async () => {
   const [liveOutputs, media] = await Promise.all([
-    readFile(new URL("../src/control-window/app-live-outputs.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-output-queries.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/media-window/media.mjs", import.meta.url), "utf8"),
   ]);
   const clearStart = liveOutputs.indexOf("function clearTextFromPresentationMessage(");

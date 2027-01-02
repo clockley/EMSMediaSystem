@@ -5,11 +5,15 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
-*/
 
-/*
- * PPTX preview, slide navigation, and PowerPoint thumbnail chrome.
- */
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
 
 import { pptxRegex } from "../shared/app-media-utils.mjs";
 import {
@@ -21,16 +25,11 @@ import { audiencePlaybackCoordinator } from "../shared/playback-transition-coord
 import { PptxPlayback } from "../shared/pptx-playback.mjs";
 import { openPowerPointSource, samePowerPointSource } from "../shared/pptx-range-reader.mjs";
 import { restoreLivePreview } from "./app-confidence-monitor.mjs";
-import {
-  refreshStageNotesForLiveItem, sendCachedStageContent, stageNextContentForItem,
-} from "./app-live-outputs.mjs";
-import { mediaReadPayloadForPath, resolveQueueItemMediaPath } from "./app-media-loop.mjs";
 import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
 import { previewLoadToken, resolveQueuePresentationVideo } from "./app-preview-playback.mjs";
 import {
   currentLiveQueueItem, isQueueItemPptx, normalizeMediaPathForCompare,
 } from "./app-queue-items.mjs";
-import { findQueueIndexByPath, queueItemStageLabel, updateQueueFileLabel } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import { stageContentCache, setOutputState } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
@@ -40,7 +39,27 @@ import {
 } from "./app-schedule-state.mjs";
 import { isImg } from "./app-media-kind.mjs";
 import { PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX } from "./app-preview-surface-ids.mjs";
-import { isLocalAppWindowPresentationActive, stopLiveAudioPresentation, syncPreviewAudioTrackState, clearVideoPreviewCueOverlay, currentPreviewCue, stopPreviewAudioCue, scheduleAutosaveProjectState, nextPlayableQueueItemStageText, restorePreviewToLiveOutput, setPreviewStackSurface, syncPreviewStackSurface, isQueuePresentationActive } from "./app-late-bound.mjs";
+import { isLocalAppWindowPresentationActive } from "./app-media-queries.mjs";
+import { mediaReadPayloadForPath, resolveQueueItemMediaPath } from "./app-media-sources.mjs";
+import {
+  currentPreviewCue, findQueueIndexByPath, isQueuePresentationActive, nextPlayableQueueItemStageText,
+  queueItemStageLabel, stageNextContentForItem,
+} from "./app-queue-queries.mjs";
+import { updateQueueFileLabel } from "./app-schedule-view.mjs";
+
+let clearVideoPreviewCueOverlay, refreshStageNotesForLiveItem, restorePreviewToLiveOutput,
+  scheduleAutosaveProjectState, sendCachedStageContent, setPreviewStackSurface,
+  stopLiveAudioPresentation, stopPreviewAudioCue, syncPreviewAudioTrackState,
+  syncPreviewStackSurface;
+
+export function configurePreviewController(actions) {
+  ({
+    clearVideoPreviewCueOverlay, refreshStageNotesForLiveItem, restorePreviewToLiveOutput,
+    scheduleAutosaveProjectState, sendCachedStageContent, setPreviewStackSurface,
+    stopLiveAudioPresentation, stopPreviewAudioCue, syncPreviewAudioTrackState,
+    syncPreviewStackSurface,
+  } = actions);
+}
 
 const PPTX_SIDEBAR_STORAGE_KEY = "ems.pptxSidebarWidth";
 const PPTX_SIDEBAR_DEFAULT_WIDTH = 320;
@@ -1410,57 +1429,19 @@ async function remotePptxSelectSlide(item, queueIndex, targetIndex, { isLive = f
 }
 
 export {
-  applyPptxSidebarWidth,
-  bindPptxSidebarResize,
-  buildPptxNavigator,
-  cancelPendingPptxPreviewLoad,
-  clampPptxSidebarWidth,
-  clampPptxSlideIndex,
-  currentPptxPreviewFilePath,
-  currentPptxSidebarWidth,
-  disposePptxThumbnails,
-  ensurePptxPreviewShell,
-  getLivePptxSlideFromMediaWindow,
-  hasLoadedPptxPreview,
-  hidePptxPreview,
-  hidePptxPreviewIfNeeded,
-  isCurrentPptxPreviewRequest,
-  isNonPptxPreviewCueActive,
-  isPptxPreviewVisible,
-  jumpToPptxSlide,
-  layoutPptxSlideStage,
-  loadPptxPreview,
-  nextPptxPreviewRequestToken,
-  pptxCurrentSlide,
-  pptxFilePath,
-  pptxLayoutRefreshRaf,
-  pptxPreviewRequestToken,
-  pptxPlayback,
-  pptxSlideCount,
-  pptxSlideNavigationPromise,
-  pptxSlideNavigationTarget,
-  pptxStartSlideForItem,
-  pptxPositionForItem,
-  pptxThumbnailHandles,
-  pptxThumbnailObserver,
-  refreshVisiblePptxThumbnails,
-  rememberPptxSlide,
-  remoteCurrentLivePptxSlides,
-  remotePptxListSlides,
-  remotePptxSelectSlide,
-  remotePptxStepSlide,
-  renderPptxThumbnail,
-  resolvePptxPreviewStartSlide,
-  restoreNonPptxPreviewSurface,
-  restorePptxPreviewForMediaTab,
-  restorePptxSidebarWidth,
-  schedulePptxLayoutRefresh,
-  schedulePptxLiveRelayout,
-  schedulePptxThumbnailRefresh,
-  sendPptxSlideToMediaWindow,
-  showPptxSlide,
-  syncCurrentPptxSlideForProjectSnapshot,
-  syncPptxResizeHandleAria,
-  unmountPptxThumbnail,
+  applyPptxSidebarWidth, bindPptxSidebarResize, buildPptxNavigator, cancelPendingPptxPreviewLoad,
+  clampPptxSidebarWidth, clampPptxSlideIndex, currentPptxPreviewFilePath, currentPptxSidebarWidth,
+  disposePptxThumbnails, ensurePptxPreviewShell, getLivePptxSlideFromMediaWindow,
+  hasLoadedPptxPreview, hidePptxPreview, hidePptxPreviewIfNeeded, isCurrentPptxPreviewRequest,
+  isNonPptxPreviewCueActive, isPptxPreviewVisible, jumpToPptxSlide, layoutPptxSlideStage,
+  loadPptxPreview, nextPptxPreviewRequestToken, pptxCurrentSlide, pptxFilePath, pptxLayoutRefreshRaf,
+  pptxPlayback, pptxPositionForItem, pptxPreviewRequestToken, pptxSlideCount,
+  pptxSlideNavigationPromise, pptxSlideNavigationTarget, pptxStartSlideForItem, pptxThumbnailHandles,
+  pptxThumbnailObserver, refreshVisiblePptxThumbnails, rememberPptxSlide, remoteCurrentLivePptxSlides,
+  remotePptxListSlides, remotePptxSelectSlide, remotePptxStepSlide, renderPptxThumbnail,
+  resolvePptxPreviewStartSlide, restoreNonPptxPreviewSurface, restorePptxPreviewForMediaTab,
+  restorePptxSidebarWidth, schedulePptxLayoutRefresh, schedulePptxLiveRelayout,
+  schedulePptxThumbnailRefresh, sendPptxSlideToMediaWindow, showPptxSlide,
+  syncCurrentPptxSlideForProjectSnapshot, syncPptxResizeHandleAria, unmountPptxThumbnail,
   updatePptxNavigatorSelection,
 };

@@ -5,17 +5,21 @@ This program is free software: you can redistribute it and/or modify
 it under the terms of the GNU General Public License as published by
 the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
-*/
 
-/*
- * Logo hold, output-hold recovery, and staged playback under hold.
- */
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+*/
 
 import { classifyQueueMediaType, pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import {
-  applyOutputHoldPreferences, configureOutputHold, getAudienceHoldRevision,
-  isAnyAudienceHoldActive, isAudienceLogoHoldActive, resetAudienceOutputHold,
-  syncAudienceOutputHoldAfterPresentationStart, updateOutputHoldButtonStates,
+  applyOutputHoldPreferences, configureOutputHold, getAudienceHoldRevision, isAnyAudienceHoldActive,
+  isAudienceLogoHoldActive, resetAudienceOutputHold, syncAudienceOutputHoldAfterPresentationStart,
+  updateOutputHoldButtonStates,
 } from "../shared/app-output-hold.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
@@ -25,7 +29,6 @@ import { ensurePendingMediaUpdateApproved, recheckMissingItemForTake } from "./a
 import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
 import { playLivePreviewMirrorSafely } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemAudio } from "./app-queue-items.mjs";
-import { queueIndexIsCurrentLivePresentation, queueItemSupportsCueStartTime, setSelectedQueueAnchor } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import { STREAMPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode, itc } from "./app-chrome-state.mjs";
@@ -35,14 +38,27 @@ import {
   mediaQueue,
 } from "./app-schedule-state.mjs";
 import {
-  currentDeck, currentWorkspaceSong, queueIndexForCurrentDeck,
-  queueIndexForCurrentWorkspaceSong, restoreLiveSongText, selectDeckPage, selectSongSection,
-  showSongTextNow, syncActiveScheduledSongPresentation,
+  currentDeck, currentWorkspaceSong, queueIndexForCurrentDeck, queueIndexForCurrentWorkspaceSong,
+  restoreLiveSongText, selectDeckPage, selectSongSection, showSongTextNow,
+  syncActiveScheduledSongPresentation,
 } from "./app-song-slides-workspace.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { isLiveStream } from "./app-media-kind.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
-import { loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive, updatePreviewCueUI, hasLiveAudienceTextPresentation, isBibleLowerThirdFeatureEnabled, restoreLiveBibleText, queueItemCueStartTime } from "./app-late-bound.mjs";
+import { restoreLiveBibleText } from "./app-bible-workspace.mjs";
+import { hasLiveAudienceTextPresentation, isBibleLowerThirdFeatureEnabled } from "./app-output-queries.mjs";
+import {
+  queueIndexIsCurrentLivePresentation, queueItemCueStartTime, queueItemSupportsCueStartTime,
+} from "./app-queue-queries.mjs";
+import { setSelectedQueueAnchor } from "./app-schedule-view.mjs";
+
+let loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive, updatePreviewCueUI;
+
+export function configureLogoHold(actions) {
+  ({
+    loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive, updatePreviewCueUI,
+  } = actions);
+}
 
 function configureOutputHoldBridge() {
   configureOutputHold({
@@ -474,16 +490,9 @@ async function loadOutputHoldPreferencesFromSettings() {
 }
 
 export {
-  clearLogoHoldFlags,
-  configureOutputHoldBridge,
-  handleLogoHoldDeactivated,
-  hasActiveOutputRecoveryState,
-  loadOutputHoldPreferencesFromSettings,
-  prepareQueueItemUnderLogoHold,
-  recoverOutputHoldsToDeckPage,
-  recoverOutputHoldsToSongSection,
-  releaseOutputHoldsAndGoLiveQueueIndex,
-  releaseOutputHoldsForRecovery,
-  resumeStagedPresentationAfterLogoHold,
-  startLogoHoldOnlyPresentation,
+  clearLogoHoldFlags, configureOutputHoldBridge, handleLogoHoldDeactivated,
+  hasActiveOutputRecoveryState, loadOutputHoldPreferencesFromSettings, prepareQueueItemUnderLogoHold,
+  recoverOutputHoldsToDeckPage, recoverOutputHoldsToSongSection,
+  releaseOutputHoldsAndGoLiveQueueIndex, releaseOutputHoldsForRecovery,
+  resumeStagedPresentationAfterLogoHold, startLogoHoldOnlyPresentation,
 };

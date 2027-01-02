@@ -1,3 +1,4 @@
+import { referenceForBibleVerseNumbers } from "../src/control-window/app-bible-queue.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -454,10 +455,10 @@ test("rebuilding a live passage preserves the slide sent to the audience", async
     syncBibleStateFromControls: async () => true,
     queueEntryFromBibleEntry: bible => ({ bible }),
     bibleQueuePath: () => "scripture",
+    referenceForBibleVerseNumbers,
   });
   for (const [start, end] of [
-    ["function referenceForBibleVerseNumbers(", "async function lookupBibleReference("],
-    ["function bibleEntryTextForVerseRows(", "function bibleSelectedVersesForEntry("],
+    ["function bibleEntryTextForVerseRows(", "async function bibleVerseRowsForEntry("],
     ["async function bibleEntryFromSelectedVerses(", "async function bibleEntryForSingleVerse("],
     ["async function currentBibleQueueEntry(", "async function sendBibleTextToOutput("],
   ]) {

@@ -36,22 +36,18 @@ app.whenReady().then(async () => {
   const bundle = await build({
     stdin: { resolveDir: root, contents: `
       import "./src/control-window/app-renderer.mjs";
-      import * as ns_schedule from "./src/control-window/app-schedule-state.mjs";
-import * as ns_preview from "./src/control-window/app-preview-state.mjs";
-import * as ns_playback from "./src/control-window/app-playback-state.mjs";
-import * as ns_output from "./src/control-window/app-output-state.mjs";
-import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
-      function setSharedRendererState(patch) {
-        for (const ns of [ns_schedule,ns_preview,ns_playback,ns_output,ns_chrome]) for (const k of Object.keys(ns)) if (k.startsWith("set") && k !== "setStageDisplay" && k !== "setStageProfile" && k !== "setMediaPlayerFilePaths" && k !== "setMediaPlayerUrl") ns[k](patch);
-      }
-      import { installMediaQueueListDelegation, renderQueue } from "./src/control-window/app-schedule-controller.mjs";
+      import { setScheduleState } from "./src/control-window/app-schedule-state.mjs";
+      import { setPlaybackState } from "./src/control-window/app-playback-state.mjs";
+      import { bibleDesignerState } from "./src/control-window/app-bible-state.mjs";
+      import { installMediaQueueListDelegation } from "./src/control-window/app-schedule-controller.mjs";
+      import { renderQueue } from "./src/control-window/app-schedule-view.mjs";
       import { showBibleWorkspace } from "./src/control-window/app-workspace-shell.mjs";
       import { generateMediaFormHTML } from "./src/shared/app-ui-templates.mjs";
       import { bibleQueuePath } from "./src/shared/app-media-utils.mjs";
       import * as bible from "./src/control-window/app-bible-workspace.mjs";
-      window.r = { setSharedRendererState, installMediaQueueListDelegation, renderQueue,
+      window.r = { setScheduleState, setPlaybackState, installMediaQueueListDelegation, renderQueue,
         showBibleWorkspace, generateMediaFormHTML, bibleQueuePath };
-      window.b = bible;
+      window.b = { ...bible, bibleDesignerState };
     ` },
     bundle: true, platform: "browser", format: "iife", write: false,
   });
@@ -135,7 +131,7 @@ import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
     window.item = { type: "bible", path: r.bibleQueuePath("Acts 8:36-38", "KJV"),
       name: "Acts 8:36-38 KJV", notes: "Keep", presentationId: "reading",
       bible: { version: "KJV", text: "Old", color: "#facade", attribution: { viewId: "old" }, selectedVerses: [36] } };
-    r.setSharedRendererState({ mediaQueue: [item], currentQueueIndex: -1, previewCueIndex: -1 });
+    r.setScheduleState({ mediaQueue: [item], currentQueueIndex: -1, previewCueIndex: -1 });
     r.installMediaQueueListDelegation();
     r.renderQueue();
     rightClick(q("#mediaQueueList .queue-item"));
@@ -154,7 +150,8 @@ import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
   await run(`rightClick(q("#mediaQueueList .queue-item"));
     q("#scheduleBibleContextMenu [data-bible-change-version]").click()`);
   await waitFor(`q("${dialog} input[value=KJV]")`);
-  await run(`r.setSharedRendererState({ currentQueueIndex: 0, isQueuePlaying: true, isPlaying: true });
+  await run(`r.setScheduleState({ currentQueueIndex: 0 });
+    r.setPlaybackState({ isQueuePlaying: true, isPlaying: true });
     q("${dialog} input[value=KJV]").click(); q("${dialog} [type=submit]").click()`);
   await waitFor(`!q("${dialog}")`);
   assert.equal(await run("item.bible.version"), "KJV");

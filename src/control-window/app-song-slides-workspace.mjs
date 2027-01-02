@@ -1,10 +1,9 @@
 import {
-  applyScriptureRenderToPreview, clampLowerThirdSegmentIndex,
-  enrichLowerThirdPresentationMessage, normalizeScriptureFontSize,
-  normalizeScriptureMinFontSize, SCRIPTURE_BODY_FONT_SIZE, SCRIPTURE_FONT_FAMILY,
-  SCRIPTURE_FONT_WEIGHT, SCRIPTURE_LINE_HEIGHT, SCRIPTURE_LOOK_LOWER_THIRD,
-  SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND, SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
-  SCRIPTURE_LOWER_THIRD_TEXT_COLOR, SCRIPTURE_MIN_BODY_FONT_SIZE,
+  SCRIPTURE_BODY_FONT_SIZE, SCRIPTURE_FONT_FAMILY, SCRIPTURE_FONT_WEIGHT, SCRIPTURE_LINE_HEIGHT,
+  SCRIPTURE_LOOK_LOWER_THIRD, SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
+  SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE, SCRIPTURE_LOWER_THIRD_TEXT_COLOR,
+  SCRIPTURE_MIN_BODY_FONT_SIZE, applyScriptureRenderToPreview, clampLowerThirdSegmentIndex,
+  enrichLowerThirdPresentationMessage, normalizeScriptureFontSize, normalizeScriptureMinFontSize,
   selectedBiblePreviewOutputSize,
 } from "../shared/app-bible-scripture-render.mjs";
 import { appCssUrl } from "../shared/app-local-url.mjs";
@@ -13,19 +12,17 @@ import {
 } from "../shared/app-media-utils.mjs";
 import { getElementContentSize } from "../shared/app-pptx-utils.mjs";
 import {
-  blocksToText, clearTextObjectInlineStyles, createBlankDeck, createBlankPage,
-  createImageObject, createShapeObject, createTextObject, deckDefaultRender, deckQueuePath,
-  deckToTransientSong, DEFAULT_CANVAS, DEFAULT_DECK_THEME, DEFAULT_TEXT_FRAME, findPage,
-  isSlideDeckDocument, normalizeSlideDeck, orderedDeckPages, pageRenderOverrides,
-  parseDeckQueuePath, reorderDeckPage, SONG_DECK_DOCUMENT_TYPE, songAstToDeck,
-  textToSegmentsBlocks,
+  DEFAULT_CANVAS, DEFAULT_DECK_THEME, DEFAULT_TEXT_FRAME, SONG_DECK_DOCUMENT_TYPE, blocksToText,
+  clearTextObjectInlineStyles, createBlankDeck, createBlankPage, createImageObject, createShapeObject,
+  createTextObject, deckDefaultRender, deckQueuePath, deckToTransientSong, findPage,
+  isSlideDeckDocument, normalizeSlideDeck, orderedDeckPages, pageRenderOverrides, parseDeckQueuePath,
+  reorderDeckPage, songAstToDeck, textToSegmentsBlocks,
 } from "../shared/app-slide-utils.mjs";
 import {
-  arrangementSequenceEntries, DEFAULT_SONG_RENDER, enabledSongSections, mergeSongRenderState,
+  DEFAULT_SONG_RENDER, arrangementSequenceEntries, enabledSongSections, mergeSongRenderState,
   normalizeToSongAST, parseSongQueuePath, queueEntryFromSong, reconcileSongPlayOrder,
   resolvedSongPresentation, songBlockText, songDefaultRenderFromRender, songQueuePath,
-  songRenderFromItem, songRenderStateFromDefaultRender, songSectionBlockTexts,
-  songSectionLyricsText,
+  songRenderFromItem, songRenderStateFromDefaultRender, songSectionBlockTexts, songSectionLyricsText,
 } from "../shared/app-song-utils.mjs";
 import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
 import {
@@ -53,16 +50,22 @@ import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
 import { runPresentationUpdate, notifyPresentationChanged } from "./app-presentation-events.mjs";
 import { syncStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
 import { openMediaLibraryPicker } from "./app-media-library-workspace.mjs";
-import { normalizeItemSlideTransitionOverride, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
+import {
+  appliedPresentationTheme, normalizeItemSlideTransitionOverride, readSlideTransitionControls,
+  resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls,
+} from "./app-presentation-theme.mjs";
 import { isCurrentPreviewLoad } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemDeck, isQueueItemSong } from "./app-queue-items.mjs";
-import { clearSongDragVisualState, insertQueueEntriesAfterSelection, queueItemStageLabel, queueItemSupportsCueStartTime } from "./app-queue-playback.mjs";
 import {
   getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
   slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
 import { songDragSongId, setChromeState } from "./app-chrome-state.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive, setOutputState } from "./app-output-state.mjs";
+import {
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage,
+  lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor,
+  nextLowerThirdOutputUpdateToken, setOutputState, songShowNowModeActive,
+} from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, setPlaybackState } from "./app-playback-state.mjs";
 import { currentQueueIndex, mediaQueue, setScheduleState } from "./app-schedule-state.mjs";
 import { createSlideContextMenu } from "./slide-editor-context-menu.mjs";
@@ -71,12 +74,30 @@ import {
 } from "./song-editor-style-controls.mjs";
 import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
 import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
-import { renderQueue } from "./app-schedule-view.mjs";
+import {
+  captureQueueInsertionPointAfterSelection, clearSongDragVisualState,
+  insertQueueEntriesAfterSelection, renderQueue,
+} from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
 import { isSlidesWorkspaceVisible, isSongsWorkspaceVisible, showSlidesWorkspace, showSongsWorkspace } from "./app-workspace-visibility.mjs";
 import { liveThemeFields } from "./app-live-outputs-helpers.mjs";
 import { bibleDesignerState } from "./app-bible-state.mjs";
-import { createMediaWindow, saveMediaFile, captureQueueInsertionPointAfterSelection, markSongAudiencePreviewSelection, audienceTextMessageForSend, clearTextFromPresentationMessage, discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, selectedDisplayValueFromSelect, sendAudienceTextMessage, themeLowerThirdMessageIfApplied, sendBibleLowerThirdTextMessage, setBibleLowerThirdLiveCueKey, queueItemCueStartTime } from "./app-late-bound.mjs";
+import { createMediaWindow, saveMediaFile } from "./app-media-runtime.mjs";
+import {
+  clearTextFromPresentationMessage, discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected,
+  hasLiveAudienceTextPresentation, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled,
+  selectedDisplayValueFromSelect, setBibleLowerThirdLiveCueKey, themeLowerThirdMessageIfApplied,
+} from "./app-output-queries.mjs";
+import { markSongAudiencePreviewSelection, normalizedCueMatchText } from "./app-preview-selection.mjs";
+import { queueItemCueStartTime, queueItemStageLabel, queueItemSupportsCueStartTime } from "./app-queue-queries.mjs";
+
+let audienceTextMessageForSend, sendAudienceTextMessage, sendBibleLowerThirdTextMessage;
+
+export function configureSongSlidesWorkspace(actions) {
+  ({
+    audienceTextMessageForSend, sendAudienceTextMessage, sendBibleLowerThirdTextMessage,
+  } = actions);
+}
 
 // Song lower-third cue state. Other modules reset or read it through the
 // functions below instead of touching the fields.
@@ -134,10 +155,6 @@ function queueIndexForCurrentWorkspaceSong() {
 function queueIndexForCurrentDeck() {
   if (!currentDeck?.id) return -1;
   return mediaQueue.findIndex((item) => queueItemMatchesDeck(item, currentDeck));
-}
-
-function normalizedCueMatchText(value) {
-  return String(value || "").replace(/\s+/g, " ").trim();
 }
 
 let songLyricsEditor = null;
@@ -10862,124 +10879,39 @@ async function remoteSongOrDeckStepSlide(item, direction) {
 }
 
 export {
-  normalizedCueMatchText, queueIndexForCurrentDeck, queueIndexForCurrentWorkspaceSong,
-  SONG_FOLDER_UNFILED,
-  addDeckPage,
-  addSlideShapeObject,
-  addSlideTextBox,
-  applySongEditorTextStyle,
-  attachSlideCanvasInteractions,
-  bindSlideUndoControlTransactions,
-  buildSongLowerThirdMessage,
-  buildSongQueueEntryFromDeck,
-  bulkDeleteSelectedSongs,
-  bulkMoveSelectedSongs,
-  bulkScheduleSelectedSongs,
-  chooseSlideObjectImage,
-  clearSlideUndoHistory,
-  clearLiveSongText,
-  clearSongSelection,
-  clearSongShowNowPresentation,
-  closeSongEditor,
-  closeSongFolderPrompt,
-  closeSongSlidesOverview,
-  createNewDeck,
-  currentDeck,
-  currentDeckIsSongDocument,
-  currentPage,
-  currentResolvedSongPresentation,
-  currentSongActiveSection,
-  currentSongEditorStyleScope,
-  currentSongFolderFilter,
-  currentSongPresentationItem,
-  currentSongRenderState,
-  currentSongSectionId,
-  currentWorkspaceSong,
-  currentWorkspaceSongDeck,
-  deleteCurrentDeck,
-  deleteDeckPage,
-  deleteSongFromLibrary,
-  duplicateCurrentDeck,
-  duplicateDeckPage,
-  ensureSongFolder,
-  ensureSongsBrowserLoaded,
-  handleSongEditorAddSection,
-  handleSongEditorCanvasTextInput,
-  handleSongEditorDeleteSection,
-  handleSongEditorMoveSectionDown,
-  handleSongEditorMoveSectionUp,
-  handleSongEditorSectionMetaChange,
-  handleSongsDatabaseCleared,
-  importSongFromDialog,
-  initSongEditorContextMenu,
-  initSongEditorTextBoxDragAndDrop,
-  insertSongInSchedule,
-  installSongLowerThirdPreviewScaleObserver,
-  isSongSlidesOverviewOpen,
-  loadDeckQueueItemIntoWorkspace,
-  loadSongIntoWorkspace,
-  markSongEditorChanged,
-  loadSongItemIntoWorkspace,
-  markSongShowNowPresentation,
-  navigateSongSection,
-  openSlidesWorkspaceFromButton,
-  openSongEditor,
-  openSongFolderPrompt,
-  openSongSlidesOverview,
-  openSongsWorkspaceFromButton,
-  queueItemMatchesDeck,
-  readSongEditorRenderState,
-  recordSlideUndoCheckpoint,
-  recordSlideUndoForMutation,
-  redoSlideEdit,
-  remoteCurrentLiveSongOrDeckSlides,
-  remoteSongOrDeckListSlides,
-  remoteSongOrDeckSelectSlide,
-  remoteSongOrDeckStepSlide,
-  refreshSlidesFolderList,
-  refreshSlidesList,
-  refreshSongFolders,
-  refreshSongsBrowser,
-  renameCurrentDeck,
-  renderDeckPageStrip,
-  renderSlideCanvas,
-  renderSlideEditorState,
-  renderSongLowerThirdControls,
-  renderSongSectionPreview,
-  renderStateForLibrarySong,
-  resetCurrentSongToThemeDefault,
-  restoreLiveSongText,
-  saveCurrentDeck,
-  saveSongEditor,
-  saveSongToSchedule,
-  scheduleCurrentDeck,
-  scheduleSongPreviewRerender,
-  selectDeckPage,
-  selectSongSection,
-  sendSongLowerThirdForLiveItem,
-  sendSongTextToOutput,
-  setCurrentSongFolderFilter,
-  setCurrentSongRenderState,
-  setCurrentWorkspaceSong,
-  setDeckDirty,
-  setSongLowerThirdCue,
-  showCuedSongLowerThird,
-  showCurrentDeckNow,
-  showSongTextNow,
-  songDeckDocumentFromSongDocument,
-  songFolderMutationGate,
-  songItemForAudienceResolution,
-  songSectionsFromParsedSections,
-  syncActiveScheduledSongPresentation,
-  syncCurrentWorkspaceSongDefaultRender,
-  syncSlidesWorkspaceTitle,
-  syncSongBackgroundLabel,
-  syncSongEditorWorkspaceStyles,
-  syncSongLowerThirdForSection,
-  syncSongOperatorPreviewState,
-  syncSongsMoveFolderSelect,
-  toggleSongSlidesOverview,
-  undoSlideEdit,
-  updateCurrentSlideTransitionFromControls,
-  updateScheduleSongsWithUpdatedSong,
+  SONG_FOLDER_UNFILED, addDeckPage, addSlideShapeObject, addSlideTextBox, applySongEditorTextStyle,
+  attachSlideCanvasInteractions, bindSlideUndoControlTransactions, buildSongLowerThirdMessage,
+  buildSongQueueEntryFromDeck, bulkDeleteSelectedSongs, bulkMoveSelectedSongs,
+  bulkScheduleSelectedSongs, chooseSlideObjectImage, clearLiveSongText, clearSlideUndoHistory,
+  clearSongSelection, clearSongShowNowPresentation, closeSongEditor, closeSongFolderPrompt,
+  closeSongSlidesOverview, createNewDeck, currentDeck, currentDeckIsSongDocument, currentPage,
+  currentResolvedSongPresentation, currentSongActiveSection, currentSongEditorStyleScope,
+  currentSongFolderFilter, currentSongPresentationItem, currentSongRenderState, currentSongSectionId,
+  currentWorkspaceSong, currentWorkspaceSongDeck, deleteCurrentDeck, deleteDeckPage,
+  deleteSongFromLibrary, duplicateCurrentDeck, duplicateDeckPage, ensureSongFolder,
+  ensureSongsBrowserLoaded, handleSongEditorAddSection, handleSongEditorCanvasTextInput,
+  handleSongEditorDeleteSection, handleSongEditorMoveSectionDown, handleSongEditorMoveSectionUp,
+  handleSongEditorSectionMetaChange, handleSongsDatabaseCleared, importSongFromDialog,
+  initSongEditorContextMenu, initSongEditorTextBoxDragAndDrop, insertSongInSchedule,
+  installSongLowerThirdPreviewScaleObserver, isSongSlidesOverviewOpen, loadDeckQueueItemIntoWorkspace,
+  loadSongIntoWorkspace, loadSongItemIntoWorkspace, markSongEditorChanged,
+  markSongShowNowPresentation, navigateSongSection, openSlidesWorkspaceFromButton, openSongEditor,
+  openSongFolderPrompt, openSongSlidesOverview, openSongsWorkspaceFromButton,
+  queueIndexForCurrentDeck, queueIndexForCurrentWorkspaceSong, queueItemMatchesDeck,
+  readSongEditorRenderState, recordSlideUndoCheckpoint, recordSlideUndoForMutation, redoSlideEdit,
+  refreshSlidesFolderList, refreshSlidesList, refreshSongFolders, refreshSongsBrowser,
+  remoteCurrentLiveSongOrDeckSlides, remoteSongOrDeckListSlides, remoteSongOrDeckSelectSlide,
+  remoteSongOrDeckStepSlide, renameCurrentDeck, renderDeckPageStrip, renderSlideCanvas,
+  renderSlideEditorState, renderSongLowerThirdControls, renderSongSectionPreview,
+  renderStateForLibrarySong, resetCurrentSongToThemeDefault, restoreLiveSongText, saveCurrentDeck,
+  saveSongEditor, saveSongToSchedule, scheduleCurrentDeck, scheduleSongPreviewRerender,
+  selectDeckPage, selectSongSection, sendSongLowerThirdForLiveItem, sendSongTextToOutput,
+  setCurrentSongFolderFilter, setCurrentSongRenderState, setCurrentWorkspaceSong, setDeckDirty,
+  setSongLowerThirdCue, showCuedSongLowerThird, showCurrentDeckNow, showSongTextNow,
+  songDeckDocumentFromSongDocument, songFolderMutationGate, songItemForAudienceResolution,
+  songSectionsFromParsedSections, syncActiveScheduledSongPresentation,
+  syncCurrentWorkspaceSongDefaultRender, syncSlidesWorkspaceTitle, syncSongBackgroundLabel,
+  syncSongEditorWorkspaceStyles, syncSongLowerThirdForSection, syncSongOperatorPreviewState,
+  syncSongsMoveFolderSelect, toggleSongSlidesOverview, undoSlideEdit,
+  updateCurrentSlideTransitionFromControls, updateScheduleSongsWithUpdatedSong,
 };

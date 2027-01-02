@@ -95,7 +95,7 @@ test("queue Clear Undo rejects a non-array snapshot", () => {
 test("Clear and Undo are transactional around output closure and playback restore", async () => {
   const [renderer, queuePlayback, schedule, playback] = await Promise.all([
     readFile(new URL("../src/control-window/app-queue-undo.mjs", import.meta.url), "utf8"),
-    readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-queue-queries.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-presentation-playback.mjs", import.meta.url), "utf8"),
   ]);
