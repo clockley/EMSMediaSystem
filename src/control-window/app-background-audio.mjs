@@ -23,7 +23,18 @@ the Free Software Foundation, either version 3 of the License, or
 
 import { isPlayInterruptedError, pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
-import { editProjectBackgroundAudio } from "./app-project-session.mjs";
+
+let hooks = null;
+
+export function configureBackgroundAudio(options) {
+  hooks = options;
+}
+
+function editProjectBackgroundAudio(...args) {
+  const fn = hooks?.editProjectBackgroundAudio;
+  if (typeof fn !== "function") throw new Error("configureBackgroundAudio: missing hook editProjectBackgroundAudio");
+  return fn(...args);
+}
 
 const BACKGROUND_AUDIO_VOLUME_KEY = "ems.backgroundAudio.volume";
 const BACKGROUND_AUDIO_LOOP_KEY = "ems.backgroundAudio.loop";

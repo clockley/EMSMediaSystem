@@ -21,7 +21,7 @@ import { pathToMediaUrl } from "../shared/app-media-utils.mjs";
 import {
   configureToasts, invalidateQueueUndoToastAfterMutation, showGnomeToast,
 } from "../shared/app-toasts.mjs";
-import { installBackgroundAudioControls } from "./app-background-audio.mjs";
+import { configureBackgroundAudio, installBackgroundAudioControls } from "./app-background-audio.mjs";
 import {
   bibleDesignerState, buildBibleTextMessage, closeBibleLowerThirdOutput,
   purgeApiBibleWorkspace, resolvedBibleStyleDefaults,
@@ -70,6 +70,7 @@ import { isImg } from "./app-media-kind.mjs";
 import { showMediaWorkspace, configureWorkspaceVisibility } from "./app-workspace-visibility.mjs";
 import { configureScheduleView } from "./app-schedule-view.mjs";
 import { configureOperatorRefresh } from "./app-operator-refresh.mjs";
+import { editProjectBackgroundAudio } from "./app-project-session.mjs";
 import * as scheduleController from "./app-schedule-controller.mjs";
 import * as workspaceShell from "./app-workspace-shell.mjs";
 import { updateClearLiveTextButtonState } from "./app-live-outputs.mjs";
@@ -133,6 +134,7 @@ configureBibleScriptureRender({
 });
 
 function configureRenderer() {
+  configureBackgroundAudio({ editProjectBackgroundAudio });
   configureScheduleView(scheduleController);
   configureWorkspaceVisibility(workspaceShell);
   configureOperatorRefresh({
