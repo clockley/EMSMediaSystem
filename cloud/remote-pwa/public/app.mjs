@@ -1539,6 +1539,7 @@ async function connect(gen, pendingCredentials = null) {
     },
   });
   connection = conn;
+  conn.setBackgrounded(document.visibilityState !== "visible");
   conn.start();
 }
 
@@ -1776,7 +1777,7 @@ function checkLink() {
 }
 
 // A data channel can still accept writes after the network underneath it is gone.
-function probeConnection(timeoutMs = PROBE_TIMEOUT_MS) {
+function probeConnection({ timeoutMs = PROBE_TIMEOUT_MS, recheckMs = timeoutMs / 2 } = {}) {
   const owner = connection;
   if (!owner?.opened || timers.silence || document.visibilityState !== "visible") return;
   clearTimeout(timers.ping);
@@ -1803,7 +1804,7 @@ function probeConnection(timeoutMs = PROBE_TIMEOUT_MS) {
       request.catch(() => {}); // connect handles failures if needed
       preparedCredentials = { controller, request };
     }
-  }, timeoutMs / 2);
+  }, recheckMs);
   timers.recheck = recheck;
   const silence = setTimeout(() => {
     if (timers.silence !== silence) return;
@@ -1935,17 +1936,28 @@ function releaseWake() {
   wakeLock = null;
 }
 
+let hiddenAt = null;
 document.addEventListener("visibilitychange", () => {
   if (scriptureDeadline && Date.now() >= scriptureDeadline) forgetScripture();
-  if (document.visibilityState !== "visible") {
+  const hidden = document.visibilityState !== "visible";
+  connection?.setBackgrounded(hidden);
+  if (hidden) {
+    hiddenAt = Date.now();
     clearProbe();
     scheduleKeepalive();
     return;
   }
+  const briefSwitch = hiddenAt !== null && Date.now() - hiddenAt < BACKGROUND_PING_MS;
+  hiddenAt = null;
   if (!device) return;
   if (connection?.opened) {
     void keepAwake();
-    probeConnection(linkTiming.wakeMs);
+    // Before the first background ping, allow a full foreground timeout for
+    // the phone's network to resume. Keep the early second ping either way.
+    probeConnection({
+      timeoutMs: briefSwitch ? PROBE_TIMEOUT_MS : linkTiming.wakeMs,
+      recheckMs: linkTiming.wakeMs / 2,
+    });
   } else if (!connection && el.remote.hidden === false) {
     clearTimeout(timers.retry);
     attempt = 0;

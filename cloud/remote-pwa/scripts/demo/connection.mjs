@@ -312,6 +312,10 @@ export class RemoteConnection {
     return false;
   }
 
+  setBackgrounded(hidden) {
+    this.backgrounded = hidden;
+  }
+
   fail(reason) {
     if (this.closed) return;
     this.close();

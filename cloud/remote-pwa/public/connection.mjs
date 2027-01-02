@@ -44,6 +44,7 @@ export class RemoteConnection {
     this.diag = { relayOnly, signaling: "connecting", host: "unknown", ice: "new", gathered: { host: 0, srflx: 0, relay: 0 }, path: "" };
     this.closed = false;
     this.opened = false;
+    this.backgrounded = false;
     this.disconnectTimer = null;
     this.hostPresent = null; // unknown until the first room roster
     this.awaitingDelivery = false;
@@ -184,6 +185,19 @@ export class RemoteConnection {
     }
   }
 
+  clearDisconnectTimer() {
+    if (this.disconnectTimer === null) return;
+    this.clearTimer(this.disconnectTimer);
+    this.disconnectTimer = null;
+  }
+
+  // The app probes the data channel on return. A transient ICE disconnect
+  // while suspended must not close it before that probe can get a reply.
+  setBackgrounded(hidden) {
+    this.backgrounded = hidden;
+    if (hidden) this.clearDisconnectTimer();
+  }
+
   wirePeer() {
     const pc = this.pc;
     pc.onicecandidate = (event) => {
@@ -202,17 +216,17 @@ export class RemoteConnection {
       if (states.includes("failed") || states.includes("closed")) {
         this.fail(this.opened ? "connection_lost" : "connection_failed");
       } else if (this.opened && states.includes("disconnected")) {
-        if (this.disconnectTimer === null) {
+        if (this.disconnectTimer !== null) return;
+        if (!this.backgrounded) {
           const timer = this.setTimer(() => {
             if (this.disconnectTimer !== timer) return;
             if ([pc.iceConnectionState, pc.connectionState].includes("disconnected")) this.fail("connection_lost");
           }, DISCONNECTED_GRACE_MS);
           this.disconnectTimer = timer;
-          this.onStatus("disconnected");
         }
+        this.onStatus("disconnected");
       } else {
-        this.clearTimer(this.disconnectTimer);
-        this.disconnectTimer = null;
+        this.clearDisconnectTimer();
         if (this.answerReceived && (states.includes("connected") || states.includes("completed"))) {
           this.deadline("channel");
         }
@@ -237,10 +251,7 @@ export class RemoteConnection {
       channel.onmessage = (event) => {
         if (this.closed || (typeof event.data !== "string" && !(event.data instanceof ArrayBuffer))) return;
         // ICE state can lag behind a recovered data channel after a handoff.
-        if (this.disconnectTimer !== null) {
-          this.clearTimer(this.disconnectTimer);
-          this.disconnectTimer = null;
-        }
+        this.clearDisconnectTimer();
         this.onMessage(event.data);
       };
       channel.onclose = () => this.fail("connection_lost");
@@ -370,7 +381,7 @@ export class RemoteConnection {
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.clearTimer(this.disconnectTimer);
+    this.clearDisconnectTimer();
     this.clearTimer(this.setupTimer);
     this.clearTimer(this.hostTimer);
     this.closeSignaling();

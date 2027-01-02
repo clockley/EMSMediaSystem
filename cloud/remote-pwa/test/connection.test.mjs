@@ -404,6 +404,45 @@ test("a connected phone survives a brief network interruption and retries a sust
   assert.deepEqual(r.events.at(-1), ["close", "connection_lost"]);
 });
 
+test("switching apps cancels the disconnect deadline until the phone is visible again", () => {
+  const r = rig();
+  r.conn.start();
+  r.ws.emit(welcome);
+  r.conn.channelOpen();
+  r.pc.iceConnectionState = "disconnected";
+  r.pc.oniceconnectionstatechange();
+  const beforeHide = r.timers.at(-1);
+  r.conn.setBackgrounded(true);
+  const beforeDisconnect = r.events.length;
+  r.pc.connectionState = "disconnected";
+  r.pc.onconnectionstatechange();
+  assert.equal(r.timers.at(-1), beforeHide, "no new deadline while hidden");
+  assert.deepEqual(r.events.slice(beforeDisconnect), [["status", "disconnected"]], "still pause commands");
+  r.conn.setBackgrounded(false);
+  beforeHide.fn(); // A suspended browser may deliver an expired timer on wake.
+  assert.equal(r.conn.closed, false);
+  r.pc.channel.onmessage({ data: '{"v":1,"type":"pong"}' });
+  assert.equal(r.events.at(-1)[0], "message");
+
+  r.pc.oniceconnectionstatechange();
+  const afterWake = r.timers.at(-1);
+  assert.notEqual(afterWake, beforeHide);
+  assert.equal(afterWake.ms, 1500);
+  afterWake.fn();
+  assert.deepEqual(r.events.at(-1), ["close", "connection_lost"]);
+});
+
+test("a failed peer still closes immediately in the background", () => {
+  const r = rig();
+  r.conn.start();
+  r.ws.emit(welcome);
+  r.conn.channelOpen();
+  r.conn.setBackgrounded(true);
+  r.pc.iceConnectionState = "failed";
+  r.pc.oniceconnectionstatechange();
+  assert.deepEqual(r.events.at(-1), ["close", "connection_lost"]);
+});
+
 test("an ICE-only handoff recovers briefly or reconnects after the grace period", () => {
   const r = rig();
   r.conn.start();

@@ -124,6 +124,40 @@ async function main() {
   assert.equal(await run("window.slideBeforeDrop.isConnected"), true);
   assert.equal(await run('document.querySelector("#step-next").disabled'), false);
 
+  // A fast link can take longer than its usual 800 ms to wake. Hold both
+  // pings, then deliver the first one after a second on the original channel.
+  const resumed = await run(`(async () => {
+    const { RemoteConnection } = await import("./connection.mjs");
+    const { send, setBackgrounded } = RemoteConnection.prototype;
+    const transitions = [];
+    const pings = [];
+    RemoteConnection.prototype.setBackgrounded = function (hidden) {
+      transitions.push(hidden);
+      setBackgrounded.call(this, hidden);
+    };
+    RemoteConnection.prototype.send = function (text) {
+      if (JSON.parse(text).type !== "ping") return send.call(this, text);
+      pings.push(() => send.call(this, text));
+      return true;
+    };
+    try {
+      for (const value of ["hidden", "visible"]) {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      await new Promise(resolve => setTimeout(resolve, 1050));
+      const paused = document.querySelector("#step-next").disabled;
+      return { transitions, pings: pings.length, paused, delivered: pings[0]() };
+    } finally {
+      delete document.visibilityState;
+      Object.assign(RemoteConnection.prototype, { send, setBackgrounded });
+    }
+  })()`);
+  assert.deepEqual(resumed, { transitions: [true, false], pings: 2, paused: true, delivered: true });
+  await waitFor('#conn-btn[data-state="on"]');
+  assert.equal(await run("window.slideBeforeDrop.isConnected"), true);
+  assert.equal(await run('document.querySelector("#step-next").disabled'), false);
+
   await interruptNextPing(false);
   assert.equal(await run("window.slideBeforeDrop.isConnected"), true);
   await interruptNextPing(true);

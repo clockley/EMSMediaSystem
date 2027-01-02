@@ -45,6 +45,8 @@ async function main() {
     const setSelectedQueueAnchor = index => { selectedItemId = mediaQueue[index].id; };
     const updateQueueSelectionVisual = () => window.dispatchEvent(new Event("ems-schedule-selection-changed"));
     const isRemoteDisplayable = () => true;
+    const pendingQueueSwitchIndex = null;
+    const audiencePlaybackCoordinator = { isTransitioningItem: () => false };
     const switchQueueItemLive = async index => { liveItemId = mediaQueue[index].id; };
     const queueIndexIsLiveForDisplay = index => mediaQueue[index].id === liveItemId;
     const isPlaying = true, PRESENTATION_WAIT_MS = 100;
