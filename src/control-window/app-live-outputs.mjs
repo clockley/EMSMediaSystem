@@ -24,7 +24,9 @@ import { lowerThirdKeyOnlyMessage } from "../shared/app-media-utils.mjs";
 import { updateOutputHoldButtonStates } from "../shared/app-output-hold.mjs";
 import { mergeSongRenderState, resolvedSongPresentation } from "../shared/app-song-utils.mjs";
 import { showGnomeToast } from "../shared/app-toasts.mjs";
-import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
+import {
+  createAsyncActionCoalescer, createLatestRequestGate, createSerializedAsyncQueue,
+} from "../shared/async-operation-ownership.mjs";
 import { createBibleUsageReporter } from "../shared/bible-usage.mjs";
 import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
 import { createOutputCommand } from "../shared/output-compositor.mjs";
@@ -70,7 +72,7 @@ import { navigationState } from "./app-navigation-state.mjs";
 import { resolveQueueItemMediaPath } from "./app-media-sources.mjs";
 import {
   clearTextFromPresentationMessage, currentAlertsSnapshot, hasLiveAudienceTextPresentation,
-  hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, lowerThirdUiEnabled,
+  hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled,
   setBibleLowerThirdLiveCueKey, setCurrentAlertsSnapshot, setLowerThirdUiEnabled,
   shouldApplyLiveTextClearState, themedLowerThirdMessage,
 } from "./app-output-queries.mjs";
@@ -138,16 +140,16 @@ function alertQueueRow(alert, live = false, nursery = false) {
     const priority = document.createElement("button");
     priority.type = "button";
     priority.textContent = "Show Immediately";
-    priority.addEventListener("click", async () => updateAlertsSnapshot(await invoke("alerts:prioritize", alert.id)));
+    priority.addEventListener("click", () => void runAlertCommand("alerts:prioritize", alert.id));
     row.appendChild(priority);
   }
   const remove = document.createElement("button");
   remove.type = "button";
   remove.textContent = live ? "Stop" : "Remove";
   remove.setAttribute("aria-label", `Remove ${nursery ? "nursery alert" : "message alert"}`);
-  remove.addEventListener("click", async () => {
+  remove.addEventListener("click", () => {
     const channel = nursery ? "nursery-alerts:remove" : "alerts:remove";
-    updateAlertsSnapshot(await invoke(channel, alert.id));
+    void runAlertCommand(channel, alert.id);
   });
   row.appendChild(remove);
   return row;
@@ -176,6 +178,7 @@ function appendQuickMessageGroup(select, label, messages) {
 
 const stageLayerRevisions = new Map();
 const liveThemeApplyGate = createLatestRequestGate();
+const stageStatusGate = createLatestRequestGate();
 let stageWidgetsOwnerItem = null;
 let stageContentUpdateRevision = 0;
 let stageContentUpdatePending = null;
@@ -199,6 +202,10 @@ function finishStageContentUpdate(update) {
 
 let activeLiveLayersPage = "nursery";
 
+const alertCommands = createSerializedAsyncQueue();
+const nurserySubmissions = createAsyncActionCoalescer({ cooldownMs: 0 });
+const alertsReadGate = createLatestRequestGate();
+const recentMessagesGate = createLatestRequestGate();
 let recentAlertMessages = [];
 
 let alertTokenDefinitionsDraft = {};
@@ -747,8 +754,16 @@ async function sendStageLayer(
   return result;
 }
 
+async function refreshStageStatus() {
+  const request = stageStatusGate.begin();
+  const status = await invoke("get-output-status").catch(() => null);
+  if (stageStatusGate.isCurrent(request)) updateStageStatusUi(status);
+}
+
 function updateStageStatusUi(status) {
-  setOutputState({ latestOutputStatus: status || latestOutputStatus });
+  if (!status) return;
+  stageStatusGate.invalidate();
+  setOutputState({ latestOutputStatus: status });
   const stage = status?.stage || {};
   if (status?.sessionId) stageSessionIdCache = status.sessionId;
   const open = stage.window === "open";
@@ -796,14 +811,43 @@ function audienceAlertDraft() {
   };
 }
 
-function updateAlertsSnapshot(result) {
+// Opening an output can take longer than a subsequent Clear or Remove.
+// Keep setup and the actual mutation in the same operator command.
+function runAlertCommand(channel, payload) {
+  return alertCommands.run(async () => {
+    try {
+      if (payload?.routes?.stage) {
+        await populateStageDisplaySelect();
+        if (!await ensureStageOutput()) return null;
+      }
+      const status = latestOutputStatus;
+      const result = await invoke(channel, payload);
+      updateAlertsSnapshot(result, { updateStatus: status === latestOutputStatus });
+      return result;
+    } catch (error) {
+      void refreshAlertsSnapshot().catch(console.error);
+      showGnomeToast("Message failed · " + (error?.message || String(error)));
+      return null;
+    }
+  });
+}
+
+async function refreshAlertsSnapshot() {
+  const request = alertsReadGate.begin(currentAlertsSnapshot);
+  const status = latestOutputStatus;
+  const result = await invoke("alerts:get").catch(() => null);
+  if (!alertsReadGate.owns(request, currentAlertsSnapshot)) return;
+  updateAlertsSnapshot(result, { updateStatus: status === latestOutputStatus });
+}
+
+function updateAlertsSnapshot(result, { updateStatus = true } = {}) {
   if (!result) return;
   setCurrentAlertsSnapshot({
     alert: result.alert || null,
     queue: Array.isArray(result.queue) ? result.queue : [],
     nurseryAlerts: Array.isArray(result.nurseryAlerts) ? result.nurseryAlerts : [],
   });
-  updateStageStatusUi(result.status);
+  if (updateStatus) updateStageStatusUi(result.status);
   renderAlertLists();
   updateAlertComposerActions();
   syncConfidenceMonitorCarousel();
@@ -871,16 +915,16 @@ async function addNurseryAlertFromDraft() {
     input?.focus();
     return;
   }
-  const result = await invoke("alerts:show", {
+  const result = await nurserySubmissions.run(identifier, () => runAlertCommand("alerts:show", {
     kind: "nursery",
     identifier,
     backgroundColor: document.getElementById("nurseryAlertBackgroundColor")?.value || "#7a1010",
     textColor: document.getElementById("nurseryAlertTextColor")?.value || "#ffffff",
     durationMs: 0,
     routes: { audience: true, stage: false },
-  });
-  if (input) input.value = "";
-  updateAlertsSnapshot(result);
+  }));
+  if (!result) return;
+  if (input.value.trim() === identifier) input.value = "";
   updateAlertComposerActions();
 }
 
@@ -914,26 +958,15 @@ async function showAudienceAlert(action = currentAlertsSnapshot.alert ? "update"
     target?.focus();
     return false;
   }
-  if (alert.routes.stage) {
-    await populateStageDisplaySelect();
-    if (!await ensureStageOutput()) return false;
-  }
-  let result;
-  try {
-    result = await invoke("alerts:show", alert);
-  } catch (error) {
-    updateAlertsSnapshot(await invoke("alerts:get").catch(() => null));
-    showGnomeToast("Message failed · " + error.message);
-    return false;
-  }
-  updateAlertsSnapshot(result);
+  const result = await runAlertCommand("alerts:show", alert);
+  if (!result) return false;
+  showGnomeToast(action === "update" ? "Current message updated" :
+    action === "queue" && result.alert?.id !== alert.id ? "Message queued" : "Message shown");
   await rememberRecentAlertMessage(
     alert.message,
     alert.tokenDefinitions,
     alert.dismissAtCountdownEnd,
   );
-  showGnomeToast(action === "update" ? "Current message updated" :
-    action === "queue" && result.alert?.id !== alert.id ? "Message queued" : "Message shown");
   return true;
 }
 
@@ -1019,8 +1052,8 @@ function insertAlertToken(token) {
 }
 
 async function clearAudienceAlert() {
-  const result = await invoke("alerts:clear");
-  updateAlertsSnapshot(result);
+  const result = await runAlertCommand("alerts:clear");
+  if (!result) return false;
   showGnomeToast(result?.alert ? "Next queued alert shown" : "Alert cleared");
   return true;
 }
@@ -1061,20 +1094,18 @@ function handleLiveLayersTabKeydown(event) {
 
 async function openLiveLayers(page = activeLiveLayersPage) {
   document.getElementById("liveLayersBackdrop")?.removeAttribute("hidden");
-  selectLiveLayersPage(page);
-  const [alerts, recentMessages] = await Promise.all([
-    invoke("alerts:get").catch(() => null),
-    invoke("get-setting", "recentAlertMessages").catch(() => []),
-  ]);
-  recentAlertMessages = Array.isArray(recentMessages)
-    ? recentMessages.filter((item) =>
-      (typeof item === "string" && item.trim()) ||
-      (item && typeof item.message === "string" && item.message.trim())).slice(0, 8)
-    : [];
-  renderQuickAlertMessages();
-  updateAlertsSnapshot(alerts);
-  updateAlertComposerActions();
   selectLiveLayersPage(page, { focus: true });
+  updateAlertComposerActions();
+  const request = recentMessagesGate.begin(recentAlertMessages);
+  const [, recentMessages] = await Promise.all([
+    refreshAlertsSnapshot(),
+    invoke("get-setting", "recentAlertMessages").catch(() => null),
+  ]);
+  if (!recentMessagesGate.owns(request, recentAlertMessages) || !Array.isArray(recentMessages)) return;
+  recentAlertMessages = recentMessages.filter((item) =>
+    (typeof item === "string" && item.trim()) ||
+    (item && typeof item.message === "string" && item.message.trim())).slice(0, 8);
+  renderQuickAlertMessages();
 }
 
 function closeLiveLayers() {
@@ -1082,7 +1113,8 @@ function closeLiveLayers() {
 }
 
 async function ensureStageOutput() {
-  const display = document.getElementById("stageDisplaySelect")?.value || "";
+  const selectedDisplay = () => document.getElementById("stageDisplaySelect")?.value || "";
+  const display = selectedDisplay();
   if (!display) {
     showGnomeToast("Choose a stage output display");
     return false;
@@ -1091,18 +1123,18 @@ async function ensureStageOutput() {
   // failure here must stay contained to the stage feature.
   try {
     const created = await invoke("create-stage-window", display);
-    if (!created) return false;
+    if (!created || selectedDisplay() !== display) return false;
     stageSessionIdCache = created.sessionId || stageSessionIdCache;
     await sendStageLayer("content", {
       ...stageContentCache,
       profile: document.getElementById("stageProfileSelect")?.value || "current-next",
     });
-    updateStageStatusUi(await invoke("get-output-status"));
-    return true;
+    await refreshStageStatus();
+    return selectedDisplay() === display;
   } catch (error) {
     console.error("Could not start the stage output:", error);
     showGnomeToast("Stage output could not be started");
-    updateStageStatusUi(await invoke("get-output-status").catch(() => null));
+    await refreshStageStatus();
     return false;
   }
 }
@@ -1142,14 +1174,13 @@ async function openStageControls() {
   if (!document.getElementById("settingsControlsBackdrop")?.hidden) {
     closeSettingsControls();
   }
-  await populateStageDisplaySelect().catch(console.error);
-  updateStageStatusUi(await invoke("get-output-status").catch(() => null));
   document.getElementById("stageControlsBackdrop")?.removeAttribute("hidden");
   if (navigationState.state !== NAVIGATION_STATES.STAGE) {
     navigationStateBeforeStage = navigationState.state;
   }
   navigationState.transition(NAVIGATION_STATES.STAGE);
   document.getElementById("stageMessageText")?.focus();
+  await Promise.all([populateStageDisplaySelect().catch(console.error), refreshStageStatus()]);
 }
 
 function closeStageControls() {
@@ -1464,8 +1495,9 @@ export {
   ensureStageOutput, getLastStageCountdownSecond, handleLiveLayersTabKeydown, hasLiveLowerThirdText,
   insertAlertToken, liveBackgroundOnly, livePresentationForStage, mediaSourceSupportsLowerThird,
   nextStageRevision, openLiveLayers, openStageControls, purgeApiBibleStageContent,
-  recentAlertMessages, refreshStageNotesForLiveItem, rememberAudienceTextMessage,
-  rememberRecentAlertMessage, renderAlertLists, renderQuickAlertMessages, reportWebBibleUsage,
+  recentAlertMessages, refreshAlertsSnapshot, refreshStageNotesForLiveItem, refreshStageStatus,
+  rememberAudienceTextMessage, rememberRecentAlertMessage, renderAlertLists, renderQuickAlertMessages,
+  reportWebBibleUsage,
   resetStageContentForProjectChange, selectLiveLayersPage, sendAudienceTextMessage,
   sendCachedStageContent, sendStageLayer, setLastStageCountdownSecond, setLiveBackgroundOnly,
   showAudienceAlert, showPrivateStageMessage, stageLayerRevisions,

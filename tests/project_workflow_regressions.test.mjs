@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "./helpers/owner-vm.mjs";
+import { writeAutosaveChunks } from "../src/shared/autosave-stream.mjs";
 import { bibleQueuePath, queueBasename } from "../src/shared/app-media-utils.mjs";
 import * as scriptureRender from "../src/shared/app-bible-scripture-render.mjs";
 import { overridesFromProjectScriptureText, scriptureCueStyle } from "../src/shared/project-scripture.mjs";
@@ -117,6 +118,25 @@ test("the window identifies a project only after the open commits", async () => 
   };
   await context.openProjectByPathSerialized("C:\\Services\\Live Service.emproj");
   assertTitle("Live Service.emproj");
+});
+
+test("a project saved with no stage output clears both selectors and the previous binding", async () => {
+  const { context } = sessionHarness();
+  const stage = { value: "old" };
+  const settings = { value: "old" };
+  const sent = [];
+  const elements = { stageDisplaySelect: stage, settingsStageDisplay: settings };
+  context.document.getElementById = id => elements[id] ?? null;
+  context.setStageDisplay("old");
+  context.send = (channel, value) => sent.push([channel, value]);
+  vm.runInContext(slice("function buildProjectOutputsSnapshot(", "function buildProjectStateSnapshot("), context);
+  await context.applyProjectStateSnapshot({
+    mediaQueue: [], projectOutputs: { stage: { display: "", profile: "notes" } },
+  }, { skipStagingCleanup: true });
+  assert.equal(stage.value, "");
+  assert.equal(settings.value, "");
+  assert.deepEqual(sent.filter(([channel]) => channel === "set-stage-display-index"), [["set-stage-display-index", ""]]);
+  assert.deepEqual({ ...context.buildProjectOutputsSnapshot().stage }, { display: "", profile: "notes" });
 });
 
 for (const phase of ["apply", "commit"]) {
@@ -242,6 +262,35 @@ test("legacy autosaves without an original path stay untitled until Save As succ
   assert.equal(await context.saveProject(), true);
   assertTitle("Evening.emproj");
 });
+
+for (const action of ["saveProject", "saveProjectAsDialog"]) {
+  test(`${action} keeps edits to nested cue data during the file write unsaved`, async () => {
+    const { context } = sessionHarness();
+    const page = { text: "before" };
+    context.mediaQueue = [{ id: "cue", deckSnapshot: { pages: [page] } }];
+    context.writeAutosaveChunks = writeAutosaveChunks;
+    // Deferred normalization retains the editable deck reference.
+    context.buildProjectStateSnapshot = () => ({
+      backgroundAudio: context.projectBackgroundAudio,
+      mediaQueue: context.mediaQueue.map(item => ({ ...item })),
+    });
+    const write = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    context.invoke = async (channel, payload) => {
+      if (channel === "show-save-project-dialog") return { filePath: "/projects/copy.emproj" };
+      assert.equal(channel, "write-project-file");
+      started.resolve(structuredClone(payload.snapshot));
+      return write.promise;
+    };
+    const saving = context[action]();
+    const sent = await started.promise;
+    page.text = "after";
+    write.resolve({ ok: true });
+    assert.equal(await saving, true);
+    assert.equal(await context.projectHasChanges(context.buildProjectStateSnapshot(), () => {}), true);
+    assert.equal(await context.projectHasChanges(sent, () => {}), false);
+  });
+}
 
 test("Save As keeps the active title while writing and after a failed write", async () => {
   const { context, assertTitle } = sessionHarness();

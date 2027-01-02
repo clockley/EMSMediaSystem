@@ -1304,7 +1304,7 @@ function installDisplayChangeHandler() {
   on("display-changed", async () => {
     await Promise.all([
       populateDisplaySelect({ force: true }),
-      populateStageDisplaySelect(),
+      populateStageDisplaySelect().catch(error => console.error("Failed to refresh stage displays:", error)),
     ]);
     reportDisplayConflicts();
   });

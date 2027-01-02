@@ -23,7 +23,9 @@ import { SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR } from "../shared/app-bible-scri
 
 export let stageContentCache = { current: "Waiting for live content", next: "", profile: "current-next" };
 export let latestOutputStatus = null;
-export let projectStageConfig = { display: "", profile: "current-next" };
+// null uses the machine default until a project or operator chooses a display.
+// An empty string explicitly disables stage output.
+export let projectStageConfig = { display: null, profile: "current-next" };
 export let lastAudienceBibleTextMessage = null;
 export let lastAudienceSongTextMessage = null;
 export let lastLowerThirdBibleTextMessage = null;

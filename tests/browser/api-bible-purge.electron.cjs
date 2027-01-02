@@ -54,21 +54,16 @@ async function desktop() {
     stdin: {
       resolveDir: repo,
       contents: `import "./src/control-window/app-renderer.mjs";
-        import * as ns_schedule from "./src/control-window/app-schedule-state.mjs";
-import * as ns_preview from "./src/control-window/app-preview-state.mjs";
-import * as ns_playback from "./src/control-window/app-playback-state.mjs";
-import * as ns_output from "./src/control-window/app-output-state.mjs";
-import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
-        const state = {};
-        for (const ns of [ns_schedule,ns_preview,ns_playback,ns_output,ns_chrome]) for (const k of Object.keys(ns)) Object.defineProperty(state, k, { enumerable: true, get: () => ns[k] });
-        state.setSharedRendererState = patch => {
-          for (const ns of [ns_schedule,ns_preview,ns_playback,ns_output,ns_chrome]) for (const k of Object.keys(ns)) if (k.startsWith("set") && !["setStageDisplay","setStageProfile","setMediaPlayerFilePaths","setMediaPlayerUrl"].includes(k)) ns[k](patch);
-        };
+        import * as schedule from "./src/control-window/app-schedule-state.mjs";
+        import * as output from "./src/control-window/app-output-state.mjs";
+        import { setPlaybackState } from "./src/control-window/app-playback-state.mjs";
+        import { bibleDesignerState, scripturePresentation } from "./src/control-window/app-bible-state.mjs";
         import * as workspace from "./src/control-window/app-bible-workspace.mjs";
         import { bibleQueuePath } from "./src/shared/app-media-utils.mjs";
         window.renderSearch = workspace.renderBibleSearchResults;
         window.resolveBible = workspace.bibleEntryWithLookupText;
-        window.renderer = { state, workspace, bibleQueuePath };`,
+        window.renderer = { schedule, output, setPlaybackState, bibleDesignerState,
+          scripturePresentation, workspace, bibleQueuePath };`,
     },
     bundle: true, platform: "browser", format: "iife", write: false,
   });
@@ -90,17 +85,19 @@ import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
     const r = renderer;
     const entry = { version: "${version}", reference: "John 3:16", text: "fixture-removed",
       verseRows: [{ verseNumber: 16, text: "fixture-removed" }], attribution: { viewId: "fixture-removed" } };
-    Object.assign(r.workspace.bibleDesignerState, entry);
+    Object.assign(r.bibleDesignerState, entry);
     window.staleCopy = { ...entry };
     r.workspace.bibleSearchState.results = [entry];
     r.workspace.bibleSearchState.query = entry.text;
-    r.state.setSharedRendererState({
+    r.schedule.setScheduleState({
       mediaQueue: [entry, { ...entry, version: "KJV", text: "local" }].map(bible => ({
         type: "bible", bible, path: r.bibleQueuePath(bible.reference, bible.version),
       })),
+    });
+    r.setPlaybackState({ activeMediaWindowContentType: "bible", isPlaying: true, isQueuePlaying: true });
+    r.output.setOutputState({
       lastAudienceBibleTextMessage: entry, lastLowerThirdBibleTextMessage: entry,
-      activeMediaWindowContentType: "bible", activeLowerThirdContentType: "bible",
-      isPlaying: true, isQueuePlaying: true, bibleLowerThirdOutputActive: true,
+      activeLowerThirdContentType: "bible", bibleLowerThirdOutputActive: true,
       stageContentCache: { current: entry.text, next: entry.text, apiBible: true },
     });
     for (const id of ["biblePreviewText", "bibleVerseList", "bibleLowerThirdPreviewText", "bibleSearchResults"]) {
@@ -112,7 +109,7 @@ import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
     workspace.id = "bibleWorkspace";
     workspace.hidden = true;
     r.workspace.bibleSearchState.active = true;
-    r.workspace.scripturePresentation.dispatch({ type: "TAKE_REQUESTED", source: { id: "schedule:x", origin: "schedule", scheduleIndex: 0 } });
+    r.scripturePresentation.dispatch({ type: "TAKE_REQUESTED", source: { id: "schedule:x", origin: "schedule", scheduleIndex: 0 } });
   })()`);
   // Search can show arbitrarily long matches. Check the actual layout at a
   // narrow width before verifying that the purge clears the result.
@@ -175,12 +172,12 @@ import * as ns_chrome from "./src/control-window/app-chrome-state.mjs";
     const r = renderer;
     const fallback = await resolveBible(staleCopy);
     return {
-      status: r.workspace.scripturePresentation.state.status,
-      reference: r.state.mediaQueue[0].bible.reference, local: r.state.mediaQueue[1].bible.text,
+      status: r.scripturePresentation.state.status,
+      reference: r.schedule.mediaQueue[0].bible.reference, local: r.schedule.mediaQueue[1].bible.text,
       restore: await r.workspace.restoreLiveBibleText({ quiet: true }),
       retained: document.body.textContent.includes("fixture-removed") ||
-        JSON.stringify([fallback, r.workspace.bibleDesignerState, r.workspace.bibleSearchState, r.state.mediaQueue[0], r.state.stageContentCache,
-          r.state.lastAudienceBibleTextMessage, r.state.lastLowerThirdBibleTextMessage]).includes("fixture-removed"),
+        JSON.stringify([fallback, r.bibleDesignerState, r.workspace.bibleSearchState, r.schedule.mediaQueue[0], r.output.stageContentCache,
+          r.output.lastAudienceBibleTextMessage, r.output.lastLowerThirdBibleTextMessage]).includes("fixture-removed"),
     };
   })()`);
   assert.deepEqual(result, { status: "idle", reference: "John 3:16", local: "local", restore: false, retained: false });

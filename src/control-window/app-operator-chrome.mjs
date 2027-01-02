@@ -231,6 +231,7 @@ function reportDisplayConflicts() {
 }
 
 let settingsDisplayRefreshId = 0;
+let displayRefreshId = 0;
 
 function openSettingsControls() {
   const stage = document.getElementById("stageDisplaySelect");
@@ -238,10 +239,6 @@ function openSettingsControls() {
   const requestId = ++settingsDisplayRefreshId;
   void Promise.all([populateDisplaySelect({ force: true }), populateStageDisplaySelect()]).then(() => {
     if (requestId !== settingsDisplayRefreshId) return;
-    if (stage && mirror) {
-      mirror.replaceChildren(...[...stage.options].map(option => option.cloneNode(true)));
-      mirror.value = stage.value;
-    }
     reportDisplayConflicts();
   }).catch(error => {
     if (requestId === settingsDisplayRefreshId) {
@@ -278,6 +275,7 @@ function openSettingsControls() {
 }
 
 function closeSettingsControls() {
+  settingsDisplayRefreshId++;
   document.getElementById("settingsControlsBackdrop")?.setAttribute("hidden", "");
   if (navigationState.state === NAVIGATION_STATES.SETTINGS) {
     navigationState.transition(navigationStateBeforeSettings);
@@ -1604,6 +1602,11 @@ async function populateDisplaySelect(options = {}) {
     return;
   }
 
+  const requestId = ++displayRefreshId;
+  // Enumeration reads saved defaults before querying the display hardware.
+  // Keep any choices made while that query was running, including "No Output".
+  let audienceChoice;
+  let lowerThirdChoice;
   const syncPeerSelects = (source) => {
     const v = source.value;
     audienceDisplaySelects.forEach((sel) => {
@@ -1614,8 +1617,10 @@ async function populateDisplaySelect(options = {}) {
   audienceDisplaySelects.forEach((sel) => {
     sel.onchange = (event) => {
       const value = event.target.value || "";
+      audienceChoice = value;
       send("set-display-index", value);
       syncPeerSelects(event.target);
+      resetBiblePreviewMediaWindowSize();
       syncBiblePreviewOutputScale();
       queueBiblePreviewMediaWindowSizeRefresh(50);
     };
@@ -1623,6 +1628,7 @@ async function populateDisplaySelect(options = {}) {
   if (lowerThirdDisplaySelect) {
     lowerThirdDisplaySelect.onchange = (event) => {
       const value = event.target.value || "";
+      lowerThirdChoice = value;
       send("set-lower-third-display-index", value);
       if (!value) {
         void closeBibleLowerThirdOutput();
@@ -1638,6 +1644,7 @@ async function populateDisplaySelect(options = {}) {
   try {
     const { displays, defaultDisplayIndex, defaultLowerThirdDisplayIndex } =
       await invoke("get-all-displays");
+    if (requestId !== displayRefreshId) return;
 
     displaySelects.forEach((displaySelect) => {
       const firstOptionText =
@@ -1667,8 +1674,8 @@ async function populateDisplaySelect(options = {}) {
       displaySelect.appendChild(fragment);
       displaySelect.value =
         displaySelect.id === "lowerThirdDspSelct"
-          ? defaultLowerThirdDisplayIndex
-          : defaultDisplayIndex;
+          ? lowerThirdChoice ?? defaultLowerThirdDisplayIndex
+          : audienceChoice ?? defaultDisplayIndex;
     });
     syncBiblePreviewOutputScale();
     queueBiblePreviewMediaWindowSizeRefresh(50);

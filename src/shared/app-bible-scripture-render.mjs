@@ -92,6 +92,7 @@ export function setLastShownBibleStyleOverrides(overrides = {}) {
 
 export function resetBiblePreviewMediaWindowSize() {
   biblePreviewActiveMediaWindowSize = null;
+  biblePreviewMediaWindowSizePromise = null;
 }
 
 function buildBibleTextMessage(...args) {
@@ -949,22 +950,25 @@ export async function refreshBiblePreviewMediaWindowSize() {
   if (biblePreviewMediaWindowSizePromise) {
     return biblePreviewMediaWindowSizePromise;
   }
-  biblePreviewMediaWindowSizePromise = invoke("get-media-window-bounds")
+  const request = invoke("get-media-window-bounds")
     .then((bounds) => {
+      if (biblePreviewMediaWindowSizePromise !== request) return null;
       biblePreviewActiveMediaWindowSize = normalizeBiblePreviewOutputSize(bounds);
       syncBiblePreviewOutputScale();
       return biblePreviewActiveMediaWindowSize;
     })
     .catch((error) => {
+      if (biblePreviewMediaWindowSizePromise !== request) return null;
       console.error("Failed to read media window bounds:", error);
       biblePreviewActiveMediaWindowSize = null;
       syncBiblePreviewOutputScale();
       return null;
     })
     .finally(() => {
-      biblePreviewMediaWindowSizePromise = null;
+      if (biblePreviewMediaWindowSizePromise === request) biblePreviewMediaWindowSizePromise = null;
     });
-  return biblePreviewMediaWindowSizePromise;
+  biblePreviewMediaWindowSizePromise = request;
+  return request;
 }
 
 export function queueBiblePreviewMediaWindowSizeRefresh(delayMs = 0) {

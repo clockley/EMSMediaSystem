@@ -44,8 +44,8 @@ import {
 import {
   addNurseryAlertFromDraft, clearAudienceAlert, clearPrivateStageMessage, closeLiveLayers,
   closeStageControls, ensureStageOutput, handleLiveLayersTabKeydown, insertAlertToken, openLiveLayers,
-  openStageControls, selectLiveLayersPage, sendStageLayer, showAudienceAlert, showPrivateStageMessage,
-  syncLowerThirdFeatureAvailability, updateAlertComposerActions, updateAlertsSnapshot,
+  openStageControls, refreshAlertsSnapshot, refreshStageStatus, selectLiveLayersPage, sendStageLayer, showAudienceAlert,
+  showPrivateStageMessage, syncLowerThirdFeatureAvailability, updateAlertComposerActions,
   updateStageStatusUi, useQuickAlertMessage,
 } from "./app-live-outputs.mjs";
 import {
@@ -572,7 +572,7 @@ function installBibleMediaControls() {
   on("output-status", (_event, status) => {
     updateStageStatusUi(status);
     if (document.getElementById("liveLayersBackdrop")?.hidden === false) {
-      void invoke("alerts:get").then(updateAlertsSnapshot).catch(console.error);
+      void refreshAlertsSnapshot().catch(console.error);
     }
   });
   document.addEventListener("keydown", (event) => {
@@ -596,7 +596,7 @@ function installBibleMediaControls() {
       return;
     }
   });
-  void invoke("get-output-status").then(updateStageStatusUi).catch(() => {});
+  void refreshStageStatus().catch(console.error);
   renderGlobalNavigationState(navigationState.state);
   document.getElementById("newDeckBtn")?.addEventListener("click", () => {
     void createNewDeck().catch(console.error);

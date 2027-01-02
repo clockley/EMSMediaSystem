@@ -1,10 +1,14 @@
 import { invoke } from "./app-renderer-bridge.mjs";
 import { projectStageConfig } from "./app-output-state.mjs";
 
+let stageDisplayRefreshId = 0;
+
 export async function populateStageDisplaySelect() {
   const select = document.getElementById("stageDisplaySelect");
   if (!select) return;
+  const requestId = ++stageDisplayRefreshId;
   const result = await invoke("get-all-displays");
+  if (requestId !== stageDisplayRefreshId || select !== document.getElementById("stageDisplaySelect")) return;
   select.options.length = 1;
   for (const display of result.displays || []) {
     const option = document.createElement("option");
@@ -12,7 +16,7 @@ export async function populateStageDisplaySelect() {
     option.textContent = display.label;
     select.appendChild(option);
   }
-  const desired = projectStageConfig.display || result.defaultStageDisplayIndex || "";
+  const desired = projectStageConfig.display ?? result.defaultStageDisplayIndex ?? "";
   select.value = [...select.options].some(option => option.value === desired) ? desired : "";
   const mirror = document.getElementById("settingsStageDisplay");
   if (mirror) {

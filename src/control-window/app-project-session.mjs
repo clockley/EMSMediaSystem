@@ -60,7 +60,7 @@ import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-r
 import { MEDIAPLAYER } from "../shared/operating-mode.mjs";
 import { currentMode } from "./app-chrome-state.mjs";
 import {
-  activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setOutputState,
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig,
   setStageDisplay, setStageProfile,
 } from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
@@ -271,10 +271,11 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
       ...buildProjectStateSnapshot({ backgroundAudio }),
       backgroundAudio,
     };
-    const writtenSnapshot = buildProjectStateSnapshot({
-      deferNormalization: true,
-      backgroundAudio,
-    });
+    // Deferred snapshots share editable deck and theme objects. Freeze the
+    // comparison value before IPC, then publish it only if the write succeeds.
+    const writtenContent = projectSwitchContentFingerprint(
+      buildProjectStateSnapshot({ deferNormalization: true, backgroundAudio }),
+    );
     const result = await invoke("write-project-file", {
       filePath: currentProjectPath,
       snapshot,
@@ -285,16 +286,7 @@ async function saveCurrentProjectInStorageMode({ quiet = false, backgroundAudio 
     if (typeof result?.projectCreated === "string" && result.projectCreated.length > 0) {
       currentProjectCreated = result.projectCreated;
     }
-    savedContent = projectSwitchContentFingerprint({
-      ...writtenSnapshot,
-      projectGuid: currentProjectGuid,
-      projectCreated: currentProjectCreated,
-      project: {
-        ...writtenSnapshot.project,
-        guid: currentProjectGuid,
-        created: currentProjectCreated,
-      },
-    });
+    savedContent = writtenContent;
     updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
@@ -452,14 +444,11 @@ function buildProjectOutputHoldSnapshot() {
 }
 
 function buildProjectOutputsSnapshot() {
-  setOutputState({ projectStageConfig: {
-    display: document.getElementById("stageDisplaySelect")?.value || projectStageConfig.display || "",
-    profile: document.getElementById("stageProfileSelect")?.value || projectStageConfig.profile || "current-next",
-  } });
   return {
     schema: "ems.project-outputs.v1",
     stage: {
-      ...projectStageConfig,
+      display: projectStageConfig.display ?? document.getElementById("stageDisplaySelect")?.value ?? "",
+      profile: document.getElementById("stageProfileSelect")?.value || projectStageConfig.profile || "current-next",
     },
   };
 }
@@ -888,12 +877,16 @@ function applyProjectStateSnapshot(state, opts = {}) {
     if (state.projectOutputs?.stage) {
       const profile = nextStageProfile;
       setStageProfile(profile);
-      setStageDisplay(String(state.projectOutputs.stage.display || ""));
       const profileSelect = document.getElementById("stageProfileSelect");
       if (profileSelect) profileSelect.value = profile;
-      const displaySelect = document.getElementById("stageDisplaySelect");
-      if (displaySelect && projectStageConfig.display) displaySelect.value = projectStageConfig.display;
-      if (projectStageConfig.display) send("set-stage-display-index", projectStageConfig.display);
+      if (Object.hasOwn(state.projectOutputs.stage, "display")) {
+        setStageDisplay(String(state.projectOutputs.stage.display || ""));
+        for (const id of ["stageDisplaySelect", "settingsStageDisplay"]) {
+          const select = document.getElementById(id);
+          if (select) select.value = projectStageConfig.display;
+        }
+        send("set-stage-display-index", projectStageConfig.display);
+      }
     }
     // Loading a project replaces the schedule wholesale. Invalidate a pending
     // Clear Undo before that replacement so its pre-clear snapshot can never be
@@ -1407,12 +1400,8 @@ async function saveProjectAsDialog() {
       projectPath: res.filePath,
       ...(newDestination ? { projectGuid: generateProjectGuid(), projectCreated: new Date().toISOString() } : {}),
     });
-    const writtenSnapshot = buildProjectStateSnapshot({
-      deferNormalization: true,
-      projectPath: res.filePath,
-      projectGuid: snapshot.projectGuid,
-      projectCreated: snapshot.projectCreated,
-    });
+    // The content comparison excludes the destination and project identity.
+    const writtenContent = projectSwitchContentFingerprint();
     const result = await invoke("write-project-file", {
       filePath: res.filePath,
       snapshot,
@@ -1424,17 +1413,7 @@ async function saveProjectAsDialog() {
     currentProjectCreated = result?.projectCreated || snapshot.projectCreated;
     currentProjectNeedsSaveAs = false;
     recoveredProject = false;
-    savedContent = projectSwitchContentFingerprint({
-      ...writtenSnapshot,
-      projectPath: res.filePath,
-      projectGuid: currentProjectGuid,
-      projectCreated: currentProjectCreated,
-      project: {
-        ...writtenSnapshot.project,
-        guid: currentProjectGuid,
-        created: currentProjectCreated,
-      },
-    });
+    savedContent = writtenContent;
     updateProjectWindowTitle(false);
     scheduleAutosaveProjectState();
     refreshBaselinesAfterSave();
@@ -1583,11 +1562,13 @@ export {
   applyProjectStateSnapshot, autosaveWriteTimer, buildProjectOutputHoldSnapshot,
   buildProjectOutputsSnapshot, buildProjectQueueItemSnapshot, buildProjectStateSnapshot,
   cleanupStagingForCurrentProjectBeforeSwitch, currentProjectCreated, editProjectBackgroundAudio,
-  exportPortableProjectDialog, firstDroppedProjectPath, flushAutosaveOnClose,
+  requestPortableExport as exportPortableProjectDialog, firstDroppedProjectPath,
+  flushAfterProjectOperations as flushAutosaveOnClose,
   liveSourceSnapshotFields, markProjectStartupFailed, markProjectStartupReady, openProjectByPath,
   openProjectDialog, pinQueueMediaSources, projectSessionIsActive, queueItemFingerprintSnapshotFields,
   queueItemHasStoredFileHash, refreshBaselinesAfterSave, relinkMissingFilesDialog,
-  restoreAutosavedProjectState, restoredQueueMediaType, saveCurrentProjectInStorageMode, saveProject,
-  saveProjectAsDialog, scheduleAutosaveProjectState, shouldFlushProjectOnClose,
+  restoreProjectOnStartup as restoreAutosavedProjectState, restoredQueueMediaType,
+  requestStorageModeSave as saveCurrentProjectInStorageMode, requestProjectSave as saveProject,
+  requestProjectSaveAs as saveProjectAsDialog, scheduleAutosaveProjectState, shouldFlushProjectOnClose,
   stampBaselineForQueueItems, syncActiveProjectPathToMain,
 };

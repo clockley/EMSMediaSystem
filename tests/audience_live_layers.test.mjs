@@ -260,6 +260,27 @@ test("alert-only audience output is transparent with corner nursery and dark-red
   assert.match(html, /--audience-alert-scroll-duration/);
 });
 
+for (const missing of ["audience", "stage"]) {
+  test(`a lost ${missing} output during overlay creation prevents the alert from going live`, async () => {
+    const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
+    const code = main.slice(main.indexOf("async function handleShowAlert("), main.indexOf("function handleClearAlert("));
+    const opening = Promise.withResolvers();
+    const state = {
+      assertControlSender() {}, stageWindow: { isDestroyed: () => false }, mediaWindow: { isDestroyed: () => false },
+      ensureAlertOverlayWindow: () => opening.promise, audienceWindowOverlayOnly: true,
+      closeUnusedAlertOverlayWindow() {}, routeLiveAlert() {}, currentOutputStatus() {},
+      alertState: { live: null }, nurseryAlertsState: { alerts: [] },
+      showAlert: () => ({ live: { message: "Test" } }),
+    };
+    const show = vm.runInNewContext(code + "\nhandleShowAlert", state);
+    const showing = show({}, { routes: { audience: true, stage: true } });
+    if (missing === "stage") state.stageWindow = null;
+    opening.resolve(missing !== "audience");
+    await assert.rejects(showing, new RegExp(missing, "i"));
+    assert.equal(state.alertState.live, null);
+  });
+}
+
 test("audience window lifecycle preserves alerts across content boundaries", async () => {
   const main = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
   assert.match(main, /__alertOverlayOnly=true/);

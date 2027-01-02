@@ -2661,18 +2661,26 @@ function handleCancelYouTubeResolution(event, input = {}) {
 
 async function handleShowAlert(event, input) {
   assertControlSender(event);
-  if (input?.routes?.stage && (!stageWindow || stageWindow.isDestroyed())) {
+  const stageTarget = input?.routes?.stage ? stageWindow : null;
+  if (input?.routes?.stage && (!stageTarget || stageTarget.isDestroyed())) {
     throw new Error("Choose a Stage display before showing this message");
   }
-  if (input?.kind === "nursery" || input?.routes?.audience !== false) await ensureAlertOverlayWindow();
-  const nextAlertState = input?.kind === "nursery"
-    ? null
-    : showAlert(alertState, input, Date.now());
-  const nextNurseryState = input?.kind === "nursery"
-    ? addNurseryAlert(nurseryAlertsState, input, Date.now())
-    : null;
-  if (nextNurseryState) nurseryAlertsState = nextNurseryState;
-  else alertState = nextAlertState;
+  const nursery = input?.kind === "nursery";
+  if (nursery || input?.routes?.audience !== false) {
+    if (!await ensureAlertOverlayWindow() || !mediaWindow || mediaWindow.isDestroyed()) {
+      throw new Error("Audience output is no longer available");
+    }
+  }
+  try {
+    if (stageTarget && (stageTarget !== stageWindow || stageTarget.isDestroyed())) {
+      throw new Error("Stage output changed while opening the audience display");
+    }
+    if (nursery) nurseryAlertsState = addNurseryAlert(nurseryAlertsState, input, Date.now());
+    else alertState = showAlert(alertState, input, Date.now());
+  } catch (error) {
+    if (audienceWindowOverlayOnly) closeUnusedAlertOverlayWindow();
+    throw error;
+  }
   routeLiveAlert();
   closeUnusedAlertOverlayWindow();
   return { alert: alertState.live, queue: alertState.queue, nurseryAlerts: nurseryAlertsState.alerts, status: currentOutputStatus() };

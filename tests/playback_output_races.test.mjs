@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "./helpers/owner-vm.mjs";
 import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
+import { createLatestRequestGate } from "../src/shared/async-operation-ownership.mjs";
 
 const [playback, runtime, outputs] = await Promise.all([
   "app-presentation-playback.mjs", "app-media-runtime.mjs", "app-live-outputs.mjs",
@@ -549,6 +550,7 @@ function stageHarness() {
     stageSessionIdCache: "session", stageContentCache: {}, stageLayerRevisions: new Map(),
     document: { getElementById: (id) => ({ value: id === "stageMessageText" ? s.message : "display" }) },
     message: "FIRST", open: false, showGnomeToast() {}, updateStageStatusUi() {}, console,
+    stageStatusGate: createLatestRequestGate(),
     createOutputCommand: (command) => command,
     setSharedRendererState: (patch) => Object.assign(s, patch),
     invoke: async (channel, command) => {
@@ -564,7 +566,7 @@ function stageHarness() {
     },
   };
   vm.createContext(s);
-  loadFunctions(s, outputs, ["nextStageRevision", "sendStageLayer", "ensureStageOutput", "showPrivateStageMessage", "clearPrivateStageMessage"]);
+  loadFunctions(s, outputs, ["nextStageRevision", "sendStageLayer", "refreshStageStatus", "ensureStageOutput", "showPrivateStageMessage", "clearPrivateStageMessage"]);
   return { s, openings, commands };
 }
 
