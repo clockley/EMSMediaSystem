@@ -21,8 +21,9 @@ the Free Software Foundation, either version 3 of the License, or
  * state onto the DOM, and every event handler is "update state, then render".
  */
 
+import { isPlayInterruptedError, pathToMediaUrl } from "../shared/app-media-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { editProjectBackgroundAudio } from "./app-project-session.mjs";
-import { isPlayInterruptedError, pathToMediaUrl, showGnomeToast } from "./app-renderer.mjs";
 
 const BACKGROUND_AUDIO_VOLUME_KEY = "ems.backgroundAudio.volume";
 const BACKGROUND_AUDIO_LOOP_KEY = "ems.backgroundAudio.loop";

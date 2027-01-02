@@ -347,9 +347,8 @@ export function isSongPath(filePath) {
 
 export function isNonVideoPresentationPath(filePath, isImagePath) {
   return (
-    isBiblePath(filePath) ||
-    isSongPath(filePath) ||
-    pptxRegex.test(filePath || "") ||
+    isVirtualMediaPath(filePath) ||
+    classifyQueueMediaType(filePath) === "pptx" ||
     isImagePath(filePath)
   );
 }
@@ -474,8 +473,7 @@ export function collectScheduleEmsMediaPaths(items, options = {}) {
   const seen = new Set();
 
   const addCandidate = (raw) => {
-    if (typeof raw !== "string" || raw.length === 0) return;
-    if (isBiblePath(raw) || isSongPath(raw) || isEmsMediaUrl(raw)) return;
+    if (!isFileBackedMediaPath(raw) || isEmsMediaUrl(raw)) return;
     const localPath = /^file:\/\//i.test(raw) ? localPathFromFileUrl(raw) : raw;
     if (!localPath || !isEmsMediaEligiblePath(localPath) || seen.has(localPath)) return;
     seen.add(localPath);
@@ -532,6 +530,7 @@ export function collectScheduleEmsMediaPaths(items, options = {}) {
       addCandidate(item.resolvedPath);
       addCandidate(item.liveSource?.originalPath);
       addCandidate(item.bible?.backgroundPath);
+      addCandidate(item.bible?.lowerThirdBarBackgroundPath);
       addCandidate(item.bible?.style?.backgroundPath);
 
       const itemTheme = item.itemTheme || item.bible?.itemTheme;
@@ -596,8 +595,8 @@ export function collectScheduleEmsMediaPaths(items, options = {}) {
 
 export function pathToMediaUrl(filePath, cacheBust) {
   if (!filePath || typeof filePath !== "string") return "";
-  if (isBiblePath(filePath) || isSongPath(filePath)) return "";
-  if (/^(https?|rtsp|rtmp|blob):/i.test(filePath) || isEmsMediaUrl(filePath)) return filePath;
+  if (isVirtualMediaPath(filePath)) return "";
+  if (isRemoteMediaPath(filePath) || isEmsMediaUrl(filePath)) return filePath;
 
   let url = "";
   const localPath = /^file:\/\//i.test(filePath) ? localPathFromFileUrl(filePath) : filePath;
@@ -667,17 +666,17 @@ export function previewPlayheadTime(mediaEl, seekTarget) {
 }
 
 export function classifyQueueMediaType(filePath) {
-  if (typeof filePath === "string" && filePath.startsWith(bibleUriPrefix)) return "bible";
-  if (typeof filePath === "string" && filePath.startsWith(songUriPrefix)) return "song";
+  const virtualType = virtualMediaType(filePath);
+  if (virtualType) return virtualType;
   const inspectPath = mediaTypeInspectionPath(filePath);
   if (imageRegex.test(inspectPath)) return "image";
   if (pptxRegex.test(inspectPath)) return "pptx";
   if (/\.(mp4|m4v|mov|mkv|webm|avi|wmv|m3u8|mpd)$/i.test(inspectPath)) return "video";
-  if (/\.(mp3|m4a|aac|wav|flac|ogg|opus|wma)$/i.test(inspectPath)) return "audio";
+  if (/\.(mp3|m4a|aac|wav|flac|ogg|oga|opus|wma)$/i.test(inspectPath)) return "audio";
   if (isRemoteMediaPath(filePath) && /(?:youtube\.com|youtu\.be|videoplayback)/i.test(filePath)) {
     return "video";
   }
-  if (/^(rtsp|rtmp):/i.test(String(filePath || ""))) return "video";
+  if (/^(rtsp|rtmp|m3u8|mpd):/i.test(String(filePath || "").trim())) return "video";
   return "file";
 }
 
@@ -695,15 +694,13 @@ function mediaTypeInspectionPath(filePath) {
   if (isEmsMediaUrl(filePath.trim())) {
     return localPathByEmsMediaUrl.get(filePath.trim().replace(/[?#].*$/, "")) || filePath;
   }
+  if (!/^file:/i.test(filePath.trim()) && !isRemoteMediaPath(filePath)) return filePath;
   try {
     const url = new URL(filePath.trim());
-    if (["http:", "https:", "rtsp:", "rtmp:", "file:", "blob:"].includes(url.protocol)) {
-      return decodeURIComponent(url.pathname || filePath);
-    }
+    return decodeURIComponent(url.pathname || filePath);
   } catch {
-    /* Fall through to raw path inspection. */
+    return filePath;
   }
-  return filePath;
 }
 
 function remoteMediaDisplayName(filePath) {
@@ -719,19 +716,26 @@ function remoteMediaDisplayName(filePath) {
   return "";
 }
 
+// These sources bypass filesystem probing, project packing and media staging.
+// A local playlist with a .m3u8 or .mpd extension is still a file.
 export function isRemoteMediaPath(filePath) {
-  return (
-    typeof filePath === "string" &&
-    /^(https?|rtsp|rtmp|blob):/i.test(filePath)
-  );
+  return typeof filePath === "string" && /^(https?|m3u8|mpd|rtsp|rtmp|blob):/i.test(filePath.trim());
+}
+
+function virtualMediaType(filePath) {
+  if (typeof filePath !== "string") return undefined;
+  return /^(bible|song|deck):\/\//i.exec(filePath.trim())?.[1].toLowerCase();
+}
+
+export function isVirtualMediaPath(filePath) {
+  return Boolean(virtualMediaType(filePath));
 }
 
 export function isFileBackedMediaPath(filePath) {
   return (
     typeof filePath === "string" &&
-    filePath.length > 0 &&
-    !isBiblePath(filePath) &&
-    !isSongPath(filePath) &&
+    filePath.trim().length > 0 &&
+    !isVirtualMediaPath(filePath) &&
     !isRemoteMediaPath(filePath)
   );
 }

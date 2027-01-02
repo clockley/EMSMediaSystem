@@ -6,13 +6,12 @@ import { createBibleUsageReporter } from "../src/shared/bible-usage.mjs";
 
 const workspaceUrl = new URL("../src/control-window/app-bible-workspace.mjs", import.meta.url);
 const liveOutputsUrl = new URL("../src/control-window/app-live-outputs.mjs", import.meta.url);
-const rendererUrl = new URL("../src/control-window/app-renderer.mjs", import.meta.url);
 const shellUrl = new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url);
 const bridgeUrl = new URL("../src/control-window/app-remote-bridge.mjs", import.meta.url);
 
 test("renderer unifies FUMS usage reporting and clears dedup state on purge", async () => {
   const [renderer, workspace, shell] = await Promise.all([
-    readFile(rendererUrl, "utf8"),
+    readFile(liveOutputsUrl, "utf8"),
     readFile(workspaceUrl, "utf8"),
     readFile(shellUrl, "utf8"),
   ]);

@@ -26,6 +26,7 @@ for (const packMedia of [false, true]) {
       mediaQueue: [firstImage, secondImage].map((image, index) => ({
         id: `cue-${index}`, type: "deck", path: "deck://shared-deck",
         source: { kind: "deck", deckId: "shared-deck" },
+        render: { backgroundPath: image },
         deckSnapshot: {
           id: "shared-deck", title: `Cue ${index}`,
           pages: [{ id: "page", background: { path: image }, objects: [{ type: "text", text: `Edited ${index}` }] }],
@@ -42,6 +43,7 @@ for (const packMedia of [false, true]) {
         assert.equal(cue.deckSnapshot.id, "shared-deck");
         assert.equal(cue.deckSnapshot.title, `Cue ${index}`);
         assert.equal(cue.deckSnapshot.pages[0].objects[0].text, `Edited ${index}`);
+        assert.equal(cue.render.backgroundPath, cue.deckSnapshot.pages[0].background.path);
         assert.equal(await readFile(cue.deckSnapshot.pages[0].background.path, "utf8"), index ? "second image" : "first image");
       }
     }
@@ -157,6 +159,35 @@ test("an oversized archive cannot replace the last readable project", async t =>
   }));
   await assert.rejects(saveEmprojSnapshot(project, { mediaQueue }), /too many entries/);
   assert.deepEqual(await readFile(project), before);
+});
+
+test("a missing render background cannot inherit another cue's asset on resave", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ems-render-background-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = path.join(root, "service.emproj");
+  const background = path.join(root, "background.png");
+  const next = path.join(root, "next.png");
+  await writeFile(background, "background");
+  await writeFile(next, "next");
+  await saveEmprojSnapshot(project, { mediaQueue: [
+    { path: "deck://test", type: "deck", deckSnapshot: { id: "test", pages: [] }, render: { backgroundPath: background } },
+    { path: next, type: "image" },
+  ] });
+  const first = await loadEmprojSnapshot(project);
+  t.after(() => cleanupExtractedProjectMedia(first));
+  await rm(background);
+  await saveEmprojSnapshot(project, first);
+  const second = await loadEmprojSnapshot(project);
+  t.after(() => cleanupExtractedProjectMedia(second));
+  assert.equal(second.mediaQueue[0].render.backgroundPath, background);
+  assert.equal(second.mediaQueue[0].render.backgroundAssetId, undefined);
+  assert.equal(second.mediaQueue[1].path, next);
+  await writeFile(background, "restored background");
+  await saveEmprojSnapshot(project, second, {}, { packMedia: true });
+  const restored = await loadEmprojSnapshot(project);
+  t.after(() => cleanupExtractedProjectMedia(restored));
+  assert.equal(await readFile(restored.mediaQueue[0].render.backgroundPath, "utf8"), "restored background");
+  assert.equal(await readFile(restored.mediaQueue[1].path, "utf8"), "next");
 });
 
 test("project transitions retain independent overrides and only autosaves retain navigation", async t => {

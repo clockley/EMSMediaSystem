@@ -138,7 +138,7 @@ test("audience Scripture updates require freshly resolved body text", () => {
   const rejectIndex = sendToAudience.indexOf(
     "if (!resolvedEntry || updateToken !== bibleAudienceOutputUpdateToken) return false",
   );
-  const sendIndex = sendToAudience.indexOf('sendAudienceTextMessage("bible", message)');
+  const sendIndex = sendToAudience.indexOf('sendAudienceTextMessage("bible", message,');
 
   assert.ok(resolveIndex >= 0, "audience text should require a current Bible lookup");
   assert.ok(
@@ -158,17 +158,10 @@ test("Scripture slipstreams require fresh text before changing the audience wind
     "async function slipstreamBiblePresentation",
     "async function syncLiveBiblePresentation",
   );
-  const resolveIndex = slipstream.indexOf(
-    "bibleEntryWithLookupText(entry, { requireLookup: true })",
-  );
-  const rejectIndex = slipstream.indexOf("if (!resolvedEntry) return false");
-  const invokeIndex = slipstream.indexOf('invoke("slipstream-media-window"');
-
-  assert.ok(resolveIndex >= 0, "the slipstream should require a current Bible lookup");
-  assert.ok(
-    rejectIndex > resolveIndex && rejectIndex < invokeIndex,
-    "a failed lookup must not replace the audience window payload",
-  );
+  const show = functionSource(bibleWorkspace, "async function performShowBibleTextNow", "async function slipstreamBiblePresentation");
+  const lookup = show.indexOf("await bibleEntryWithLookupText(");
+  assert.ok(lookup >= 0 && lookup < show.indexOf("beginScriptureTake("));
+  assert.match(slipstream, /if \(!resolvedEntry\) return false[\s\S]*invoke\("slipstream-media-window"/);
   assert.match(slipstream, /activation\.reason !== "rejected"/);
   assert.match(slipstream, /return createMediaWindow\(\{/);
 });
@@ -219,13 +212,13 @@ test("an acknowledged Scripture slipstream remains live after queue ownership lo
   );
 });
 
-test("Show Now exceptions settle owned takes and restore an unused queue selection", () => {
+test("Show Now exceptions settle owned takes without clearing the live cue during preparation", () => {
   const showNowAction = functionSource(
     bibleWorkspace,
     "function showBibleTextNow",
     "async function performShowBibleTextNow",
   );
-  assert.match(showNowAction, /bibleShowNowCoalescer\.run/);
+  assert.match(showNowAction, /audiencePlaybackCoordinator\.runShowNow/);
   assert.match(showNowAction, /performShowBibleTextNow/);
 
   const showNow = functionSource(
@@ -249,10 +242,9 @@ test("Show Now exceptions settle owned takes and restore an unused queue selecti
     showNow,
     /confirmScriptureTake\(presentationRevision, \{\s*audience: audienceStarted === true,\s*lowerThird: lowerThirdStarted === true,/,
   );
-  assert.match(
-    showNow,
-    /!audienceStarted &&\s*!lowerThirdStarted[\s\S]*currentQueueIndex === -1[\s\S]*setSharedRendererState\(\{ currentQueueIndex: previousQueueIndex \}\)/,
-  );
+  const failure = showNow.indexOf("if (!audienceStarted && !lowerThirdStarted)");
+  assert.ok(failure >= 0 && showNow.indexOf("currentQueueIndex: -1") > failure);
+  assert.doesNotMatch(showNow, /previousQueueIndex/);
 });
 
 test("Show Now audience helpers report activation before fallible bookkeeping", () => {

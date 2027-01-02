@@ -456,16 +456,13 @@ test("failing Web Bible provider keeps local Bibles available and backs off retr
 });
 
 test("Bible workspace deep-link buttons resolve openPreferencesWindow across renderer modules and bundle", async () => {
-  const [chromeSrc, rendererSrc, shellSrc, bundleSrc] = await Promise.all([
+  const [chromeSrc, shellSrc, bundleSrc] = await Promise.all([
     readFile(new URL("../src/control-window/app-operator-chrome.mjs", import.meta.url), "utf8"),
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8"),
     readFile(new URL("../derived/src/app.min.js", import.meta.url), "utf8"),
   ]);
 
   assert.match(chromeSrc, /\bopenPreferencesWindow,/);
-  assert.match(rendererSrc, /import\s*\{[\s\S]*\bopenPreferencesWindow\b[\s\S]*\}\s*from\s*"\.\/app-operator-chrome\.mjs"/);
-  assert.match(rendererSrc, /export\s*\{[\s\S]*\bopenPreferencesWindow\b[\s\S]*\}/);
-  assert.match(shellSrc, /import\s*\{[\s\S]*\bopenPreferencesWindow\b[\s\S]*\}\s*from\s*"\.\/app-renderer\.mjs"/);
+  assert.match(shellSrc, /import\s*\{[^}]*\bopenPreferencesWindow\b[^}]*\}\s*from\s*"\.\/app-operator-chrome\.mjs"/);
   assert.doesNotMatch(bundleSrc, /\bopenPreferencesWindow\s*\(/);
 });

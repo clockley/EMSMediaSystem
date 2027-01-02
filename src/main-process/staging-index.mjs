@@ -2,12 +2,18 @@ import { createHash } from "crypto";
 import path from "path";
 import { isValidMediaFileHash } from "../shared/media-file-hash.mjs";
 
-const PROJECT_GUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function normalizeProjectGuid(value) {
-  const guid = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return PROJECT_GUID_RE.test(guid) ? guid : "";
+// Main resolves ems-media URLs before handing the compact pin to the worker.
+// Raw queue entries may instead carry the original path on the live source.
+export function queueItemOriginalPathForStaging(item) {
+  for (const candidate of [
+    item?.resolvedOriginalFsPath,
+    item?.liveSource?.originalPath,
+    item?.originalPath,
+    item?.path,
+  ]) {
+    if (typeof candidate === "string" && candidate.length > 0) return candidate;
+  }
+  return "";
 }
 
 // The recovery slot owns pins independently of the project it copies.

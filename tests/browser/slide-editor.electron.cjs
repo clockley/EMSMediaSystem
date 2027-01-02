@@ -27,7 +27,10 @@ async function runWorkspaceTests() {
     plugins: [{
       name: "slide-editor-test-bridge",
       setup(builder) {
-        builder.onResolve({ filter: /\/app-renderer\.mjs$/ }, () => ({ path: bridge }));
+        const hostModule = /^(\.\/app-.*|\.\.\/shared\/(app-output-hold|app-toasts|text-measure))\.mjs$/;
+        builder.onResolve({ filter: hostModule }, ({ importer }) => {
+          if (path.basename(path.dirname(importer)) === "control-window") return { path: bridge };
+        });
       },
     }],
     bundle: true,

@@ -9,205 +9,119 @@ the Free Software Foundation, either version 3 of the License, or
 
 /*
  * Bible workspace: browser, verse selection, scripture editor, lower thirds,
- * and scripture scheduling helpers. Cross-feature playback still lives in the
- * renderer entry point.
+ * and scripture scheduling helpers.
  */
 
-import { appCssUrl } from "../shared/app-local-url.mjs";
-import { adjacentBibleVerseEntry } from "../shared/bible-verse-navigation.mjs";
-import { createBibleVersionPicker } from "./bible-version-picker.mjs";
-import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
 import {
-  bibleChapterNumbers,
-  bibleTextVerseRows,
-  scriptureDisplayReference,
-  selectBibleVerseRows,
+  bibleChapterNumbers, bibleTextVerseRows, normalizeScriptureReference,
+  parseScriptureReference, scriptureDisplayReference, selectBibleVerseRows,
 } from "../shared/app-bible-reference-utils.mjs";
 import {
-  isWebBibleVersion,
-  MAX_WEB_BIBLE_SELECTED_VERSES,
-} from "../shared/bible-providers.mjs";
+  applyScriptureRenderToPreview, bibleStyleSnapshot, clampLowerThirdSegmentIndex,
+  currentBibleBackgroundVideoSync, enrichLowerThirdPresentationMessage, getBibleDesignerStyle,
+  measureBibleEntryAutofit, mergedBibleShowNowStyle, normalizeBiblePreviewOutputSize,
+  normalizeLowerThirdSegments, normalizeScriptureAutosizeMode, normalizeScriptureFontSize,
+  normalizeScriptureLook, normalizeScriptureMinFontSize,
+  queueBiblePreviewMediaWindowSizeRefresh, refreshBiblePreviewMediaWindowSize,
+  SCRIPTURE_ABSOLUTE_MIN_BODY_FONT_SIZE, SCRIPTURE_AUTOSIZE_FIT, SCRIPTURE_AUTOSIZE_NORMALIZE,
+  SCRIPTURE_BODY_FONT_SIZE, SCRIPTURE_DEFAULT_AUTOSIZE_MODE, SCRIPTURE_DEFAULT_LOOK,
+  SCRIPTURE_FONT_FAMILY, SCRIPTURE_FONT_WEIGHT, SCRIPTURE_HEADING_FONT_SIZE,
+  SCRIPTURE_LABEL_FONT_SIZE, SCRIPTURE_LINE_HEIGHT, SCRIPTURE_LOOK_FULLSCREEN,
+  SCRIPTURE_LOOK_LOWER_THIRD, SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
+  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR, SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
+  SCRIPTURE_LOWER_THIRD_TEXT_COLOR, SCRIPTURE_MIN_BODY_FONT_SIZE,
+  SCRIPTURE_REFERENCE_FONT_SIZE, scriptureReferencePresentationForBackground,
+  selectedBiblePreviewOutputSize, setLastShownBibleStyleOverrides, syncBiblePreviewOutputScale,
+  waitForScriptureFonts,
+} from "../shared/app-bible-scripture-render.mjs";
+import { appCssUrl } from "../shared/app-local-url.mjs";
+import {
+  bibleQueuePath, bibleUriPrefix, bibleVersionValue, DEFAULT_ITEM_SLIDE_TRANSITION, escapeHtml,
+  imageRegex, isBiblePath, normalizedBibleVersions, pathToMediaUrl, queueBasename,
+} from "../shared/app-media-utils.mjs";
+import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
+import { createAsyncActionCoalescer } from "../shared/async-operation-ownership.mjs";
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
 import { activateAudienceSlipstream } from "../shared/audience-playback-activation.mjs";
-import { createAsyncActionCoalescer } from "../shared/async-operation-ownership.mjs";
-import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
-import { copyScheduleNoteFields } from "../shared/schedule-item-notes.mjs";
-
+import { isWebBibleVersion, MAX_WEB_BIBLE_SELECTED_VERSES } from "../shared/bible-providers.mjs";
+import { adjacentBibleVerseEntry } from "../shared/bible-verse-navigation.mjs";
 import {
-  DEFAULT_ITEM_SLIDE_TRANSITION,
-  SCRIPTURE_ABSOLUTE_MIN_BODY_FONT_SIZE,
-  SCRIPTURE_AUTOSIZE_FIT,
-  SCRIPTURE_AUTOSIZE_NORMALIZE,
-  SCRIPTURE_BODY_FONT_SIZE,
-  SCRIPTURE_DEFAULT_AUTOSIZE_MODE,
-  SCRIPTURE_DEFAULT_LOOK,
-  SCRIPTURE_FOLLOW_MODE,
-  SCRIPTURE_FONT_FAMILY,
-  SCRIPTURE_FONT_WEIGHT,
-  SCRIPTURE_HEADING_FONT_SIZE,
-  SCRIPTURE_LABEL_FONT_SIZE,
-  SCRIPTURE_LINE_HEIGHT,
-  SCRIPTURE_LOOK_FULLSCREEN,
-  SCRIPTURE_LOOK_LOWER_THIRD,
-  SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
-  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
-  SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
-  SCRIPTURE_LOWER_THIRD_TEXT_COLOR,
-  SCRIPTURE_MIN_BODY_FONT_SIZE,
-  SCRIPTURE_REFERENCE_FONT_SIZE,
-  MEDIAPLAYER,
-  __dirname,
-  activeLowerThirdContentType,
-  activeMediaWindowContentType,
-  appliedPresentationTheme,
-  applyOperatorSelectionContrast,
-  applyScriptureRenderToPreview,
-  audienceTextMessageForSend,
-  bibleAPI,
-  bibleLowerThirdLiveCueKey,
-  bibleLowerThirdOutputActive,
-  bibleQueuePath,
-  bibleReferenceSuggestionIndex,
-  bibleShowNowModeActive,
-  bibleStyleSnapshot,
-  bibleUiEnabled,
-  bibleUriPrefix,
-  bibleVersionValue,
-  clampLowerThirdSegmentIndex,
-  clearPreviewCue,
-  clearSongShowNowPresentation,
-  clearTextFromPresentationMessage,
-  createMediaWindow,
-  createScripturePresentationMachine,
-  currentBibleBackgroundVideoSync,
-  currentLiveQueueItem,
-  matchingLiveQueueItem,
-  currentMode,
-  currentPreviewCue,
-  currentQueueIndex,
-  dataTransferHasType,
-  discardUnclaimedLowerThirdWindow,
-  enrichLowerThirdPresentationMessage,
-  escapeHtml,
-  generateProjectGuid,
-  getBibleDesignerStyle,
-  hasAudienceOutputSelected,
-  hasLiveAudienceTextPresentation,
-  hasLiveLowerThirdText,
-  hasLowerThirdOutputSelected,
-  hideQueueDropIndicator,
-  hideScheduleSongContextMenu,
-  imageRegex,
-  insertQueueEntriesAfterSelection,
-  invalidateQueueUndoToastAfterMutation,
-  invoke,
-  isActiveMediaWindow,
-  isActiveMediaWindowCache,
-  isBibleLowerThirdFeatureEnabled,
-  isBiblePath,
-  isCurrentPreviewLoad,
-  isLocalAppWindowPresentationActive,
-  isPlaying,
-  isQueueItemBible,
-  isQueuePlaying,
-  isQueuePresentationActive,
-  lastAudienceBibleTextMessage,
-  lastLowerThirdBibleTextMessage,
-  liveTextClearActive,
-  loadQueueItemIntoControlWindow,
-  loadQueueItemIntoPreviewCue,
-  lowerThirdKeyOnlyMessage,
-  lowerThirdOutputUpdateToken,
-  lowerThirdPreferenceChromaKeyColor,
-  markAudiencePreviewTextSelection,
-  measureBibleEntryAutofit,
-  mediaFile,
-  mediaPlaybackEndedPending,
-  mediaPlayerInputState,
-  mediaQueue,
-  mergedBibleShowNowStyle,
-  nextLowerThirdOutputUpdateToken,
-  nextPreviewLoadToken,
-  normalizeBiblePreviewOutputSize,
-  normalizeItemSlideTransitionOverride,
-  normalizeItemTheme,
-  normalizeLowerThirdSegments,
-  normalizeScriptureAutosizeMode,
-  normalizeScriptureFontSize,
-  normalizeScriptureLook,
-  normalizeScriptureMinFontSize,
-  normalizeScriptureReference,
-  normalizedBibleVersions,
-  openThemeManagerForQueueItem,
-  parseScriptureReference,
-  pathToMediaUrl,
-  pendingQueueSwitchIndex,
-  pendingQueueSwitchStartTime,
-  populateDisplaySelect,
-  previewCueIndex,
-  previewLoadToken,
-  showRendererConfirm,
-  queueBasename,
-  queueBiblePreviewMediaWindowSizeRefresh,
-  queueIndexInRange,
-  queueItemStageLabel,
-  readSlideTransitionControls,
-  refreshBiblePreviewMediaWindowSize,
-  refreshStageNotesForLiveItem,
-  renderLowerThirdPreview,
-  renderOperatorPreviewState,
-  renderQueue,
-  clearReportedWebBibleViews,
-  reportWebBibleUsage,
-  renderScriptureForTarget,
-  renderSongLowerThirdControls,
-  purgeApiBibleStageContent,
-  resolveScriptureSlideForCursor,
-  resolvedPreviewMessagesMatch,
-  resolveThemeForTarget,
-  resolvedThemeForItem,
-  saveCurrentProjectInStorageMode,
-  saveMediaFile,
-  scheduleAutosaveProjectState,
+  renderLowerThirdPreview, renderOperatorPreviewState, resolvedPreviewMessagesMatch,
+} from "../shared/lower-third-preview.mjs";
+import { applyOperatorSelectionContrast } from "../shared/operator-selection-contrast.mjs";
+import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
+import { generateProjectGuid } from "../shared/project-guid.mjs";
+import { normalizeProjectScriptureOverrides, scriptureCueStyle } from "../shared/project-scripture.mjs";
+import { copyScheduleNoteFields } from "../shared/schedule-item-notes.mjs";
+import {
+  createScripturePresentationMachine, resolveScriptureSlideForCursor, SCRIPTURE_FOLLOW_MODE,
   scriptureCursorForSlide,
-  scriptureReferencePresentationForBackground,
-  selectedBiblePreviewOutputSize,
-  selectedDisplayValueFromSelect,
-  selectedQueueItems,
-  send,
-  sendAudienceTextMessage,
-  setLastShownBibleStyleOverrides,
-  setSelectedQueueAnchor,
-  shiftQueueIndexesForInsertion,
-  setSharedRendererState,
-  shouldApplyLiveTextClearState,
-  showBibleWorkspace,
-  showGnomeToast,
-  slideTransitionPayloadForQueueItem,
-  songLowerThirdState,
-  stopLowerThirdRendererPreviewCapture,
-  stopStreamRendererPreviewCapture,
-  switchQueueItemLive,
-  syncBiblePreviewOutputScale,
-  syncConfidenceMonitorCarousel,
-  syncLowerThirdFeatureAvailability,
-  syncLowerThirdRendererPreviewCapture,
-  syncStageContentFromQueueItem,
+} from "../shared/scripture-presentation-state.mjs";
+import { waitForTextFonts } from "../shared/text-measure.mjs";
+import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
+import { renderScriptureForTarget } from "../shared/theme-render-message.mjs";
+import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
+import {
+  stopLowerThirdRendererPreviewCapture, stopStreamRendererPreviewCapture,
+  syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
   syncStreamRendererPreviewCapture,
+} from "./app-confidence-monitor.mjs";
+import {
+  audienceTextMessageForSend, clearReportedWebBibleViews, clearTextFromPresentationMessage,
+  discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation,
+  hasLiveLowerThirdText, hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled,
+  purgeApiBibleStageContent, refreshStageNotesForLiveItem, reportWebBibleUsage,
+  selectedDisplayValueFromSelect, sendAudienceTextMessage, shouldApplyLiveTextClearState,
+  syncLowerThirdFeatureAvailability, syncStageContentFromQueueItem, themedAudienceMessage,
+  themedLowerThirdMessage, themeLowerThirdMessageIfApplied, updateClearLiveTextButtonState,
+} from "./app-live-outputs.mjs";
+import {
+  createMediaWindow, isLocalAppWindowPresentationActive, saveMediaFile,
+} from "./app-media-runtime.mjs";
+import { populateDisplaySelect, updateDynUI } from "./app-operator-chrome.mjs";
+import {
+  clearPreviewCue, currentPreviewCue, loadQueueItemIntoControlWindow,
+  loadQueueItemIntoPreviewCue, updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import {
+  normalizeItemSlideTransitionOverride, openThemeManagerForQueueItem,
+  readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem,
   syncSlideTransitionControls,
-  themeLowerThirdMessageIfApplied,
-  themedAudienceMessage,
-  themedLowerThirdMessage,
-  updateClearLiveTextButtonState,
-  updateDynUI,
-  updatePreviewCueUI,
-  updateQueueFileLabel,
-  userStopPresentationPending,
-  verseNumbersFromSelector,
+} from "./app-presentation-theme.mjs";
+import {
+  isCurrentPreviewLoad, nextPreviewLoadToken, previewLoadToken,
+} from "./app-preview-playback.mjs";
+import {
+  saveCurrentProjectInStorageMode, scheduleAutosaveProjectState,
+} from "./app-project-session.mjs";
+import { currentLiveQueueItem, isQueueItemBible, queueIndexInRange } from "./app-queue-items.mjs";
+import {
+  dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection,
+  isQueuePresentationActive, matchingLiveQueueItem, queueItemStageLabel,
+  setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel,
+} from "./app-queue-playback.mjs";
+import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
+import {
+  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme,
+  bibleLowerThirdLiveCueKey, bibleLowerThirdOutputActive, bibleReferenceSuggestionIndex,
+  bibleShowNowModeActive, bibleUiEnabled, currentMode, currentQueueIndex, isActiveMediaWindow,
+  isPlaying, isQueuePlaying, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage,
+  lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, mediaFile, MEDIAPLAYER,
+  mediaPlayerInputState, mediaQueue, nextLowerThirdOutputUpdateToken, pendingQueueSwitchIndex,
+  previewCueIndex, setSharedRendererState, shiftQueueIndexesForInsertion, songLowerThirdState,
+} from "./app-renderer-state.mjs";
+import {
+  hideScheduleSongContextMenu, renderQueue, selectedQueueItems,
+} from "./app-schedule-controller.mjs";
+import {
+  clearSongShowNowPresentation, renderSongLowerThirdControls,
+} from "./app-song-slides-workspace.mjs";
+import {
+  markAudiencePreviewTextSelection, showBibleWorkspace, verseNumbersFromSelector,
   verseSelectorFromReference,
-  waitForScriptureFonts,
-  waitForTextFonts,
-} from "./app-renderer.mjs";
+} from "./app-workspace-shell.mjs";
+import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
+import { createBibleVersionPicker } from "./bible-version-picker.mjs";
 
 let bibleLowerThirdPreviewSourceKey = "";
 let biblePurgeGeneration = 0;
@@ -220,7 +134,6 @@ let bibleVerseNavigationTail = Promise.resolve();
 let bibleVerseNavigationEpoch = 0;
 let bibleVerseNavigationPending = 0;
 let bibleVerseNavigationBoundary = null;
-const bibleShowNowCoalescer = createAsyncActionCoalescer();
 
 const bibleDesignerState = {
   version: "KJV",
@@ -332,22 +245,7 @@ function confirmScriptureTake(revision, outputs) {
 const bibleVersionMetadataByKey = new Map();
 let bibleVersionPicker;
 
-const projectScriptureOverrides = {
-  fontFamily: "",
-  fontSize: undefined,
-  autosizeMode: "",
-  minFontSize: undefined,
-  autoSplit: undefined,
-  color: "",
-  backgroundColor: "",
-  backgroundPath: "",
-  lowerThirdColor: "",
-  lowerThirdChromaKeyColor: "",
-  lowerThirdFontFamily: "",
-  lowerThirdFontSize: undefined,
-  lowerThirdBarBackgroundColor: "",
-  lowerThirdBarBackgroundPath: "",
-};
+const projectScriptureOverrides = normalizeProjectScriptureOverrides();
 
 const bibleStyleDirtyState = {
   fontFamily: false,
@@ -1357,9 +1255,9 @@ function buildBibleTextMessage(entry = bibleDesignerState, opts = {}) {
       bibleDesignerState.lowerThirdBarBackgroundColor ||
       SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
     lowerThirdBarBackgroundPath:
-      entry.lowerThirdBarBackgroundPath ||
-      bibleDesignerState.lowerThirdBarBackgroundPath ||
-      "",
+      typeof entry.lowerThirdBarBackgroundPath === "string"
+        ? entry.lowerThirdBarBackgroundPath
+        : bibleDesignerState.lowerThirdBarBackgroundPath || "",
   };
   const look = normalizeScriptureLook(opts.look || entry.look || bibleDesignerState.look);
   const isLowerThird = look === SCRIPTURE_LOOK_LOWER_THIRD;
@@ -3569,10 +3467,8 @@ async function sendBibleTextToOutput(
     options.expectedPlaybackId ?? audiencePlaybackCoordinator.activePlaybackId() ?? "",
   );
   const stillOwnsAudience = () =>
-    !expectedPlaybackId ||
-    audiencePlaybackCoordinator.matchesActivePlayback({
-      playbackId: expectedPlaybackId,
-    });
+    options.isCurrent?.() !== false &&
+    (!expectedPlaybackId || audiencePlaybackCoordinator.matchesActivePlayback({ playbackId: expectedPlaybackId }));
   if (!stillOwnsAudience()) return false;
   const updateToken = ++bibleAudienceOutputUpdateToken;
   // Never put a new reference on screen beside fallback text from an older
@@ -3617,7 +3513,7 @@ async function sendBibleTextToOutput(
     look: SCRIPTURE_LOOK_FULLSCREEN,
   });
   const liveQueueItem =
-    isQueuePlaying &&
+    !options.transientText && isQueuePlaying &&
     currentQueueIndex >= 0 &&
     currentQueueIndex < mediaQueue.length &&
     isQueueItemBible(mediaQueue[currentQueueIndex])
@@ -3628,7 +3524,7 @@ async function sendBibleTextToOutput(
   );
   if (!stillOwnsAudience()) return false;
   if (expectedPlaybackId) message.playbackId = expectedPlaybackId;
-  sendAudienceTextMessage("bible", message);
+  sendAudienceTextMessage("bible", message, { stageItem: liveQueueItem });
   // The earlier updateDynUI() call happens before the first audience payload
   // is committed, so reconcile the operator controls after a successful send.
   syncBibleOperatorPreviewState();
@@ -3937,225 +3833,6 @@ async function ensureBibleLowerThirdOutput(entry = bibleDesignerState, expectedR
   }
 }
 
-function normalizeProjectScriptureOverrides(overrides = {}) {
-  if (!overrides || typeof overrides !== "object") {
-    return {
-      fontFamily: "",
-      fontSize: undefined,
-      autosizeMode: "",
-      minFontSize: undefined,
-      autoSplit: undefined,
-      color: "",
-      backgroundColor: "",
-      backgroundPath: "",
-      lowerThirdColor: "",
-      lowerThirdChromaKeyColor: "",
-      lowerThirdFontFamily: "",
-      lowerThirdFontSize: undefined,
-      lowerThirdBarBackgroundColor: "",
-      lowerThirdBarBackgroundPath: "",
-    };
-  }
-  return {
-    fontFamily:
-      typeof overrides.fontFamily === "string" ? overrides.fontFamily : "",
-    fontSize:
-      Number.isFinite(overrides.fontSize) ? overrides.fontSize : undefined,
-    autosizeMode:
-      typeof overrides.autosizeMode === "string" && overrides.autosizeMode
-        ? normalizeScriptureAutosizeMode(overrides.autosizeMode)
-        : "",
-    minFontSize:
-      Number.isFinite(overrides.minFontSize)
-        ? normalizeScriptureMinFontSize(overrides.minFontSize, overrides.fontSize)
-        : undefined,
-    autoSplit:
-      typeof overrides.autoSplit === "boolean" ? overrides.autoSplit : undefined,
-    color:
-      typeof overrides.color === "string" ? overrides.color : "",
-    backgroundColor:
-      typeof overrides.backgroundColor === "string" ? overrides.backgroundColor : "",
-    backgroundPath:
-      typeof overrides.backgroundPath === "string" ? overrides.backgroundPath : "",
-    lowerThirdColor:
-      typeof overrides.lowerThirdColor === "string" ? overrides.lowerThirdColor : "",
-    lowerThirdChromaKeyColor:
-      typeof overrides.lowerThirdChromaKeyColor === "string"
-        ? overrides.lowerThirdChromaKeyColor
-        : "",
-    lowerThirdFontFamily:
-      typeof overrides.lowerThirdFontFamily === "string"
-        ? overrides.lowerThirdFontFamily
-        : "",
-    lowerThirdFontSize:
-      Number.isFinite(overrides.lowerThirdFontSize)
-        ? overrides.lowerThirdFontSize
-        : undefined,
-    lowerThirdBarBackgroundColor:
-      typeof overrides.lowerThirdBarBackgroundColor === "string"
-        ? overrides.lowerThirdBarBackgroundColor
-        : "",
-    lowerThirdBarBackgroundPath:
-      typeof overrides.lowerThirdBarBackgroundPath === "string"
-        ? overrides.lowerThirdBarBackgroundPath
-        : "",
-  };
-}
-
-function projectScriptureTextFromOverrides(overrides = projectScriptureOverrides) {
-  const normalized = normalizeProjectScriptureOverrides(overrides);
-  if (
-    !normalized.fontFamily &&
-    !Number.isFinite(normalized.fontSize) &&
-    !normalized.autosizeMode &&
-    !Number.isFinite(normalized.minFontSize) &&
-    typeof normalized.autoSplit !== "boolean" &&
-    !normalized.color &&
-    !normalized.backgroundColor &&
-    !normalized.backgroundPath &&
-    !normalized.lowerThirdColor &&
-    !normalized.lowerThirdChromaKeyColor &&
-    !normalized.lowerThirdFontFamily &&
-    !Number.isFinite(normalized.lowerThirdFontSize) &&
-    !normalized.lowerThirdBarBackgroundColor &&
-    !normalized.lowerThirdBarBackgroundPath
-  ) {
-    return undefined;
-  }
-  return {
-    appliesTo: "scripture",
-    themeOverrides: {
-      textContainer: {
-        typography: {
-          fontFamily: normalized.fontFamily || undefined,
-          fontSize: Number.isFinite(normalized.fontSize) ? normalized.fontSize : undefined,
-          autosizeMode: normalized.autosizeMode || undefined,
-          minFontSize: Number.isFinite(normalized.minFontSize)
-            ? normalized.minFontSize
-            : undefined,
-          autoSplit:
-            typeof normalized.autoSplit === "boolean" ? normalized.autoSplit : undefined,
-          fontColor: normalized.color || undefined,
-        },
-      },
-      background: {
-        color: normalized.backgroundColor || undefined,
-      },
-    },
-    presentation: {
-      fontFamily: normalized.fontFamily || undefined,
-      fontSize: Number.isFinite(normalized.fontSize) ? normalized.fontSize : undefined,
-      autosizeMode: normalized.autosizeMode || undefined,
-      minFontSize: Number.isFinite(normalized.minFontSize)
-        ? normalized.minFontSize
-        : undefined,
-      autoSplit:
-        typeof normalized.autoSplit === "boolean" ? normalized.autoSplit : undefined,
-      textColor: normalized.color || undefined,
-      backgroundColor: normalized.backgroundColor || undefined,
-      backgroundPath: normalized.backgroundPath || "",
-      lowerThirdTextColor: normalized.lowerThirdColor || undefined,
-      lowerThirdChromaKeyColor: normalized.lowerThirdChromaKeyColor || undefined,
-      lowerThirdFontFamily: normalized.lowerThirdFontFamily || undefined,
-      lowerThirdFontSize: Number.isFinite(normalized.lowerThirdFontSize)
-        ? normalized.lowerThirdFontSize
-        : undefined,
-      lowerThirdBarBackgroundColor: normalized.lowerThirdBarBackgroundColor || undefined,
-      lowerThirdBarBackgroundPath: normalized.lowerThirdBarBackgroundPath || "",
-      lowerThirdBarBackgroundAssetId: undefined,
-    },
-  };
-}
-
-function overridesFromProjectScriptureText(projectScriptureText = {}) {
-  const presentation =
-    projectScriptureText?.presentation && typeof projectScriptureText.presentation === "object"
-      ? projectScriptureText.presentation
-      : {};
-  const typography =
-    projectScriptureText?.themeOverrides?.textContainer?.typography &&
-    typeof projectScriptureText.themeOverrides.textContainer.typography === "object"
-      ? projectScriptureText.themeOverrides.textContainer.typography
-      : {};
-  const background =
-    projectScriptureText?.themeOverrides?.background &&
-    typeof projectScriptureText.themeOverrides.background === "object"
-      ? projectScriptureText.themeOverrides.background
-      : {};
-  return normalizeProjectScriptureOverrides({
-    fontFamily:
-      typeof presentation.fontFamily === "string"
-        ? presentation.fontFamily
-        : typeof typography.fontFamily === "string"
-          ? typography.fontFamily
-          : "",
-    fontSize:
-      Number.isFinite(presentation.fontSize)
-        ? presentation.fontSize
-        : Number.isFinite(typography.fontSize)
-          ? typography.fontSize
-          : undefined,
-    autosizeMode:
-      typeof presentation.autosizeMode === "string"
-        ? presentation.autosizeMode
-        : typeof typography.autosizeMode === "string"
-          ? typography.autosizeMode
-          : "",
-    minFontSize:
-      Number.isFinite(presentation.minFontSize)
-        ? presentation.minFontSize
-        : Number.isFinite(typography.minFontSize)
-          ? typography.minFontSize
-          : undefined,
-    autoSplit:
-      typeof presentation.autoSplit === "boolean"
-        ? presentation.autoSplit
-        : typeof typography.autoSplit === "boolean"
-          ? typography.autoSplit
-          : undefined,
-    color:
-      typeof presentation.textColor === "string"
-        ? presentation.textColor
-        : typeof typography.fontColor === "string"
-          ? typography.fontColor
-          : "",
-    backgroundColor:
-      typeof presentation.backgroundColor === "string"
-        ? presentation.backgroundColor
-        : typeof background.color === "string"
-          ? background.color
-          : "",
-    backgroundPath:
-      typeof presentation.backgroundPath === "string"
-        ? presentation.backgroundPath
-        : "",
-    lowerThirdColor:
-      typeof presentation.lowerThirdTextColor === "string"
-        ? presentation.lowerThirdTextColor
-        : "",
-    lowerThirdChromaKeyColor:
-      typeof presentation.lowerThirdChromaKeyColor === "string"
-        ? presentation.lowerThirdChromaKeyColor
-        : "",
-    lowerThirdFontFamily:
-      typeof presentation.lowerThirdFontFamily === "string"
-        ? presentation.lowerThirdFontFamily
-        : "",
-    lowerThirdFontSize:
-      Number.isFinite(presentation.lowerThirdFontSize)
-        ? presentation.lowerThirdFontSize
-        : undefined,
-    lowerThirdBarBackgroundColor:
-      typeof presentation.lowerThirdBarBackgroundColor === "string"
-        ? presentation.lowerThirdBarBackgroundColor
-        : "",
-    lowerThirdBarBackgroundPath:
-      typeof presentation.lowerThirdBarBackgroundPath === "string"
-        ? presentation.lowerThirdBarBackgroundPath
-        : "",
-  });
-}
-
 function bibleBackgroundDisplayName(filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) return "Choose Background…";
   return queueBasename(filePath) || "Selected Background";
@@ -4228,47 +3905,56 @@ function resolveBibleQueueItemEntryShallow(item) {
   };
 }
 
-function resolvedBibleStyleDefaults() {
+function resolvedBibleStyleDefaults(overrides = projectScriptureOverrides) {
   return {
-    fontFamily: projectScriptureOverrides.fontFamily || SCRIPTURE_FONT_FAMILY,
-    fontSize: Number.isFinite(projectScriptureOverrides.fontSize)
-      ? projectScriptureOverrides.fontSize
+    fontFamily: overrides.fontFamily || SCRIPTURE_FONT_FAMILY,
+    fontFamilyOverride: false,
+    fontSize: Number.isFinite(overrides.fontSize)
+      ? overrides.fontSize
       : SCRIPTURE_BODY_FONT_SIZE,
-    autosizeMode: normalizeScriptureAutosizeMode(projectScriptureOverrides.autosizeMode),
-    minFontSize: Number.isFinite(projectScriptureOverrides.minFontSize)
+    autosizeMode: normalizeScriptureAutosizeMode(overrides.autosizeMode),
+    minFontSize: Number.isFinite(overrides.minFontSize)
       ? normalizeScriptureMinFontSize(
-          projectScriptureOverrides.minFontSize,
-          Number.isFinite(projectScriptureOverrides.fontSize)
-            ? projectScriptureOverrides.fontSize
+          overrides.minFontSize,
+          Number.isFinite(overrides.fontSize)
+            ? overrides.fontSize
             : SCRIPTURE_BODY_FONT_SIZE,
         )
       : SCRIPTURE_MIN_BODY_FONT_SIZE,
     autoSplit:
-      typeof projectScriptureOverrides.autoSplit === "boolean"
-        ? projectScriptureOverrides.autoSplit
+      typeof overrides.autoSplit === "boolean"
+        ? overrides.autoSplit
         : true,
-    color: projectScriptureOverrides.color || "#ffffff",
-    backgroundColor: projectScriptureOverrides.backgroundColor || "#000000",
-    backgroundPath: projectScriptureOverrides.backgroundPath || "",
+    color: overrides.color || "#ffffff",
+    backgroundColor: overrides.backgroundColor || "#000000",
+    backgroundPath: overrides.backgroundPath || "",
     lowerThirdColor:
-      projectScriptureOverrides.lowerThirdColor || SCRIPTURE_LOWER_THIRD_TEXT_COLOR,
+      overrides.lowerThirdColor || SCRIPTURE_LOWER_THIRD_TEXT_COLOR,
     lowerThirdChromaKeyColor:
-      projectScriptureOverrides.lowerThirdChromaKeyColor ||
+      overrides.lowerThirdChromaKeyColor ||
       lowerThirdPreferenceChromaKeyColor,
     lowerThirdFontFamily:
-      projectScriptureOverrides.lowerThirdFontFamily || "",
-    lowerThirdFontSize: Number.isFinite(projectScriptureOverrides.lowerThirdFontSize)
-      ? projectScriptureOverrides.lowerThirdFontSize
+      overrides.lowerThirdFontFamily || "",
+    lowerThirdFontFamilyOverride: false,
+    lowerThirdFontSize: Number.isFinite(overrides.lowerThirdFontSize)
+      ? overrides.lowerThirdFontSize
       : SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
     lowerThirdBarBackgroundColor:
-      projectScriptureOverrides.lowerThirdBarBackgroundColor ||
+      overrides.lowerThirdBarBackgroundColor ||
       SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
     lowerThirdBarBackgroundPath:
-      projectScriptureOverrides.lowerThirdBarBackgroundPath || "",
+      overrides.lowerThirdBarBackgroundPath || "",
     look: SCRIPTURE_DEFAULT_LOOK,
     lowerThirdSegmentIndex: 0,
     currentLowerThirdSlideId: null,
   };
+}
+
+function applyProjectBibleStyle(overrides, defaults) {
+  Object.assign(projectScriptureOverrides, overrides);
+  Object.assign(bibleDesignerState, defaults);
+  setLastShownBibleStyleOverrides();
+  clearBibleStyleDirtyState();
 }
 
 function normalizedProjectBibleVersion(value, fallback = "KJV") {
@@ -4296,7 +3982,7 @@ function projectBibleReferenceOnlyEntry(entry = {}, opts = {}) {
   const pathEntry = opts?.pathEntry && typeof opts.pathEntry === "object"
     ? opts.pathEntry
     : {};
-  const defaults = resolvedBibleStyleDefaults();
+  const defaults = opts?.defaults ?? resolvedBibleStyleDefaults();
   const selectedVerses = normalizedProjectBibleSelectedVerses(source.selectedVerses);
   const reference = normalizeScriptureReference(
     source.reference || pathEntry.reference || "",
@@ -4311,46 +3997,7 @@ function projectBibleReferenceOnlyEntry(entry = {}, opts = {}) {
     verse: Number.isFinite(source.verse) ? source.verse : 0,
     verseEnd: Number.isFinite(source.verseEnd) ? source.verseEnd : 0,
     verseSelector: typeof source.verseSelector === "string" ? source.verseSelector : "",
-    fontFamily:
-      typeof source.fontFamily === "string" && source.fontFamily
-        ? source.fontFamily
-        : defaults.fontFamily,
-    fontSize: Number.isFinite(source.fontSize) ? source.fontSize : defaults.fontSize,
-    autosizeMode: normalizeScriptureAutosizeMode(source.autosizeMode || defaults.autosizeMode),
-    minFontSize: Number.isFinite(source.minFontSize)
-      ? normalizeScriptureMinFontSize(
-          source.minFontSize,
-          Number.isFinite(source.fontSize) ? source.fontSize : defaults.fontSize,
-        )
-      : defaults.minFontSize,
-    autoSplit:
-      typeof source.autoSplit === "boolean" ? source.autoSplit : defaults.autoSplit,
-    autosizeGroupFontSize: Number.isFinite(source.autosizeGroupFontSize)
-      ? normalizeScriptureFontSize(source.autosizeGroupFontSize)
-      : undefined,
-    autosizeGroupScope:
-      typeof source.autosizeGroupScope === "string" ? source.autosizeGroupScope : "",
-    color:
-      typeof source.color === "string" && source.color
-        ? source.color
-        : defaults.color,
-    backgroundColor:
-      typeof source.backgroundColor === "string" && source.backgroundColor
-        ? source.backgroundColor
-        : defaults.backgroundColor,
-    backgroundPath:
-      typeof source.backgroundPath === "string"
-        ? source.backgroundPath
-        : defaults.backgroundPath,
-    lowerThirdColor:
-      typeof source.lowerThirdColor === "string" && source.lowerThirdColor
-        ? source.lowerThirdColor
-        : defaults.lowerThirdColor,
-    lowerThirdChromaKeyColor:
-      typeof source.lowerThirdChromaKeyColor === "string" && source.lowerThirdChromaKeyColor
-        ? source.lowerThirdChromaKeyColor
-        : defaults.lowerThirdChromaKeyColor,
-    look: normalizeScriptureLook(source.look || defaults.look),
+    ...scriptureCueStyle(source, defaults),
     lowerThirdSegmentIndex: Number.isFinite(source.lowerThirdSegmentIndex)
       ? Math.max(0, Math.trunc(source.lowerThirdSegmentIndex))
       : 0,
@@ -4386,46 +4033,7 @@ function hydrateBibleEntryStyle(entry = {}) {
     ...defaults,
     ...entry,
     attribution: biblePresentationAttribution(entry),
-    fontFamily:
-      typeof entry?.fontFamily === "string" && entry.fontFamily.trim()
-        ? entry.fontFamily
-        : defaults.fontFamily,
-    fontSize: Number.isFinite(entry?.fontSize) ? entry.fontSize : defaults.fontSize,
-    autosizeMode: normalizeScriptureAutosizeMode(entry?.autosizeMode || defaults.autosizeMode),
-    minFontSize: Number.isFinite(entry?.minFontSize)
-      ? normalizeScriptureMinFontSize(
-          entry.minFontSize,
-          Number.isFinite(entry?.fontSize) ? entry.fontSize : defaults.fontSize,
-        )
-      : defaults.minFontSize,
-    autoSplit:
-      typeof entry?.autoSplit === "boolean" ? entry.autoSplit : defaults.autoSplit,
-    autosizeGroupFontSize: Number.isFinite(entry?.autosizeGroupFontSize)
-      ? normalizeScriptureFontSize(entry.autosizeGroupFontSize)
-      : undefined,
-    autosizeGroupScope:
-      typeof entry?.autosizeGroupScope === "string" ? entry.autosizeGroupScope : "",
-    color:
-      typeof entry?.color === "string" && entry.color
-        ? entry.color
-        : defaults.color,
-    backgroundColor:
-      typeof entry?.backgroundColor === "string" && entry.backgroundColor
-        ? entry.backgroundColor
-        : defaults.backgroundColor,
-    backgroundPath:
-      typeof entry?.backgroundPath === "string"
-        ? entry.backgroundPath
-        : defaults.backgroundPath,
-    lowerThirdColor:
-      typeof entry?.lowerThirdColor === "string" && entry.lowerThirdColor
-        ? entry.lowerThirdColor
-        : defaults.lowerThirdColor,
-    lowerThirdChromaKeyColor:
-      typeof entry?.lowerThirdChromaKeyColor === "string" && entry.lowerThirdChromaKeyColor
-        ? entry.lowerThirdChromaKeyColor
-        : defaults.lowerThirdChromaKeyColor,
-    look: normalizeScriptureLook(entry?.look || defaults.look),
+    ...scriptureCueStyle(entry, defaults),
     lowerThirdSegmentIndex: Number.isFinite(entry?.lowerThirdSegmentIndex)
       ? Math.max(0, Math.trunc(entry.lowerThirdSegmentIndex))
       : 0,
@@ -5054,10 +4662,13 @@ function syncActiveScheduledBiblePresentation() {
 }
 
 function showBibleTextNow() {
-  return bibleShowNowCoalescer.run("bible:show-now", performShowBibleTextNow);
+  return audiencePlaybackCoordinator.runShowNow(
+    ["bible", scripturePresentationSource(bibleDesignerState).id, bibleDesignerState.currentSlideId],
+    performShowBibleTextNow,
+  );
 }
 
-async function performShowBibleTextNow({ isCurrent = () => true, followLive = false } = {}) {
+async function performShowBibleTextNow({ isCurrent = () => true, followLive = false, preserveAudience } = {}) {
   const trackLiveSync = Boolean(followLive && typeof bibleLiveSyncPending === "number");
   if (trackLiveSync) bibleLiveSyncPending++;
   try {
@@ -5087,17 +4698,28 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
       return sendBibleLowerThirdTextToOutput(transientEntry.bible, undefined, null,
         () => isCurrent() && bibleLowerThirdOutputActive && activeLowerThirdContentType === "bible");
     }
-    const previousQueueIndex = currentQueueIndex;
+    // Validate before claiming the Scripture cursor. An unresolved selection
+    // must leave even a still-pending audience acknowledgement intact.
+    const audienceEntry = wantsAudience
+      ? await bibleEntryWithLookupText(transientEntry.bible, { requireLookup: true })
+      : null;
+    if (!isCurrent() || scripturePresentationSource(bibleDesignerState).id !== sourceOwner) return false;
+    if (wantsAudience && !audienceEntry) {
+      showGnomeToast("Could not load the Scripture for the audience");
+      if (!wantsLowerThird) return false;
+      wantsAudience = false;
+    }
+    // An overlay has its own output lifetime. Leave the live audience,
+    // schedule selection and stage notes with the presentation they describe.
+    if (!wantsAudience && (isActiveMediaWindow() || isQueuePlaying)) {
+      preserveAudience?.();
+      return ensureBibleLowerThirdOutput(transientEntry.bible, null, isCurrent);
+    }
     let presentationRevision = null;
     let audienceStarted = false;
     let lowerThirdStarted = false;
     try {
-      setSharedRendererState({ mediaPlaybackEndedPending: false });
-      setSharedRendererState({ pendingQueueSwitchIndex: null });
-      setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
-      setSharedRendererState({ userStopPresentationPending: false });
-      setSharedRendererState({ currentQueueIndex: -1 });
-      presentationRevision = beginScriptureTake(transientEntry.bible, {
+      presentationRevision = beginScriptureTake(audienceEntry || transientEntry.bible, {
         audience: wantsAudience,
         lowerThird: wantsLowerThird,
       });
@@ -5107,7 +4729,7 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
       const shouldSlipstreamAudience = wantsAudience && isCurrent() && isActiveMediaWindow();
       if (shouldSlipstreamAudience) {
         const didSlipstream = await slipstreamBiblePresentation(
-          transientEntry.bible,
+          audienceEntry,
           presentationRevision,
           {
             isCurrent: () => isCurrent() && (!followLive || isBiblePresentationActive()),
@@ -5117,61 +4739,53 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
             },
           },
         );
-        if (didSlipstream) {
-          audienceStarted = true;
-          setSharedRendererState({ isPlaying: true });
-          setSharedRendererState({ isQueuePlaying: false });
-          setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
-          clearSongShowNowPresentation();
-          updateDynUI();
-          renderQueue();
-          syncStreamRendererPreviewCapture();
-          rememberRecentScripture(entry.bible);
-          confirmScriptureTake(presentationRevision, {
-            audience: true,
-            lowerThird: lowerThirdStarted,
-          });
-          return true;
-        }
-      }
-      if (wantsAudience && !followLive && isCurrent() && !shouldSlipstreamAudience) {
+        audienceStarted = audienceStarted || didSlipstream;
+      } else if (wantsAudience && !followLive && isCurrent()) {
         const createdAudience = await createMediaWindow({
           textItem: transientEntry,
           transientText: true,
+          resolvedBibleEntry: audienceEntry,
           presentationRevision,
+          isCurrent,
           onAudienceStarted: () => {
             audienceStarted = true;
           },
         });
         audienceStarted = audienceStarted || createdAudience === true;
       }
-      if (
-        !isCurrent() ||
-        (presentationRevision !== null && !scripturePresentation.isCurrentRevision(presentationRevision))
-      ) {
+      if (!audienceStarted && (!isCurrent() || !scripturePresentation.isCurrentRevision(presentationRevision))) {
         return false;
       }
       if (!audienceStarted && !lowerThirdStarted) {
-        confirmScriptureTake(presentationRevision, {
-          audience: false,
-          lowerThird: false,
-        });
-        setSharedRendererState({ currentQueueIndex: previousQueueIndex });
-        renderQueue();
         showGnomeToast("No Bible output started");
         return false;
+      }
+      if (!audienceStarted && (isActiveMediaWindow() || isQueuePlaying)) {
+        preserveAudience?.();
+        return lowerThirdStarted;
       }
       if (!audienceStarted && lowerThirdStarted) {
         void syncStageContentFromQueueItem(transientEntry).catch(() => {});
       }
-      setSharedRendererState({ activeMediaWindowContentType: audienceStarted ? "bible" : null });
-      setSharedRendererState({ isPlaying: true });
-      setSharedRendererState({ isQueuePlaying: false });
-      setSharedRendererState({ bibleShowNowModeActive: true, liveTextTitle: entry.name || entry.bible?.reference || "" });
+      // Keep the live cue and any pending queue switch intact during lookups.
+      // A failed or cancelled take must never have to restore a stale index.
+      setSharedRendererState({
+        mediaPlaybackEndedPending: false,
+        pendingQueueSwitchIndex: null,
+        pendingQueueSwitchStartTime: 0,
+        userStopPresentationPending: false,
+        currentQueueIndex: -1,
+        activeMediaWindowContentType: audienceStarted ? "bible" : null,
+        isPlaying: true,
+        isQueuePlaying: false,
+        bibleShowNowModeActive: true,
+        liveTextTitle: entry.name || entry.bible?.reference || "",
+        isActiveMediaWindowCache: audienceStarted,
+      });
       clearSongShowNowPresentation();
-      setSharedRendererState({ isActiveMediaWindowCache: audienceStarted });
       updateDynUI();
       renderQueue();
+      if (shouldSlipstreamAudience && audienceStarted) syncStreamRendererPreviewCapture();
       rememberRecentScripture(entry.bible);
       confirmScriptureTake(presentationRevision, {
         audience: audienceStarted,
@@ -5193,15 +4807,6 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
           lowerThird: lowerThirdStarted === true,
         });
       }
-      if (
-        !audienceStarted &&
-        !lowerThirdStarted &&
-        (ownsPresentationTake || presentationRevision === null) &&
-        currentQueueIndex === -1
-      ) {
-        setSharedRendererState({ currentQueueIndex: previousQueueIndex });
-        renderQueue();
-      }
     }
   } finally {
     if (trackLiveSync) {
@@ -5214,11 +4819,10 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
 }
 
 async function slipstreamBiblePresentation(
-  entry,
+  resolvedEntry,
   expectedRevision = null,
   options = {},
 ) {
-  const resolvedEntry = await bibleEntryWithLookupText(entry, { requireLookup: true });
   if (!resolvedEntry) return false;
   if (options.isCurrent?.() === false) return false;
   if (expectedRevision !== null && !scripturePresentation.isCurrentRevision(expectedRevision)) {
@@ -5238,15 +4842,19 @@ async function slipstreamBiblePresentation(
       mediaFile: bibleQueuePath(resolvedEntry.reference, resolvedEntry.version),
       textPayload,
     },
+    { isCurrent: options.isCurrent },
   );
   if (!activation.ok) {
-    if (activation.reason !== "rejected" || !options.fallbackTextItem || options.isCurrent?.() === false) return false;
+    if (options.isCurrent?.() === false) return false;
+    if (activation.reason !== "rejected" || !options.fallbackTextItem) return false;
     // Only the request that still owned the failed renderer may replace it.
     // Superseded Scripture takes must not reclaim the window from newer output.
     return createMediaWindow({
       textItem: options.fallbackTextItem,
       transientText: true,
+      resolvedBibleEntry: resolvedEntry,
       presentationRevision: expectedRevision,
+      isCurrent: options.isCurrent,
       onAudienceStarted: options.onAudienceStarted,
     });
   }
@@ -8004,6 +7612,7 @@ export {
   changeBibleLowerThirdSegment,
   cleanBibleVerseTextForDisplay,
   clearBibleSearchTimer,
+  applyProjectBibleStyle,
   clearBibleStyleDirtyState,
   clearBibleVerseDragVisualState,
   clearLiveBibleText,
@@ -8051,12 +7660,10 @@ export {
   normalizeBibleScheduleEntryGroup,
   normalizeBibleVerseDragPayload,
   normalizeBibleVersionMetadata,
-  normalizeProjectScriptureOverrides,
   normalizedProjectBibleSelectedVerses,
   normalizedProjectBibleVersion,
   openBibleWorkspaceFromButton,
   openRecentScripture,
-  overridesFromProjectScriptureText,
   parseBibleQueuePath,
   persistBibleLowerThirdCueState,
   persistBibleVersion,
@@ -8067,7 +7674,6 @@ export {
   projectBibleReferenceEntryForQueueItem,
   projectBibleReferenceOnlyEntry,
   projectScriptureOverrides,
-  projectScriptureTextFromOverrides,
   queueEntriesForBibleScheduleEntry,
   queueEntriesForBibleVerseDragPayload,
   queueEntryFromBibleEntry,

@@ -279,3 +279,40 @@ test("a forced stop ignores late commands and waits for the child to close", asy
   assert.equal(children.length, 2);
   children[1].emit("close", 0, null);
 });
+
+test("a synchronous remote write failure rejects all pending calls and permits a clean restart", async t => {
+  const { client, children } = harness(t);
+  const pending = client.call("first", {}, { timeoutMs: 100 });
+  const failure = new Error("pipe closed");
+  const rejected = assert.rejects(pending, error => error === failure);
+  t.mock.method(children[0].stdin, "write", () => { throw failure; });
+  await Promise.all([rejected, assert.rejects(client.call("second"), error => error === failure)]);
+  await tick();
+  assert.equal(children[0].killed, true);
+  const fresh = client.call("fresh");
+  emit(children[1], { jsonrpc: "2.0", id: children[1].written[0].id, result: true });
+  assert.equal(await fresh, true);
+});
+
+test("a serialization error leaves other remote requests running", async t => {
+  const { client, children } = harness(t);
+  const first = client.call("first");
+  const circular = {};
+  circular.self = circular;
+  await assert.rejects(client.call("bad", circular));
+  assert.equal(client.running, true);
+  emit(children[0], { jsonrpc: "2.0", id: 1, result: true });
+  assert.equal(await first, true);
+});
+
+test("remote diagnostics and exit listener errors stay inside their callbacks", async t => {
+  const { client, children } = harness(t);
+  const report = t.mock.method(console, "error", () => {});
+  client.onDiagnostic = () => { throw new Error("diagnostics closed"); };
+  client.onExit(async () => { throw new Error("listener closed"); });
+  client.start();
+  children[0].stderr.write("warning");
+  await client.stop();
+  await tick();
+  assert.equal(report.mock.callCount(), 2);
+});

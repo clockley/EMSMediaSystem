@@ -11,64 +11,52 @@ the Free Software Foundation, either version 3 of the License, or
  * PPTX preview, slide navigation, and PowerPoint thumbnail chrome.
  */
 
-import { openPowerPointSource, samePowerPointSource } from "../shared/pptx-range-reader.mjs";
-import { PptxPlayback } from "../shared/pptx-playback.mjs";
+import { pptxRegex } from "../shared/app-media-utils.mjs";
+import {
+  clampPptxSlideIndex as clampPptxSlideIndexValue, isSavedPptxSlideIndex,
+} from "../shared/app-pptx-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { emsThumbnailUrlFromMediaUrl } from "../shared/ems-media-url.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
-
+import { PptxPlayback } from "../shared/pptx-playback.mjs";
+import { openPowerPointSource, samePowerPointSource } from "../shared/pptx-range-reader.mjs";
+import { restoreLivePreview } from "./app-confidence-monitor.mjs";
 import {
-  PPTX_SIDEBAR_DEFAULT_WIDTH,
-  PPTX_SIDEBAR_MAX_WIDTH,
-  PPTX_SIDEBAR_MIN_WIDTH,
-  PPTX_SIDEBAR_STORAGE_KEY,
-  PREVIEW_SURFACE_LIVE,
-  PREVIEW_SURFACE_PPTX,
-  activeMediaWindowContentType,
-  activeResolvedMediaFile,
-  clearVideoPreviewCueOverlay,
-  clampPptxSlideIndexValue,
-  currentLiveQueueItem,
-  currentPreviewCue,
-  currentQueueIndex,
-  findQueueIndexByPath,
-  invoke,
-  isActiveMediaWindow,
-  isImg,
-  isLocalAppWindowPresentationActive,
-  isQueueItemPptx,
-  isQueuePlaying,
-  isQueuePresentationActive,
-  isSavedPptxSlideIndex,
-  mediaFile,
-  mediaPlayerInputState,
-  mediaQueue,
-  mediaReadPayloadForPath,
-  nextPlayableQueueItemStageText,
-  normalizeMediaPathForCompare,
-  pptxRegex,
-  previewLoadToken,
-  queueItemStageLabel,
-  refreshStageNotesForLiveItem,
-  resolveQueueItemMediaPath,
-  resolveQueuePresentationVideo,
-  restoreLivePreview,
-  restorePreviewToLiveOutput,
-  scheduleAutosaveProjectState,
-  send,
-  sendCachedStageContent,
-  setPreviewStackSurface,
-  setSharedRendererState,
-  showGnomeToast,
-  slideTransitionPayloadForQueueItem,
-  stageContentCache,
-  stageNextContentForItem,
-  stopLiveAudioPresentation,
-  stopPreviewAudioCue,
+  refreshStageNotesForLiveItem, sendCachedStageContent, stageNextContentForItem,
+} from "./app-live-outputs.mjs";
+import { mediaReadPayloadForPath, resolveQueueItemMediaPath } from "./app-media-loop.mjs";
+import {
+  isImg, isLocalAppWindowPresentationActive, stopLiveAudioPresentation,
   syncPreviewAudioTrackState,
-  syncPreviewStackSurface,
-  updateQueueFileLabel,
-  video,
-} from "./app-renderer.mjs";
+} from "./app-media-runtime.mjs";
+import {
+  clearVideoPreviewCueOverlay, currentPreviewCue, stopPreviewAudioCue,
+} from "./app-presentation-playback.mjs";
+import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
+import { previewLoadToken, resolveQueuePresentationVideo } from "./app-preview-playback.mjs";
+import {
+  PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX, restorePreviewToLiveOutput,
+  setPreviewStackSurface, syncPreviewStackSurface,
+} from "./app-preview-surfaces.mjs";
+import { scheduleAutosaveProjectState } from "./app-project-session.mjs";
+import {
+  currentLiveQueueItem, isQueueItemPptx, normalizeMediaPathForCompare,
+} from "./app-queue-items.mjs";
+import {
+  findQueueIndexByPath, isQueuePresentationActive, queueItemStageLabel, updateQueueFileLabel,
+} from "./app-queue-playback.mjs";
+import { invoke, send } from "./app-renderer-bridge.mjs";
+import {
+  activeMediaWindowContentType, activeResolvedMediaFile, currentQueueIndex,
+  isActiveMediaWindow, isQueuePlaying, mediaFile, mediaPlayerInputState, mediaQueue,
+  setSharedRendererState, stageContentCache, video,
+} from "./app-renderer-state.mjs";
+import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
+
+const PPTX_SIDEBAR_STORAGE_KEY = "ems.pptxSidebarWidth";
+const PPTX_SIDEBAR_DEFAULT_WIDTH = 320;
+const PPTX_SIDEBAR_MIN_WIDTH = 220;
+const PPTX_SIDEBAR_MAX_WIDTH = 560;
 
 let pptxPlayback = null;
 

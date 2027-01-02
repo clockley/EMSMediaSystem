@@ -9,6 +9,8 @@ async function readRendererSources() {
     [
       "../src/control-window/app.js",
       "../src/control-window/app-renderer.mjs",
+      "../src/control-window/app-renderer-state.mjs",
+      "../src/control-window/app-queue-playback.mjs",
       "../src/control-window/app-song-slides-workspace.mjs",
       "../src/control-window/app-bible-workspace.mjs",
       "../src/control-window/app-confidence-monitor.mjs",

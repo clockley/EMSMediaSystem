@@ -3,11 +3,6 @@
 const output = [];
 const bridge = {
   ...require("../../src/shared/app-slide-utils.mjs"),
-  ...require("../../src/shared/app-song-utils.mjs"),
-  ...require("../../src/shared/app-bible-scripture-render.mjs"),
-  ...require("../../src/shared/app-pptx-utils.mjs"),
-  ...require("../../src/shared/global-navigation-state.mjs"),
-  ...require("../../src/shared/alert-shortcuts.mjs"),
   output,
   slidesAPI: {
     waitForReady: async () => true,
@@ -21,12 +16,12 @@ const bridge = {
   showSlidesWorkspace() { document.getElementById("slidesWorkspace").hidden = false; },
   isSlidesWorkspaceVisible: () => !document.getElementById("slidesWorkspace").hidden,
   setSharedRendererState: (state) => Object.assign(bridge, state),
+  updateDynUI() {},
+  renderQueue() {},
   showGnomeToast() {},
   showRendererConfirm: async () => true,
   syncSlideTransitionControls() {},
   syncStreamRendererPreviewCapture() {},
-  itemThemeForRole: () => ({}),
-  selectedBiblePreviewOutputSize: () => ({ width: 1920, height: 1080 }),
   resolvedThemeForItem: () => null,
   waitForTextFonts: async () => true,
   slideTransitionPayloadForQueueItem: () => null,

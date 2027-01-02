@@ -45,7 +45,7 @@ test("committing Bible audience text refreshes the Show Now live state", () => {
   const sendBibleTextToOutput = bibleWorkspace.slice(start, end);
 
   const sendIndex = sendBibleTextToOutput.indexOf(
-    'sendAudienceTextMessage("bible", message)',
+    'sendAudienceTextMessage("bible", message, { stageItem: liveQueueItem })',
   );
   const syncIndex = sendBibleTextToOutput.indexOf(
     "syncBibleOperatorPreviewState()",

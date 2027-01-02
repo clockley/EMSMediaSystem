@@ -40,7 +40,7 @@ function closeHarness(phase) {
     stopLiveAudioPresentation() {}, clearSongShowNowPresentation() {}, updateDynUI() {}, renderQueue() {},
     updatePlayButtonOnMediaWindow() {}, removeFilenameFromTitlebar() {}, syncPreviewMediaAfterPresentationStateChange() {},
     updateQueueFileLabel() {}, setMediaCountdownText() {}, hidePptxPreviewIfNeeded() {},
-    queueIndexInRange: () => true, queueItemCueStartTime: () => 0, pptxRegex: /\.pptx$/,
+    queueIndexInRange: () => true, queueItemCueStartTime: () => 0, classifyQueueMediaType: () => "video",
     isImg: () => false, validMediaStartTime: (time) => time,
     currentPreviewSourcePath: () => item.path, isLikelyAudioItem: () => false,
     mediaElementComparableSource: () => item.path, previewElementSourceMatchesMediaFile: () => true,
@@ -74,6 +74,183 @@ function closeHarness(phase) {
   loadFunctions(s, runtime, ["runPresentationStart", "playMedia"]);
   return { s, pending, entered };
 }
+
+function installCloseHandler(s) {
+  Object.assign(s, {
+    tracePlayback() {}, mediaPlaybackEndedPending: false, userStopPresentationPending: false,
+    pendingQueueSwitchIndex: null, pendingQueueClearPostClose: false, playbackStateSyncGeneration: 0,
+    resolveQueuePresentationVideo() {}, finishProjectionPlaybackStartupSync() {},
+    restoreLivePreviewMirrorMuteState() {}, stopNetworkPreviewRtcCapture() {}, stopStreamRendererPreviewCapture() {},
+    resetAudienceOutputHold() {}, loopEnabledForLiveMedia: () => false, isLiveStream: () => false,
+    syncPreviewAudioTrackState() {}, isActiveMediaWindow: () => s.isActiveMediaWindowCache,
+    liveAudio: null, playingMediaAudioOnly: false, send() {},
+  });
+  loadFunctions(s, playback, ["handleMediaWindowClosed"]);
+}
+
+test("a failed replacement during Stop still retires the previous audience state", async () => {
+  const { s, entered, pending } = closeHarness("closeBibleLowerThirdOutput");
+  installCloseHandler(s);
+  s.video.pause = () => {};
+  s.activeMediaWindowContentType = "song";
+  s.songShowNowModeActive = true;
+  s.clearSongShowNowPresentation = () => { s.songShowNowModeActive = false; };
+  const coordinator = s.audiencePlaybackCoordinator;
+  coordinator.bindWindow(17);
+  coordinator.activatePlayback("old");
+  const stopping = s.playMedia();
+  await entered.promise;
+  await coordinator.runShowNow(["song", "missing"], async () => false);
+  pending.resolve(true);
+  await stopping;
+  await s.handleMediaWindowClosed(null, 17);
+  assert.equal(s.activeMediaWindowContentType, null);
+  assert.equal(s.activeResolvedMediaFile, "");
+  assert.equal(s.songShowNowModeActive, false);
+  assert.equal(s.userStopPresentationPending, false);
+});
+
+test("a delayed single-file loop restart cannot reopen over a new take", async () => {
+  const { s, pending, entered } = closeHarness();
+  installCloseHandler(s);
+  s.isQueuePlaying = false;
+  s.loopEnabledForLiveMedia = () => true;
+  Object.assign(s.video, { duration: 12, currentTime: 12 });
+  s.playVideoSafely = () => { entered.resolve(); return pending.promise; };
+  const opens = [];
+  s.createMediaWindow = () => opens.push("old");
+  const closing = s.handleMediaWindowClosed(null, 17);
+  await entered.promise;
+  const take = s.audiencePlaybackCoordinator.begin(s.mediaQueue[0]);
+  s.audiencePlaybackCoordinator.activatePlayback("new");
+  pending.resolve(true);
+  await closing;
+  assert.deepEqual(opens, []);
+  assert.equal(s.audiencePlaybackCoordinator.owns(take), true);
+});
+
+function switchHarness() {
+  const { s } = closeHarness();
+  installCloseHandler(s);
+  const coordinator = s.audiencePlaybackCoordinator;
+  coordinator.bindWindow(17);
+  coordinator.activatePlayback("old");
+  Object.assign(s, {
+    window: { dispatchEvent() {} }, Event, console, setSelectedQueueAnchor() {},
+    nextPreviewLoadToken() {}, clearLowerThirdForUnsupportedMediaSource: async () => {},
+    loadQueueItemIntoControlWindow: async () => true, isScheduleItemCurrentlyPlayable: () => true,
+    queueItemNeedsPendingUpdateApproval: () => false, isNetworkStreamSource: () => false,
+    isQueueItemBible: () => false, isQueueItemSong: () => false, isQueueItemAudio: () => false,
+    isQueueItemImage: () => false,
+    scripturePresentation: { state: { status: "idle" } }, hasAudienceOutputSelected: () => true,
+    syncStageContentFromQueueItem: async () => {},
+    queueItemSupportsCueStartTime: () => true, showGnomeToast() {},
+    createMediaWindow: async options => {
+      s.starts++;
+      s.startedAt = options.startTime;
+      coordinator.bindWindow(42);
+      coordinator.activatePlayback("new");
+      return true;
+    },
+  });
+  loadFunctions(s, playback, ["playCurrentQueueItem", "reopenAudienceWindowForTransition"]);
+  return { s, coordinator, item: s.mediaQueue[0] };
+}
+
+test("a failed preview during a close/reopen switch releases the queue transport", async () => {
+  const { s, coordinator, item } = switchHarness();
+  s.loadQueueItemIntoControlWindow = async () => false;
+  coordinator.setPendingClose(coordinator.begin(item));
+  s.pendingQueueSwitchIndex = 0;
+  await s.handleMediaWindowClosed(null, 17);
+  assert.equal(s.starts, 0);
+  assert.equal(s.isQueuePlaying, false);
+  assert.equal(s.isPlaying, false);
+  assert.equal(s.pendingQueueSwitchIndex, null);
+  assert.equal(coordinator.isTransitioningItem(item), false);
+});
+
+test("a missing audience window resumes the pending switch exactly once at its cue point", async () => {
+  const { s, coordinator, item } = switchHarness();
+  const token = coordinator.begin(item);
+  s.closeActiveMediaWindowNow = async () => false;
+  await s.reopenAudienceWindowForTransition(token, 7);
+  assert.equal(s.starts, 1);
+  assert.equal(s.startedAt, 7);
+  assert.equal(s.pendingQueueSwitchIndex, null);
+  await s.handleMediaWindowClosed(null, 17);
+  assert.equal(s.starts, 1);
+  assert.equal(coordinator.activePlaybackId(), "new");
+});
+
+test("a close/reopen Scripture take confirms the same revision on both outputs", async () => {
+  const { s, coordinator, item } = switchHarness();
+  const outputs = [];
+  Object.assign(s, {
+    isQueueItemBible: () => true, resolvedBibleEntryForItem: async () => ({ reference: "John 3:16" }),
+    hasLowerThirdOutputSelected: () => true, beginScriptureTake: () => 8,
+    updateLowerThirdForSupportedScheduleItem: async (_, revision) => { outputs.push(["lower", revision]); return true; },
+    createMediaWindow: async options => { outputs.push(["audience", options.presentationRevision]); return true; },
+    confirmScriptureTake: (revision, roles) => outputs.push(["confirm", revision, roles.audience, roles.lowerThird]),
+  });
+  coordinator.setPendingClose(coordinator.begin(item));
+  s.pendingQueueSwitchIndex = 0;
+  await s.handleMediaWindowClosed(null, 17);
+  assert.deepEqual(outputs, [["lower", 8], ["audience", 8], ["confirm", 8, true, true]]);
+});
+
+for (const type of ["bible", "song"]) {
+  test("reopening a lower-third-only " + type + " cue initializes its stage notes once", async () => {
+    const { s, coordinator, item } = switchHarness();
+    const stage = [];
+    Object.assign(item, { type, notes: "Next cue" });
+    Object.assign(s, {
+      isQueueItemBible: () => type === "bible", isQueueItemSong: () => type === "song",
+      resolvedBibleEntryForItem: async () => ({ reference: "John 3:16" }),
+      hasAudienceOutputSelected: () => false, hasLowerThirdOutputSelected: () => true,
+      beginScriptureTake: () => 8, confirmScriptureTake() {},
+      updateLowerThirdForSupportedScheduleItem: async () => true,
+      syncStageContentFromQueueItem: async cue => stage.push(cue.notes),
+    });
+    coordinator.setPendingClose(coordinator.begin(item));
+    s.pendingQueueSwitchIndex = 0;
+    await s.handleMediaWindowClosed(null, 17);
+    assert.deepEqual(stage, ["Next cue"]);
+    assert.equal(s.starts, 0);
+  });
+}
+
+test("an automatic video-to-audio switch survives a close event arriving before the IPC reply", async () => {
+  const { s, coordinator, item } = switchHarness();
+  const entered = deferred();
+  const audio = deferred();
+  let closing;
+  Object.assign(item, { path: "/track.mp3", type: "audio" });
+  Object.assign(s, {
+    queueSlipstreamTransitionInProgress: false, activeMediaWindowContentType: "video",
+    activeLiveStream: false, isQueueItemPptx: () => false, isQueueItemAudio: () => true,
+    resolveQueueItemMediaPath: async item => item.path, beginPreviewForwardingSuppression() {},
+    endPreviewForwardingSuppression() {}, isLiveStream: () => false,
+    closeActiveMediaWindowNow: async () => {
+      s.isActiveMediaWindowCache = false;
+      closing = s.handleMediaWindowClosed(null, 17);
+      await entered.promise;
+      return true;
+    },
+    playAudioOnlyLocally: async (time, isCurrent) => {
+      entered.resolve();
+      await audio.promise;
+      return isCurrent();
+    },
+  });
+  loadFunctions(s, playback, ["slipstreamQueueItemAtIndex"]);
+  assert.equal(await s.slipstreamQueueItemAtIndex(0), true);
+  assert.equal(coordinator.isTransitioningItem(item), true);
+  audio.resolve();
+  await closing;
+  assert.equal(s.isQueuePlaying, true);
+  assert.equal(coordinator.isTransitioningItem(item), false);
+});
 
 for (const phase of [
   "closeBibleLowerThirdOutput", "restorePreviewCueAfterPresentationStopped",
@@ -122,6 +299,26 @@ test("current audience cleanup failures still reach the close-event caller", asy
 });
 
 for (const emptyInput of [false, true]) {
+  test(`header Stop survives a failed Show Now with ${emptyInput ? "empty" : "schedule"} input`, async () => {
+    const { s, pending, entered } = closeHarness("closeBibleLowerThirdOutput");
+    const sends = [];
+    Object.assign(s, {
+      liveAudio: null, playingMediaAudioOnly: false, isActiveMediaWindow: () => s.isActiveMediaWindowCache,
+      send: (...args) => sends.push(args), syncPreviewAudioTrackState() {},
+    });
+    if (emptyInput) s.mediaPlayerInputState.filePaths = [];
+    s.video.pause = () => {};
+    const stopping = s.playMedia();
+    await entered.promise;
+    await s.audiencePlaybackCoordinator.runShowNow(["song", "missing"], async () => false);
+    pending.resolve(true);
+    await stopping;
+    assert.equal(s.isPlaying, false);
+    assert.equal(s.isQueuePlaying, false);
+    assert.equal(s.isActiveMediaWindowCache, false);
+    assert.deepEqual(sends, [["close-media-window", 0]]);
+  });
+
   test(`header Stop cannot close a newer take with ${emptyInput ? "empty" : "schedule"} input`, async () => {
     const { s, pending, entered } = closeHarness("closeBibleLowerThirdOutput");
     const sends = [];
@@ -158,6 +355,36 @@ for (const emptyInput of [false, true]) {
     assert.equal(s.audiencePlaybackCoordinator.activePlaybackId(), "replacement");
     assert.equal(s.saved, 0);
     assert.deepEqual(sends, []);
+  });
+}
+
+for (const outcome of ["same song window", "committed switch", "rejected switch"]) {
+  test("Stop respects the actual outcome of a later take: " + outcome, async () => {
+    const { s, pending, entered } = closeHarness("closeBibleLowerThirdOutput");
+    const coordinator = s.audiencePlaybackCoordinator;
+    const sends = [];
+    Object.assign(s, {
+      liveAudio: null, playingMediaAudioOnly: false, isActiveMediaWindow: () => s.isActiveMediaWindowCache,
+      send: (...args) => sends.push(args), syncPreviewAudioTrackState() {},
+    });
+    s.video.pause = () => {};
+    const stopping = s.playMedia();
+    await entered.promise;
+    if (outcome === "same song window") {
+      await coordinator.runShowNow(["song", "next"], async () => true);
+    } else {
+      coordinator.stagePlayback("replacement");
+    }
+    pending.resolve(true);
+    await new Promise(setImmediate);
+    assert.deepEqual(sends, []);
+    if (outcome === "committed switch") coordinator.commitStagedPlayback("replacement");
+    if (outcome === "rejected switch") coordinator.discardStagedPlayback("replacement");
+    await stopping;
+    const stopped = outcome === "rejected switch";
+    assert.equal(s.isPlaying, !stopped);
+    assert.equal(s.isActiveMediaWindowCache, !stopped);
+    assert.deepEqual(sends, stopped ? [["close-media-window", 0]] : []);
   });
 }
 

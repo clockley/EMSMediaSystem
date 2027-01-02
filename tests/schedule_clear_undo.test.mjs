@@ -93,8 +93,9 @@ test("queue Clear Undo rejects a non-array snapshot", () => {
 });
 
 test("Clear and Undo are transactional around output closure and playback restore", async () => {
-  const [renderer, schedule, playback] = await Promise.all([
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
+  const [renderer, queuePlayback, schedule, playback] = await Promise.all([
+    readFile(new URL("../src/control-window/app-queue-undo.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-presentation-playback.mjs", import.meta.url), "utf8"),
   ]);
@@ -112,7 +113,7 @@ test("Clear and Undo are transactional around output closure and playback restor
   const restore = functionSource(
     renderer,
     "async function restoreQueueClearUndoSnapshot(",
-    "async function openThemeManagerForQueueItem(",
+    "export {",
   );
   assert.match(restore, /restoreScheduleQueueFromUndo\(snap\.items\)/);
   assert.match(restore, /snap\.outputs/);
@@ -141,8 +142,8 @@ test("Clear and Undo are transactional around output closure and playback restor
   // Clear only runs when no schedule item is live, so any open output is Show
   // Now and must survive: no lower-third close, no forced stopped state.
   assert.doesNotMatch(finalizeWithoutAudience, /closeBibleLowerThirdOutput/);
-  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) isPlaying = false/);
-  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) isActiveMediaWindowCache = false/);
+  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) setSharedRendererState\(\{ isPlaying: false/);
+  assert.match(finalizeWithoutAudience, /if \(!showNowOutputLive\) setSharedRendererState\(\{ isActiveMediaWindowCache: false/);
 
   const clear = functionSource(
     schedule,
@@ -164,7 +165,7 @@ test("Clear and Undo are transactional around output closure and playback restor
   assert.doesNotMatch(clear, /showQueueClearedUndoToast/);
 
   const guard = functionSource(
-    renderer,
+    queuePlayback,
     "function queueClearBlockedByLivePresentation(",
     "function queueIndexIsLiveForDisplay(",
   );
@@ -194,10 +195,11 @@ test("Clear and Undo are transactional around output closure and playback restor
 });
 
 test("Clear Undo snapshot is invalidated by schedule and project replacements", async () => {
-  const [renderer, schedule, project, toasts] = await Promise.all([
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
+  const [renderer, schedule, project, bootstrap, toasts] = await Promise.all([
+    readFile(new URL("../src/control-window/app-queue-undo.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-schedule-controller.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/shared/app-toasts.mjs", import.meta.url), "utf8"),
   ]);
 
@@ -208,7 +210,7 @@ test("Clear Undo snapshot is invalidated by schedule and project replacements", 
   );
   assert.match(invalidate, /toastDeps\.onQueueMutation\?\.\(\)/);
   assert.match(
-    renderer,
+    bootstrap,
     /configureToasts\(\{[\s\S]*?onQueueMutation:\s*\(\)\s*=>\s*discardQueueClearUndoSnapshot\(\)/,
   );
 
@@ -244,7 +246,7 @@ test("Clear Undo snapshot is invalidated by schedule and project replacements", 
   const restore = functionSource(
     renderer,
     "async function restoreQueueClearUndoSnapshot(",
-    "async function openThemeManagerForQueueItem(",
+    "export {",
   );
   assert.match(restore, /try \{\s*restored = await resumeQueuePresentationAtTime\(/);
   assert.match(renderer, /undoLabel: "Retry"/);

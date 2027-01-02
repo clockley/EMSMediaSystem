@@ -178,10 +178,9 @@ test("async UI handlers validate stable ownership after awaits", async () => {
     "async function showSongFromLibraryNow(",
     "function hideSongContextMenu(",
   );
-  assert.ok(
-    songShowNow.indexOf("songLibraryIntentGate.isCurrent(request)") <
-      songShowNow.indexOf("showSongTextNow()"),
-  );
+  assert.match(songShowNow, /audiencePlaybackCoordinator\.runShowNow/);
+  assert.match(songShowNow, /isCurrent\(\) && songLibraryIntentGate\.isCurrent\(request\)/);
+  assert.match(songShowNow, /if \(!loaded \|\| !ownsSelection\(\)\) return false;[\s\S]*performShowSongTextNow\(/);
   assert.doesNotMatch(songShowNow, /currentSongRenderState\s*=/);
   assert.match(songShowNow, /queueItem: null/);
 
@@ -192,7 +191,7 @@ test("async UI handlers validate stable ownership after awaits", async () => {
   );
   assert.match(deckShowNowAction, /const deckOwner = currentDeck/);
   assert.match(deckShowNowAction, /const editRevision = deckEditRevision/);
-  assert.match(deckShowNowAction, /showNowPresentationCoalescer\.run/);
+  assert.match(deckShowNowAction, /audiencePlaybackCoordinator\.runShowNow/);
   assert.match(deckShowNowAction, /performShowCurrentDeckNow\(\{ deckOwner, pageOwner, editRevision, isCurrent \}\)/);
 
   const deckShowNow = functionSource(
@@ -452,7 +451,7 @@ test("async UI handlers validate stable ownership after awaits", async () => {
   const bibleLowerThird = functionSource(
     bible,
     "async function ensureBibleLowerThirdOutput(",
-    "function normalizeProjectScriptureOverrides(",
+    "function bibleBackgroundDisplayName(",
   );
   assert.doesNotMatch(bibleLowerThird, /setTimeout|lowerThirdKeyOnlyMessage/);
   assert.match(bibleLowerThird, /discardUnclaimedLowerThirdWindow\(windowId\)/);

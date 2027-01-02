@@ -313,7 +313,7 @@ export class MediaLibraryRpcClient extends StdioRpcClient {
     if (session !== this.session) throw new Error("Media Library sidecar restarted");
     return this.requestSession(session, "media.relink", [{
       searchRoot, missingItems, reportProgress: typeof onProgress === "function",
-    }], HASH_RPC_TIMEOUT_MS, { signal, onProgress });
+    }], HASH_RPC_TIMEOUT_MS, { signal, onProgress, cancelOnTimeout: true });
   }
 
   generateVideoPoster(filePath, { size = 512, timeoutMs = POSTER_RPC_TIMEOUT_MS } = {}) {

@@ -55,7 +55,6 @@ export class StdioRpcClient {
     this.closedErrorFactory = typeof closedErrorFactory === "function" ? closedErrorFactory : null;
 
     this.session = null;
-    this.seedPromise = null;
     this.startPromise = null;
     this.closed = false;
     this.closing = null;
@@ -157,34 +156,28 @@ export class StdioRpcClient {
   }
 
   async ensureSession({ skipSeed = false } = {}) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (this.closed) throw this.closedError();
-      if (this.isSessionAlive(this.session)) {
-        if (!skipSeed && this.seedPromise) await this.seedPromise;
-        if (this.closed) throw this.closedError();
-        if (this.isSessionAlive(this.session)) return this.session;
-        continue;
-      }
+    if (this.closed) throw this.closedError();
+    let session = this.session;
+    if (!this.isSessionAlive(session)) {
       const started = this.start();
-      const session = this.waitForSpawn ? (await started, this.session) : started;
-      if (this.onSessionStart) {
-        const seedTask = Promise.resolve()
-          .then(() => this.onSessionStart((m, p) => this.request(session, m, p)))
-          .finally(() => {
-            if (this.seedPromise === seedTask) this.seedPromise = null;
-          });
-        this.seedPromise = seedTask;
-        if (!skipSeed) {
-          await seedTask;
-          if (this.closed) throw this.closedError();
-          if (this.session !== session || !this.isSessionAlive(session)) continue;
-        } else {
-          seedTask.catch(() => {});
-        }
-      }
-      return session;
+      session = this.waitForSpawn ? await started : started;
     }
-    throw this.closedError();
+    // Both initialization and its waiters belong to a particular child.
+    // A stop rejects them even if the provider is still doing external I/O.
+    if (this.onSessionStart && !session.seed) {
+      const seed = session.seed = Promise.withResolvers();
+      seed.promise.catch(() => {}); // skipSeed callers need not await initialization.
+      Promise.resolve().then(() => {
+        if (this.session !== session || session.retired) throw this.closedError();
+        return this.onSessionStart((m, p) => this.request(session, m, p));
+      }).then(seed.resolve, error => this.retireSession(session, error));
+    }
+    if (!skipSeed && session.seed) await session.seed.promise;
+    if (this.closed) throw this.closedError();
+    if (this.session !== session || !this.isSessionAlive(session)) {
+      throw new Error(`${this.label} sidecar restarted`);
+    }
+    return session;
   }
 
   call(method, params = [], options = {}) {
@@ -198,7 +191,7 @@ export class StdioRpcClient {
         return this.request(session, method, params, options?.timeoutMs);
       })();
     }
-    if (!this.closed && !this.onSessionStart && !this.seedPromise) {
+    if (!this.closed && !this.onSessionStart) {
       let session = this.session;
       if (!this.isSessionAlive(session)) {
         try {
@@ -338,6 +331,7 @@ export class StdioRpcClient {
     }
 
     if (typeof message?.method === "string" && message.id == null) {
+      if (session !== this.session) return;
       // A closed renderer or rejected listener must not interrupt the next frame.
       const report = () => console.error(`${this.stderrTag} Notification handler failed`);
       try {
@@ -369,7 +363,8 @@ export class StdioRpcClient {
     return this.requestSession(sessionOrMethod, rest[0], rest[1], rest[2]);
   }
 
-  requestSession(session, method, params = [], timeoutMs = this.defaultTimeoutMs, { signal, onProgress } = {}) {
+  requestSession(session, method, params = [], timeoutMs = this.defaultTimeoutMs,
+    { signal, onProgress, cancelOnTimeout = false } = {}) {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (this.closed) {
       return Promise.reject(this.closedError());
@@ -406,28 +401,27 @@ export class StdioRpcClient {
     const key = String(id);
     let onAbort;
     const result = new Promise((resolve, reject) => {
+      const onWrite = (err) => {
+        if (err) this.retireSession(session, err);
+      };
+      const cancel = (reason, notify) => {
+        if (!session.pending.delete(key)) return;
+        clearTimeout(timer);
+        reject(reason);
+        if (!notify) return;
+        const frame = { jsonrpc: "2.0", method: "$/cancelRequest", params: { id } };
+        try {
+          session.child.stdin.write(`${JSON.stringify(frame)}\n`, onWrite);
+        } catch (err) {
+          this.retireSession(session, err);
+        }
+      };
       const timer = setTimeout(() => {
-        session.pending.delete(key);
-        reject(new Error(`${this.label} RPC timed out: ${method}`));
+        cancel(new Error(`${this.label} RPC timed out: ${method}`), cancelOnTimeout);
       }, timeoutMs);
       session.pending.set(key, { resolve, reject, timer, onProgress });
-
-      const onWrite = (err) => {
-        if (!err) return;
-        this.retireSession(session, err);
-      };
       if (signal) {
-        onAbort = () => {
-          if (!session.pending.delete(key)) return;
-          clearTimeout(timer);
-          reject(signal.reason);
-          const cancel = { jsonrpc: "2.0", method: "$/cancelRequest", params: { id } };
-          try {
-            session.child.stdin.write(`${JSON.stringify(cancel)}\n`, onWrite);
-          } catch (err) {
-            this.retireSession(session, err);
-          }
-        };
+        onAbort = () => cancel(signal.reason, true);
         signal.addEventListener("abort", onAbort, { once: true });
       }
       try {
@@ -443,6 +437,7 @@ export class StdioRpcClient {
 
   rejectSession(session, err, { startupError = err } = {}) {
     if (!session) return;
+    session.seed?.reject(err);
     if (session.startup) {
       const { reject } = session.startup;
       session.startup = null;
@@ -450,7 +445,6 @@ export class StdioRpcClient {
     }
     if (this.session === session) {
       this.session = null;
-      this.seedPromise = null;
       this.startPromise = null;
     }
     session.buffer = "";

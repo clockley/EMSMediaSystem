@@ -320,6 +320,69 @@ test("a failed main worker is stopped and cannot interfere with its replacement"
   children[1].emit("exit", 0);
 });
 
+test("worker exit drops queued host work and replies to already running host work", async () => {
+  const actions = [];
+  const messages = [];
+  const worker = Object.assign(new EventEmitter(), { postMessage: msg => messages.push(msg) });
+  let finish;
+  const client = createMainWorkerClient({
+    spawnWorker: () => worker,
+    onHostRequest(action) {
+      actions.push(action);
+      return new Promise(resolve => { finish = resolve; });
+    },
+  });
+  const pending = client.call("save");
+  worker.emit("message", { type: "host-request", hostRequestId: 1, action: "first" });
+  await new Promise(setImmediate);
+  worker.emit("message", { type: "host-request", hostRequestId: 2, action: "stale" });
+  worker.emit("exit", 1);
+  finish(true);
+  await assert.rejects(pending, /exited/);
+  await new Promise(setImmediate);
+  assert.deepEqual(actions, ["first"]);
+  assert.deepEqual(messages.map(msg => msg.action), ["save"]);
+});
+
+test("failed shutdown waits for the old worker to exit before dispatching more writes", async () => {
+  const children = [];
+  const client = createMainWorkerClient({ spawnWorker() {
+    const child = Object.assign(new EventEmitter(), {
+      kill() {},
+      postMessage({ action, id }) {
+        if (action === "shutdown") throw new Error("broken IPC");
+        this.emit("message", { id, result: action });
+      },
+    });
+    children.push(child);
+    return child;
+  } });
+  await client.call("first");
+  await client.close();
+  const next = client.call("second");
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  children[0].emit("exit", 1);
+  assert.equal(await next, "second");
+  children[1].emit("exit", 0);
+});
+
+test("a failed progress listener cannot interrupt worker responses", async t => {
+  const report = t.mock.method(console, "error", () => {});
+  const worker = Object.assign(new EventEmitter(), { postMessage(msg) { this.id = msg.id; } });
+  const client = createMainWorkerClient({ spawnWorker: () => worker });
+  const pending = client.call("save", {}, { onProgress(step) {
+    if (step === 1) throw new Error("closed");
+    return Promise.reject(new Error("closed"));
+  } });
+  for (const progress of [1, 2]) worker.emit("message", { id: worker.id, type: "progress", progress });
+  worker.emit("message", { id: worker.id, result: "saved" });
+  assert.equal(await pending, "saved");
+  await new Promise(setImmediate);
+  assert.equal(report.mock.callCount(), 2);
+  worker.emit("exit", 0);
+});
+
 test("a failed worker that ignores termination is force-killed before its replacement starts", async t => {
   const { spawn } = await import("node:child_process");
   const spawned = [];

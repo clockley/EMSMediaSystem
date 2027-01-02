@@ -319,10 +319,12 @@ test("lower-third-only text cues initialize stage notes and clear stale slide no
   assert.match(queueSync, /slideNotes: ""/);
   assert.match(queueSync, /notes: liveScheduleItemStageNotes\(item\)/);
 
-  const lowerThirdOnlySyncs = playback.match(
+  const cueStartup = playback.slice(playback.indexOf("async function playCurrentQueueItem("),
+    playback.indexOf("async function advanceQueueAfterMediaWindowClosed("));
+  const lowerThirdOnlySyncs = cueStartup.match(
     /if \(!audienceStarted && lowerThirdStarted\) \{\s*void syncStageContentFromQueueItem\(item\)/g,
   ) || [];
-  assert.equal(lowerThirdOnlySyncs.length, 4, "Scripture and song takes both initialize stage content");
+  assert.equal(lowerThirdOnlySyncs.length, 2, "Scripture and song takes both initialize stage content");
   assert.match(
     bible,
     /if \(!audienceStarted && lowerThirdStarted\) \{\s*void syncStageContentFromQueueItem\(transientEntry\)/,

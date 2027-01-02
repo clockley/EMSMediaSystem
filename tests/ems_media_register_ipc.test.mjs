@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import { MediaLibraryRpcClient } from "../src/main-process/media-library-rpc-client.mjs";
 import { isEmsMediaUrl } from "../src/shared/ems-media-url.mjs";
+import { isRemoteMediaPath, isVirtualMediaPath } from "../src/shared/app-media-utils.mjs";
 
 const mainSource = await readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8");
 
@@ -37,39 +38,44 @@ test("media IPC resolves URLs and sends whole batches directly to the shared ser
   });
   await writeFile(clip, "hello");
   const context = vm.createContext({
-    AbortController, fileURLToPath, isEmsMediaUrl, mediaLibrary,
+    AbortController, fileURLToPath, isEmsMediaUrl, isRemoteMediaPath, isVirtualMediaPath, mediaLibrary,
     emsMediaPathRegistry: { pathForUrl: value => value === token ? clip : null },
   });
-  for (const name of ["localFileSystemPathFromMediaPath", "isRemoteMediaPath", "handleCheckMediaPathsExist",
+  for (const name of ["localFileSystemPathFromMediaPath", "handleCheckMediaPathsExist",
     "mediaCheckPath", "handleComputeMediaBaselines", "handlePreflightCheckMedia", "handleRelinkMissingMedia"]) {
     const source = mainSource.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`));
     vm.runInContext(source[0], context);
   }
   const requests = t.mock.method(mediaLibrary, "requestSession");
-  const remote = ["https://example.com/live", "HTTP:stream", "mpd:live", "m3u8:list", "blob:clip"];
+  const nonFiles = [
+    "deck://intro/page", "  SONG://id ", "bible://1", "https://example.com/live", "HTTP:stream", "mpd:live", "m3u8:list", "blob:clip",
+    "rtsp://host/live", "rtmp://host/live", "  RTSP://host/live  ", "  https://host/live  ",
+  ];
   const invalid = [null, 123, "", " ", "file:///%ZZ", urls[2]];
   const checkPaths = async paths => structuredClone(await context.handleCheckMediaPathsExist(null, paths));
   assert.deepEqual(await checkPaths(null), []);
-  assert.deepEqual(await checkPaths([...remote, ...invalid]), [
-    ...remote.map(path => ({ path, exists: true })),
+  assert.deepEqual(await checkPaths([...nonFiles, ...invalid]), [
+    ...nonFiles.map(path => ({ path, exists: true })),
     ...invalid.map(path => ({ path, exists: false })),
   ]);
   assert.equal(requests.mock.callCount(), 0);
   const missing = path.join(root, "gone.mp4");
-  const paths = [token, missing, urls[1], root, remote[0], null, clip, missing, urls[2], `  ${clip}  `];
+  const paths = [token, missing, urls[1], root, nonFiles[0], null, clip, missing, urls[2], `  ${clip}  `];
   assert.deepEqual(await checkPaths(paths), paths.map((path, i) => ({
     path, exists: [0, 2, 4, 6, 9].includes(i),
   })));
   assert.deepEqual(structuredClone(requests.mock.calls[0].arguments[2]), [{ paths: [clip, missing, root] }]);
-  const baselines = await context.handleComputeMediaBaselines(null, urls);
-  assert.deepEqual(baselines.map(item => item.path), urls);
+  const batch = [...urls, ...nonFiles];
+  const baselines = await context.handleComputeMediaBaselines(null, batch);
+  assert.deepEqual(baselines.map(item => item.path), batch);
   assert.equal(baselines[0].baseline.fileHash, "9555e8555c62dcfd");
   assert.deepEqual(baselines[1].baseline, baselines[0].baseline);
-  assert.equal(baselines[2].baseline, null);
-  const checks = await context.handlePreflightCheckMedia(null, urls.map(path => ({
+  assert.ok(baselines.slice(2).every(item => item.baseline === null));
+  const checks = await context.handlePreflightCheckMedia(null, batch.map(path => ({
     path, ...baselines[0].baseline, modifiedTime: "drift", resolvedFsPath: clip,
   })));
-  assert.deepEqual(checks.map(item => item.status), ["ok", "ok", "missing"]);
+  assert.deepEqual(checks.map(item => item.status), ["ok", "ok", "missing", ...nonFiles.map(() => "ok")]);
+  assert.deepEqual(checks.map(item => item.path), batch);
   const sender = new EventEmitter();
   const result = await context.handleRelinkMissingMedia({ sender }, {
     searchRoot: root, missingItems: [{ index: 1, name: path.basename(clip), ...baselines[0].baseline }],
@@ -88,7 +94,7 @@ test("autosave recovery batches extracted media and retains its slot if the serv
   const saves = [];
   const check = t.mock.fn(async () => [true, true]);
   const context = vm.createContext({
-    fileURLToPath, isEmsMediaUrl, path,
+    fileURLToPath, isEmsMediaUrl, isRemoteMediaPath, isVirtualMediaPath, path,
     mediaLibrary: { checkMediaPathsExist: check },
     autosaveProjectPathFromSettings: () => "recovery.emproj",
     loadEmprojSnapshotOffThread: async () => snapshot,
@@ -96,7 +102,7 @@ test("autosave recovery batches extracted media and retains its slot if the serv
     AUTOSAVE_PROJECT_PATH_KEY: "recovery",
     writeSettings: async data => saves.push(data.recovery),
   });
-  for (const name of ["localFileSystemPathFromMediaPath", "isRemoteMediaPath", "isVirtualMediaPath",
+  for (const name of ["localFileSystemPathFromMediaPath",
     "autosaveSnapshotHasMissingExtractedMedia", "isMissingArchiveMemberError", "loadAutosaveProjectSnapshotFromSettings"]) {
     const source = mainSource.match(new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`));
     vm.runInContext(source[0], context);

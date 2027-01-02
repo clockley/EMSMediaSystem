@@ -416,7 +416,7 @@ test("loadPptxPreview reuses an open deck even when resolvedPath is omitted", as
 });
 
 test("selecting a new cue cancels an opening deck before resolving the new path", async () => {
-  const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const renderer = await readFile(new URL("../src/control-window/app-preview-playback.mjs", import.meta.url), "utf8");
   const opening = new AbortController();
   const context = vm.createContext({
     previewLoadToken: 1, pptxPreviewRequestToken: 3, pptxPlayback: null,

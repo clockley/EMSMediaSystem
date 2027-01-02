@@ -11,105 +11,69 @@ the Free Software Foundation, either version 3 of the License, or
  * Preview stack surfaces, video posters, empty-state, and restore-to-live helpers.
  */
 
+import { isImagePreviewCueActive, restoreCountdownForLiveMedia } from "../shared/app-countdown.mjs";
+import { isFileBackedMediaPath, pathToMediaUrl } from "../shared/app-media-utils.mjs";
+import { isSavedPptxSlideIndex } from "../shared/app-pptx-utils.mjs";
+import { resetPreviewWarningState } from "../shared/app-toasts.mjs";
+import { loadBibleEntryIntoEditor, resolvedBibleEntryForItem } from "./app-bible-workspace.mjs";
+import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
 import {
-  MEDIAPLAYER,
-  PREVIEW_SURFACE_BIBLE,
-  PREVIEW_SURFACE_CUE_AUDIO,
-  PREVIEW_SURFACE_CUE_IMAGE,
-  PREVIEW_SURFACE_CUE_VIDEO,
-  PREVIEW_SURFACE_LIVE,
-  PREVIEW_SURFACE_PPTX,
-  PREVIEW_SURFACE_SLIDES,
-  PREVIEW_SURFACE_SONGS,
-  activePreviewResolvedMediaFile,
-  activeResolvedMediaFile,
-  audioOnlyFile,
-  clearVideoPreviewCueOverlay,
-  commitActiveCueVolume,
-  cueVolumeDirty,
-  currentMode,
-  currentQueueIndex,
-  getLivePptxSlideFromMediaWindow,
-  handleImageDisplay,
-  handleMediaPlayback,
-  hideBibleWorkspace,
-  hidePptxPreview,
-  hideSlidesWorkspace,
-  hideSongsWorkspace,
-  invoke,
-  isAudioPreviewCueActive,
-  isCurrentPreviewLoad,
-  isFileBackedMediaPath,
-  isImagePreviewCueActive,
-  isNetworkStreamSource,
-  isPptxPreviewVisible,
-  isPreviewWorkspaceOverlayVisible,
-  isQueueItemBible,
-  isQueueItemDeck,
-  isQueueItemImage,
-  isQueueItemPptx,
-  isQueueItemSong,
-  isQueueItemVideo,
-  isSavedPptxSlideIndex,
-  isVideoPreviewCueActive,
-  liveAudio,
-  liveAudioQueueIndex,
-  loadBibleEntryIntoEditor,
-  loadDeckQueueItemIntoWorkspace,
-  loadPptxPreview,
-  loadQueueItemIntoControlWindow,
-  loadSongItemIntoWorkspace,
-  localTimeStampUpdateIsRunning,
-  mediaElementComparableSource,
-  mediaFile,
-  mediaPlayerInputState,
-  mediaQueue,
-  networkPreviewCueLiveEdge,
-  networkPreviewMirrorLiveEdge,
-  networkPreviewMirrorSource,
-  networkPreviewRepresentsMediaFile,
-  nextPreviewLoadToken,
-  normalizeMediaPathForCompare,
-  openMediaFilesDialog,
-  pathToMediaUrl,
-  pendingCueVolume,
-  playingMediaAudioOnly,
-  pptxStartSlideForItem,
-  prePathname,
-  previewCueIndex,
-  previewLoadToken,
-  queueItemCueStartTime,
-  queueItemForPath,
-  queueItemMediaCacheBust,
+  queueItemMediaCacheBust, resolveQueueItemMediaPath, syncMediaLoopState,
+} from "./app-media-loop.mjs";
+import {
+  handleImageDisplay, handleMediaPlayback, refreshPreviewControlsForCurrentMedia,
+  setMediaCountdownOverlayVisible, setMediaCountdownText, stopLiveAudioPresentation,
+  syncPlayPauseIconToControlMedia, syncPreviewAudioTrackState,
+} from "./app-media-runtime.mjs";
+import {
+  networkPreviewRepresentsMediaFile, resetNetworkPreviewStatus, stopNetworkPreviewRtcCapture,
+} from "./app-network-preview.mjs";
+import {
+  openMediaFilesDialog, selectNavigationForQueueItem, syncGtkSliderToCueState,
+} from "./app-operator-chrome.mjs";
+import {
+  clearVideoPreviewCueOverlay, isAudioPreviewCueActive, isVideoPreviewCueActive,
+  loadQueueItemIntoControlWindow, stopPreviewAudioCue, updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import {
+  getLivePptxSlideFromMediaWindow, hidePptxPreview, isPptxPreviewVisible, loadPptxPreview,
+  pptxStartSlideForItem, restoreNonPptxPreviewSurface,
+} from "./app-preview-controller.mjs";
+import {
+  isCurrentPreviewLoad, mediaElementComparableSource, nextPreviewLoadToken,
   refreshLiveAudioControls,
-  refreshPreviewControlsForCurrentMedia,
-  renderQueue,
-  resetNetworkPreviewStatus,
-  resetPreviewWarningState,
-  resolveQueueItemMediaPath,
-  resolvedBibleEntryForItem,
-  restoreCountdownForLiveMedia,
-  restoreNonPptxPreviewSurface,
-  selectNavigationForQueueItem,
-  setMediaCountdownOverlayVisible,
-  setMediaCountdownText,
-  setSharedRendererState,
-  showBibleWorkspace,
-  showSlidesWorkspace,
+} from "./app-preview-playback.mjs";
+import {
+  isQueueItemBible, isQueueItemDeck, isQueueItemImage, isQueueItemPptx, isQueueItemSong,
+  isQueueItemVideo, normalizeMediaPathForCompare,
+} from "./app-queue-items.mjs";
+import {
+  commitActiveCueVolume, queueItemCueStartTime, queueItemForPath, updateQueueFileLabel,
+} from "./app-queue-playback.mjs";
+import { invoke } from "./app-renderer-bridge.mjs";
+import {
+  activePreviewResolvedMediaFile, activeResolvedMediaFile, currentMode, currentQueueIndex,
+  liveAudio, liveAudioQueueIndex, mediaFile, MEDIAPLAYER, mediaPlayerInputState, mediaQueue,
+  previewCueIndex, setSharedRendererState, video,
+} from "./app-renderer-state.mjs";
+import { renderQueue } from "./app-schedule-controller.mjs";
+import {
+  loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,
+} from "./app-song-slides-workspace.mjs";
+import {
+  hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace,
+  isPreviewWorkspaceOverlayVisible, showBibleWorkspace, showSlidesWorkspace,
   showSongsWorkspace,
-  startTime,
-  stopLiveAudioPresentation,
-  stopNetworkPreviewRtcCapture,
-  stopPreviewAudioCue,
-  syncGtkSliderToCueState,
-  syncMediaLoopState,
-  syncPlayPauseIconToControlMedia,
-  syncPreviewAudioTrackState,
-  targetTime,
-  updatePreviewCueUI,
-  updateQueueFileLabel,
-  video,
-} from "./app-renderer.mjs";
+} from "./app-workspace-shell.mjs";
+
+const PREVIEW_SURFACE_LIVE = "live";
+const PREVIEW_SURFACE_CUE_VIDEO = "cue-video";
+const PREVIEW_SURFACE_CUE_IMAGE = "cue-image";
+const PREVIEW_SURFACE_CUE_AUDIO = "cue-audio";
+const PREVIEW_SURFACE_PPTX = "pptx";
+const PREVIEW_SURFACE_BIBLE = "bible";
+const PREVIEW_SURFACE_SONGS = "songs";
+const PREVIEW_SURFACE_SLIDES = "slides";
 
 const videoPosterRequestIds = new WeakMap();
 
@@ -741,6 +705,8 @@ async function restorePreviewToLiveOutput(index) {
 }
 
 export {
+  PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_VIDEO,
+  PREVIEW_SURFACE_LIVE, PREVIEW_SURFACE_PPTX, PREVIEW_SURFACE_SLIDES, PREVIEW_SURFACE_SONGS,
   applyVideoPoster,
   beginSchedulePreviewChange,
   cancelSchedulePreviewChange,

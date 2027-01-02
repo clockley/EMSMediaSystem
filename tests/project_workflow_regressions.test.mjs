@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
-import { queueBasename } from "../src/shared/app-media-utils.mjs";
+import { bibleQueuePath, queueBasename } from "../src/shared/app-media-utils.mjs";
+import * as scriptureRender from "../src/shared/app-bible-scripture-render.mjs";
+import { overridesFromProjectScriptureText, scriptureCueStyle } from "../src/shared/project-scripture.mjs";
 
 const source = await readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8");
+const queueSource = await readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8");
 
 function slice(first, next) {
   const start = source.indexOf(first);
@@ -14,8 +17,10 @@ function slice(first, next) {
 }
 
 function sessionHarness() {
-  const importedNames = source.slice(source.indexOf("import {"), source.indexOf('} from "./app-renderer.mjs"'))
-    .match(/^  (\w+),?$/gm).map(name => name.trim().replace(",", ""));
+  const importedNames = [...source.matchAll(/import\s*\{([^}]+)\}\s*from/g)]
+    .flatMap(([, names]) => names.split(","))
+    .map(name => name.trim().split(/\s+as\s+/).at(-1))
+    .filter(Boolean);
   const context = Object.fromEntries(importedNames.map(name => [name, () => {}]));
   const calls = [];
   const header = { textContent: "old.emproj" };
@@ -28,6 +33,8 @@ function sessionHarness() {
     currentMode: 0, MEDIAPLAYER: 1, currentQueueIndex: -1, previewCueIndex: -1,
     projectBackgroundAudio: null, projectScriptureOverrides: {}, bibleDesignerState: {},
     bibleStyleDirtyState: {}, stageContentCache: {}, projectStageConfig: {},
+    selectedQueueItems: new Set(), selectedQueueAnchorIndex: -1,
+    queueIndexInRange: index => index >= 0 && index < context.mediaQueue.length,
     projectThemeDefaults: { old: true }, appliedPresentationTheme: { id: "old-theme" },
     hold: { logoPath: "/old-logo.png" }, live: false,
     queueBasename,
@@ -35,9 +42,9 @@ function sessionHarness() {
     queueClearBlockedByLivePresentation: () => context.live,
     isActiveMediaWindow: () => false, isLocalAppWindowPresentationActive: () => false,
     bibleLowerThirdOutputActive: false, activeLowerThirdContentType: null,
-    projectGuidFromState: state => state.projectGuid || "incoming-guid",
+    projectGuidFromSnapshot: state => state.projectGuid || "incoming-guid",
     generateProjectGuid: () => "new-guid", normalizeProjectGuid: value => value,
-    ensureProjectQueueIdentityAndGroups() {}, clearBackgroundAudio() {},
+    ensureProjectQueueIdentityAndGroups() {}, clearBackgroundAudio() {}, restoreOperatingMode() {},
     overridesFromProjectScriptureText: () => ({}), resolvedBibleStyleDefaults: () => ({}),
     prewarmScheduleMediaPaths: async () => [], pinQueueMediaSources: async () => false,
     resetStageContentForProjectChange: async () => {},
@@ -66,6 +73,8 @@ function sessionHarness() {
     navigator: { platform: "Linux" },
   });
   vm.createContext(context);
+  vm.runInContext(queueSource.slice(queueSource.indexOf("function setSelectedQueueAnchor("),
+    queueSource.indexOf("function insertQueueEntriesAfterSelection(")), context);
   vm.runInContext([
     slice("function restoredQueueMediaType(", "function liveSourceSnapshotFields("),
     slice("function queueItemFingerprintSnapshotFields(", "function ensureProjectQueueItemId("),
@@ -348,12 +357,72 @@ test("Save As to the same destination preserves identity and creation time", asy
   assert.equal(context.currentProjectCreated, "old-created");
 });
 
+test("detached Scripture cues inherit only the incoming project's defaults, even before commit", async () => {
+  const { context } = sessionHarness();
+  const workspace = await readFile(new URL("../src/control-window/app-bible-workspace.mjs", import.meta.url), "utf8");
+  Object.assign(context, {
+    ...scriptureRender, scriptureCueStyle, overridesFromProjectScriptureText, bibleQueuePath,
+    bibleVersionValue: value => value, normalizeScriptureReference: value => value,
+    lowerThirdPreferenceChromaKeyColor: "#00ff00", scheduleNoteFields: () => ({}),
+    projectScriptureOverrides: { lowerThirdBarBackgroundPath: "/old.png", lowerThirdFontSize: 54 },
+    bibleDesignerState: { fontFamilyOverride: true, lowerThirdFontFamilyOverride: true },
+    bibleStyleDirtyState: { lowerThirdFontFamily: true, lowerThirdBarBackgroundPath: true },
+  });
+  vm.runInContext(workspace.slice(workspace.indexOf("function resolvedBibleStyleDefaults("),
+    workspace.indexOf("function hydrateBibleEntryStyle(")) +
+    workspace.slice(workspace.indexOf("function clearBibleStyleDirtyState("),
+      workspace.indexOf("async function applyBibleStyleToCurrentText(")), context);
+  const state = {
+    projectScriptureText: { presentation: { lowerThirdBarBackgroundPath: "/new.png", lowerThirdFontSize: 42 } },
+    mediaQueue: [{}, { lowerThirdBarBackgroundPath: "", autoSplit: false }].map(bible => ({
+      type: "bible", bible: { reference: "John 3:16", ...bible },
+    })),
+  };
+  let prepared;
+  context.prewarmScheduleMediaPaths = queue => { prepared = queue; };
+  await assert.rejects(context.applyProjectStateSnapshot(state, {
+    skipStagingCleanup: true, commitOpen: async () => { throw new Error("rejected"); },
+  }), /rejected/);
+  assert.equal(context.projectScriptureOverrides.lowerThirdBarBackgroundPath, "/old.png");
+  assert.equal(context.bibleStyleDirtyState.lowerThirdFontFamily, true);
+  assert.equal(prepared[0].bible.lowerThirdBarBackgroundPath, "/new.png");
+  assert.equal(await context.applyProjectStateSnapshot(state, { skipStagingCleanup: true }), true);
+  const [inherited, explicit] = context.mediaQueue;
+  assert.equal(inherited.bible.lowerThirdFontSize, 42);
+  assert.equal(inherited.bible.lowerThirdBarBackgroundPath, "/new.png");
+  assert.equal(explicit.bible.lowerThirdBarBackgroundPath, "");
+  assert.equal(explicit.bible.autoSplit, false);
+  assert.equal(context.bibleDesignerState.fontFamilyOverride, false);
+  assert.equal(context.bibleDesignerState.lowerThirdFontFamilyOverride, false);
+  assert.ok(Object.values(context.bibleStyleDirtyState).every(flag => !flag));
+});
+
+test("the project path and queue change together while main-process activation is pending", async () => {
+  const { context } = sessionHarness();
+  const activation = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  context.invoke = channel => {
+    assert.equal(channel, "set-active-project-path");
+    entered.resolve();
+    return activation.promise;
+  };
+  const applying = context.applyProjectStateSnapshot({
+    projectPath: "/projects/incoming.emproj", mediaQueue: [],
+  }, { skipStagingCleanup: true });
+  await entered.promise;
+  assert.equal(context.currentProjectPath, "/projects/incoming.emproj");
+  assert.equal(context.mediaQueue.length, 0);
+  activation.resolve();
+  assert.equal(await applying, true);
+});
+
 test("autosave restores the separate preview cue while retaining the current selection", async () => {
   const { context } = sessionHarness();
   const previews = [];
   Object.assign(context, {
     currentMode: context.MEDIAPLAYER,
-    queueIndexInRange: index => index >= 0 && index < context.mediaQueue.length,
+    queueSelectionRangeAnchorIndex: 0, queueInsertionSelectionExplicit: true,
+    manualBoundaryPauseIndex: 1, pendingCueVolume: 0.3, cueVolumeDirty: true,
     isScheduleItemCurrentlyPlayable: () => true,
     scheduleNoteFields: () => ({}),
     loadQueueItemIntoPreviewCue: async index => previews.push(index),
@@ -368,6 +437,11 @@ test("autosave restores the separate preview cue while retaining the current sel
   assert.equal(context.currentQueueIndex, 1);
   assert.equal(context.previewCueIndex, 2);
   assert.equal(context.selectedQueueAnchorIndex, 2);
+  assert.equal(context.queueSelectionRangeAnchorIndex, 2);
+  assert.equal(context.queueInsertionSelectionExplicit, false);
+  assert.equal(context.manualBoundaryPauseIndex, -1);
+  assert.equal(context.pendingCueVolume, null);
+  assert.equal(context.cueVolumeDirty, false);
   assert.deepEqual(previews, [2]);
   assert.equal(await context.applyProjectStateSnapshot({ mediaQueue: [] }, { skipStagingCleanup: true }), true);
   assert.deepEqual(previews, [2, "empty"]);

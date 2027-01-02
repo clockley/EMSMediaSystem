@@ -1,3 +1,25 @@
+import { isBiblePath, isSongPath } from "../shared/app-media-utils.mjs";
+import {
+  generateDyneTabShellHTML, generateMediaFormHTML, generateStreamsPanelHTML, PREVIEW_STASH_ID,
+  TAB_PANEL_MEDIA_ID, TAB_PANEL_STREAMS_ID,
+} from "../shared/app-ui-templates.mjs";
+import { LocalVideoRelay } from "../shared/local-video-relay.mjs";
+import { createStagePreviewSnapshot } from "../shared/stage-preview-snapshot.mjs";
+import { currentAlertsSnapshot, populateStageDisplaySelect } from "./app-live-outputs.mjs";
+import { isLiveStream } from "./app-media-runtime.mjs";
+import {
+  ensureNetworkItemDialog, networkPreviewUsesRendererCapture, syncNetworkPreviewMirrorCapture,
+} from "./app-network-preview.mjs";
+import {
+  handleVolumeChange, populateDisplaySelect, reportDisplayConflicts,
+} from "./app-operator-chrome.mjs";
+import { disableNativeVideoControls } from "./app-preview-playback.mjs";
+import { invoke, on, send } from "./app-renderer-bridge.mjs";
+import {
+  activeLiveStream, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow,
+  lastLowerThirdBibleTextMessage, latestOutputStatus, mediaFile, MEDIAPLAYER, STREAMPLAYER,
+} from "./app-renderer-state.mjs";
+
 const presentationPreviewSnapshots = new WeakMap();
 
 function getOrCreatePreviewStash() {
@@ -1323,43 +1345,6 @@ export {
   syncStageRendererPreviewCapture,
   syncStreamRendererPreviewCapture,
 };
-/* Confidence-monitor, preview mounting, and renderer-capture lifecycle. */
-
-import { LocalVideoRelay } from "../shared/local-video-relay.mjs";
-import { createStagePreviewSnapshot } from "../shared/stage-preview-snapshot.mjs";
-import {
-  MEDIAPLAYER,
-  PREVIEW_STASH_ID,
-  STREAMPLAYER,
-  TAB_PANEL_MEDIA_ID,
-  TAB_PANEL_STREAMS_ID,
-  activeLiveStream,
-  bibleLowerThirdOutputActive,
-  currentAlertsSnapshot,
-  currentMode,
-  disableNativeVideoControls,
-  ensureNetworkItemDialog,
-  generateDyneTabShellHTML,
-  generateMediaFormHTML,
-  generateStreamsPanelHTML,
-  handleVolumeChange,
-  invoke,
-  isActiveMediaWindow,
-  isBiblePath,
-  isLiveStream,
-  isSongPath,
-  lastLowerThirdBibleTextMessage,
-  latestOutputStatus,
-  mediaFile,
-  networkPreviewUsesRendererCapture,
-  on,
-  populateDisplaySelect,
-  populateStageDisplaySelect,
-  reportDisplayConflicts,
-  send,
-  syncNetworkPreviewMirrorCapture,
-  video,
-} from "./app-renderer.mjs";
 
 let streamRendererPreviewStream = null;
 let streamRendererPreviewStartPromise = null;

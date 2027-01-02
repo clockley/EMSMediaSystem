@@ -208,3 +208,21 @@ test("cancelling relink during startup leaves the shared library initialization 
   assert.deepEqual(await snapshot, { revision: 7 });
   assert.deepEqual(frames.map(frame => frame.method), ["library.ready"]);
 });
+
+test("a relink timeout cancels only that scan on the shared service", async t => {
+  const client = new MediaLibraryRpcClient();
+  t.after(() => client.close());
+  const frames = [];
+  client.child = { stdin: { write: data => frames.push(JSON.parse(data)) }, kill() {} };
+  const request = client.requestSession.bind(client);
+  t.mock.method(client, "requestSession", (session, method, params, timeout, options) =>
+    request(session, method, params, method === "media.relink" ? 5 : timeout, options));
+  const pending = client.request("watch.ready", [], 1000);
+  await assert.rejects(client.findRelinkMatches({ searchRoot: "/tmp", missingItems: [] }), /timed out/);
+  const [watch, scan, cancel] = frames;
+  client.handleData(JSON.stringify({ id: scan.id, result: "late" }) + "\n");
+  client.handleData(JSON.stringify({ id: watch.id, result: "ready" }) + "\n");
+  assert.equal(await pending, "ready");
+  assert.deepEqual(cancel, { jsonrpc: "2.0", method: "$/cancelRequest", params: { id: scan.id } });
+  assert.equal(client.pending.size, 0);
+});

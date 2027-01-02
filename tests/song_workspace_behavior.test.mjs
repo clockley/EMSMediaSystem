@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { mock, test } from "node:test";
 import vm from "node:vm";
 import { createLatestRequestGate } from "../src/shared/async-operation-ownership.mjs";
+import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 import * as songUtils from "../src/shared/app-song-utils.mjs";
 import * as slideUtils from "../src/shared/app-slide-utils.mjs";
 import { slideTransitionOverrideSnapshot } from "../src/shared/app-media-utils.mjs";
@@ -77,7 +78,7 @@ function harness() {
     currentSongSectionId: null, currentSongSequenceEntryId: null, currentSongSlideId: null,
     currentSongQueueItem: null, currentSongThemeEditingContext: null,
     songLyricsEditor: null, songLyricsEditorOriginal: null, songLyricsEditorQueueItem: null,
-    songEditorSections: [], songEditorActiveIndex: 0, songEditorRevision: 0, scheduledSongOutputRevision: 0,
+    songEditorSections: [], songEditorActiveIndex: 0, songEditorRevision: 0, songOutputRevision: 0,
     songEditorLibrarySaveInFlight: false, songEditorInitialFolderId: null, songLowerThirdState: { sourceKey: "" }, mediaQueue: [],
     songEditorOpenGate: createLatestRequestGate(), songEditorSaveGate: createLatestRequestGate(),
     songWorkspaceLoadGate: createLatestRequestGate(), songLibraryIntentGate: createLatestRequestGate(),
@@ -117,6 +118,26 @@ function harness() {
   context.loadSongIntoWorkspace = mock.fn(context.loadSongIntoWorkspace);
   return { context, elements, library };
 }
+
+test("Stop during the library membership check keeps the current song and editor", async () => {
+  const { context: c, library } = harness();
+  vm.runInContext(["showSongFromLibraryNow", "performShowLibrarySongNow"].map(functionSource).join("\n"), c);
+  c.audiencePlaybackCoordinator = new PlaybackTransitionCoordinator();
+  const original = c.currentWorkspaceSong = savedSong("original");
+  const editor = c.songLyricsEditor = { dispose: mock.fn() };
+  library.set("next", savedSong("next"));
+  const checking = deferred();
+  const membership = deferred();
+  c.checkIfSongInLibrary = () => { checking.resolve(); return membership.promise; };
+  const pending = c.showSongFromLibraryNow({ id: "next" });
+  await checking.promise;
+  c.audiencePlaybackCoordinator.cancel();
+  membership.resolve(true);
+  assert.equal(await pending, false);
+  assert.equal(c.currentWorkspaceSong, original);
+  assert.equal(editor.dispose.mock.callCount(), 0);
+  assert.equal(c.songLyricsEditor, editor);
+});
 
 test("saved library and schedule backgrounds survive live theme resolution", () => {
   const { context: c } = harness();

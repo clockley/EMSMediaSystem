@@ -128,26 +128,47 @@ test("audience replacements serialize close and creation, and recover after a fa
   const state = vm.createContext({
     path, derivedSrcDir: "/derived/src", mediaPresentationSession: {}, appPageUrl,
     mediaWindow: new Window(), mediaWindowCreatePromise: null, BrowserWindow: Window,
+    suppressNextMediaClosedNotification: false, audienceWindowPlaybackId: "",
     win: null, audienceLayerCommands: new Map(), outputLayerRevisions: new Map(),
     audienceContentKind: "none", randomUUID: () => "session", hasActiveAlerts: () => false,
     resolveDisplaySelection: value => value ? { display: {}, value } : null,
     fullscreenWindowBoundsForDisplay: () => ({}), measurePerformance: (_label, action) => action(),
-    additionalArgumentValue() {}, waitForAudienceOutputBootstrap: () => ({ promise: Promise.resolve(), cancel() {} }),
+    waitForAudienceOutputBootstrap: () => ({ promise: Promise.resolve(), cancel() {} }),
     configureAudiencePeek() {}, applyMediaWindowPresentationMode() {}, installTimeRemainingMessagePort() {}, publishOutputStatus() {},
     stopMediaPlaybackPowerHint() {}, settings: { set: async () => {} },
   });
+  vm.runInContext(source.match(/^function additionalArgumentValue\([\s\S]*?^}/m)[0], state);
   vm.runInContext(source.match(/^async function handleCreateMediaWindow\([\s\S]*?^}/m)[0], state);
   assert.equal(await state.handleCreateMediaWindow(null, {}, ""), null);
   assert.equal(windows[0].closing, undefined);
   const failed = state.handleCreateMediaWindow(null, {}, "display");
   const fresh = state.handleCreateMediaWindow(null, {}, "display");
   const overlay = state.handleCreateMediaWindow(null, { webPreferences: { additionalArguments: ["__alertOverlayOnly=true"] } }, "display");
-  const last = state.handleCreateMediaWindow(null, {}, "display");
+  const last = state.handleCreateMediaWindow(null, {
+    webPreferences: { additionalArguments: ["__audience-playback=last"] },
+  }, "display");
   await assert.rejects(failed, /load failed/);
   assert.equal(await fresh, 3);
   assert.equal(await overlay, 3);
   assert.equal(await last, 4);
+  assert.equal(state.audienceWindowPlaybackId, "last");
   assert.deepEqual(windows.filter(win => !win.destroyed).map(win => win.id), [4]);
+
+  Object.assign(state, {
+    assertControlSender() {}, sendOutputLayer() {}, youtubeLiveSessions: new Map(),
+  });
+  vm.runInContext(source.match(/^async function handleDiscardMediaWindowNow\([\s\S]*?^}/m)[0], state);
+  const target = { expectedWindowId: 4, expectedPlaybackId: "last" };
+  for (const obsolete of [undefined, { ...target, expectedWindowId: 3 }, { ...target, expectedPlaybackId: "old" }]) {
+    assert.equal(await state.handleDiscardMediaWindowNow(null, obsolete), false);
+    assert.equal(windows[3].closing, undefined);
+    assert.equal(state.youtubeLiveSessions.size, 0);
+  }
+  const discard = state.handleDiscardMediaWindowNow(null, target);
+  const replacement = state.handleCreateMediaWindow(null, {}, "display");
+  assert.equal(await discard, true);
+  assert.equal(await replacement, 5);
+  assert.deepEqual(windows.filter(win => !win.destroyed).map(win => win.id), [5]);
 });
 
 for (const handler of ["handleCreateMediaWindow", "handleCreateLowerThirdWindow"]) {

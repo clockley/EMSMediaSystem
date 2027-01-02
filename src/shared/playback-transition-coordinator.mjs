@@ -18,6 +18,37 @@ class PlaybackTransitionCoordinator {
 
   #requestRevision = 0;
 
+  #outputRevision = 0;
+
+  // A window survives in-place switches. A Stop can also outlive the window
+  // it closed, so remember both the physical window and the operator request.
+  #windowId = null;
+
+  #lastClosedWindowId = null;
+
+  #stopRevision = null;
+
+  bindWindow(windowId) {
+    this.#windowId = windowId;
+    this.#stopRevision = null;
+  }
+
+  claimWindowClose(windowId = this.#windowId) {
+    // A missing-window reply may complete the close before its event arrives.
+    if (this.#windowId !== null && windowId !== this.#windowId) return "unrelated";
+    if (windowId !== null && windowId === this.#lastClosedWindowId) return "unrelated";
+    this.#lastClosedWindowId = windowId;
+    const superseded = this.#stopRevision !== null && this.#stopRevision !== this.#requestRevision;
+    this.#windowId = null;
+    this.#stopRevision = null;
+    this.deactivatePlayback();
+    // A newer request may be awaiting a lookup or bootstrapping a new window.
+    // Only release the old window's committed identity in that case.
+    if (superseded) return "superseded";
+    this.discardStagedPlayback();
+    return "current";
+  }
+
   beginTakeRequest() {
     const request = ++this.#requestRevision;
     return () => request === this.#requestRevision;
@@ -25,6 +56,55 @@ class PlaybackTransitionCoordinator {
 
   get requestRevision() {
     return this.#requestRevision;
+  }
+
+  // Stop still owns the live output if a subsequent Show Now fails during
+  // preparation. A queue transition, another Stop or a committed take wins.
+  beginStop() {
+    this.cancel();
+    this.#stopRevision = this.#requestRevision;
+    const generation = this.#generation;
+    const output = this.#outputRevision;
+    return () => generation === this.#generation && output === this.#outputRevision;
+  }
+
+  #lastShowNow = null;
+
+  // Coalesce a double-click only while it still targets the latest take.
+  // A different slide, a queue take or Stop must allow an immediate retry.
+  async runShowNow(target, operation) {
+    const last = this.#lastShowNow;
+    if (
+      last?.isCurrent() && Date.now() < last.until &&
+      target.length === last.target.length &&
+      target.every((value, i) => value === last.target[i])
+    ) return false;
+
+    // An in-place switch may already have reached the audience. Keep its
+    // staged ID until another activation actually replaces it or Stop cancels it.
+    if (this.#transition && !this.#stagedPlaybackId) this.cancel();
+    const isCurrent = this.beginTakeRequest();
+    const request = { target, isCurrent, until: Infinity };
+    this.#lastShowNow = request;
+    let started = false;
+    try {
+      let audienceChanged = true;
+      started = await operation({
+        isCurrent,
+        preserveAudience: () => { audienceChanged = false; },
+      });
+      // In-place song changes can reuse the existing playback ID.
+      if (started && audienceChanged && isCurrent()) {
+        if (this.#transition) this.#abandonTransition();
+        this.#outputRevision++;
+      }
+      return isCurrent() && started;
+    } finally {
+      if (this.#lastShowNow === request) {
+        if (started && isCurrent()) request.until = Date.now() + 400;
+        else this.#lastShowNow = null;
+      }
+    }
   }
 
   #transition = null;
@@ -51,6 +131,14 @@ class PlaybackTransitionCoordinator {
 
   #activePlaybackId = "";
 
+  // Dispatch can change the renderer's ID before the acknowledgement returns.
+  // Cancelling the request cannot roll that physical change back.
+  #confirmedPlayback = false;
+
+  canReuseActivePlayback() {
+    return this.#confirmedPlayback && this.#stopRevision === null;
+  }
+
   #activePlaybackEndConsumed = false;
 
   // The audience renderer begins emitting playback state before the IPC call
@@ -58,6 +146,14 @@ class PlaybackTransitionCoordinator {
   // separate from the last committed playback so state from the new source is
   // accepted during activation without prematurely committing the transition.
   #stagedPlaybackId = "";
+
+  #activationWaiter = null;
+
+  waitForStagedPlayback() {
+    if (!this.#stagedPlaybackId) return null;
+    this.#activationWaiter ??= Promise.withResolvers();
+    return this.#activationWaiter.promise;
+  }
 
   begin(item, options = {}) {
     if (!item || typeof item !== "object") {
@@ -69,6 +165,7 @@ class PlaybackTransitionCoordinator {
     const token = Object.freeze({
       generation: this.#generation,
       item,
+      pptxPosition: options.pptxPosition,
       startTime:
         typeof options.startTime === "number" && Number.isFinite(options.startTime)
           ? Math.max(0, options.startTime)
@@ -140,14 +237,18 @@ class PlaybackTransitionCoordinator {
     return true;
   }
 
-  cancel() {
+  #abandonTransition() {
     this.#finishPreviewWait(false);
-    this.#requestRevision += 1;
     this.#generation += 1;
     this.#transition = null;
     this.#pendingClose = null;
     this.#onTaken = null;
-    this.#stagedPlaybackId = "";
+  }
+
+  cancel() {
+    this.#requestRevision += 1;
+    this.#abandonTransition();
+    this.discardStagedPlayback();
   }
 
   stagePlayback(playbackId) {
@@ -155,6 +256,12 @@ class PlaybackTransitionCoordinator {
     if (!normalized) {
       throw new TypeError("A staged audience playback requires a non-empty identity");
     }
+    // A Show Now that actually replaces a dispatched queue switch must also
+    // prevent that cue's failure recovery from reopening the previous window.
+    if (this.#transition && this.#stagedPlaybackId && this.#lastShowNow?.isCurrent()) {
+      this.#abandonTransition();
+    }
+    this.#confirmedPlayback = false;
     this.#stagedPlaybackId = normalized;
     return normalized;
   }
@@ -177,9 +284,7 @@ class PlaybackTransitionCoordinator {
   commitStagedPlayback(playbackId = this.#stagedPlaybackId) {
     const normalized = String(playbackId || "");
     if (!normalized || normalized !== this.#stagedPlaybackId) return false;
-    this.#stagedPlaybackId = "";
-    this.#activePlaybackId = normalized;
-    this.#activePlaybackEndConsumed = false;
+    this.activatePlayback(normalized);
     return true;
   }
 
@@ -187,6 +292,8 @@ class PlaybackTransitionCoordinator {
     const normalized = String(playbackId || "");
     if (!normalized || normalized !== this.#stagedPlaybackId) return false;
     this.#stagedPlaybackId = "";
+    this.#activationWaiter?.resolve();
+    this.#activationWaiter = null;
     return true;
   }
 
@@ -195,8 +302,11 @@ class PlaybackTransitionCoordinator {
     if (!normalized) {
       throw new TypeError("An audience playback requires a non-empty identity");
     }
-    this.#stagedPlaybackId = "";
+    this.discardStagedPlayback();
+    this.#outputRevision++;
     this.#activePlaybackId = normalized;
+    this.#confirmedPlayback = true;
+    this.#stopRevision = null;
     this.#activePlaybackEndConsumed = false;
     return normalized;
   }
@@ -204,6 +314,7 @@ class PlaybackTransitionCoordinator {
   deactivatePlayback(playbackId = this.#activePlaybackId) {
     if (String(playbackId || "") !== this.#activePlaybackId) return false;
     this.#activePlaybackId = "";
+    this.#confirmedPlayback = false;
     this.#activePlaybackEndConsumed = false;
     return true;
   }

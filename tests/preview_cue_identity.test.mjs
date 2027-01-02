@@ -38,8 +38,10 @@ const logoHold = await readFile(
   new URL("../src/control-window/app-logo-hold.mjs", import.meta.url),
   "utf8",
 );
+const undoSource = await readFile(new URL("../src/control-window/app-queue-undo.mjs", import.meta.url), "utf8");
+const queueItems = await readFile(new URL("../src/control-window/app-queue-items.mjs", import.meta.url), "utf8");
 const renderer = await readFile(
-  new URL("../src/control-window/app-renderer.mjs", import.meta.url),
+  new URL("../src/control-window/app-queue-playback.mjs", import.meta.url),
   "utf8",
 );
 const projectSession = await readFile(
@@ -332,7 +334,7 @@ test("missing-media relinking follows each original item through queue edits", (
   );
 
   assert.match(relink, /missingItemTargets = new Map/);
-  assert.match(relink, /const item = missingItemTargets\.get\(match\.index\)/);
+  assert.match(relink, /const target = missingItemTargets\.get\(match\.index\)/);
   assert.match(relink, /const currentIndex = mediaQueue\.indexOf\(item\)/);
   assert.match(relink, /pinQueueMediaSources\(relinkedItems/);
   assert.doesNotMatch(relink, /mediaQueue\[match\.index\]/);
@@ -380,9 +382,9 @@ test("every deferred main-preview load has token and item ownership", () => {
     "function setQueueItemAutoAdvance(",
   );
   const undo = functionSource(
-    renderer,
+    undoSource,
     "async function restoreQueueClearUndoSnapshot(",
-    "async function openThemeManagerForQueueItem(",
+    "export {",
   );
   const boundary = functionSource(
     renderer,
@@ -425,7 +427,7 @@ for (const cancellationStage of ["resolution", "metadata", "rejected seek"]) {
       mediaPlayerInputState: {}, audioOnlyFile: false, playingMediaAudioOnly: false,
       queueIndexInRange: index => index === 0,
       activePresentationOwnsPreviewAudio: () => false,
-      isQueueItemBible: () => false, isQueueItemPptx: () => false,
+      isQueueItemBible: () => false, isQueueItemPptx: () => false, isQueueItemImage: () => false,
       isQueueItemDeck: () => false, isQueueItemSong: () => false,
       queueItemIsLiveEdgeStream: () => false, isQueueItemAudio: () => false,
       isImg: () => false, isNetworkStreamSource: () => false,
@@ -771,8 +773,8 @@ test("live detection distinguishes YouTube videos and duplicate PowerPoint cues"
     clearUnsupportedQueueItemCueStartTime(item) { item.cueStartTime = 0; return true; },
   });
   vm.runInContext([
-    functionSource(renderer, "function normalizeMediaPathForCompare(", "function mediaPathMatchesCurrentLiveMedia("),
-    functionSource(renderer, "function mediaSourcesMatch(", "function setMediaLoopEnabled("),
+    functionSource(queueItems, "function normalizeMediaPathForCompare(", "function mediaPathMatchesCurrentLiveMedia("),
+    functionSource(renderer, "function mediaSourcesMatch(", "function queueIndexIsCurrentLivePresentation("),
     functionSource(renderer, "function queueIndexMatchesCurrentLiveOutput(", "function matchingLiveQueueItem("),
   ].join("\n"), context);
   assert.equal(context.queueIndexMatchesCurrentLiveOutput(1), false);
@@ -783,8 +785,75 @@ test("live detection distinguishes YouTube videos and duplicate PowerPoint cues"
   assert.equal(mediaQueue[1].cueStartTime, 35);
   const image = "/tmp/slide 1.png";
   assert.equal(context.mediaSourcesMatch(image, pathToMediaUrl(image, "version")), true);
+  const literal = "/tmp/slide%201.png";
+  assert.equal(context.mediaSourcesMatch(literal, image), false);
+  assert.equal(context.mediaSourcesMatch(literal, pathToMediaUrl(literal, "version")), true);
+  assert.equal(context.mediaSourcesMatch("C:/Media/Clip.mp4", "file:///c:/media/clip.mp4"), true);
+  assert.equal(context.mediaSourcesMatch("/tmp/Clip.mp4", "/tmp/clip.mp4"), false);
   context.mediaFile = "/tmp/same.pptx";
   context.mediaQueue = [1, 2].map(() => ({ type: "pptx", path: context.mediaFile }));
   assert.equal(context.queueIndexMatchesCurrentLiveOutput(0), true);
   assert.equal(context.queueIndexMatchesCurrentLiveOutput(1), false);
+});
+
+test("relink discards stale paths and stops follow-up work when another project opens", async () => {
+  const relink = functionSource(
+    projectSession, "async function relinkMissingFilesDialog(", "export function newProject(",
+  );
+  for (const scenario of ["path", "project", "during pin", "reorder"]) {
+    const item = { missing: true, path: "/old/a.mp4", pendingMediaUpdate: { status: "missing" } };
+    const calls = [];
+    const context = vm.createContext({
+      projectSessionRevision: 1,
+      mediaQueue: [item],
+      invoke(method) {
+        calls.push(method);
+        if (method === "show-relink-folder-dialog") return { filePath: "/new" };
+        if (method === "relink-missing-media") {
+          if (scenario === "project") context.projectSessionRevision++;
+          if (scenario === "path") item.path = "/changed/a.mp4";
+          if (scenario === "reorder") context.mediaQueue.unshift({ path: "other" });
+          return { matches: [{ index: 0, path: "/new/a.mp4" }] };
+        }
+      },
+      queueBasename: path => path.split("/").pop(),
+      classifyQueueMediaType: () => "video",
+      invalidateQueueMediaChecks() {},
+      acknowledgePreflightWarningForItem(item) { delete item.pendingMediaUpdate; },
+      pinQueueMediaSources() {
+        calls.push("pin");
+        if (scenario === "during pin") context.projectSessionRevision++;
+      },
+      renderQueue: () => calls.push("render"),
+      previewCueIndex: -1, currentQueueIndex: -1, queueIndexInRange: () => false,
+      refreshMissingFlagsAndWarn: () => calls.push("preflight"),
+      scheduleAutosaveProjectState: () => calls.push("autosave"),
+      showGnomeToast: () => calls.push("toast"),
+    });
+    vm.runInContext(relink, context);
+    const result = await context.relinkMissingFilesDialog();
+    assert.equal(result, scenario === "reorder", scenario);
+    if (scenario === "reorder") {
+      assert.equal(context.mediaQueue[0].path, "other");
+      assert.equal(item.path, "/new/a.mp4");
+      assert.equal(item.pendingMediaUpdate, undefined);
+      assert.ok(calls.includes("autosave"));
+    } else if (scenario === "path") {
+      assert.equal(item.path, "/changed/a.mp4");
+      assert.ok(!calls.includes("pin"));
+    } else {
+      if (scenario === "project") assert.equal(item.path, "/old/a.mp4");
+      assert.equal(calls.at(-1), scenario === "project" ? "relink-missing-media" : "pin");
+    }
+  }
+});
+
+
+test("preflight checks the bytes again for a pending media warning", () => {
+  const context = vm.createContext({ queueItemLiveSource: item => item.liveSource, liveSourcePinnedModifiedTime: () => undefined });
+  vm.runInContext(functionSource(projectSession, "function queueItemPreflightCheckPayload(", "function queueItemNeedsDefaultSnapshotPin("), context);
+  const item = { path: "/clip.mp4", fileHash: "9555e8555c62dcfd", fileHashAlg: "xxh3-64" };
+  assert.equal(context.queueItemPreflightCheckPayload(item).verifyHash, false);
+  item.pendingMediaUpdate = { status: "ready" };
+  assert.equal(context.queueItemPreflightCheckPayload(item).verifyHash, true);
 });

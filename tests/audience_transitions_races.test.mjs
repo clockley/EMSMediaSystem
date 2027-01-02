@@ -16,6 +16,7 @@ import {
   SLIDE_TRANSITION_NONE,
 } from "../src/shared/app-media-utils.mjs";
 import { createSerializedAsyncQueue } from "../src/shared/async-operation-ownership.mjs";
+import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 import { appCssUrl } from "../src/shared/app-local-url.mjs";
 import {
   configureOutputHold,
@@ -1372,6 +1373,97 @@ test("text background media waits for decode on new background URLs while shared
   assert.deepEqual(events, ["begin:lock=true", "reveal"]);
 });
 
+function logoStagingHarness() {
+  const switches = [];
+  const context = vm.createContext({
+    audiencePlaybackCoordinator: new PlaybackTransitionCoordinator(),
+    mediaQueue: [{ path: "first.mp4" }, { path: "second.mp4" }],
+    outputHoldRecoveryGeneration: 0, logoHoldOnlyPresentation: false, logoHoldStagedPlayback: false,
+    logoHoldStagingPromise: null, activeMediaWindowContentType: "video", hold: true,
+    isActiveMediaWindow: () => true, getAudienceHoldRevision: () => Number(context.hold),
+    isAudienceLogoHoldActive: () => context.hold, ensurePendingMediaUpdateApproved: async () => true,
+    setSharedRendererState: patch => Object.assign(context, patch), setSelectedQueueAnchor() {},
+    isLiveStream: () => false, isQueueItemAudio: () => false, classifyQueueMediaType: () => "video",
+    queueItemCueStartTime: () => 0, loadQueueItemIntoPreviewCue: async () => {},
+    slipstreamQueueItemAtIndex: async index => { switches.push(index); return true; },
+    syncAudienceOutputHoldAfterPresentationStart() {}, updateDynUI() {}, showGnomeToast: assert.fail,
+    document: { getElementById: () => null }, send: () => switches.push("play"),
+    playLivePreviewMirrorSafely: async () => {},
+  });
+  for (const name of ["prepareQueueItemUnderLogoHold", "handleLogoHoldDeactivated", "resumeStagedPresentationAfterLogoHold"]) {
+    vm.runInContext(extractFunction(logoHoldSource, name), context);
+  }
+  return { context, switches };
+}
+
+for (const action of ["release", "new selection", "Stop"]) {
+  test("a delayed logo-hold preview cannot stage after " + action, async () => {
+    const { context, switches } = logoStagingHarness();
+    const first = deferred();
+    context.loadQueueItemIntoPreviewCue = index => index === 0 ? first.promise : Promise.resolve();
+    const old = context.prepareQueueItemUnderLogoHold(0);
+    await new Promise(setImmediate);
+    if (action === "release") context.hold = false;
+    if (action === "new selection") await context.prepareQueueItemUnderLogoHold(1);
+    if (action === "Stop") context.audiencePlaybackCoordinator.beginStop();
+    first.resolve();
+    await old;
+    assert.deepEqual(switches, action === "new selection" ? [1] : []);
+  });
+}
+
+test("releasing a logo waits for an already dispatched switch and resumes it exactly once", async () => {
+  const { context, switches } = logoStagingHarness();
+  const pending = deferred();
+  context.slipstreamQueueItemAtIndex = () => pending.promise;
+  const staging = context.prepareQueueItemUnderLogoHold(0);
+  await new Promise(setImmediate);
+  const releasing = context.handleLogoHoldDeactivated();
+  pending.resolve(true);
+  await Promise.all([staging, releasing]);
+  assert.deepEqual(switches, ["play"]);
+  assert.equal(context.logoHoldStagedPlayback, false);
+});
+
+for (const phase of ["display", "clock"]) {
+  test("a logo hold waiting for the " + phase + " cannot replace newer audience output", async () => {
+    const pending = deferred();
+    const entered = deferred();
+    const coordinator = new PlaybackTransitionCoordinator();
+    const creates = [];
+    const context = vm.createContext({
+      audiencePlaybackCoordinator: coordinator, outputHoldRecoveryGeneration: 0,
+      currentMode: 0, STREAMPLAYER: 1, performance, itc: 0,
+      document: { getElementById: () => phase === "display" ? null : { value: "display" } },
+      isQueuePlaying: false, logoHoldOnlyPresentation: false, isActiveMediaWindowCache: false,
+      isActiveMediaWindow: () => context.isActiveMediaWindowCache,
+      requestAudienceOutputDevice: () => { entered.resolve(); return pending.promise; },
+      invoke: async channel => {
+        if (channel === "get-system-time") {
+          entered.resolve();
+          await pending.promise;
+          return { systemTime: 1, ipcTimestamp: Date.now() };
+        }
+        creates.push(channel);
+        return 17;
+      },
+      setSharedRendererState: patch => Object.assign(context, patch),
+    });
+    vm.runInContext(extractFunction(logoHoldSource, "performStartLogoHoldOnlyPresentation"), context);
+    const starting = context.performStartLogoHoldOnlyPresentation();
+    await entered.promise;
+    coordinator.begin({ path: "/new.mp4" });
+    coordinator.activatePlayback("new");
+    Object.assign(context, { activeMediaWindowContentType: "video", isQueuePlaying: true, isActiveMediaWindowCache: true });
+    pending.resolve("display");
+    assert.equal(await starting, false);
+    assert.deepEqual(creates, []);
+    assert.equal(context.activeMediaWindowContentType, "video");
+    assert.equal(context.isQueuePlaying, true);
+    assert.equal(context.logoHoldOnlyPresentation, false);
+  });
+}
+
 test("hold recovery defers releasing audience hold until takeQueueItemLive completes, and concurrent take supersedes logo hold startup", async () => {
   const prevDocument = globalThis.document;
   globalThis.document = { getElementById: () => null };
@@ -1400,6 +1492,7 @@ test("hold recovery defers releasing audience hold until takeQueueItemLive compl
       isQueuePlaying: false,
       activeMediaWindowContentType: "video",
       isActiveMediaWindowCache: true,
+      isActiveMediaWindow: () => context.isActiveMediaWindowCache,
       isPlaying: true,
       currentMode: 0,
       STREAMPLAYER: 1,

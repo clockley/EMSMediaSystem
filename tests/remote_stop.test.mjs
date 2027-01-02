@@ -48,7 +48,7 @@ test("waitForScheduledItemLive waits through close-and-reopen audio transitions 
     "utf8",
   );
   const renderer = await readFile(
-    new URL("../src/control-window/app-renderer.mjs", import.meta.url),
+    new URL("../src/control-window/app-renderer-state.mjs", import.meta.url),
     "utf8",
   );
   const helperSource = bridge.slice(

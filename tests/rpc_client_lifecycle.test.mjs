@@ -10,6 +10,7 @@ import { PassThrough, Writable } from "node:stream";
 import { SongsRpcClient } from "../src/main-process/songs_rpc_client.mjs";
 import { MediaLibraryRpcClient } from "../src/main-process/media-library-rpc-client.mjs";
 import { AtemRpcClient } from "../src/main-process/atem_rpc_client.mjs";
+import { WebBibleRpcClient } from "../src/main-process/web_bible_rpc_client.mjs";
 
 function makeChild() {
   const child = Object.assign(new EventEmitter(), {
@@ -329,4 +330,42 @@ test("a throwing or rejecting notification handler cannot strand the next respon
       JSON.stringify({ id: client.nextId - 1, result: true }) + "\n");
     assert.equal(await request, true);
   }
+});
+
+test("requests waiting for provider initialization stay with the original sidecar", async t => {
+  const { client, children } = await setup(t, WebBibleRpcClient);
+  const seeds = [];
+  client.onSessionStart = () => {
+    const seed = Promise.withResolvers();
+    seeds.push(seed);
+    return seed.promise;
+  };
+  const previous = [client.call("old"), client.call("waiting")];
+  const rejected = Promise.all(previous.map(call => assert.rejects(call, /stopped|restarted/)));
+  await new Promise(setImmediate);
+  client.stop();
+  const replacement = client.call("new");
+  const write = t.mock.method(children[1].stdin, "write");
+  seeds[0].resolve();
+  await new Promise(setImmediate);
+  assert.equal(write.mock.callCount(), 0);
+  await rejected;
+  seeds[1].resolve();
+  await new Promise(setImmediate);
+  assert.equal(write.mock.callCount(), 1);
+  const frame = JSON.parse(write.mock.calls[0].arguments[0]);
+  assert.equal(frame.method, "new");
+  children[1].stdout.write(JSON.stringify({ id: frame.id, result: true }) + "\n");
+  assert.equal(await replacement, true);
+});
+
+test("failed provider initialization retires the process before another request", async t => {
+  const { client, children } = await setup(t, WebBibleRpcClient);
+  let starts = 0;
+  client.onSessionStart = async () => { if (++starts === 1) throw new Error("seed failure"); };
+  await assert.rejects(client.call("first"), /seed failure/);
+  assert.equal(children[0].killCalls, 1);
+  const session = await client.ensureSession();
+  assert.equal(starts, 2);
+  assert.equal(session.child, children[1]);
 });

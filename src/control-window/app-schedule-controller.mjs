@@ -11,150 +11,87 @@ the Free Software Foundation, either version 3 of the License, or
  * Schedule queue rendering, selection, drag/drop, and insertion/removal.
  */
 
-import {
-  DEFAULT_SCHEDULE_GROUP_NAME,
-  reorderScheduleItemsAtInsertion,
-  scheduleGroupIdForItem,
-  scheduleDropPlacementForTarget,
-  scheduleInsertionIndexAfterItem,
-  scheduleSectionBlockDropPlacement,
-  scheduleSectionEndIndex,
-  scheduleSectionIndexForInsertion,
-  scheduleSectionIndexesForItems,
-  synchronizeScheduleGroupMembership,
-  ungroupScheduleSectionMembers,
-} from "../shared/schedule-item-availability.mjs";
+import { restoreCountdownForLiveMedia } from "../shared/app-countdown.mjs";
+import { createQueueEntry, escapeHtml, formatCueTime } from "../shared/app-media-utils.mjs";
+import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
+import { queueTypeIconMarkup } from "../shared/app-ui-templates.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
+import { generateProjectGuid } from "../shared/project-guid.mjs";
 import {
-  SCHEDULE_NOTE_MAX_LENGTH,
-  scheduleItemHasNote,
-  scheduleItemNoteText,
-  scheduleNotePreview,
+  DEFAULT_SCHEDULE_GROUP_NAME, reorderScheduleItemsAtInsertion, scheduleDropPlacementForTarget,
+  scheduleGroupIdForItem, scheduleInsertionIndexAfterItem, scheduleSectionBlockDropPlacement,
+  scheduleSectionEndIndex, scheduleSectionIndexesForItems, scheduleSectionIndexForInsertion,
+  synchronizeScheduleGroupMembership, ungroupScheduleSectionMembers,
+} from "../shared/schedule-item-availability.mjs";
+import {
+  SCHEDULE_NOTE_MAX_LENGTH, scheduleItemHasNote, scheduleItemNoteText, scheduleNotePreview,
 } from "../shared/schedule-item-notes.mjs";
-
 import {
-  BIBLE_VERSE_DRAG_MIME,
-  MEDIAPLAYER,
-  activeMediaWindowContentType,
-  approvePendingMediaUpdate,
-  bibleQueueItemDisplayNames,
-  bibleUiEnabled,
-  bibleVerseDragPayload,
-  bibleVerseDragPayloadFromDataTransfer,
-  buildSongQueueEntryFromDeck,
-  captureQueueClearUndoState,
-  clearBibleVerseDragVisualState,
-  clearSongDragVisualState,
-  clearVideoPreviewCueOverlay,
-  createQueueEntry,
-  currentMode,
-  currentProjectGuid,
-  currentQueueIndex,
-  currentWorkspaceSong,
-  currentWorkspaceSongDeck,
-  dataTransferHasType,
-  escapeHtml,
-  finalizeQueueClearDestructive,
-  firstDroppedProjectPath,
-  formatCueTime,
-  generateProjectGuid,
-  getPathForFile,
-  hidePptxPreviewIfNeeded,
-  hideQueueDropIndicator,
-  hideScheduleBibleContextMenu,
-  insertQueueEntriesAfterSelection,
-  invalidateQueueUndoToastAfterMutation,
-  invoke,
-  isActiveMediaWindow,
-  isCurrentPreviewLoad,
-  isLocalAppWindowPresentationActive,
-  isPlaying,
-  isPreparingSeparateCue,
-  isQueueItemAudio,
-  isQueueItemBible,
-  isQueueItemSection,
-  isQueueItemSong,
-  isQueuePlaying,
-  isQueuePresentationActive,
-  isScheduleItemCurrentlyPlayable,
-  isScheduleItemCurrentlyVisible,
-  isVideoPreviewCueActive,
-  keepPendingMediaUpdate,
-  liveAudio,
-  liveAudioQueueIndex,
-  loadQueueItemIntoControlWindow,
-  loadQueueItemIntoPreviewCue,
-  manualBoundaryPauseIndex,
-  mediaLibraryDragIsActive,
-  mediaLibraryItemIdFromDataTransfer,
-  mediaQueue,
-  nextPreviewLoadToken,
-  nextPlayableQueueIndexAfter,
-  onQueueItemActivate,
-  openProjectByPath,
-  openSongEditor,
-  pendingQueueSwitchIndex,
-  pendingQueueSwitchStartTime,
-  playCurrentQueueItem,
-  playingMediaAudioOnly,
-  presentationStartTimeForQueueItem,
-  queueClearBlockedByLivePresentation,
-  previewAudioCueIndex,
-  previewCueIndex,
-  previewCueVideoIndex,
-  previewLoadToken,
-  prewarmScheduleMediaPaths,
-  queueDropIndicatorIndex,
-  queueEntriesForBibleVerseDragPayload,
-  queueIndexInRange,
-  queueIndexIsLiveForDisplay,
-  queueInsertionSelectionExplicit,
-  queueItemCanKeepOldMediaVersion,
-  currentCueEditableQueueIndex,
-  getPreviewControlMediaElement,
-  queueStartIndexForPresent,
-  setCueStartTime,
-  queueItemSupportsCueStartTime,
-  queueItemCueStartTime,
-  queueItemStageLabel,
-  queueSelectionRangeAnchorIndex,
-  queueTypeIconMarkup,
-  refreshLiveAudioControls,
-  releaseOutputHoldsAndGoLiveQueueIndex,
-  renderStateForLibrarySong,
-  recordScheduledMediaPaths,
-  refreshStageNotesForLiveItem,
-  resetPreviewSurfaceToEmptyState,
-  resolveMediaLibraryDragItem,
-  restoreCountdownForLiveMedia,
-  saveMediaFile,
-  scheduleAutosaveProjectState,
-  scheduleMediaWatchSync,
-  schedulePptxThumbnailRefresh,
-  selectedQueueAnchorIndex,
-  setSBFormMediaPlayer,
-  setSelectedQueueAnchor,
-  setSharedRendererState,
-  shiftQueueIndexesForInsertion,
-  showGnomeToast,
-  showMediaWorkspace,
-  showRendererPrompt,
+  BIBLE_VERSE_DRAG_MIME, bibleQueueItemDisplayNames, bibleVerseDragPayload,
+  bibleVerseDragPayloadFromDataTransfer, clearBibleVerseDragVisualState,
+  hideScheduleBibleContextMenu, queueEntriesForBibleVerseDragPayload,
   showScheduleBibleContextMenu,
-  slideTransitionBadgeMarkup,
-  songDragSongId,
-  songsAPI,
-  stampBaselineForQueueItems,
-  startTime,
-  stopPreviewAudioCue,
+} from "./app-bible-workspace.mjs";
+import { refreshStageNotesForLiveItem } from "./app-live-outputs.mjs";
+import { releaseOutputHoldsAndGoLiveQueueIndex } from "./app-logo-hold.mjs";
+import {
+  mediaLibraryDragIsActive, mediaLibraryItemIdFromDataTransfer, recordScheduledMediaPaths,
+  resolveMediaLibraryDragItem, syncMediaLibraryOperationalMetadata,
+} from "./app-media-library-workspace.mjs";
+import {
+  approvePendingMediaUpdate, keepPendingMediaUpdate, scheduleMediaWatchSync,
   syncMediaLoopState,
-  syncMediaLibraryOperationalMetadata,
-  syncPlayPauseIconToControlMedia,
+} from "./app-media-loop.mjs";
+import {
+  isLocalAppWindowPresentationActive, saveMediaFile, syncPlayPauseIconToControlMedia,
   syncPreviewAudioTrackState,
-  updateDynUI,
-  updatePreviewCueUI,
-  updatePreviewEmptyState,
-  video,
-} from "./app-renderer.mjs";
+} from "./app-media-runtime.mjs";
+import { setSBFormMediaPlayer, updateDynUI } from "./app-operator-chrome.mjs";
+import {
+  clearVideoPreviewCueOverlay, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
+  playCurrentQueueItem, stopPreviewAudioCue, updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import { slideTransitionBadgeMarkup } from "./app-presentation-theme.mjs";
+import { hidePptxPreviewIfNeeded, schedulePptxThumbnailRefresh } from "./app-preview-controller.mjs";
+import {
+  getPreviewControlMediaElement, isCurrentPreviewLoad, nextPreviewLoadToken,
+  presentationStartTimeForQueueItem, previewLoadToken, refreshLiveAudioControls,
+} from "./app-preview-playback.mjs";
+import { resetPreviewSurfaceToEmptyState, updatePreviewEmptyState } from "./app-preview-surfaces.mjs";
+import {
+  currentProjectGuid, firstDroppedProjectPath, openProjectByPath,
+  queueItemCanKeepOldMediaVersion, scheduleAutosaveProjectState, stampBaselineForQueueItems,
+} from "./app-project-session.mjs";
+import {
+  isQueueItemAudio, isQueueItemBible, isQueueItemSection, isQueueItemSong,
+  isScheduleItemCurrentlyPlayable, isScheduleItemCurrentlyVisible, nextPlayableQueueIndexAfter,
+  queueIndexInRange,
+} from "./app-queue-items.mjs";
+import {
+  clearSongDragVisualState, currentCueEditableQueueIndex, dataTransferHasType,
+  hideQueueDropIndicator, insertQueueEntriesAfterSelection, isPreparingSeparateCue,
+  isQueuePresentationActive, onQueueItemActivate, queueClearBlockedByLivePresentation,
+  queueIndexIsLiveForDisplay, queueItemCueStartTime, queueItemStageLabel,
+  queueItemSupportsCueStartTime, queueStartIndexForPresent, setCueStartTime,
+  setSelectedQueueAnchor,
+} from "./app-queue-playback.mjs";
+import { captureQueueClearUndoState, finalizeQueueClearDestructive } from "./app-queue-undo.mjs";
+import {
+  getPathForFile, invoke, prewarmScheduleMediaPaths, showRendererPrompt, songsAPI,
+} from "./app-renderer-bridge.mjs";
+import {
+  activeMediaWindowContentType, bibleUiEnabled, currentMode, currentQueueIndex,
+  isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveAudioQueueIndex,
+  manualBoundaryPauseIndex, MEDIAPLAYER, mediaQueue, pendingQueueSwitchIndex,
+  playingMediaAudioOnly, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex,
+  queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex,
+  setSharedRendererState, shiftQueueIndexesForInsertion, songDragSongId, video,
+} from "./app-renderer-state.mjs";
+import {
+  buildSongQueueEntryFromDeck, currentWorkspaceSong, currentWorkspaceSongDeck, openSongEditor,
+  renderStateForLibrarySong,
+} from "./app-song-slides-workspace.mjs";
+import { showMediaWorkspace } from "./app-workspace-shell.mjs";
 
 function nextPlayableQueueItemStageText(fromIndex = currentQueueIndex) {
   const index = nextPlayableQueueIndexAfter(fromIndex);
@@ -1759,7 +1696,6 @@ function updateQueueDropIndicator(list, placementOrIndex, options = {}) {
     }
   }
   indicator.hidden = false;
-  setSharedRendererState({ queueDropIndicatorIndex: safeInsertIndex });
 }
 
 function updateClearQueueButtonState() {

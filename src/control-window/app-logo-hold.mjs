@@ -11,75 +11,47 @@ the Free Software Foundation, either version 3 of the License, or
  * Logo hold, output-hold recovery, and staged playback under hold.
  */
 
-import { getAudienceHoldRevision } from "../shared/app-output-hold.mjs";
+import { classifyQueueMediaType, pathToMediaUrl } from "../shared/app-media-utils.mjs";
+import {
+  applyOutputHoldPreferences, configureOutputHold, getAudienceHoldRevision,
+  isAnyAudienceHoldActive, isAudienceLogoHoldActive, resetAudienceOutputHold,
+  syncAudienceOutputHoldAfterPresentationStart, updateOutputHoldButtonStates,
+} from "../shared/app-output-hold.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
-
+import { restoreLiveBibleText } from "./app-bible-workspace.mjs";
 import {
-  __dirname,
-  STREAMPLAYER,
-  activeLowerThirdContentType,
-  activeMediaWindowContentType,
-  applyLowerThirdOutputPreferences,
-  applyOutputHoldPreferences,
-  bibleLowerThirdOutputActive,
-  classifyQueueMediaType,
-  configureOutputHold,
-  currentDeck,
-  currentLiveQueueItem,
-  updatePreviewCueUI,
-  currentMode,
-  currentWorkspaceSong,
-  ensurePendingMediaUpdateApproved,
-  hasLiveAudienceTextPresentation,
-  invoke,
-  isActiveMediaWindow,
-  isActiveMediaWindowCache,
-  isAnyAudienceHoldActive,
-  isBibleLowerThirdFeatureEnabled,
-  isLiveStream,
-  isPlaying,
-  isQueueItemAudio,
-  isQueuePlaying,
-  itc,
-  liveTextClearActive,
-  liveBackgroundOnly,
-  backgroundOnlyReleaseForTake,
-  loadQueueItemIntoPreviewCue,
-  logoHoldOnlyPresentation,
-  logoHoldStagedPlayback,
-  mediaQueue,
-  outputHoldRecoveryGeneration,
-  pathToMediaUrl,
-  playLivePreviewMirrorSafely,
-  queueIndexForCurrentDeck,
-  queueIndexForCurrentWorkspaceSong,
-  queueIndexIsCurrentLivePresentation,
-  queueIndexMatchesCurrentLiveOutput,
-  queueItemCueStartTime,
-  queueItemSupportsCueStartTime,
-  recheckMissingItemForTake,
-  resetAudienceOutputHold,
-  restoreLiveBibleText,
-  restoreLiveSongText,
-  selectDeckPage,
-  selectSongSection,
-  send,
-  setSelectedQueueAnchor,
-  setSharedRendererState,
-  showGnomeToast,
-  showSongTextNow,
-  slideTransitionPayloadForQueueItem,
-  slipstreamQueueItemAtIndex,
-  startTime,
-  syncActiveScheduledSongPresentation,
-  syncAudienceOutputHoldAfterPresentationStart,
-  takeQueueItemLive,
+  applyLowerThirdOutputPreferences, backgroundOnlyReleaseForTake,
+  hasLiveAudienceTextPresentation, isBibleLowerThirdFeatureEnabled, liveBackgroundOnly,
   updateClearLiveTextButtonState,
-  updateDynUI,
-  updateOutputHoldButtonStates,
-  userStopPresentationPending,
-} from "./app-renderer.mjs";
+} from "./app-live-outputs.mjs";
+import { ensurePendingMediaUpdateApproved, recheckMissingItemForTake } from "./app-media-loop.mjs";
+import { isLiveStream } from "./app-media-runtime.mjs";
+import { updateDynUI } from "./app-operator-chrome.mjs";
+import {
+  loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex, takeQueueItemLive,
+  updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
+import { playLivePreviewMirrorSafely } from "./app-preview-playback.mjs";
+import { currentLiveQueueItem, isQueueItemAudio } from "./app-queue-items.mjs";
+import {
+  queueIndexIsCurrentLivePresentation, queueItemCueStartTime, queueItemSupportsCueStartTime,
+  setSelectedQueueAnchor,
+} from "./app-queue-playback.mjs";
+import { invoke, send } from "./app-renderer-bridge.mjs";
+import {
+  activeLowerThirdContentType, activeMediaWindowContentType, bibleLowerThirdOutputActive,
+  currentMode, isActiveMediaWindow, isQueuePlaying, itc, liveTextClearActive,
+  logoHoldOnlyPresentation, logoHoldStagedPlayback, mediaQueue, outputHoldRecoveryGeneration,
+  setSharedRendererState, STREAMPLAYER,
+} from "./app-renderer-state.mjs";
+import {
+  currentDeck, currentWorkspaceSong, queueIndexForCurrentDeck,
+  queueIndexForCurrentWorkspaceSong, restoreLiveSongText, selectDeckPage, selectSongSection,
+  showSongTextNow, syncActiveScheduledSongPresentation,
+} from "./app-song-slides-workspace.mjs";
 
 function configureOutputHoldBridge() {
   configureOutputHold({
@@ -97,6 +69,7 @@ function configureOutputHoldBridge() {
 }
 
 let logoHoldPresentationStartPromise = null;
+let logoHoldStagingPromise = null;
 
 function startLogoHoldOnlyPresentation() {
   if (logoHoldPresentationStartPromise) return logoHoldPresentationStartPromise;
@@ -110,6 +83,14 @@ function startLogoHoldOnlyPresentation() {
 }
 
 async function performStartLogoHoldOnlyPresentation() {
+  const startGeneration = outputHoldRecoveryGeneration;
+  const startRevision = audiencePlaybackCoordinator.requestRevision;
+  // Fresh-window IPC replaces the current renderer. Recheck before sending
+  // it, including while a competing take is still waiting for its first frame.
+  const canOpen = () =>
+    startGeneration === outputHoldRecoveryGeneration &&
+    startRevision === audiencePlaybackCoordinator.requestRevision &&
+    !isActiveMediaWindow() && !isQueuePlaying && !audiencePlaybackCoordinator.stagedPlaybackId();
   const displaySelectEl =
     currentMode === STREAMPLAYER
       ? document.getElementById("dspSelctStreams")
@@ -117,10 +98,11 @@ async function performStartLogoHoldOnlyPresentation() {
   let selectedDisplay = displaySelectEl?.value || null;
   if (!selectedDisplay) {
     selectedDisplay = await requestAudienceOutputDevice({ invoke });
-    if (!selectedDisplay) return false;
+    if (!selectedDisplay || !canOpen()) return false;
   }
 
   const ts = await invoke("get-system-time");
+  if (!canOpen()) return false;
   const perfNow = performance.now() * 0.001;
   const birth =
     ts.systemTime +
@@ -141,7 +123,6 @@ async function performStartLogoHoldOnlyPresentation() {
     },
   };
 
-  const startGeneration = outputHoldRecoveryGeneration;
   setSharedRendererState({ logoHoldOnlyPresentation: true });
   setSharedRendererState({ logoHoldStagedPlayback: false });
   setSharedRendererState({ isActiveMediaWindowCache: true });
@@ -170,7 +151,8 @@ async function performStartLogoHoldOnlyPresentation() {
       setSharedRendererState({ isPlaying: false });
       return false;
     }
-    setSharedRendererState({ activeMediaWindowContentType: "logo-hold" });
+    audiencePlaybackCoordinator.bindWindow(windowId);
+    setSharedRendererState({ activeMediaWindowContentType: "logo-hold", userStopPresentationPending: false });
     updateOutputHoldButtonStates();
     updateDynUI();
     return true;
@@ -192,6 +174,14 @@ async function performStartLogoHoldOnlyPresentation() {
 }
 
 async function handleLogoHoldDeactivated() {
+  // The audience may have already accepted a paused clip. Wait for that
+  // handoff before deciding whether to resume a clip or close a logo window.
+  if (logoHoldStagingPromise) {
+    const revision = getAudienceHoldRevision();
+    await logoHoldStagingPromise.catch(() => false);
+    if (revision !== getAudienceHoldRevision() || !isActiveMediaWindow()) return;
+  }
+  setSharedRendererState({ outputHoldRecoveryGeneration: outputHoldRecoveryGeneration + 1 });
   if (logoHoldStagedPlayback) {
     setSharedRendererState({ logoHoldStagedPlayback: false });
     setSharedRendererState({ logoHoldOnlyPresentation: false });
@@ -199,6 +189,7 @@ async function handleLogoHoldDeactivated() {
     return;
   }
   if (logoHoldOnlyPresentation) {
+    audiencePlaybackCoordinator.beginStop();
     setSharedRendererState({ logoHoldOnlyPresentation: false });
     setSharedRendererState({ isPlaying: false });
     setSharedRendererState({ userStopPresentationPending: true });
@@ -208,21 +199,24 @@ async function handleLogoHoldDeactivated() {
 }
 
 async function resumeStagedPresentationAfterLogoHold() {
+  setSharedRendererState({ isPlaying: true, isQueuePlaying: true });
+  updateDynUI();
   if (activeMediaWindowContentType === "video" && document.getElementById("autoPlayCtl")?.checked !== false) {
-    await send("play-ctl", "play");
+    send("play-ctl", "play");
     await playLivePreviewMirrorSafely("logo hold release");
   }
-  setSharedRendererState({ isPlaying: true });
-  setSharedRendererState({ isQueuePlaying: true });
-  updateDynUI();
 }
 
 async function prepareQueueItemUnderLogoHold(index, pptxPosition) {
   if (index < 0 || index >= mediaQueue.length) return;
   const item = mediaQueue[index];
   const stagingGeneration = outputHoldRecoveryGeneration;
+  const holdRevision = getAudienceHoldRevision();
+  const ownsRequest = audiencePlaybackCoordinator.beginTakeRequest();
+  const sameHold = () => stagingGeneration === outputHoldRecoveryGeneration &&
+    holdRevision === getAudienceHoldRevision() && isAudienceLogoHoldActive() && isActiveMediaWindow();
   if (!(await ensurePendingMediaUpdateApproved(index, item))) return;
-  if (stagingGeneration !== outputHoldRecoveryGeneration) return;
+  if (!ownsRequest() || !sameHold()) return;
   index = mediaQueue.indexOf(item);
   if (index < 0) {
     showGnomeToast("The selected schedule item is no longer available");
@@ -245,13 +239,17 @@ async function prepareQueueItemUnderLogoHold(index, pptxPosition) {
   }
 
   await loadQueueItemIntoPreviewCue(index);
-  if (stagingGeneration !== outputHoldRecoveryGeneration) return;
+  if (!ownsRequest() || !sameHold()) return;
+  if (logoHoldStagingPromise) {
+    await logoHoldStagingPromise.catch(() => false);
+    if (!ownsRequest() || !sameHold()) return;
+  }
   index = mediaQueue.indexOf(item);
   if (index < 0) {
     showGnomeToast("The selected schedule item is no longer available");
     return;
   }
-  const switched = await slipstreamQueueItemAtIndex(index, {
+  logoHoldStagingPromise = slipstreamQueueItemAtIndex(index, {
     startTime: queueItemCueStartTime(item),
     clearCue: false,
     underLogoHold: true,
@@ -260,14 +258,18 @@ async function prepareQueueItemUnderLogoHold(index, pptxPosition) {
     // compositor's logo hold while rebuilding the failed content underneath.
     recreateOnFailure: true,
   });
-  if (stagingGeneration !== outputHoldRecoveryGeneration) return;
-  if (!switched) {
-    showGnomeToast("Could not stage item under logo hold");
-    return;
+  try {
+    const switched = await logoHoldStagingPromise;
+    if (!sameHold()) return;
+    if (!switched) {
+      showGnomeToast("Could not stage item under logo hold");
+      return;
+    }
+    setSharedRendererState({ logoHoldStagedPlayback: true, logoHoldOnlyPresentation: false });
+    syncAudienceOutputHoldAfterPresentationStart();
+  } finally {
+    logoHoldStagingPromise = null;
   }
-  setSharedRendererState({ logoHoldStagedPlayback: true });
-  setSharedRendererState({ logoHoldOnlyPresentation: false });
-  syncAudienceOutputHoldAfterPresentationStart();
 }
 
 function hasActiveOutputRecoveryState() {

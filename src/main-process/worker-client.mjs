@@ -126,9 +126,10 @@ export function createMainWorkerClient({
       const msg = normalizeIncomingMessage(raw);
       if (!msg) return;
       if (msg.type === "host-request" && msg.hostRequestId) {
-        if (session.closing || session.terminated || session !== activeSession) return;
+        const isCurrent = () => session === activeSession && !session.closing && !session.terminated;
+        if (!isCurrent()) return;
         const reply = (payload) => {
-          if (session.closing || session.terminated) return;
+          if (!isCurrent()) return;
           try {
             instance.postMessage({
               type: "host-response",
@@ -144,7 +145,7 @@ export function createMainWorkerClient({
           return;
         }
         Promise.resolve()
-          .then(() => onHostRequest(msg.action, msg.payload))
+          .then(() => isCurrent() ? onHostRequest(msg.action, msg.payload) : undefined)
           .then(
             (result) => reply({ result }),
             (err) =>
@@ -161,7 +162,12 @@ export function createMainWorkerClient({
       if (!entry) return;
       if (msg.type === "progress") {
         if (typeof entry.onProgress === "function") {
-          entry.onProgress(msg.progress);
+          const report = () => console.error("Main worker progress handler failed");
+          try {
+            Promise.resolve(entry.onProgress(msg.progress)).catch(report);
+          } catch {
+            report();
+          }
         }
         return;
       }
@@ -217,6 +223,7 @@ export function createMainWorkerClient({
   }
 
   function call(action, payload = {}, options = {}) {
+    if (closed) return Promise.reject(new Error("Main worker client is shutting down"));
     // Requests made while a failed worker is still exiting wait in order.
     if (retiring) {
       const gate = retiring;
@@ -299,7 +306,7 @@ export function createMainWorkerClient({
         resolve();
       };
       const timer = setTimeout(() => {
-        terminateSession(session);
+        retireSession(session);
         done();
       }, 500);
       timer.unref?.();
@@ -307,7 +314,7 @@ export function createMainWorkerClient({
       try {
         active.postMessage({ id: "__shutdown__", action: "shutdown", payload: {} });
       } catch {
-        terminateSession(session);
+        retireSession(session);
         done();
       }
     }).finally(() => {

@@ -182,6 +182,7 @@ test("queue verifies partial pins, deduplicates paths, transfers pending changes
   assert.equal(summary.watchedFiles, 1);
   const first = await until(() => events.find((e) => e.status === "unchanged"));
   assert.deepEqual(first.queueItemIds, ["old", "copy"]);
+  assert.equal(first.matchesPinned, true);
   events.length = 0;
   await writeFile(file, "world");
   await until(() => events.some((e) => e.status === "stabilizing"));
@@ -693,6 +694,17 @@ test("stdio survives a malformed frame and a burst larger than the output buffer
     }
   }
   assert.ok(hashed > 0);
+});
+
+test("polling verifies a timestamp-only pin before accepting the file as its baseline", async (t) => {
+  const { client, root, events } = await fixture(t);
+  const file = path.join(root, "timestamp.mp4");
+  await writeFile(file, "changed");
+  const item = { queueItemId: "cue", originalPath: file, pinnedMtimeMs: 1000 };
+  await client.setWatches([item], { pollIntervalMs: 50, debounceMs: 10, stabilitySamples: 1 });
+  const ready = await until(() => events.find((event) => event.status === "ready"));
+  assert.deepEqual(ready.queueItemIds, ["cue"]);
+  assert.equal(ready.fileHash, await client.hashFile(file));
 });
 
 test("replacement queue pins and conflicting pins are compared with actual bytes", async (t) => {
@@ -1230,6 +1242,18 @@ test("media batches retain queue order, Node timestamps and XXH3 preflight decis
     { path: clip, status: "changed", confirmedByHash: false, ...current },
     { path: clip, status: "ok", ...current, currentFileHash: baseline.fileHash, currentFileHashAlg: "xxh3-64" },
   ]);
+  // Some editors preserve both size and mtime. A pending watch warning
+  // or incomplete baseline must not be dismissed by timestamp alone.
+  const stale = { ...saved, fileHash: "0000000000000000" };
+  const rechecked = await client.preflightCheckMedia([
+    { ...stale, verifyHash: true },
+    { ...stale, sizeBytes: undefined },
+  ]);
+  for (const result of rechecked) {
+    assert.equal(result.status, "changed");
+    assert.equal(result.confirmedByHash, true);
+    assert.equal(result.currentFileHash, baseline.fileHash);
+  }
   await utimes(clip, 1_700_000_000, 1_700_000_000);
   const [touched] = await client.preflightCheckMedia([saved]);
   assert.equal(touched.status, "ok");

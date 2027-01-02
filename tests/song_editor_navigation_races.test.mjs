@@ -466,7 +466,7 @@ test("an older live deck page cannot publish after a newer page finishes loading
   const sent = [];
   const context = vm.createContext({
     mediaQueue: [item], currentQueueIndex: 0, songLyricsEditor: null,
-    scheduledSongOutputRevision: 0,
+    songOutputRevision: 0,
     isCurrentWorkspaceSongLive: () => true,
     syncCurrentDeckQueueItemSnapshot: () => item,
     hasLiveAudienceTextPresentation: () => true,

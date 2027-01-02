@@ -24,60 +24,42 @@ the Free Software Foundation, either version 3 of the License, or
  * remains the single owner of presentation state.
  */
 
-import { waitForPresentation } from "./remote-stop.mjs";
 import { blocksToText } from "../shared/app-slide-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import { drawQr, encodeQr } from "../shared/qr.mjs";
 import {
-  REMOTE_MAX_ITEMS,
-  buildRemoteSnapshot,
-  createRemoteItemIds,
+  buildRemoteSnapshot, createRemoteItemIds, REMOTE_MAX_ITEMS,
 } from "../shared/remote-schedule.mjs";
 import { scriptureViewFromAudienceMessage } from "../shared/remote-scripture-view.mjs";
 import {
-  bibleShowNowModeActive,
-  currentQueueIndex,
-  isBiblePresentationActive,
-  isPlaying,
-  isQueueItemAudio,
-  isQueueItemBible,
-  isQueueItemDeck,
-  isQueueItemImage,
-  isQueueItemPptx,
-  isQueueItemSection,
-  isQueueItemSong,
-  isQueueItemVideo,
-  isScheduleItemCurrentlyPlayable,
-  lastAudienceBibleTextMessage,
-  mediaQueue,
-  pendingQueueSwitchIndex,
-  playMedia,
-  queueIndexInRange,
-  queueIndexIsLiveForDisplay,
-  queueItemStageLabel,
-  remoteBibleBooks,
-  remoteBibleChapter,
-  remoteBiblePresent,
-  remoteBibleVersions,
-  remoteCurrentLivePptxSlides,
-  remoteCurrentLiveSongOrDeckSlides,
-  remotePptxListSlides,
-  remotePptxSelectSlide,
-  remotePptxStepSlide,
-  remoteScriptureListSlides,
-  remoteScriptureSelectSlide,
+  isBiblePresentationActive, remoteBibleBooks, remoteBibleChapter, remoteBiblePresent,
+  remoteBibleVersions, remoteScriptureListSlides, remoteScriptureSelectSlide,
   remoteScriptureStep,
-  remoteSongOrDeckListSlides,
-  remoteSongOrDeckSelectSlide,
-  remoteSongOrDeckStepSlide,
-  setSelectedQueueAnchor,
-  showGnomeToast,
-  switchQueueItemLive,
-} from "./app-renderer.mjs";
+} from "./app-bible-workspace.mjs";
+import { playMedia } from "./app-media-runtime.mjs";
 import {
-  selectedQueueIndexForDisplay,
-  updateQueueSelectionVisual,
-} from "./app-schedule-controller.mjs";
+  remoteCurrentLivePptxSlides, remotePptxListSlides, remotePptxSelectSlide,
+  remotePptxStepSlide,
+} from "./app-preview-controller.mjs";
+import {
+  isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemImage, isQueueItemPptx,
+  isQueueItemSection, isQueueItemSong, isQueueItemVideo, isScheduleItemCurrentlyPlayable,
+  queueIndexInRange,
+} from "./app-queue-items.mjs";
+import {
+  queueIndexIsLiveForDisplay, queueItemStageLabel, setSelectedQueueAnchor, switchQueueItemLive,
+} from "./app-queue-playback.mjs";
+import {
+  bibleShowNowModeActive, currentQueueIndex, isPlaying, lastAudienceBibleTextMessage,
+  mediaQueue, pendingQueueSwitchIndex,
+} from "./app-renderer-state.mjs";
+import { selectedQueueIndexForDisplay, updateQueueSelectionVisual } from "./app-schedule-controller.mjs";
+import {
+  remoteCurrentLiveSongOrDeckSlides, remoteSongOrDeckListSlides, remoteSongOrDeckSelectSlide,
+  remoteSongOrDeckStepSlide,
+} from "./app-song-slides-workspace.mjs";
+import { waitForPresentation } from "./remote-stop.mjs";
 
 const SCHEDULE_RECHECK_MS = 5000;
 const PRESENTATION_WAIT_MS = 4000;

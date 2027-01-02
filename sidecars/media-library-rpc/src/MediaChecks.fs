@@ -88,7 +88,13 @@ let mapBatch (ct: CancellationToken) (work: 'a -> Task<'b>) (items: 'a array) =
 let private hasPrefix prefixes (path: string) =
     prefixes |> List.exists (fun p -> path.StartsWith(p, StringComparison.OrdinalIgnoreCase))
 
-let private remote = hasPrefix [ "http:"; "https:"; "m3u8:"; "mpd:"; "blob:" ]
+// Mirror the remote and virtual schemes in app-media-utils.mjs. Return
+// the unmodified path so Electron can match the result to its queue entry.
+let private skipsFileCheck (path: string) =
+    hasPrefix
+        [ "http:"; "https:"; "m3u8:"; "mpd:"; "rtsp:"; "rtmp:"; "blob:"
+          "bible://"; "song://"; "deck://" ]
+        (path.Trim())
 
 // Electron resolves URLs and keeps the original queue entries. Only check
 // the current filesystem, even for paths outside the indexed library.
@@ -129,7 +135,7 @@ let baselines input ct =
                 let path = stringField "path" entry
 
                 let source =
-                    if remote path || hasPrefix [ "bible://"; "song://" ] path then
+                    if skipsFileCheck path then
                         None
                     else
                         localFile "fsPath" entry path
@@ -159,7 +165,7 @@ let preflight input ct =
         let path = stringField "path" item
         let result status = objJ [ "path", str path; "status", str status ]
 
-        if remote path then
+        if skipsFileCheck path then
             Task.FromResult(result "ok")
         else
             match localFile "resolvedFsPath" item path with
@@ -182,7 +188,11 @@ let preflight input ct =
                 match expectedSize item, stringField "modifiedTime" item, storedHash item with
                 | None, "", None -> Task.FromResult(report "unverifiable")
                 | Some n, _, _ when n <> float info.Size -> Task.FromResult(changed false)
-                | _, time, _ when retry && time = modified -> Task.FromResult(report "ok")
+                // A watch may already have observed new bytes with the same
+                // timestamp and size. Only trust a complete, undisputed pin.
+                | Some _, time, Some _ when retry && time = modified && field "verifyHash" item <> "true" ->
+                    Task.FromResult(report "ok")
+                | _, time, None when time = modified -> Task.FromResult(report "ok")
                 | _, "", None -> Task.FromResult(report "ok")
                 | _, _, None -> Task.FromResult(changed false)
                 | _, _, Some expected ->

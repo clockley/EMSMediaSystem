@@ -11,73 +11,60 @@ the Free Software Foundation, either version 3 of the License, or
  * Media loop controls, file-watch pinning, and pending media-update approval.
  */
 
-import { createMediaWatchIdentityRegistry } from "../shared/media-watch-identity.mjs";
-
 import {
-  acknowledgePreflightWarningForItem,
-  activeMediaWindowContentType,
-  classifyQueueMediaType,
-  createLiveSource,
-  currentPreviewCue,
-  currentPreviewSourcePath,
-  currentProjectGuid,
-  currentProjectPath,
-  currentQueueIndex,
-  invoke,
-  isActiveMediaWindow,
-  isAudioPreviewCueActive,
-  isBiblePath,
-  isEmbeddedScheduleItem,
-  isFileBackedMediaPath,
-  isImg,
-  isLiveStream,
-  isQueueItemBible,
-  isQueueItemDeck,
-  isQueueItemSong,
-  isQueuePresentationActive,
-  isSongPath,
-  isVideoPreviewCueActive,
-  liveAudio,
-  liveAudioQueueIndex,
-  loadQueueItemIntoControlWindow,
-  loadQueueItemIntoPreviewCue,
-  mediaFile,
-  mediaQueue,
-  mediaWatchSyncTimer,
-  nextPreviewLoadToken,
-  normalizeLiveSource,
-  normalizeMediaPathForCompare,
-  pathToMediaUrl,
-  pinQueueMediaSources,
-  playingMediaAudioOnly,
-  pptxRegex,
-  preflightWarningFingerprint,
-  relinkMissingFilesDialog,
-  previewAudio,
-  previewCueIndex,
-  previewCueVideo,
+  classifyQueueMediaType, createLiveSource, isBiblePath, isFileBackedMediaPath, isSongPath,
+  normalizeLiveSource, pathToMediaUrl, pptxRegex,
+} from "../shared/app-media-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
+import { createMediaWatchIdentityRegistry } from "../shared/media-watch-identity.mjs";
+import { isEmbeddedScheduleItem } from "../shared/schedule-item-availability.mjs";
+import { isImg, isLiveStream, saveMediaFile } from "./app-media-runtime.mjs";
+import {
+  currentPreviewCue, isAudioPreviewCueActive, isVideoPreviewCueActive,
+  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, slipstreamQueueItemAtIndex,
+} from "./app-presentation-playback.mjs";
+import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
+import { currentPreviewSourcePath } from "./app-preview-surfaces.mjs";
+import {
+  acknowledgePreflightWarningForItem, currentProjectGuid, currentProjectPath,
+  preflightWarningFingerprint, queueItemCanKeepOldMediaVersion, queueItemLiveSource,
+  queueItemNeedsDefaultSnapshotPin, queueItemPreflightCheckPayload, relinkMissingFilesDialog,
+  scheduleAutosaveProjectState, stampBaselineForQueueItems,
+} from "./app-project-session.mjs";
+import {
+  isQueueItemBible, isQueueItemDeck, isQueueItemSong, normalizeMediaPathForCompare,
   queueIndexInRange,
-  queueItemCanKeepOldMediaVersion,
-  queueItemCueStartTime,
-  queueItemForPath,
-  queueItemHasSafeSnapshotPin,
-  queueItemLiveSource,
-  queueItemNeedsDefaultSnapshotPin,
-  queueItemPreflightCheckPayload,
-  renderQueue,
-  repeatButton,
-  scheduleAutosaveProjectState,
-  selectedQueueAnchorIndex,
-  selectedQueueIndexForDisplay,
-  setMediaLoopEnabled,
-  setSharedRendererState,
-  showGnomeToast,
-  showRendererConfirm,
-  slipstreamQueueItemAtIndex,
-  stampBaselineForQueueItems,
-  video,
-  videoWrapper,
-} from "./app-renderer.mjs";
+} from "./app-queue-items.mjs";
+import {
+  isQueuePresentationActive, queueItemCueStartTime, queueItemForPath,
+} from "./app-queue-playback.mjs";
+import { invoke, showRendererConfirm } from "./app-renderer-bridge.mjs";
+import {
+  activeMediaWindowContentType, currentQueueIndex, isActiveMediaWindow, liveAudio,
+  liveAudioQueueIndex, mediaFile, mediaQueue, mediaWatchSyncTimer, playingMediaAudioOnly,
+  previewAudio, previewCueIndex, previewCueVideo, repeatButton, selectedQueueAnchorIndex,
+  setSharedRendererState, video, videoWrapper,
+} from "./app-renderer-state.mjs";
+import { renderQueue, selectedQueueIndexForDisplay } from "./app-schedule-controller.mjs";
+
+function setMediaLoopEnabled(enabled, options) {
+  const target = options?.target || loopControlTarget();
+  if (!setLoopTargetEnabled(target, enabled)) {
+    updateLoopControlState();
+    return;
+  }
+  saveMediaFile();
+  syncMediaLoopState(options);
+}
+
+function toggleMediaLoopEnabled() {
+  const target = loopControlTarget();
+  if (!loopTargetSupportsLoop(target)) {
+    updateLoopControlState();
+    return;
+  }
+  setMediaLoopEnabled(!loopTargetEnabled(target), { target });
+}
 
 const latestPreflightByItem = new WeakMap();
 const mediaLoopByPath = new Map();
@@ -314,8 +301,14 @@ function applyPinnedMediaSource(item, pinned, opts = {}) {
       changed = true;
     }
   }
-  if (changed) latestPreflightByItem.delete(item);
+  if (changed) invalidateQueueMediaChecks(item);
   return changed;
+}
+
+function invalidateQueueMediaChecks(item) {
+  latestPreflightByItem.delete(item);
+  // A queued notification can still carry the same path after a repin.
+  if (mediaWatchIdentity.invalidate(item)) scheduleMediaWatchSync();
 }
 
 function mediaPinPayloadForItem(item, opts = {}) {
@@ -394,8 +387,9 @@ async function resolveQueueItemMediaPath(item) {
   if (!item || isQueueItemBible(item) || isQueueItemSong(item)) {
     return item?.path || "";
   }
+  let payload;
   try {
-    let payload = mediaPinPayloadForItem(item);
+    payload = mediaPinPayloadForItem(item);
     if (!payload) return item?.path || "";
     const liveSource = queueItemLiveSource(item);
     if (liveSource?.mode === "packaged") {
@@ -409,10 +403,12 @@ async function resolveQueueItemMediaPath(item) {
         return pinned.resolvedPath;
       }
       payload = mediaPinPayloadForItem(item);
+      if (!payload) return item?.path || "";
     }
     const resolved = await invoke("resolve-staged-media-path", payload);
     return mediaPinStillCurrent(item, payload) ? resolved : resolveQueueItemMediaPath(item);
   } catch (err) {
+    if (payload && !mediaPinStillCurrent(item, payload)) return resolveQueueItemMediaPath(item);
     console.error(`Failed to resolve staged media path ${item.path}:`, err);
     return item.path;
   }
@@ -421,10 +417,10 @@ async function resolveQueueItemMediaPath(item) {
 // Relinking or approving a new revision keeps the queue item object. The
 // liveSource object itself is normalized on reads, so compare its values.
 function mediaPinStillCurrent(item, request) {
-  return item.path === request.path &&
-    item.liveSource?.mode === request.liveSource?.mode &&
-    item.liveSource?.snapshotId === request.liveSource?.snapshotId &&
-    item.liveSource?.pinnedFileHash === request.liveSource?.pinnedFileHash;
+  return item.path === request.path && [
+    "mode", "originalPath", "strategy", "stagingTier", "snapshotId",
+    "pinnedFileHash", "pinnedSizeBytes", "pinnedMtimeMs",
+  ].every(key => item.liveSource?.[key] === request.liveSource?.[key]);
 }
 
 async function resolveQueueMediaPathByPath(filePath) {
@@ -627,7 +623,7 @@ async function approvePendingMediaUpdate(index, expectedItem = mediaQueue[index]
       return false;
     }
     if (item.pendingMediaUpdate !== pendingUpdate || item.path !== payload.path) return false;
-    if (!applyPinnedMediaSource(item, pinned, { clearPendingMediaUpdate: true })) return false;
+    if (!applyPinnedMediaSource(item, pinned, { clearPendingMediaUpdate: true, request: payload })) return false;
     renderQueue();
     scheduleAutosaveProjectState();
     scheduleMediaWatchSync();
@@ -920,6 +916,7 @@ function loopCtlHandler(event) {
 }
 
 export {
+  toggleMediaLoopEnabled,
   activeMediaWindowSupportsLoop,
   applyLoopStateToPreviewMedia,
   applyMediaUpdateMissingFlag,
@@ -927,6 +924,7 @@ export {
   approvePendingMediaUpdate,
   ensurePendingMediaUpdateApproved,
   keepPendingMediaUpdate,
+  invalidateQueueMediaChecks,
   liveLoopTarget,
   liveSourcePinnedModifiedTime,
   loopControlTarget,

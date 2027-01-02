@@ -25,7 +25,7 @@ const controlMediaSource = await readFile(
   "utf8",
 );
 const controlRendererSource = await readFile(
-  new URL("../src/control-window/app-renderer.mjs", import.meta.url),
+  new URL("../src/control-window/app-preview-playback.mjs", import.meta.url),
   "utf8",
 );
 const operatorChromeSource = await readFile(
@@ -254,6 +254,61 @@ test("an obsolete slipstream completion cannot reclaim playback ownership", asyn
   assert.equal(obsolete.ok, false);
   assert.equal(obsolete.reason, "superseded");
   assert.equal(coordinator.activePlaybackId(), "playback-second");
+});
+
+test("Show Now deduplicates only consecutive takes of the same target", async () => {
+  const coordinator = new PlaybackTransitionCoordinator();
+  const show = target => coordinator.runShowNow(target, async () => true);
+  assert.equal(await show(["song", "A"]), true);
+  assert.equal(await show(["song", "A"]), false);
+  assert.equal(await show(["deck", "A"]), true);
+  assert.equal(await show(["song", "A"]), true);
+  coordinator.cancel();
+  assert.equal(await show(["song", "A"]), true);
+  assert.equal(await coordinator.runShowNow(["song", "B"], async () => false), false);
+  assert.equal(await show(["song", "B"]), true);
+});
+
+for (const succeeds of [false, true]) {
+  test(`a dispatched schedule switch keeps ownership until Show Now ${succeeds ? "takes over" : "fails"}`, async () => {
+    const coordinator = new PlaybackTransitionCoordinator();
+    const cue = coordinator.begin({ id: "scheduled" });
+    const response = Promise.withResolvers();
+    const scheduled = activateAudienceSlipstream(() => response.promise, {}, {
+      coordinator, playbackId: "scheduled",
+    });
+    const shown = await coordinator.runShowNow(["song", "next"], async ({ isCurrent }) => {
+      if (!succeeds) return false;
+      const result = await activateAudienceSlipstream(async () => true, {}, {
+        coordinator, playbackId: "next", isCurrent,
+      });
+      return result.ok;
+    });
+    assert.equal(shown, succeeds);
+    response.resolve({ ok: true, playbackId: "scheduled" });
+    assert.equal((await scheduled).ok, !succeeds);
+    assert.equal(coordinator.owns(cue), !succeeds);
+    assert.equal(coordinator.activePlaybackId(), succeeds ? "next" : "scheduled");
+  });
+}
+
+test("a delayed fresh-window acknowledgement cannot commit while a newer cue is preparing", async () => {
+  const coordinator = new PlaybackTransitionCoordinator();
+  coordinator.activatePlayback("original");
+  const acknowledgement = Promise.withResolvers();
+  const old = coordinator.runShowNow(["song", "A"], async ({ isCurrent }) => {
+    const result = await activateAudiencePlayback(() => acknowledgement.promise, {
+      coordinator, playbackId: "old", isCurrent,
+    });
+    assert.equal(result.reason, "superseded");
+    return result.ok;
+  });
+  assert.equal(coordinator.stagedPlaybackId(), "old");
+  coordinator.beginTakeRequest();
+  acknowledgement.resolve(42);
+  assert.equal(await old, false);
+  assert.equal(coordinator.activePlaybackId(), "original");
+  assert.equal(coordinator.stagedPlaybackId(), "");
 });
 
 test("an obsolete fresh-window completion cannot reclaim playback ownership", async () => {
@@ -691,7 +746,40 @@ test("a failed initial text payload discards its uncommitted audience window", (
     mainSource,
     /ipcMain\.handle\("discard-media-window-now", handleDiscardMediaWindowNow\)/,
   );
-  assert.match(controlMediaSource, /await invoke\("discard-media-window-now"\)/);
+  assert.match(controlMediaSource, /await invoke\("discard-media-window-now", \{\s*expectedWindowId: windowId,\s*expectedPlaybackId: playbackId,/);
+});
+
+test("startup cleanup cannot interrupt a replacement activating in the same audience window", async () => {
+  const activation = Promise.withResolvers();
+  const layers = [];
+  let slipstream;
+  const state = vm.createContext({
+    ipcMain: { handle: (_, handler) => { slipstream = handler; } },
+    mediaWindow: {
+      id: 42, isDestroyed: () => false, setSkipTaskbar() {}, close: assert.fail,
+      webContents: { executeJavaScript: () => activation.promise },
+    },
+    mediaWindowSlipstreamGeneration: 0, audienceWindowPlaybackId: "startup",
+    suppressNextMediaClosedNotification: false, assertControlSender() {},
+    applyMediaWindowPresentationMode() {}, isApiBibleMessage: () => false,
+    trackBibleOutput() {}, sendOutputLayer: (...args) => layers.push(args),
+    setAudienceWindowTransparent() {}, publishOutputStatus() {}, hasActiveAlerts: () => false,
+  });
+  const start = mainSource.indexOf('ipcMain.handle("slipstream-media-window"');
+  vm.runInContext(mainSource.slice(start, mainSource.indexOf('\n  ipcMain.on("vlcl"', start)), state);
+  vm.runInContext(mainSource.match(/^async function handleDiscardMediaWindowNow\([\s\S]*?^}/m)[0], state);
+  const pending = slipstream(null, { playbackId: "replacement", isText: true, textPayload: { contentKind: "song" } });
+  const discard = () => state.handleDiscardMediaWindowNow(null, {
+    expectedWindowId: 42, expectedPlaybackId: "startup",
+  });
+  assert.equal(await discard(), false);
+  assert.deepEqual(layers, []);
+  activation.resolve({ playbackId: "replacement" });
+  assert.equal((await pending).ok, true);
+  assert.equal(await discard(), false);
+  assert.equal(state.audienceContentKind, "song");
+  assert.equal(layers.length, 1);
+  assert.equal(layers[0][2].kind, "song");
 });
 
 test("control preview accepts the selected playback state during audience activation", () => {
@@ -750,6 +838,31 @@ test("control preview accepts the selected playback state during audience activa
   assert.match(controlMediaSource, /matchesStagedPlayback\(playbackState\)/);
 });
 
+test("a close only releases the window and activation it belongs to", () => {
+  const coordinator = new PlaybackTransitionCoordinator();
+  coordinator.bindWindow(17);
+  coordinator.activatePlayback("old");
+  coordinator.stagePlayback("changing");
+  assert.equal(coordinator.claimWindowClose(16), "unrelated");
+  assert.equal(coordinator.activePlaybackId(), "old");
+  assert.equal(coordinator.stagedPlaybackId(), "changing");
+  assert.equal(coordinator.claimWindowClose(17), "current");
+  assert.equal(coordinator.activePlaybackId(), "");
+  assert.equal(coordinator.stagedPlaybackId(), "");
+});
+
+test("a cancelled switch requires an acknowledged activation before direct text updates", () => {
+  const coordinator = new PlaybackTransitionCoordinator();
+  coordinator.activatePlayback("old");
+  assert.equal(coordinator.canReuseActivePlayback(), true);
+  coordinator.stagePlayback("changing");
+  coordinator.cancel();
+  assert.equal(coordinator.canReuseActivePlayback(), false);
+  coordinator.stagePlayback("next");
+  coordinator.commitStagedPlayback("next");
+  assert.equal(coordinator.canReuseActivePlayback(), true);
+});
+
 test("closing the audience output invalidates playback ownership and in-flight sync", () => {
   const closeStart = presentationPlaybackSource.indexOf(
     "async function handleMediaWindowClosed(",
@@ -757,8 +870,7 @@ test("closing the audience output invalidates playback ownership and in-flight s
   const closeEnd = presentationPlaybackSource.indexOf("\nexport {", closeStart);
   const closeHandler = presentationPlaybackSource.slice(closeStart, closeEnd);
 
-  assert.match(closeHandler, /audiencePlaybackCoordinator\.deactivatePlayback\(\)/);
-  assert.match(closeHandler, /audiencePlaybackCoordinator\.discardStagedPlayback\(\)/);
+  assert.match(closeHandler, /audiencePlaybackCoordinator\.claimWindowClose\(id\)/);
   assert.match(
     closeHandler,
     /playbackStateSyncGeneration:\s*playbackStateSyncGeneration \+ 1/,

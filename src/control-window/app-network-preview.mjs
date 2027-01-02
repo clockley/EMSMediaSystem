@@ -12,73 +12,43 @@ the Free Software Foundation, either version 3 of the License, or
  */
 
 import {
-  MEDIAPLAYER,
-  TAB_PANEL_MEDIA_ID,
-  activeLiveStream,
-  activeMediaWindowContentType,
-  activePresentationOwnsPreviewAudio,
-  activePreviewResolvedMediaFile,
-  activeResolvedMediaFile,
-  beginPreviewForwardingSuppression,
-  clampMediaTime,
-  classifyQueueMediaType,
-  createQueueEntry,
-  currentLiveQueueItem,
-  currentMode,
-  currentPreviewCue,
-  currentQueueIndex,
-  disableNativeVideoControls,
-  endPreviewForwardingSuppression,
-  generateNetworkItemDialogHTML,
-  getConfidenceMonitorElement,
-  insertQueueEntriesAfterSelection,
-  invalidateQueueUndoToastAfterMutation,
-  invoke,
-  isActiveMediaWindow,
-  isCurrentPreviewLoad,
-  isLocalAppWindowPresentationActive,
-  isNetworkStreamSource,
-  isPlayInterruptedError,
-  isVideoPreviewCueActive,
-  mediaFile,
-  mediaQueue,
-  mediaSourcesMatch,
-  networkPreviewCueDashManifestObjectUrl,
-  networkPreviewCueDashPlayer,
-  networkPreviewCueHlsInstance,
-  networkPreviewCueLiveEdge,
-  networkPreviewCueSource,
-  networkPreviewMirrorLiveEdge,
-  networkPreviewMirrorSource,
-  normalizeLiveEdgeQueueItemsForSources,
-  normalizeMediaPathForCompare,
-  on,
-  onQueueItemActivate,
-  pathToMediaUrl,
-  playVideoSafely,
-  previewCueVideo,
-  queueBasename,
-  queueItemIsLiveEdgeStream,
-  refreshPreviewControlsForCurrentMedia,
-  renderQueue,
-  saveMediaFile,
+  clampMediaTime, classifyQueueMediaType, createQueueEntry, isPlayInterruptedError,
+  pathToMediaUrl, queueBasename,
+} from "../shared/app-media-utils.mjs";
+import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
+import { generateNetworkItemDialogHTML, TAB_PANEL_MEDIA_ID } from "../shared/app-ui-templates.mjs";
+import {
+  getConfidenceMonitorElement, isNetworkStreamSource, setConfidenceMonitorActive,
+} from "./app-confidence-monitor.mjs";
+import {
+  isLocalAppWindowPresentationActive, refreshPreviewControlsForCurrentMedia, saveMediaFile,
+  syncPreviewAudioTrackState, vlCtl, waitForMediaElementBuffer, waitForMediaElementFrame,
+} from "./app-media-runtime.mjs";
+import {
+  setSBFormMediaPlayer, setupCustomMediaControls, syncGtkSliderToCueState,
+} from "./app-operator-chrome.mjs";
+import {
+  currentPreviewCue, isVideoPreviewCueActive, setPreviewCueVideoLocalAudio,
+} from "./app-presentation-playback.mjs";
+import {
+  beginPreviewForwardingSuppression, disableNativeVideoControls,
+  endPreviewForwardingSuppression, isCurrentPreviewLoad, playVideoSafely,
   seekMediaElementSuppressed,
-  send,
-  setConfidenceMonitorActive,
-  setPreviewCueVideoLocalAudio,
-  setSBFormMediaPlayer,
-  setSharedRendererState,
-  setupCustomMediaControls,
-  showGnomeToast,
-  startTime,
-  streamVolume,
-  syncGtkSliderToCueState,
-  syncPreviewAudioTrackState,
-  video,
-  vlCtl,
-  waitForMediaElementBuffer,
-  waitForMediaElementFrame,
-} from "./app-renderer.mjs";
+} from "./app-preview-playback.mjs";
+import { currentLiveQueueItem, normalizeMediaPathForCompare } from "./app-queue-items.mjs";
+import {
+  activePresentationOwnsPreviewAudio, insertQueueEntriesAfterSelection, mediaSourcesMatch,
+  normalizeLiveEdgeQueueItemsForSources, onQueueItemActivate, queueItemIsLiveEdgeStream,
+} from "./app-queue-playback.mjs";
+import { invoke, send } from "./app-renderer-bridge.mjs";
+import {
+  activeLiveStream, activeMediaWindowContentType, activePreviewResolvedMediaFile,
+  activeResolvedMediaFile, currentMode, currentQueueIndex, isActiveMediaWindow, mediaFile,
+  MEDIAPLAYER, mediaQueue, networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer,
+  networkPreviewCueHlsInstance, networkPreviewCueSource, networkPreviewMirrorLiveEdge,
+  networkPreviewMirrorSource, previewCueVideo, setSharedRendererState, video,
+} from "./app-renderer-state.mjs";
+import { renderQueue } from "./app-schedule-controller.mjs";
 
 let networkPreviewHlsInstance = null;
 

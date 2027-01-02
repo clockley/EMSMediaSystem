@@ -227,6 +227,8 @@ window.runSlideWorkspaceTests = async (slides, shortcutHandler, generateMediaFor
     bridge.output.length = 0;
     bridge.playing = false;
     assert(await slides.showCurrentDeckNow(), "Show Now failed");
+    assert(bridge.isPlaying && bridge.isActiveMediaWindowCache && !bridge.isQueuePlaying,
+      "Show Now did not take ownership of the audience output");
     assert(document.getElementById("slidesSaveDeckBtn").disabled, "Show Now marked a clean deck dirty");
     document.querySelectorAll(".slides-page-list__item")[1].dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY: 180 }),

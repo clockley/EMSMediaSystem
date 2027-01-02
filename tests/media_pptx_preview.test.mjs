@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
+import { isQueueItemPptx } from "../src/control-window/app-queue-items.mjs";
+import { classifyQueueMediaType } from "../src/shared/app-media-utils.mjs";
 import { getPptxContainLayout } from "../src/shared/app-pptx-utils.mjs";
 
 function functionSource(source, name, nextName) {
@@ -20,10 +22,9 @@ function functionSource(source, name, nextName) {
 }
 
 test("scheduled PowerPoint preview shows every slide in a selectable navigator", async () => {
-  const [source, css, renderer] = await Promise.all([
+  const [source, css] = await Promise.all([
     readFile(new URL("../src/control-window/app-preview-controller.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/main.css", import.meta.url), "utf8"),
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
   ]);
   const shell = functionSource(source, "ensurePptxPreviewShell", "updatePptxNavigatorSelection");
   const navigatorStart = source.indexOf("function buildPptxNavigator(");
@@ -57,9 +58,9 @@ test("scheduled PowerPoint preview shows every slide in a selectable navigator",
   assert.match(source, /relayoutVisiblePptxThumbnails\(\)/);
   assert.match(css, /#pptxPreviewContainer\s*\{[^}]*--pptx-sidebar-width:\s*320px/s);
   assert.doesNotMatch(css, /#pptxSlideNavigator\s*\{[^}]*width:\s*112px/s);
-  assert.match(renderer, /const PPTX_SIDEBAR_DEFAULT_WIDTH = 320/);
-  assert.match(renderer, /const PPTX_SIDEBAR_MIN_WIDTH = 220/);
-  assert.match(renderer, /const PPTX_SIDEBAR_MAX_WIDTH = 560/);
+  assert.match(source, /const PPTX_SIDEBAR_DEFAULT_WIDTH = 320/);
+  assert.match(source, /const PPTX_SIDEBAR_MIN_WIDTH = 220/);
+  assert.match(source, /const PPTX_SIDEBAR_MAX_WIDTH = 560/);
 });
 
 test("scheduled PowerPoint preview releases the one deck and drops its bytes", async () => {
@@ -117,7 +118,7 @@ test("PPTX preview clicks do not bubble to video-wrapper or trigger saveMediaFil
     readFile(new URL("../src/control-window/app-preview-controller.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-media-runtime.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-workspace-shell.mjs", import.meta.url), "utf8"),
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-preview-playback.mjs", import.meta.url), "utf8"),
   ]);
 
   // 1. saveMediaFile must not assign a .pptx URL to #preview video or call video.load().
@@ -160,7 +161,7 @@ test("PPTX preview clicks do not bubble to video-wrapper or trigger saveMediaFil
     isQueueItemSong: () => false,
     isBiblePath: () => false,
     isSongPath: () => false,
-    pptxRegex: /\.pptx?$/i,
+    classifyQueueMediaType, isQueueItemPptx,
     queueItemOwnsControlPreview: () => false,
   });
   vm.runInContext(`${saveMediaFileFn}\nsaveMediaFile();`, runtimeCtx);
@@ -193,10 +194,11 @@ test("PPTX preview clicks do not bubble to video-wrapper or trigger saveMediaFil
     isSongPath: () => false,
     isDeckPath: (p) => /\.deck$/i.test(p || ""),
     isImg: () => false,
-    pptxRegex: /\.pptx?$/i,
+    classifyQueueMediaType,
   });
   vm.runInContext(`${overlayFn}\n${audioOnlyFn}`, helperCtx);
   assert.equal(helperCtx.isPreviewWorkspaceOverlayVisible(), true);
   assert.equal(helperCtx.mediaElementLoadedAudioOnly({ videoTracks: { length: 0 } }, "/decks/slides.pptx"), false);
+  assert.equal(helperCtx.mediaElementLoadedAudioOnly({ videoTracks: { length: 0 } }, "https://example.test/slides.pptx?token=abc"), false);
   assert.equal(helperCtx.mediaElementLoadedAudioOnly({ videoTracks: { length: 0 } }, "/decks/sample.deck"), false);
 });

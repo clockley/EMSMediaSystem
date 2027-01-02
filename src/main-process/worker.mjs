@@ -14,10 +14,12 @@ import {
   sweepStaleExtractedProjectRoots,
 } from "./emproj.mjs";
 
+import { normalizeProjectGuid, projectGuidFromSnapshot } from "../shared/project-guid.mjs";
+import { isRemoteMediaPath, isVirtualMediaPath } from "../shared/app-media-utils.mjs";
 import {
   autosaveStagingGuid,
-  normalizeProjectGuid,
   normalizeSnapshotId,
+  queueItemOriginalPathForStaging,
 } from "./staging-index.mjs";
 
 import { configureMediaFileHasher } from "../shared/media-file-hash.mjs";
@@ -65,23 +67,6 @@ configureMediaFileHasher((filePath) => requestHost("hashMediaFile", { filePath }
 
 const workerSnapshotsById = new Map(); // snapshotSessionId -> snapshot object owning extracted temp media
 const inFlightOperations = new Set();
-
-function projectGuidFromSnapshot(snapshot) {
-  return (
-    normalizeProjectGuid(snapshot?.projectGuid) ||
-    normalizeProjectGuid(snapshot?.project?.guid)
-  );
-}
-
-// Helpers for paths and classifiers
-function isRemoteMediaPath(p) {
-  return typeof p === "string" && /^(https?|m3u8|mpd|blob):/i.test(p);
-}
-
-// Check if a media path represents a virtual resource (e.g. bible or song rpc)
-function isVirtualMediaPath(p) {
-  return typeof p === "string" && /^(bible|song):\/\//i.test(p);
-}
 
 function localFileSystemPathFromMediaPath(filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) {
@@ -262,20 +247,6 @@ async function maintainMediaStagingIndexOnStartup({ autosavePath, lastOpenedProj
   }
   await requestHost("staging.maintain", { archives, releaseUnsaved });
   return { ok: true };
-}
-
-function queueItemOriginalPathForStaging(item) {
-  if (typeof item?.resolvedOriginalFsPath === "string" && item.resolvedOriginalFsPath.length > 0) {
-    return item.resolvedOriginalFsPath;
-  }
-  const liveSource = item?.liveSource;
-  if (typeof liveSource?.originalPath === "string" && liveSource.originalPath.length > 0) {
-    return liveSource.originalPath;
-  }
-  if (typeof item?.originalPath === "string" && item.originalPath.length > 0) {
-    return item.originalPath;
-  }
-  return typeof item?.path === "string" ? item.path : "";
 }
 
 function stagingPins(queue, checkOriginals) {

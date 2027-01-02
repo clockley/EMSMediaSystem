@@ -25,7 +25,13 @@ import { normalizeSnapshotId, stagedMediaPathForSnapshot } from "./staging-index
 import { normalizeToSongAST } from "../shared/app-song-utils.mjs";
 import { DEFAULT_SCHEDULE_GROUP_NAME } from "../shared/schedule-item-availability.mjs";
 import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
-import { classifyQueueMediaType, slideTransitionOverrideSnapshot } from "../shared/app-media-utils.mjs";
+import { normalizeProjectGuid, projectGuidFromSnapshot } from "../shared/project-guid.mjs";
+import {
+  scriptureCueStyle,
+  overridesFromProjectScriptureText,
+  projectScriptureTextFromOverrides,
+} from "../shared/project-scripture.mjs";
+import { classifyQueueMediaType, isRemoteMediaPath, slideTransitionOverrideSnapshot } from "../shared/app-media-utils.mjs";
 import yauzl from "yauzl";
 import yazl from "yazl";
 
@@ -38,17 +44,6 @@ const PROJECT_DOCUMENT_DIR_PREFIX = "documents/";
 const BIBLE_URI_PREFIX = "bible://";
 const SONG_URI_PREFIX = "song://";
 const LEGACY_SLIDE_URI_PREFIX = "slide://";
-const IMAGE_EXT = new Set([".bmp", ".gif", ".jpg", ".jpeg", ".png", ".webp", ".svg", ".ico"]);
-const VIDEO_EXT = new Set([".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv"]);
-const AUDIO_EXT = new Set([".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".oga", ".opus", ".wma"]);
-const PRESENTATION_EXT = new Set([".pptx", ".ppt"]);
-const SCRIPTURE_FONT_FAMILY = "'CMG Sans'";
-const SCRIPTURE_BODY_FONT_SIZE = 66;
-const SCRIPTURE_MIN_BODY_FONT_SIZE = 38;
-const SCRIPTURE_AUTOSIZE_NONE = "none";
-const SCRIPTURE_AUTOSIZE_FIT = "fit";
-const SCRIPTURE_AUTOSIZE_NORMALIZE = "normalize";
-const SCRIPTURE_DEFAULT_AUTOSIZE_MODE = SCRIPTURE_AUTOSIZE_FIT;
 const MAX_PROJECT_ARCHIVE_ENTRIES = 10_000;
 const MAX_PROJECT_METADATA_ENTRY_BYTES = 128 * 1024 * 1024;
 const MAX_PROJECT_ARCHIVE_ENTRY_BYTES = 128 * 1024 * 1024 * 1024;
@@ -69,8 +64,6 @@ const BOOT_TIME_SLACK_MS = 5 * 60 * 1000;
 const DEFAULT_QUEUE_SECTION_LABEL = DEFAULT_SCHEDULE_GROUP_NAME;
 const SHA256_HASH_ALG = "sha256";
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
-const PROJECT_GUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isLegacyDocumentArchivePath(archivePath) {
   return (
@@ -78,11 +71,6 @@ function isLegacyDocumentArchivePath(archivePath) {
     archivePath.startsWith(PROJECT_DOCUMENT_DIR_PREFIX) &&
     archivePath.endsWith(".json")
   );
-}
-
-function normalizeProjectGuid(value) {
-  const guid = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return PROJECT_GUID_RE.test(guid) ? guid : "";
 }
 
 function generatedProjectId() {
@@ -93,10 +81,7 @@ function projectMetadataFromSnapshot(snapshot, nowIso) {
   const project = snapshot?.project && typeof snapshot.project === "object"
     ? snapshot.project
     : {};
-  const guid =
-    normalizeProjectGuid(snapshot?.projectGuid) ||
-    normalizeProjectGuid(project.guid) ||
-    randomUUID();
+  const guid = projectGuidFromSnapshot(snapshot) || randomUUID();
   const created =
     typeof snapshot?.projectCreated === "string" && snapshot.projectCreated.length > 0
       ? snapshot.projectCreated
@@ -224,21 +209,6 @@ function normalizedPositiveIntArray(values) {
   return result;
 }
 
-function normalizeScriptureAutosizeMode(value) {
-  if (value === SCRIPTURE_AUTOSIZE_NONE) return SCRIPTURE_AUTOSIZE_NONE;
-  if (value === SCRIPTURE_AUTOSIZE_NORMALIZE) return SCRIPTURE_AUTOSIZE_NORMALIZE;
-  return SCRIPTURE_AUTOSIZE_FIT;
-}
-
-function normalizeScriptureMinFontSize(value, preferredFontSize = SCRIPTURE_BODY_FONT_SIZE) {
-  const preferred = Number.isFinite(preferredFontSize)
-    ? Math.max(20, Math.min(160, Math.round(preferredFontSize)))
-    : SCRIPTURE_BODY_FONT_SIZE;
-  const numeric = Number(value);
-  const resolved = Number.isFinite(numeric) ? numeric : SCRIPTURE_MIN_BODY_FONT_SIZE;
-  return Math.max(20, Math.min(preferred, Math.round(resolved)));
-}
-
 function bibleProjectReferenceOnly(scripture = {}, opts = {}) {
   const source = scripture && typeof scripture === "object" ? scripture : {};
   const pathEntry = opts?.pathEntry && typeof opts.pathEntry === "object"
@@ -258,44 +228,7 @@ function bibleProjectReferenceOnly(scripture = {}, opts = {}) {
     verse: Number.isFinite(source.verse) ? source.verse : 0,
     verseEnd: Number.isFinite(source.verseEnd) ? source.verseEnd : 0,
     verseSelector: typeof source.verseSelector === "string" ? source.verseSelector : "",
-    fontFamily:
-      typeof source.fontFamily === "string" && source.fontFamily
-        ? source.fontFamily
-        : SCRIPTURE_FONT_FAMILY,
-    fontSize: Number.isFinite(source.fontSize) ? source.fontSize : undefined,
-    autosizeMode: normalizeScriptureAutosizeMode(source.autosizeMode),
-    minFontSize: Number.isFinite(source.minFontSize)
-      ? normalizeScriptureMinFontSize(source.minFontSize, source.fontSize)
-      : SCRIPTURE_MIN_BODY_FONT_SIZE,
-    autoSplit: typeof source.autoSplit === "boolean" ? source.autoSplit : true,
-    autosizeGroupFontSize: Number.isFinite(source.autosizeGroupFontSize)
-      ? Math.max(20, Math.min(160, Math.round(source.autosizeGroupFontSize)))
-      : undefined,
-    autosizeGroupScope:
-      typeof source.autosizeGroupScope === "string" ? source.autosizeGroupScope : "",
-    color: typeof source.color === "string" && source.color ? source.color : "#ffffff",
-    lowerThirdColor:
-      typeof source.lowerThirdColor === "string" && source.lowerThirdColor
-        ? source.lowerThirdColor
-        : "#ffffff",
-    lowerThirdChromaKeyColor:
-      typeof source.lowerThirdChromaKeyColor === "string" && source.lowerThirdChromaKeyColor
-        ? source.lowerThirdChromaKeyColor
-        : "#00ff00",
-    backgroundColor:
-      typeof source.backgroundColor === "string" && source.backgroundColor
-        ? source.backgroundColor
-        : "#000000",
-    backgroundPath:
-      typeof opts.backgroundPath === "string"
-        ? opts.backgroundPath
-        : typeof source.backgroundPath === "string"
-          ? source.backgroundPath
-          : "",
-    look:
-      source.look === "lower-third" || source.look === "fullscreen"
-        ? source.look
-        : "fullscreen",
+    ...scriptureCueStyle(source),
     lowerThirdSegmentIndex: Number.isFinite(source.lowerThirdSegmentIndex)
       ? Math.max(0, Math.trunc(source.lowerThirdSegmentIndex))
       : 0,
@@ -310,140 +243,7 @@ function bibleProjectReferenceOnly(scripture = {}, opts = {}) {
   };
   if (selectedVerses.length > 0) result.selectedVerses = selectedVerses;
   if (source.itemTheme && typeof source.itemTheme === "object") result.itemTheme = source.itemTheme;
-  if (typeof opts.backgroundAssetId === "string" && opts.backgroundAssetId) {
-    result.backgroundAssetId = opts.backgroundAssetId;
-  }
   return result;
-}
-
-function normalizeProjectScriptureOverrides(overrides = {}) {
-  if (!overrides || typeof overrides !== "object") {
-    return {
-      fontFamily: "",
-      fontSize: undefined,
-      autosizeMode: "",
-      minFontSize: undefined,
-      autoSplit: undefined,
-      color: "",
-      backgroundColor: "",
-      backgroundPath: "",
-      lowerThirdColor: "",
-      lowerThirdChromaKeyColor: "",
-      lowerThirdFontFamily: "",
-      lowerThirdFontSize: undefined,
-      lowerThirdBarBackgroundColor: "",
-      lowerThirdBarBackgroundPath: "",
-    };
-  }
-  return {
-    fontFamily:
-      typeof overrides.fontFamily === "string" ? overrides.fontFamily : "",
-    fontSize:
-      Number.isFinite(overrides.fontSize) ? overrides.fontSize : undefined,
-    autosizeMode:
-      typeof overrides.autosizeMode === "string" && overrides.autosizeMode
-        ? normalizeScriptureAutosizeMode(overrides.autosizeMode)
-        : "",
-    minFontSize:
-      Number.isFinite(overrides.minFontSize)
-        ? normalizeScriptureMinFontSize(overrides.minFontSize, overrides.fontSize)
-        : undefined,
-    autoSplit:
-      typeof overrides.autoSplit === "boolean" ? overrides.autoSplit : undefined,
-    color:
-      typeof overrides.color === "string" ? overrides.color : "",
-    backgroundColor:
-      typeof overrides.backgroundColor === "string" ? overrides.backgroundColor : "",
-    backgroundPath:
-      typeof overrides.backgroundPath === "string" ? overrides.backgroundPath : "",
-    lowerThirdColor:
-      typeof overrides.lowerThirdColor === "string" ? overrides.lowerThirdColor : "",
-    lowerThirdChromaKeyColor:
-      typeof overrides.lowerThirdChromaKeyColor === "string"
-        ? overrides.lowerThirdChromaKeyColor
-        : "",
-    lowerThirdFontFamily:
-      typeof overrides.lowerThirdFontFamily === "string"
-        ? overrides.lowerThirdFontFamily
-        : "",
-    lowerThirdFontSize:
-      Number.isFinite(overrides.lowerThirdFontSize)
-        ? overrides.lowerThirdFontSize
-        : undefined,
-    lowerThirdBarBackgroundColor:
-      typeof overrides.lowerThirdBarBackgroundColor === "string"
-        ? overrides.lowerThirdBarBackgroundColor
-        : "",
-    lowerThirdBarBackgroundPath:
-      typeof overrides.lowerThirdBarBackgroundPath === "string"
-        ? overrides.lowerThirdBarBackgroundPath
-        : "",
-  };
-}
-
-function projectScriptureTextFromOverrides(overrides = {}) {
-  const normalized = normalizeProjectScriptureOverrides(overrides);
-  if (
-    !normalized.fontFamily &&
-    !Number.isFinite(normalized.fontSize) &&
-    !normalized.autosizeMode &&
-    !Number.isFinite(normalized.minFontSize) &&
-    typeof normalized.autoSplit !== "boolean" &&
-    !normalized.color &&
-    !normalized.backgroundColor &&
-    !normalized.backgroundPath &&
-    !normalized.lowerThirdColor &&
-    !normalized.lowerThirdChromaKeyColor &&
-    !normalized.lowerThirdFontFamily &&
-    !Number.isFinite(normalized.lowerThirdFontSize) &&
-    !normalized.lowerThirdBarBackgroundColor &&
-    !normalized.lowerThirdBarBackgroundPath
-  ) {
-    return undefined;
-  }
-  return {
-    appliesTo: "scripture",
-    themeOverrides: {
-      textContainer: {
-        typography: {
-          fontFamily: normalized.fontFamily || undefined,
-          fontSize: Number.isFinite(normalized.fontSize) ? normalized.fontSize : undefined,
-          autosizeMode: normalized.autosizeMode || undefined,
-          minFontSize: Number.isFinite(normalized.minFontSize)
-            ? normalized.minFontSize
-            : undefined,
-          autoSplit:
-            typeof normalized.autoSplit === "boolean" ? normalized.autoSplit : undefined,
-          fontColor: normalized.color || undefined,
-        },
-      },
-      background: {
-        color: normalized.backgroundColor || undefined,
-      },
-    },
-    presentation: {
-      fontFamily: normalized.fontFamily || undefined,
-      fontSize: Number.isFinite(normalized.fontSize) ? normalized.fontSize : undefined,
-      autosizeMode: normalized.autosizeMode || undefined,
-      minFontSize: Number.isFinite(normalized.minFontSize)
-        ? normalized.minFontSize
-        : undefined,
-      autoSplit:
-        typeof normalized.autoSplit === "boolean" ? normalized.autoSplit : undefined,
-      textColor: normalized.color || undefined,
-      backgroundColor: normalized.backgroundColor || undefined,
-      backgroundPath: normalized.backgroundPath || "",
-      lowerThirdTextColor: normalized.lowerThirdColor || undefined,
-      lowerThirdChromaKeyColor: normalized.lowerThirdChromaKeyColor || undefined,
-      lowerThirdFontFamily: normalized.lowerThirdFontFamily || undefined,
-      lowerThirdFontSize: Number.isFinite(normalized.lowerThirdFontSize)
-        ? normalized.lowerThirdFontSize
-        : undefined,
-      lowerThirdBarBackgroundColor: normalized.lowerThirdBarBackgroundColor || undefined,
-      lowerThirdBarBackgroundPath: normalized.lowerThirdBarBackgroundPath || "",
-      lowerThirdBarBackgroundAssetId: undefined,
-    },
-  };
 }
 
 function fileUrlToPath(p) {
@@ -465,17 +265,10 @@ function assertSafeArchivePath(p) {
   return normalized;
 }
 
-function classifyKindFromPath(p) {
-  const ext = path.extname(p).toLowerCase();
-  if (VIDEO_EXT.has(ext)) return "video";
-  if (AUDIO_EXT.has(ext)) return "audio";
-  if (IMAGE_EXT.has(ext)) return "image";
-  if (PRESENTATION_EXT.has(ext)) return "presentation";
-  return "other";
-}
-
-function isRemoteMediaPath(filePath) {
-  return typeof filePath === "string" && /^(https?|m3u8|mpd|rtsp|rtmp):/i.test(filePath);
+function classifyKindFromPath(filePath) {
+  const type = classifyQueueMediaType(filePath);
+  if (type === "pptx") return "presentation";
+  return ["audio", "video", "image"].includes(type) ? type : "other";
 }
 
 function sequenceItemPlaybackStartTime(item, kind) {
@@ -1173,18 +966,25 @@ function sequenceLiveSource(item, resolvedPath) {
   });
 }
 
+function projectCueMediaKind(filePath, networkSource, mediaType) {
+  const networkKind = networkSource?.kind;
+  if (networkKind === "audio") return "audio";
+  if (networkKind === "video" || networkKind === "stream" || networkSource?.isLive === true) return "video";
+  if (!isRemoteMediaPath(filePath)) return classifyKindFromPath(filePath);
+  // An extensionless URL may only have a type on the queue item. The sequence
+  // groups audio, video and images under "media", so retain that hint separately.
+  const inferred = classifyQueueMediaType(filePath);
+  const type = inferred === "file" && ["audio", "video", "image", "pptx"].includes(mediaType)
+    ? mediaType
+    : inferred;
+  return type === "pptx" ? "presentation" : type;
+}
+
 function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
   const networkSource = item?.networkSource && typeof item.networkSource === "object"
     ? cloneJsonValue(item.networkSource)
     : undefined;
-  const networkKind = networkSource?.kind;
-  const kind = networkKind === "audio"
-    ? "audio"
-    : networkKind === "video" || networkKind === "stream" || networkSource?.isLive === true
-      ? "video"
-      : isRemoteMediaPath(resolvedPath)
-        ? classifyQueueMediaType(resolvedPath)
-        : classifyKindFromPath(resolvedPath);
+  const kind = projectCueMediaKind(resolvedPath, networkSource, item.source?.mediaType);
   const originalPath =
     typeof asset?.originalPath === "string" && asset.originalPath.length > 0
       ? asset.originalPath
@@ -1222,23 +1022,26 @@ function queueItemFromSequenceItem(item, resolvedPath, asset = null) {
   };
 }
 
+// Project defaults and individual cues use the same media references.
+const SCRIPTURE_BACKGROUNDS = [
+  ["backgroundPath", "backgroundAssetId"],
+  ["lowerThirdBarBackgroundPath", "lowerThirdBarBackgroundAssetId"],
+];
+
+function hydrateScriptureBackgrounds(style, stored, assetById, extractedMediaPaths) {
+  for (const [field, idField] of SCRIPTURE_BACKGROUNDS) {
+    const resolved = resolveAssetPath(assetById.get(stored?.[idField]), extractedMediaPaths);
+    if (resolved) style[field] = resolved;
+  }
+}
+
 function buildBibleQueueItemFromSequenceItem(item, assetById, extractedMediaPaths) {
   const scripture = item?.scripture;
   if (!scripture || typeof scripture !== "object") return null;
-  const backgroundAsset =
-    typeof scripture.backgroundAssetId === "string"
-      ? assetById.get(scripture.backgroundAssetId) || null
-      : null;
-  const backgroundPath =
-    typeof backgroundAsset?.path === "string"
-      ? extractedMediaPaths.get(backgroundAsset.path) || backgroundAsset.path
-      : typeof scripture.backgroundPath === "string"
-        ? scripture.backgroundPath
-        : "";
   const scriptureReference = bibleProjectReferenceOnly(scripture, {
     pathEntry: parseBibleArchivePath(item?.source?.path),
-    backgroundPath,
   });
+  hydrateScriptureBackgrounds(scriptureReference, scripture, assetById, extractedMediaPaths);
   const reference = scriptureReference.reference;
   const version = scriptureReference.version;
   return {
@@ -1626,113 +1429,15 @@ async function readEmprojSnapshotInto(projectPath, extractRoot) {
     };
   }
 
-  const projectScriptureText =
-    queueJson.projectScriptureText && typeof queueJson.projectScriptureText === "object"
-      ? queueJson.projectScriptureText
-      : {};
-  const projectScripturePresentation =
-    projectScriptureText.presentation && typeof projectScriptureText.presentation === "object"
-      ? projectScriptureText.presentation
-      : {};
-  const projectScriptureBackgroundAssetId =
-    typeof projectScripturePresentation.backgroundAssetId === "string"
-      ? projectScripturePresentation.backgroundAssetId
-      : typeof projectScriptureText.themeOverrides?.background?.assetId === "string"
-        ? projectScriptureText.themeOverrides.background.assetId
-        : "";
-  const projectScriptureBackgroundAsset = projectScriptureBackgroundAssetId
-    ? assetById.get(projectScriptureBackgroundAssetId) || null
-    : null;
-  const projectScriptureLowerThirdBarBackgroundAssetId =
-    typeof projectScripturePresentation.lowerThirdBarBackgroundAssetId === "string"
-      ? projectScripturePresentation.lowerThirdBarBackgroundAssetId
-      : "";
-  const projectScriptureLowerThirdBarBackgroundAsset =
-    projectScriptureLowerThirdBarBackgroundAssetId
-      ? assetById.get(projectScriptureLowerThirdBarBackgroundAssetId) || null
-      : null;
-  const projectScriptureOverrides = normalizeProjectScriptureOverrides({
-    fontFamily:
-      typeof projectScripturePresentation.fontFamily === "string"
-        ? projectScripturePresentation.fontFamily
-        : typeof projectScriptureText.themeOverrides?.textContainer?.typography?.fontFamily ===
-            "string"
-          ? projectScriptureText.themeOverrides.textContainer.typography.fontFamily
-          : "",
-    fontSize:
-      Number.isFinite(projectScripturePresentation.fontSize)
-        ? projectScripturePresentation.fontSize
-        : Number.isFinite(projectScriptureText.themeOverrides?.textContainer?.typography?.fontSize)
-          ? projectScriptureText.themeOverrides.textContainer.typography.fontSize
-          : undefined,
-    autosizeMode:
-      typeof projectScripturePresentation.autosizeMode === "string"
-        ? projectScripturePresentation.autosizeMode
-        : typeof projectScriptureText.themeOverrides?.textContainer?.typography?.autosizeMode ===
-            "string"
-          ? projectScriptureText.themeOverrides.textContainer.typography.autosizeMode
-          : "",
-    minFontSize:
-      Number.isFinite(projectScripturePresentation.minFontSize)
-        ? projectScripturePresentation.minFontSize
-        : Number.isFinite(projectScriptureText.themeOverrides?.textContainer?.typography?.minFontSize)
-          ? projectScriptureText.themeOverrides.textContainer.typography.minFontSize
-          : undefined,
-    autoSplit:
-      typeof projectScripturePresentation.autoSplit === "boolean"
-        ? projectScripturePresentation.autoSplit
-        : typeof projectScriptureText.themeOverrides?.textContainer?.typography?.autoSplit ===
-            "boolean"
-          ? projectScriptureText.themeOverrides.textContainer.typography.autoSplit
-          : undefined,
-    color:
-      typeof projectScripturePresentation.textColor === "string"
-        ? projectScripturePresentation.textColor
-        : typeof projectScriptureText.themeOverrides?.textContainer?.typography?.fontColor ===
-            "string"
-          ? projectScriptureText.themeOverrides.textContainer.typography.fontColor
-          : "",
-    backgroundColor:
-      typeof projectScripturePresentation.backgroundColor === "string"
-        ? projectScripturePresentation.backgroundColor
-        : typeof projectScriptureText.themeOverrides?.background?.color === "string"
-          ? projectScriptureText.themeOverrides.background.color
-          : "",
-    backgroundPath:
-      typeof projectScriptureBackgroundAsset?.path === "string"
-        ? extractedMediaPaths.get(projectScriptureBackgroundAsset.path) ||
-          projectScriptureBackgroundAsset.path
-        : typeof projectScripturePresentation.backgroundPath === "string"
-          ? projectScripturePresentation.backgroundPath
-          : "",
-    lowerThirdColor:
-      typeof projectScripturePresentation.lowerThirdTextColor === "string"
-        ? projectScripturePresentation.lowerThirdTextColor
-        : "",
-    lowerThirdChromaKeyColor:
-      typeof projectScripturePresentation.lowerThirdChromaKeyColor === "string"
-        ? projectScripturePresentation.lowerThirdChromaKeyColor
-        : "",
-    lowerThirdFontFamily:
-      typeof projectScripturePresentation.lowerThirdFontFamily === "string"
-        ? projectScripturePresentation.lowerThirdFontFamily
-        : "",
-    lowerThirdFontSize:
-      Number.isFinite(projectScripturePresentation.lowerThirdFontSize)
-        ? projectScripturePresentation.lowerThirdFontSize
-        : undefined,
-    lowerThirdBarBackgroundColor:
-      typeof projectScripturePresentation.lowerThirdBarBackgroundColor === "string"
-        ? projectScripturePresentation.lowerThirdBarBackgroundColor
-        : "",
-    lowerThirdBarBackgroundPath:
-      typeof projectScriptureLowerThirdBarBackgroundAsset?.path === "string"
-        ? extractedMediaPaths.get(projectScriptureLowerThirdBarBackgroundAsset.path) ||
-          projectScriptureLowerThirdBarBackgroundAsset.path
-        : typeof projectScripturePresentation.lowerThirdBarBackgroundPath === "string"
-          ? projectScripturePresentation.lowerThirdBarBackgroundPath
-          : "",
-  });
+  const projectScriptureText = queueJson.projectScriptureText;
+  const projectScriptureOverrides = overridesFromProjectScriptureText(projectScriptureText);
+  const presentation = projectScriptureText?.presentation;
+  hydrateScriptureBackgrounds(projectScriptureOverrides, {
+    backgroundAssetId: typeof presentation?.backgroundAssetId === "string"
+      ? presentation.backgroundAssetId
+      : projectScriptureText?.themeOverrides?.background?.assetId,
+    lowerThirdBarBackgroundAssetId: presentation?.lowerThirdBarBackgroundAssetId,
+  }, assetById, extractedMediaPaths);
 
   const mediaQueue = (
     await Promise.all(sequence.map(async (item) => {
@@ -1905,29 +1610,7 @@ async function saveEmprojSnapshotUnlocked(
   const applicationInfo = normalizeApplicationInfo(appInfo);
   const queue = Array.isArray(snapshot?.mediaQueue) ? snapshot.mediaQueue : [];
   prepareRuntimeQueueServiceGroups(queue);
-  const projectScriptureOverrides = normalizeProjectScriptureOverrides(
-    snapshot?.projectScriptureText?.presentation && typeof snapshot.projectScriptureText.presentation === "object"
-      ? {
-          fontFamily: snapshot.projectScriptureText.presentation.fontFamily,
-          fontSize: snapshot.projectScriptureText.presentation.fontSize,
-          autosizeMode: snapshot.projectScriptureText.presentation.autosizeMode,
-          minFontSize: snapshot.projectScriptureText.presentation.minFontSize,
-          autoSplit: snapshot.projectScriptureText.presentation.autoSplit,
-          color: snapshot.projectScriptureText.presentation.textColor,
-          backgroundColor: snapshot.projectScriptureText.presentation.backgroundColor,
-          backgroundPath: snapshot.projectScriptureText.presentation.backgroundPath,
-          lowerThirdColor: snapshot.projectScriptureText.presentation.lowerThirdTextColor,
-          lowerThirdChromaKeyColor:
-            snapshot.projectScriptureText.presentation.lowerThirdChromaKeyColor,
-          lowerThirdFontFamily: snapshot.projectScriptureText.presentation.lowerThirdFontFamily,
-          lowerThirdFontSize: snapshot.projectScriptureText.presentation.lowerThirdFontSize,
-          lowerThirdBarBackgroundColor:
-            snapshot.projectScriptureText.presentation.lowerThirdBarBackgroundColor,
-          lowerThirdBarBackgroundPath:
-            snapshot.projectScriptureText.presentation.lowerThirdBarBackgroundPath,
-        }
-      : {},
-  );
+  const projectScriptureOverrides = overridesFromProjectScriptureText(snapshot?.projectScriptureText);
   const nowIso = new Date().toISOString();
   const projectMetadata = projectMetadataFromSnapshot(snapshot, nowIso);
   const fileIndex = new Map();
@@ -1962,9 +1645,14 @@ async function saveEmprojSnapshotUnlocked(
 
   async function registerAssetForPath(filePath, fallback = {}, { cue = false } = {}) {
     reportProgress?.();
-    if (!filePath || typeof filePath !== "string" || isRemoteMediaPath(filePath)) return null;
-    const normalizedPath = /^file:\/\//i.test(filePath) ? fileUrlToPath(filePath) : filePath;
+    if (!filePath || typeof filePath !== "string") return null;
     const bundle = packMedia || fallback.forcePack === true;
+    // A blob URL expires with its owner and cannot be reopened from an archive.
+    if (bundle && /^blob:/i.test(filePath.trim())) {
+      throw new Error("Cannot pack a temporary blob URL. Save the media to a file and link it before exporting.");
+    }
+    if (isRemoteMediaPath(filePath)) return null;
+    const normalizedPath = /^file:\/\//i.test(filePath) ? fileUrlToPath(filePath) : filePath;
     const live = fallback.liveSource;
     let pin = "";
     if (bundle && live?.mode === "linked" && live.strategy === "snapshot" && live.stagingTier === "full") {
@@ -2157,7 +1845,7 @@ async function saveEmprojSnapshotUnlocked(
 
   const deckSnapshotsForExport = new WeakMap();
 
-  async function registerDeckMediaRef(holder, key = "path", idKey = "assetId") {
+  async function registerArchiveMediaRef(holder, key = "path", idKey = "assetId") {
     if (!holder || typeof holder !== "object") return;
     // IDs are local to one archive. A missing link must not alias a new asset.
     delete holder[idKey];
@@ -2172,6 +1860,12 @@ async function saveEmprojSnapshotUnlocked(
     if (packMedia && asset.bundledPath) holder[key] = asset.bundledPath;
   }
 
+  async function registerScriptureBackgrounds(style) {
+    for (const [field, idField] of SCRIPTURE_BACKGROUNDS) {
+      await registerArchiveMediaRef(style, field, idField);
+    }
+  }
+
   async function deckSnapshotForArchive(item) {
     const deck = item?.deckSnapshot;
     if (!deck || typeof deck !== "object") return null;
@@ -2180,12 +1874,12 @@ async function saveEmprojSnapshotUnlocked(
       return deckSnapshotsForExport.get(item);
     }
     const copy = cloneJsonValue(deck);
-    await registerDeckMediaRef(copy?.theme, "backgroundPath", "backgroundAssetId");
+    await registerArchiveMediaRef(copy?.theme, "backgroundPath", "backgroundAssetId");
     for (const page of Array.isArray(copy?.pages) ? copy.pages : []) {
-      await registerDeckMediaRef(page?.background);
+      await registerArchiveMediaRef(page?.background);
       for (const obj of Array.isArray(page?.objects) ? page.objects : []) {
-        await registerDeckMediaRef(obj?.background);
-        await registerDeckMediaRef(obj?.image);
+        await registerArchiveMediaRef(obj?.background);
+        await registerArchiveMediaRef(obj?.image);
       }
     }
     deckSnapshotsForExport.set(item, copy);
@@ -2225,17 +1919,10 @@ async function saveEmprojSnapshotUnlocked(
       }, {
         pathEntry: parseBibleArchivePath(item.path),
       });
-      const backgroundAsset = await registerAssetForPath(scripture.backgroundPath, {
-        originalPath: scripture.backgroundPath,
-        originalName: basenameAny(scripture.backgroundPath || ""),
-      });
+      await registerScriptureBackgrounds(scripture);
       const scripturePath = bibleArchivePath(scripture.reference, scripture.version);
-      const projectScripture = {
-        ...scripture,
-        backgroundAssetId: backgroundAsset?.assetId,
-      };
       const itemTheme = await itemThemeForProjectArchive(item.itemTheme);
-      if (itemTheme) projectScripture.itemTheme = itemTheme;
+      if (itemTheme) scripture.itemTheme = itemTheme;
       queueSequence.push({
         ...sequenceQueueIdentityFields(item),
         ...scheduleNoteFields(item),
@@ -2245,7 +1932,7 @@ async function saveEmprojSnapshotUnlocked(
           kind: "generated",
           path: scripturePath,
         },
-        scripture: projectScripture,
+        scripture,
         itemTheme,
         currentSlideId: scripture.currentSlideId,
         transition: slideTransitionOverrideSnapshot(item.transition),
@@ -2284,13 +1971,7 @@ async function saveEmprojSnapshotUnlocked(
         item.source?.deckId ||
         makeId("song", itemCounter);
       const render = item.render && typeof item.render === "object" ? { ...item.render } : {};
-      const backgroundAsset = await registerAssetForPath(render.backgroundPath, {
-        originalPath: render.backgroundPath,
-        originalName: basenameAny(render.backgroundPath || ""),
-      });
-      if (backgroundAsset?.assetId) {
-        render.backgroundAssetId = backgroundAsset.assetId;
-      }
+      await registerArchiveMediaRef(render, "backgroundPath", "backgroundAssetId");
       const deckSnapshot = await deckSnapshotForArchive(item);
       const itemTheme = await itemThemeForProjectArchive(item.itemTheme);
       const source = {
@@ -2355,7 +2036,7 @@ async function saveEmprojSnapshotUnlocked(
     const bundledPath = asset?.bundledPath || normalizedPath;
     const sourceKind = asset?.missing ? "missing" : asset?.bundled ? "bundled" : "external";
     itemCounter += 1;
-    const kind = classifyKindFromPath(sourcePath);
+    const kind = projectCueMediaKind(normalizedPath, item.networkSource, item.type);
     const isPresentation = kind === "presentation";
     const queueLiveSource = !isExternalUrl
       ? liveSourceFields(item.liveSource, normalizedPath, {
@@ -2372,6 +2053,7 @@ async function saveEmprojSnapshotUnlocked(
         kind: sourceKind,
         path: bundledPath,
         mediaId: assetId || undefined,
+        mediaType: isExternalUrl ? item.type : undefined,
         missingBehavior: sourceKind === "missing" ? "showPlaceholder" : undefined,
       },
       presentationPath: isPresentation ? bundledPath : undefined,
@@ -2400,20 +2082,11 @@ async function saveEmprojSnapshotUnlocked(
     });
   }
 
-  const projectScriptureBackgroundAsset = await registerAssetForPath(
-    projectScriptureOverrides.backgroundPath,
-    {
-      originalPath: projectScriptureOverrides.backgroundPath,
-      originalName: basenameAny(projectScriptureOverrides.backgroundPath || ""),
-    },
-  );
-  const projectScriptureLowerThirdBarBackgroundAsset = await registerAssetForPath(
-    projectScriptureOverrides.lowerThirdBarBackgroundPath,
-    {
-      originalPath: projectScriptureOverrides.lowerThirdBarBackgroundPath,
-      originalName: basenameAny(projectScriptureOverrides.lowerThirdBarBackgroundPath || ""),
-    },
-  );
+  const projectScriptureText = projectScriptureTextFromOverrides(projectScriptureOverrides);
+  if (projectScriptureText) {
+    await registerScriptureBackgrounds(projectScriptureText.presentation);
+    projectScriptureText.themeOverrides.background.assetId = projectScriptureText.presentation.backgroundAssetId;
+  }
 
   const audio = snapshot?.backgroundAudio;
   const backgroundAudioAsset = await registerAssetForPath(audio?.path, {
@@ -2443,19 +2116,7 @@ async function saveEmprojSnapshotUnlocked(
       projectThemesForArchive && typeof projectThemesForArchive === "object"
         ? projectThemesForArchive
         : undefined,
-    projectScriptureText: (() => {
-      const scriptureText = projectScriptureTextFromOverrides(projectScriptureOverrides);
-      if (!scriptureText) return undefined;
-      if (scriptureText.themeOverrides?.background) {
-        scriptureText.themeOverrides.background.assetId = projectScriptureBackgroundAsset?.assetId;
-      }
-      if (scriptureText.presentation) {
-        scriptureText.presentation.backgroundAssetId = projectScriptureBackgroundAsset?.assetId;
-        scriptureText.presentation.lowerThirdBarBackgroundAssetId =
-          projectScriptureLowerThirdBarBackgroundAsset?.assetId;
-      }
-      return scriptureText;
-    })(),
+    projectScriptureText,
     sequence: queueSequence,
   };
   const assetsJson = { assets };
@@ -2716,7 +2377,7 @@ export async function cleanupExtractedProjectMedia(snapshot) {
   for (const entry of queue) {
     addCandidate(entry?.path);
     addCandidate(entry?.render?.backgroundPath);
-    addCandidate(entry?.bible?.backgroundPath);
+    for (const [field] of SCRIPTURE_BACKGROUNDS) addCandidate(entry?.bible?.[field]);
     collectItemTheme(entry?.itemTheme);
   }
   for (const themeSnapshot of Object.values(snapshot?.projectThemes?.snapshots || {})) {

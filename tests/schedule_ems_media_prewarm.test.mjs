@@ -63,6 +63,7 @@ test("collectScheduleEmsMediaPaths extracts unique eligible clip, deck, staged, 
       path: "bible://John%203:16?version=KJV",
       bible: {
         backgroundPath: "/media/loops/scripture-loop.m4v",
+        lowerThirdBarBackgroundPath: "/media/loops/lower-third.mov",
       },
       itemTheme: {
         snapshot: {
@@ -145,6 +146,7 @@ test("collectScheduleEmsMediaPaths extracts unique eligible clip, deck, staged, 
     "/media/raw/welcome-master.mov",
     "/media/decks/sermon slides.pptx",
     "/media/loops/scripture-loop.m4v",
+    "/media/loops/lower-third.mov",
     "/media/loops/theme-asset.mp4",
     "/media/loops/profile-bg.mov",
     "/media/loops/lt-bar.mp4",
@@ -349,7 +351,7 @@ test("preload prewarmer deduplicates concurrent in-flight paths, returns push-ca
 test("project/schedule load, pinning, clear-undo, and main batch registration guard against races", async () => {
   const [projectSessionSrc, rendererSrc, mainSrc] = await Promise.all([
     readFile(new URL("../src/control-window/app-project-session.mjs", import.meta.url), "utf8"),
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-queue-undo.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/main-process/main.mjs", import.meta.url), "utf8"),
   ]);
 

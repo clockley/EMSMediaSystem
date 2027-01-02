@@ -11,215 +11,96 @@ the Free Software Foundation, either version 3 of the License, or
  * Workspace shell: show/hide Bible/songs/slides, sidebar resize, and Bible media-control wiring.
  */
 
+import { normalizeScriptureReference } from "../shared/app-bible-reference-utils.mjs";
 import {
-  NAVIGATION_STATES,
-  PREVIEW_SURFACE_BIBLE,
-  PREVIEW_SURFACE_SLIDES,
-  PREVIEW_SURFACE_SONGS,
-  SCRIPTURE_LOOK_LOWER_THIRD,
-  SONG_FOLDER_UNFILED,
-  addDeckPage,
-  addNurseryAlertFromDraft,
-  addSlideShapeObject,
-  addSlideTextBox,
-  applyBiblePreview,
-  applyBibleReferenceSuggestion,
-  applyBibleStyleToCurrentText,
-  applyBibleStyleToScheduledText,
-  applySongEditorTextStyle,
-  attachSlideCanvasInteractions,
-  bibleAPI,
-  bibleDesignerState,
-  bibleReferenceSuggestionIndex,
-  bibleSearchState,
-  bibleStyleDirtyState,
-  bibleUiEnabled,
-  bindSlideUndoControlTransactions,
-  buildBibleTextMessage,
-  bulkDeleteSelectedSongs,
-  bulkMoveSelectedSongs,
-  bulkScheduleSelectedSongs,
-  changeBibleLowerThirdSegment,
-  chooseSlideObjectImage,
-  chooseBibleVersion,
-  clearAudienceAlert,
-  clearPrivateStageMessage,
-  clearRecentScriptures,
-  clearSongSelection,
-  closeLiveLayers,
-  closeSettingsControls,
-  closeSongEditor,
-  closeSongFolderPrompt,
-  closeSongSlidesOverview,
-  closeStageControls,
-  commitBibleDesignerRenderState,
-  createNewDeck,
-  currentDeck,
-  currentDeckIsSongDocument,
-  currentPage,
-  currentSongEditorStyleScope,
-  currentSongRenderState,
-  currentSongSectionId,
-  currentWorkspaceSong,
-  currentWorkspaceSongDeck,
-  deleteCurrentDeck,
-  deleteDeckPage,
-  deleteSongFromLibrary,
-  duplicateCurrentDeck,
-  duplicateDeckPage,
-  enabledSongSections,
-  ensureSongFolder,
-  ensureSongsBrowserLoaded,
-  ensureStageOutput,
-  getBibleDesignerStyle,
-  getPathForFile,
-  handleLiveLayersTabKeydown,
-  handleSongEditorAddSection,
-  handleSongEditorCanvasTextInput,
-  handleSongEditorDeleteSection,
-  handleSongEditorMoveSectionDown,
-  handleSongEditorMoveSectionUp,
-  handleSongEditorSectionMetaChange,
-  hideBibleReferenceSuggestions,
-  hideMediaLibraryWorkspace,
-  importSongFromDialog,
-  initSongEditorContextMenu,
-  initSongEditorTextBoxDragAndDrop,
-  insertAlertToken,
-  insertBibleInSchedule,
-  insertSongInSchedule,
-  installBiblePreviewScaleObserver,
-  installSongLowerThirdPreviewScaleObserver,
-  invoke,
-  isActiveMediaWindow,
-  isBibleReferenceSuggestionsOpen,
-  isBibleWorkspaceVisible,
-  isLocalAppWindowPresentationActive,
-  isPresentationActiveForBibleLowerThird,
-  isPptxPreviewVisible,
-  isQueuePresentationActive,
-  jumpBibleReferenceToBrowser,
-  loadBibleVersionMetadataFromSidecar,
-  loadSongIntoWorkspace,
-  localTimeStampUpdateIsRunning,
-  markSongEditorChanged,
-  navigateSongSection,
-  navigationState,
-  normalizeScriptureReference,
-  normalizedCueMatchText,
-  on,
-  openBibleWorkspaceFromButton,
-  openLiveLayers,
-  openMediaLibraryPicker,
-  openPreferencesWindow,
-  openSettingsControls,
-  openSlidesWorkspaceFromButton,
-  openSongEditor,
-  openSongFolderPrompt,
-  openSongsWorkspaceFromButton,
-  openStageControls,
-  positionBibleReferenceSuggestionsOverlay,
-  projectStageConfig,
-  readSongEditorRenderState,
-  reconcileBibleBrowseView,
-  recordSlideUndoCheckpoint,
-  recordSlideUndoForMutation,
-  redoSlideEdit,
-  refreshBibleBrowser,
-  refreshSlidesFolderList,
-  refreshSlidesList,
-  refreshSongFolders,
-  refreshSongsBrowser,
-  renameCurrentDeck,
-  renderBibleReferenceSuggestions,
-  renderDeckPageStrip,
-  renderGlobalNavigationState,
-  renderRecentScriptures,
-  reportVisibleBibleWorkspaceUsage,
-  renderSlideCanvas,
-  renderSlideEditorState,
-  renderSongSectionPreview,
-  resetCurrentSongToThemeDefault,
-  applyRememberedBibleVersion,
-  restoreBibleVersionFromSettings,
-  saveBibleTextLayoutDefaults,
-  saveCurrentDeck,
-  showRendererPrompt,
-  saveMediaFile,
-  saveSongEditor,
-  saveSongToSchedule,
-  scheduleAutosaveProjectState,
-  scheduleBibleSearch,
-  scheduleCurrentDeck,
-  scheduleSongPreviewRerender,
-  selectBibleReferenceForVersion,
-  selectLiveLayersPage,
-  send,
-  sendStageLayer,
-  setBibleDesignerVersion,
-  setBibleLowerThirdSegmentIndex,
-  setBibleNavigatorMode,
-  setBibleStyleEditorVisible,
-  setCurrentSongFolderFilter,
-  setCurrentSongRenderState,
-  setCurrentWorkspaceSong,
-  setDeckDirty,
-  setMediaCountdownOverlayVisible,
-  setMediaCountdownText,
-  setPreviewStackSurface,
-  setSharedRendererState,
-  setSongLowerThirdCue,
-  showAudienceAlert,
-  showBibleTextContextMenu,
-  installBibleVerseNavigation,
-  showBibleTextNow,
-  showCuedBibleLowerThird,
-  showCuedSongLowerThird,
-  showCurrentDeckNow,
-  showGnomeToast,
-  showMediaLibraryWorkspace,
-  showPrivateStageMessage,
-  showSongTextNow,
-  slidesAPI,
-  songDeckDocumentFromSongDocument,
-  songFolderMutationGate,
-  songLowerThirdState,
-  songSectionsFromParsedSections,
-  songsAPI,
-  stageContentCache,
-  syncActiveScheduledBiblePresentation,
-  syncActiveScheduledSongPresentation,
-  syncBibleBackgroundLabel,
-  syncBibleDesignerStateToPreviewedQueueItem,
-  syncBibleLowerThirdBarBackgroundLabel,
-  syncBibleSearchControlsFromState,
-  syncBibleStateFromControls,
-  syncBibleStyleControlsFromState,
-  syncBibleVersionAttributionDisplay,
-  syncCurrentWorkspaceSongDefaultRender,
-  syncLowerThirdFeatureAvailability,
-  syncPreviewAudioTrackState,
-  syncPreviewStackSurface,
-  syncShowNowBiblePresentation,
-  syncSlidesWorkspaceTitle,
-  syncSongBackgroundLabel,
-  syncSongEditorWorkspaceStyles,
-  syncSongLowerThirdForSection,
-  syncSongsMoveFolderSelect,
-  toggleSongSlidesOverview,
-  undoSlideEdit,
-  updateAlertComposerActions,
-  updateBibleReferenceSuggestionActiveState,
-  updateCurrentSlideTransitionFromControls,
-  updateScheduleSongsWithUpdatedSong,
-  updateStageStatusUi,
-  updateAlertsSnapshot,
-  useQuickAlertMessage,
-  video,
-} from "./app-renderer.mjs";
-
-import { bindSongSidebarResize } from "./song-sidebar-resize.mjs";
+  getBibleDesignerStyle, installBiblePreviewScaleObserver, SCRIPTURE_LOOK_LOWER_THIRD,
+} from "../shared/app-bible-scripture-render.mjs";
+import { enabledSongSections } from "../shared/app-song-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
+import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
+import {
+  applyBiblePreview, applyBibleReferenceSuggestion, applyBibleStyleToCurrentText,
+  applyBibleStyleToScheduledText, applyRememberedBibleVersion, bibleDesignerState,
+  bibleSearchState, bibleStyleDirtyState, buildBibleTextMessage, changeBibleLowerThirdSegment,
+  chooseBibleVersion, clearRecentScriptures, commitBibleDesignerRenderState,
+  hideBibleReferenceSuggestions, insertBibleInSchedule, installBibleVerseNavigation,
+  isBibleReferenceSuggestionsOpen, isBibleWorkspaceVisible,
+  isPresentationActiveForBibleLowerThird, jumpBibleReferenceToBrowser,
+  loadBibleVersionMetadataFromSidecar, openBibleWorkspaceFromButton,
+  positionBibleReferenceSuggestionsOverlay, reconcileBibleBrowseView, refreshBibleBrowser,
+  renderBibleReferenceSuggestions, renderRecentScriptures, reportVisibleBibleWorkspaceUsage,
+  saveBibleTextLayoutDefaults, scheduleBibleSearch, selectBibleReferenceForVersion,
+  setBibleDesignerVersion, setBibleLowerThirdSegmentIndex, setBibleNavigatorMode,
+  setBibleStyleEditorVisible, showBibleTextContextMenu, showBibleTextNow,
+  showCuedBibleLowerThird, syncActiveScheduledBiblePresentation, syncBibleBackgroundLabel,
+  syncBibleDesignerStateToPreviewedQueueItem, syncBibleLowerThirdBarBackgroundLabel,
+  syncBibleSearchControlsFromState, syncBibleStateFromControls,
+  syncBibleStyleControlsFromState, syncBibleVersionAttributionDisplay,
+  syncShowNowBiblePresentation, updateBibleReferenceSuggestionActiveState,
+} from "./app-bible-workspace.mjs";
+import {
+  addNurseryAlertFromDraft, clearAudienceAlert, clearPrivateStageMessage, closeLiveLayers,
+  closeStageControls, ensureStageOutput, handleLiveLayersTabKeydown, insertAlertToken,
+  openLiveLayers, openStageControls, selectLiveLayersPage, sendStageLayer, showAudienceAlert,
+  showPrivateStageMessage, syncLowerThirdFeatureAvailability, updateAlertComposerActions,
+  updateAlertsSnapshot, updateStageStatusUi, useQuickAlertMessage,
+} from "./app-live-outputs.mjs";
+import {
+  hideMediaLibraryWorkspace, openMediaLibraryPicker, showMediaLibraryWorkspace,
+} from "./app-media-library-workspace.mjs";
+import {
+  isLocalAppWindowPresentationActive, saveMediaFile, setMediaCountdownOverlayVisible,
+  setMediaCountdownText, syncPreviewAudioTrackState,
+} from "./app-media-runtime.mjs";
+import {
+  closeSettingsControls, navigationState, openPreferencesWindow, openSettingsControls,
+  renderGlobalNavigationState,
+} from "./app-operator-chrome.mjs";
+import { isPptxPreviewVisible } from "./app-preview-controller.mjs";
+import {
+  PREVIEW_SURFACE_BIBLE, PREVIEW_SURFACE_SLIDES, PREVIEW_SURFACE_SONGS, setPreviewStackSurface,
+  syncPreviewStackSurface,
+} from "./app-preview-surfaces.mjs";
+import { scheduleAutosaveProjectState } from "./app-project-session.mjs";
+import { isQueuePresentationActive } from "./app-queue-playback.mjs";
+import {
+  bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
+} from "./app-renderer-bridge.mjs";
+import {
+  bibleReferenceSuggestionIndex, bibleUiEnabled, isActiveMediaWindow, projectStageConfig,
+  setSharedRendererState, songLowerThirdState, stageContentCache, video,
+} from "./app-renderer-state.mjs";
+import {
+  addDeckPage, addSlideShapeObject, addSlideTextBox, applySongEditorTextStyle,
+  attachSlideCanvasInteractions, bindSlideUndoControlTransactions, bulkDeleteSelectedSongs,
+  bulkMoveSelectedSongs, bulkScheduleSelectedSongs, chooseSlideObjectImage, clearSongSelection,
+  closeSongEditor, closeSongFolderPrompt, closeSongSlidesOverview, createNewDeck, currentDeck,
+  currentDeckIsSongDocument, currentPage, currentSongEditorStyleScope, currentSongRenderState,
+  currentSongSectionId, currentWorkspaceSong, currentWorkspaceSongDeck, deleteCurrentDeck,
+  deleteDeckPage, deleteSongFromLibrary, duplicateCurrentDeck, duplicateDeckPage,
+  ensureSongFolder, ensureSongsBrowserLoaded, handleSongEditorAddSection,
+  handleSongEditorCanvasTextInput, handleSongEditorDeleteSection,
+  handleSongEditorMoveSectionDown, handleSongEditorMoveSectionUp,
+  handleSongEditorSectionMetaChange, importSongFromDialog, initSongEditorContextMenu,
+  initSongEditorTextBoxDragAndDrop, insertSongInSchedule,
+  installSongLowerThirdPreviewScaleObserver, markSongEditorChanged, navigateSongSection,
+  normalizedCueMatchText, openSlidesWorkspaceFromButton, openSongEditor, openSongFolderPrompt,
+  openSongsWorkspaceFromButton, readSongEditorRenderState, recordSlideUndoCheckpoint,
+  recordSlideUndoForMutation, redoSlideEdit, refreshSlidesFolderList, refreshSlidesList,
+  refreshSongFolders, refreshSongsBrowser, renameCurrentDeck, renderDeckPageStrip,
+  renderSlideCanvas, renderSlideEditorState, renderSongSectionPreview,
+  resetCurrentSongToThemeDefault, saveCurrentDeck, saveSongEditor, saveSongToSchedule,
+  scheduleCurrentDeck, scheduleSongPreviewRerender, setCurrentSongFolderFilter,
+  setCurrentSongRenderState, setCurrentWorkspaceSong, setDeckDirty, setSongLowerThirdCue,
+  showCuedSongLowerThird, showCurrentDeckNow, showSongTextNow, SONG_FOLDER_UNFILED,
+  songDeckDocumentFromSongDocument, songFolderMutationGate, songSectionsFromParsedSections,
+  syncActiveScheduledSongPresentation, syncCurrentWorkspaceSongDefaultRender,
+  syncSlidesWorkspaceTitle, syncSongBackgroundLabel, syncSongEditorWorkspaceStyles,
+  syncSongLowerThirdForSection, syncSongsMoveFolderSelect, toggleSongSlidesOverview,
+  undoSlideEdit, updateCurrentSlideTransitionFromControls, updateScheduleSongsWithUpdatedSong,
+} from "./app-song-slides-workspace.mjs";
+import { bindSongSidebarResize } from "./song-sidebar-resize.mjs";
 
 const DECK_PAGES_WIDTH_STORAGE_KEY = "ems.deckPagesWidth";
 
@@ -228,12 +109,7 @@ const songEditorParseGate = createLatestRequestGate();
 const slideBackgroundPickerGate = createLatestRequestGate();
 const songBackgroundPickerGate = createLatestRequestGate();
 
-// Keep these values local to the workspace module. Importing the equivalent
-// PPTX constants from app-renderer creates a circular initialization edge:
-// this module is evaluated before app-renderer assigns those constants, so
-// the deck widths become undefined and the editor grid collapses to one
-// column (`--deck-pages-width: undefinedpx`). These are the values used by
-// the working monolithic editor in 6dce09d.
+// Deck thumbnails and the PowerPoint navigator have independent sidebar widths.
 const DECK_PAGES_DEFAULT_WIDTH = 168;
 
 const DECK_PAGES_MIN_WIDTH = 128;
@@ -559,7 +435,7 @@ function showSongsWorkspace(options = {}) {
   setPreviewStackSurface(PREVIEW_SURFACE_SONGS);
   installSongsWorkspaceEventGuards();
   bindSongSidebarResize(workspace);
-  
+
   setMediaCountdownOverlayVisible(false);
   setMediaCountdownText("");
   pauseInactivePreviewBehindWorkspace();
@@ -1244,19 +1120,19 @@ function installBibleMediaControls() {
       } catch {}
     }
   }
-  
+
   const handleNewSong = () => {
     void openSongEditor(null).catch(console.error);
   };
   document.getElementById("newSongBtn")?.addEventListener("click", handleNewSong);
-  
+
   // Launcher: Edit Songs opens a blank song editor
   document.getElementById("launcherEditSongsBtn")?.addEventListener("click", () => {
     const launcher = document.getElementById("songsLauncher");
     if (launcher) launcher.hidden = true;
     void openSongEditor(null).catch(console.error);
   });
-  
+
   // Launcher: Search Songs hides the launcher and focuses the search input
   document.getElementById("launcherSearchSongsBtn")?.addEventListener("click", () => {
     const launcher = document.getElementById("songsLauncher");
@@ -1264,7 +1140,7 @@ function installBibleMediaControls() {
     const searchInput = document.getElementById("songsSearchInput");
     if (searchInput) searchInput.focus();
   });
-  
+
   document.getElementById("importSongBtn")?.addEventListener("click", () => {
     void importSongFromDialog().catch(console.error);
   });
@@ -1394,7 +1270,7 @@ function installBibleMediaControls() {
       }
     }
   });
-  
+
   document.getElementById("songsEditBtn")?.addEventListener("click", () => {
     void openSongEditor(currentWorkspaceSong).catch(console.error);
   });
@@ -1447,7 +1323,7 @@ function installBibleMediaControls() {
   document.getElementById("songEditorDrawer")?.addEventListener("input", () => {
     markSongEditorChanged();
   }, { capture: true });
-  
+
   document.getElementById("songApplyLive")?.addEventListener("click", async () => {
     const applied = await syncActiveScheduledSongPresentation({ applyDraft: true });
     showGnomeToast(applied ? "Lyrics applied to the live song" : "This song is not live");
@@ -1635,7 +1511,7 @@ function installBibleMediaControls() {
       }
     }, 250);
   });
-  
+
   document.getElementById("songsSearchInput")?.addEventListener("input", (e) => {
     void refreshSongsBrowser(e.target.value, null, "typing").catch(console.error);
     const clearBtn = document.getElementById("songsSearchClearBtn");

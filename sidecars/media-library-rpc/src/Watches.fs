@@ -489,10 +489,11 @@ module Watch =
                                 finish (fun () ->
                                     let observed = observe after digest
 
-                                    // Identity determines when to hash. A metadata-only
-                                    // change must not invalidate a matching queue pin.
+                                    // Repeated observations of the same replacement
+                                    // still differ from the revision the cue uses.
                                     let matched =
                                         not t.Conflicts
+                                        && (t.Pin = "" || t.Pin = digest)
                                         && (match t.Seen with
                                             | Some old ->
                                                 old.Size = observed.Size
@@ -502,7 +503,9 @@ module Watch =
 
                                     t.Seen <- Some observed
 
-                                    if matched then
+                                    if matched && t.Pin <> "" then
+                                        emit t via "unchanged" [ "matchesPinned", flag true ]
+                                    elif matched then
                                         emit t via "unchanged" []
                                     else
                                         emit
@@ -561,6 +564,7 @@ module Watch =
                                             value.Size >= 0L
                                             && t.Pin = ""
                                             && Option.forall ((=) value.Size) t.PinSize
+                                            && Option.forall ((=) value.Ms) t.PinTime
                                             ->
                                             t.Seen <- Some value
                                         | _ -> arm gen t "poll" []))

@@ -1,19 +1,137 @@
-import { mediaAssetUrl as pathToUrlSafe } from "../shared/app-media-utils.mjs";
+import {
+  applyScriptureRenderToPreview, clampLowerThirdSegmentIndex,
+  enrichLowerThirdPresentationMessage, normalizeScriptureFontSize,
+  normalizeScriptureMinFontSize, SCRIPTURE_BODY_FONT_SIZE, SCRIPTURE_FONT_FAMILY,
+  SCRIPTURE_FONT_WEIGHT, SCRIPTURE_LINE_HEIGHT, SCRIPTURE_LOOK_LOWER_THIRD,
+  SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND, SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
+  SCRIPTURE_LOWER_THIRD_TEXT_COLOR, SCRIPTURE_MIN_BODY_FONT_SIZE,
+  selectedBiblePreviewOutputSize,
+} from "../shared/app-bible-scripture-render.mjs";
 import { appCssUrl } from "../shared/app-local-url.mjs";
-import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
-import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
-import { readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput } from "./song-editor-style-controls.mjs";
+import {
+  escapeHtml, mediaAssetUrl as pathToUrlSafe, pathToMediaUrl, queueBasename,
+} from "../shared/app-media-utils.mjs";
+import { getElementContentSize } from "../shared/app-pptx-utils.mjs";
+import {
+  blocksToText, clearTextObjectInlineStyles, createBlankDeck, createBlankPage,
+  createImageObject, createShapeObject, createTextObject, deckDefaultRender, deckQueuePath,
+  deckToTransientSong, DEFAULT_CANVAS, DEFAULT_DECK_THEME, DEFAULT_TEXT_FRAME, findPage,
+  isSlideDeckDocument, normalizeSlideDeck, orderedDeckPages, pageRenderOverrides,
+  parseDeckQueuePath, reorderDeckPage, SONG_DECK_DOCUMENT_TYPE, songAstToDeck,
+  textToSegmentsBlocks,
+} from "../shared/app-slide-utils.mjs";
+import {
+  arrangementSequenceEntries, DEFAULT_SONG_RENDER, enabledSongSections, mergeSongRenderState,
+  normalizeToSongAST, parseSongQueuePath, queueEntryFromSong, reconcileSongPlayOrder,
+  resolvedSongPresentation, songBlockText, songDefaultRenderFromRender, songQueuePath,
+  songRenderFromItem, songRenderStateFromDefaultRender, songSectionBlockTexts,
+  songSectionLyricsText,
+} from "../shared/app-song-utils.mjs";
+import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
+import {
+  createAsyncActionCoalescer, createLatestRequestGate,
+} from "../shared/async-operation-ownership.mjs";
+import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
+import { activateAudienceSlipstream } from "../shared/audience-playback-activation.mjs";
+import {
+  applyLowerThirdPreviewScale, installLowerThirdPreviewScaleObserver, renderLowerThirdPreview,
+  renderOperatorPreviewState, resolvedPreviewMessagesMatch,
+} from "../shared/lower-third-preview.mjs";
 import { fitTextElementToBox } from "../shared/native-slide-renderer.mjs";
+import { applyOperatorSelectionContrast } from "../shared/operator-selection-contrast.mjs";
+import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
+import { SCHEDULE_NOTE_FIELDS } from "../shared/schedule-item-notes.mjs";
+import {
+  alignObjectFrames, clampFrame, computeResizeFrame, computeSnapGuides, distributeObjectFrames,
+  nudgeFrame, smartNextTextBoxFrame,
+} from "../shared/slide-editor-geometry.mjs";
+import { waitForTextFonts } from "../shared/text-measure.mjs";
+import {
+  itemThemeForRole, normalizeItemTheme, setItemThemeRole,
+} from "../shared/theme-item-overrides.mjs";
+import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
+import { bibleDesignerState, sendBibleLowerThirdTextMessage } from "./app-bible-workspace.mjs";
+import { syncStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
+import {
+  audienceTextMessageForSend, clearTextFromPresentationMessage,
+  discardUnclaimedLowerThirdWindow, hasAudienceOutputSelected, hasLiveAudienceTextPresentation,
+  hasLowerThirdOutputSelected, isBibleLowerThirdFeatureEnabled, liveThemeFields,
+  selectedDisplayValueFromSelect, sendAudienceTextMessage, themeLowerThirdMessageIfApplied,
+} from "./app-live-outputs.mjs";
+import { openMediaLibraryPicker } from "./app-media-library-workspace.mjs";
+import { createMediaWindow, saveMediaFile } from "./app-media-runtime.mjs";
+import { updateDynUI } from "./app-operator-chrome.mjs";
+import {
+  normalizeItemSlideTransitionOverride, readSlideTransitionControls, resolvedThemeForItem,
+  slideTransitionPayloadForQueueItem, syncSlideTransitionControls,
+} from "./app-presentation-theme.mjs";
+import { isCurrentPreviewLoad } from "./app-preview-playback.mjs";
+import { currentLiveQueueItem, isQueueItemDeck, isQueueItemSong } from "./app-queue-items.mjs";
+import {
+  clearSongDragVisualState, insertQueueEntriesAfterSelection, queueItemCueStartTime,
+  queueItemStageLabel, queueItemSupportsCueStartTime,
+} from "./app-queue-playback.mjs";
+import {
+  getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
+  slidesAPI, songsAPI,
+} from "./app-renderer-bridge.mjs";
+import {
+  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme,
+  bibleLowerThirdOutputActive, currentQueueIndex, isActiveMediaWindow,
+  lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken,
+  lowerThirdPreferenceChromaKeyColor, mediaQueue, nextLowerThirdOutputUpdateToken,
+  setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive,
+  songShowNowSourceId,
+} from "./app-renderer-state.mjs";
+import { captureQueueInsertionPointAfterSelection, renderQueue } from "./app-schedule-controller.mjs";
+import {
+  isSlidesWorkspaceVisible, isSongsWorkspaceVisible, markSongAudiencePreviewSelection,
+  showSlidesWorkspace, showSongsWorkspace,
+} from "./app-workspace-shell.mjs";
 import { createSlideContextMenu } from "./slide-editor-context-menu.mjs";
 import {
-  alignObjectFrames,
-  clampFrame,
-  computeResizeFrame,
-  computeSnapGuides,
-  distributeObjectFrames,
-  nudgeFrame,
-  smartNextTextBoxFrame,
-} from "../shared/slide-editor-geometry.mjs";
+  readSongEditorColorInput, syncSongEditorColorInput, syncSongEditorFontInput,
+} from "./song-editor-style-controls.mjs";
+import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
+import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
+
+const SONG_DRAG_MIME = "application/x-ems-song-id";
+
+function queueIndexForSongId(songId) {
+  if (!songId) return -1;
+  return mediaQueue.findIndex((item) => {
+    if (!item || (item.type !== "song" && item.type !== "deck")) return false;
+    return (
+      item.source?.songId === songId ||
+      item.deckSnapshot?.id === songId ||
+      item.source?.deckId === songId ||
+      parseSongQueuePath(item.path) === songId ||
+      parseDeckQueuePath(item.path)?.deckId === songId
+    );
+  });
+}
+
+function queueIndexForCurrentWorkspaceSong() {
+  if (currentWorkspaceSongDeck?.id) {
+    const byDeck = mediaQueue.findIndex((item) =>
+      queueItemMatchesDeck(item, currentWorkspaceSongDeck),
+    );
+    if (byDeck >= 0) return byDeck;
+  }
+  if (currentWorkspaceSong?.id) {
+    return queueIndexForSongId(currentWorkspaceSong.id);
+  }
+  return -1;
+}
+
+function queueIndexForCurrentDeck() {
+  if (!currentDeck?.id) return -1;
+  return mediaQueue.findIndex((item) => queueItemMatchesDeck(item, currentDeck));
+}
+
+function normalizedCueMatchText(value) {
+  return String(value || "").replace(/\s+/g, " ").trim();
+}
 
 let songLyricsEditor = null;
 let songLyricsEditorOriginal = null;
@@ -55,9 +173,8 @@ const deckLibraryQueryGate = createLatestRequestGate();
 const deckFolderQueryGate = createLatestRequestGate();
 const deckMutationGate = createLatestRequestGate();
 const scheduleInsertionCoalescer = createAsyncActionCoalescer();
-const showNowPresentationCoalescer = createAsyncActionCoalescer();
 let songEditorRevision = 0;
-let scheduledSongOutputRevision = 0;
+let songOutputRevision = 0;
 let songEditorLibrarySaveInFlight = false;
 let songEditorInitialFolderId = null;
 
@@ -866,7 +983,7 @@ function updateSongEditorSection(index, section) {
 function saveSongEditorCursorPosition(contentEditableEl) {
   const selection = window.getSelection();
   if (!selection.rangeCount || !contentEditableEl.contains(selection.anchorNode)) return null;
-  
+
   const range = selection.getRangeAt(0);
   let start = 0, end = 0, currentOffset = 0;
   let foundStart = false, foundEnd = false;
@@ -885,7 +1002,7 @@ function saveSongEditorCursorPosition(contentEditableEl) {
       }
       if (!foundStart && range.startContainer === node && range.startOffset === node.childNodes.length) { start = currentOffset; foundStart = true; }
       if (!foundEnd && range.endContainer === node && range.endOffset === node.childNodes.length) { end = currentOffset; foundEnd = true; }
-      
+
       if ((node.tagName === "DIV" || node.tagName === "P") && node.nextSibling) {
         currentOffset += 1;
       }
@@ -905,7 +1022,7 @@ function restoreSongEditorCursorPosition(contentEditableEl, savedPosition) {
   const range = document.createRange();
   range.setStart(contentEditableEl, 0);
   range.collapse(true);
-  
+
   let foundStart = false, foundEnd = false;
 
   const walk = (node) => {
@@ -928,7 +1045,7 @@ function restoreSongEditorCursorPosition(contentEditableEl, savedPosition) {
       }
     }
   };
-  
+
   walk(contentEditableEl);
   const sel = window.getSelection();
   sel.removeAllRanges();
@@ -1660,8 +1777,8 @@ function syncSongEditorWorkspaceStyles(message = null) {
     preview.style.setProperty("--base-font-size", style.fontSize || DEFAULT_SONG_RENDER.fontSize);
     preview.style.setProperty("--font-family", songFontFamilyCSS(style.fontFamily));
   }
-  const activeSection = Array.isArray(songEditorSections) && Number.isFinite(songEditorActiveIndex) 
-    ? songEditorSections[songEditorActiveIndex] 
+  const activeSection = Array.isArray(songEditorSections) && Number.isFinite(songEditorActiveIndex)
+    ? songEditorSections[songEditorActiveIndex]
     : null;
   const sectionStyle = activeSection?.primary?.style || {};
   const activeColor = sectionStyle.color || style.color || DEFAULT_SONG_RENDER.color;
@@ -2166,10 +2283,10 @@ function handleSongEditorCanvasTextInput(editorDiv) {
           }
         };
         for (const child of node.childNodes) walk(child, {});
-        
+
         let blockId = node.dataset.blockId || ("block_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6));
         const existingBlock = previousBlocks.find(b => b.id === blockId);
-        
+
         if (segments.length === 0) {
           blocks.push(
             existingBlock && existingBlock.type === "spacer"
@@ -3116,6 +3233,7 @@ async function loadSongIntoWorkspace(song, opts = {}) {
       ? songRenderStateFromSongDocument(sourceDocument)
       : null;
   const stillOwnsWorkspace = () =>
+    opts.isCurrent?.() !== false &&
     songWorkspaceLoadGate.owns(loadRequest, sourceDocument) &&
     (!libraryIntentRequest || songLibraryIntentGate.isCurrent(libraryIntentRequest)) &&
     (typeof opts.previewLoadToken !== "number" || isCurrentPreviewLoad(opts.previewLoadToken));
@@ -3877,13 +3995,17 @@ async function sendSongTextToOutput(item = null, options = {}) {
   const expectedPlaybackId = String(
     options.expectedPlaybackId ?? audiencePlaybackCoordinator.activePlaybackId() ?? "",
   );
+  const requestRevision = audiencePlaybackCoordinator.requestRevision;
   const stillOwnsAudience = () =>
-    (!options.isCurrent || options.isCurrent()) && (
-    !expectedPlaybackId ||
-    audiencePlaybackCoordinator.matchesActivePlayback({
-      playbackId: expectedPlaybackId,
-    }));
+    requestRevision === audiencePlaybackCoordinator.requestRevision &&
+    options.isCurrent?.() !== false &&
+    (!expectedPlaybackId || audiencePlaybackCoordinator.matchesActivePlayback({ playbackId: expectedPlaybackId }));
   if (!stillOwnsAudience()) return false;
+  // A refresh of the outgoing song can start while Show Now waits for fonts.
+  // Only a newer take can cancel Show Now. Refreshes compete with each other.
+  const showNow = options.showNow === true;
+  const revision = showNow ? null : ++songOutputRevision;
+  const canPublish = () => stillOwnsAudience() && (showNow || revision === songOutputRevision);
   const sourceItem = songItemForAudienceResolution(item || currentSongPresentationItem());
   await waitForTextFonts(
     [
@@ -3896,23 +4018,26 @@ async function sendSongTextToOutput(item = null, options = {}) {
       fontSize: sourceItem?.render?.fontSize,
     },
   );
-  if (!stillOwnsAudience()) return false;
+  if (!canPublish()) return false;
   const presentation = resolvedSongPresentation(sourceItem);
   if (!presentation?.message) return false;
   const message = { ...presentation.message };
   message.transition = slideTransitionPayloadForQueueItem(sourceItem);
-  if (!stillOwnsAudience()) return false;
+  if (!canPublish()) return false;
   if (expectedPlaybackId) message.playbackId = expectedPlaybackId;
   const stageItem = Object.prototype.hasOwnProperty.call(options, "stageItem")
     ? options.stageItem
     : item
       ? mediaQueue.includes(item) ? item : null
       : currentLiveQueueItem();
+  // In-place takes reuse the playback ID. Retire refreshes of the old item
+  // at the point the new one actually replaces it.
+  if (showNow) songOutputRevision++;
   sendAudienceTextMessage("song", message, { stageItem });
   return true;
 }
 
-async function slipstreamSongTextToOutput(item, { isCurrent = () => true } = {}) {
+async function slipstreamSongTextToOutput(item, { isCurrent }) {
   const sourceItem = songItemForAudienceResolution(item);
   await waitForTextFonts(
     [
@@ -3934,6 +4059,8 @@ async function slipstreamSongTextToOutput(item, { isCurrent = () => true } = {})
     transition,
   };
   if (!isCurrent()) return false;
+  // A preceding Stop may have sent the close while fonts were loading.
+  if (!isActiveMediaWindow()) return createSongAudienceWindow(item, isCurrent);
   const activation = await activateAudienceSlipstream(
     (activationPayload) => invoke("slipstream-media-window", activationPayload),
     {
@@ -3942,6 +4069,7 @@ async function slipstreamSongTextToOutput(item, { isCurrent = () => true } = {})
       textPayload: audienceTextMessageForSend("song", audienceMessage),
       transition,
     },
+    { isCurrent },
   );
   if (!activation.ok) {
     if (activation.reason !== "rejected") return false;
@@ -3949,13 +4077,8 @@ async function slipstreamSongTextToOutput(item, { isCurrent = () => true } = {})
     // The failed renderer already released the outgoing presentation. Rebuild
     // the requested song in a fresh window; create-media-window replaces the
     // blank renderer without emitting a misleading natural-close event.
-    return createMediaWindow({
-      textItem: item,
-      transientText: true,
-      songItem: true,
-    });
+    return createSongAudienceWindow(item, isCurrent);
   }
-  if (!isCurrent()) return false;
   if (
     !audiencePlaybackCoordinator.matchesActivePlayback({
       playbackId: activation.playbackId,
@@ -4061,8 +4184,6 @@ async function restoreLiveSongText({ quiet = false } = {}) {
 async function syncActiveScheduledSongPresentation({ applyDraft = false } = {}) {
   if (songLyricsEditor && applyDraft && !songLyricsEditor.flush()) return false;
   if (songLyricsEditor && !applyDraft && !document.getElementById("immediateLyrics")?.checked) return false;
-  const revision = ++scheduledSongOutputRevision;
-  const latest = () => scheduledSongOutputRevision === revision;
   if (!hasLiveAudienceTextPresentation("song")) return false;
   if (songLyricsEditor) {
     const owner = currentWorkspaceSong;
@@ -4085,7 +4206,7 @@ async function syncActiveScheduledSongPresentation({ applyDraft = false } = {}) 
     }
     return sendSongTextToOutput(draftItem, {
       stageItem: shownNow ? null : liveItem,
-      isCurrent: () => latest() && currentWorkspaceSong === owner && songEditorRevision === editorRevision &&
+      isCurrent: () => currentWorkspaceSong === owner && songEditorRevision === editorRevision &&
         (shownNow ? isCurrentWorkspaceSongShownNow() : mediaQueue[currentQueueIndex] === liveItem),
     });
   }
@@ -4094,37 +4215,68 @@ async function syncActiveScheduledSongPresentation({ applyDraft = false } = {}) 
     if (!isCurrentWorkspaceSongShownNow()) return false;
     const item = currentSongPresentationItem();
     if (!item) return false;
-    return sendSongTextToOutput(item, { isCurrent: latest });
+    return sendSongTextToOutput(item);
   }
   const item = mediaQueue[liveIndex];
   if (!isQueueItemSong(item)) {
     if (!isCurrentWorkspaceSongShownNow()) return false;
     const currentItem = currentSongPresentationItem();
     if (!currentItem) return false;
-    return sendSongTextToOutput(currentItem, { isCurrent: latest });
+    return sendSongTextToOutput(currentItem);
   }
-  return sendSongTextToOutput(item, { isCurrent: latest });
+  return sendSongTextToOutput(item);
+}
+
+function createSongAudienceWindow(item, isCurrent) {
+  return createMediaWindow({ textItem: item, transientText: true, songItem: true, isCurrent });
+}
+
+// Songs and decks share the audience text renderer. Only reuse its identity
+// when the most recent activation is known to have reached that renderer.
+function startSongAudienceOutput(item, isCurrent) {
+  if (!isActiveMediaWindow()) return createSongAudienceWindow(item, isCurrent);
+  if (activeMediaWindowContentType === "song" && audiencePlaybackCoordinator.canReuseActivePlayback()) {
+    return sendSongTextToOutput(item, { isCurrent, showNow: true });
+  }
+  return slipstreamSongTextToOutput(item, { isCurrent });
+}
+
+function commitSongAudienceOutput(item) {
+  setSharedRendererState({
+    mediaPlaybackEndedPending: false,
+    pendingQueueSwitchIndex: null,
+    pendingQueueSwitchStartTime: 0,
+    userStopPresentationPending: false,
+    currentQueueIndex: -1,
+    activeMediaWindowContentType: "song",
+    bibleShowNowModeActive: false,
+    isPlaying: true,
+    isQueuePlaying: false,
+    isActiveMediaWindowCache: true,
+  });
+  markSongShowNowPresentation(item);
+  updateDynUI();
+  renderQueue();
+  syncStreamRendererPreviewCapture();
 }
 
 function showSongTextNow() {
   const songOwner = currentWorkspaceSong;
   const deckOwner = currentWorkspaceSongDeck;
-  return showNowPresentationCoalescer.run("audience:show-now", ({ isCurrent }) =>
-    performShowSongTextNow({ songOwner, deckOwner, isCurrent }),
+  return audiencePlaybackCoordinator.runShowNow(
+    ["song", songOwner?.id ?? songOwner, currentSongSectionId, currentSongSequenceEntryId,
+      currentSongSlideId, songEditorRevision],
+    ({ isCurrent }) => performShowSongTextNow({ songOwner, deckOwner, isCurrent }),
   );
 }
 
-async function performShowSongTextNow({ songOwner, deckOwner, isCurrent = () => true }) {
+async function performShowSongTextNow({ songOwner, deckOwner, isCurrent }) {
   if (!songOwner || currentWorkspaceSong !== songOwner) {
     showGnomeToast("Choose a song to show");
     return false;
   }
 
-  const transientEntry = buildSongQueueEntryFromDeck({
-    deck: deckOwner || songOwner,
-    render: currentSongRenderState,
-    currentSectionId: currentSongSectionId,
-  });
+  const transientEntry = currentSongPresentationItem();
   if (!transientEntry) return false;
 
   if (
@@ -4142,34 +4294,12 @@ async function performShowSongTextNow({ songOwner, deckOwner, isCurrent = () => 
   }
 
   try {
-    const audienceStarted = isActiveMediaWindow()
-      ? activeMediaWindowContentType === "song"
-        ? await sendSongTextToOutput(transientEntry, { isCurrent })
-        : await slipstreamSongTextToOutput(transientEntry, { isCurrent })
-      : await createMediaWindow({
-          textItem: transientEntry,
-          transientText: true,
-          songItem: true,
-        });
-    if (!isCurrent()) return false;
+    const audienceStarted = await startSongAudienceOutput(transientEntry, isCurrent);
     if (!audienceStarted) {
-      showGnomeToast("No song output started");
+      if (isCurrent()) showGnomeToast("No song output started");
       return false;
     }
-    setSharedRendererState({ mediaPlaybackEndedPending: false });
-    setSharedRendererState({ pendingQueueSwitchIndex: null });
-    setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
-    setSharedRendererState({ userStopPresentationPending: false });
-    setSharedRendererState({ currentQueueIndex: -1 });
-    setSharedRendererState({ activeMediaWindowContentType: "song" });
-    setSharedRendererState({ bibleShowNowModeActive: false });
-    setSharedRendererState({ isPlaying: true });
-    setSharedRendererState({ isQueuePlaying: false });
-    markSongShowNowPresentation(transientEntry);
-    setSharedRendererState({ isActiveMediaWindowCache: true });
-    updateDynUI();
-    renderQueue();
-    syncStreamRendererPreviewCapture();
+    commitSongAudienceOutput(transientEntry);
     return true;
   } catch (err) {
     if (!isCurrent()) return false;
@@ -9296,8 +9426,9 @@ function showCurrentDeckNow() {
   const deckOwner = currentDeck;
   const pageOwner = currentDeckPageId;
   const editRevision = deckEditRevision;
-  return showNowPresentationCoalescer.run("audience:show-now", ({ isCurrent }) =>
-    performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision, isCurrent }),
+  return audiencePlaybackCoordinator.runShowNow(
+    ["deck", deckOwner?.id ?? deckOwner, pageOwner, editRevision],
+    ({ isCurrent }) => performShowCurrentDeckNow({ deckOwner, pageOwner, editRevision, isCurrent }),
   );
 }
 
@@ -9305,7 +9436,7 @@ async function performShowCurrentDeckNow({
   deckOwner,
   pageOwner,
   editRevision,
-  isCurrent = () => true,
+  isCurrent,
 }) {
   if (!deckOwner || currentDeck !== deckOwner) {
     showGnomeToast("Select a deck first");
@@ -9329,21 +9460,13 @@ async function performShowCurrentDeckNow({
   const entry = buildDeckQueueEntry({});
   if (!entry) return false;
   try {
-    const started = isActiveMediaWindow()
-      ? activeMediaWindowContentType === "song"
-        ? await sendSongTextToOutput(entry, { isCurrent })
-        : await slipstreamSongTextToOutput(entry, { isCurrent })
-      : await createMediaWindow({
-          textItem: entry,
-          transientText: true,
-          songItem: true,
-        });
-    if (!isCurrent()) return false;
+    const started = await startSongAudienceOutput(entry, isCurrent);
     if (!started) {
-      showGnomeToast("No output started");
+      if (isCurrent()) showGnomeToast("No output started");
       return false;
     }
     if (
+      isCurrent() &&
       currentDeck === deckOwner &&
       currentDeckPageId === pageOwner &&
       deckEditRevision === editRevision
@@ -9357,22 +9480,7 @@ async function performShowCurrentDeckNow({
       currentSongSlideId = entry.currentSlideId || entry.render?.currentSlideId || null;
       currentSongQueueItem = entry;
     }
-    if (typeof mediaPlaybackEndedPending !== "undefined") setSharedRendererState({ mediaPlaybackEndedPending: false });
-    if (typeof pendingQueueSwitchIndex !== "undefined") setSharedRendererState({ pendingQueueSwitchIndex: null });
-    if (typeof pendingQueueSwitchStartTime !== "undefined") setSharedRendererState({ pendingQueueSwitchStartTime: 0 });
-    if (typeof userStopPresentationPending !== "undefined") setSharedRendererState({ userStopPresentationPending: false });
-    if (typeof currentQueueIndex !== "undefined") setSharedRendererState({ currentQueueIndex: -1 });
-    setSharedRendererState({ activeMediaWindowContentType: "song" });
-    setSharedRendererState({ bibleShowNowModeActive: false });
-    if (typeof isPlaying !== "undefined") setSharedRendererState({ isPlaying: true });
-    if (typeof isQueuePlaying !== "undefined") setSharedRendererState({ isQueuePlaying: false });
-    if (typeof markSongShowNowPresentation === "function") {
-      markSongShowNowPresentation(entry);
-    }
-    if (typeof isActiveMediaWindowCache !== "undefined") setSharedRendererState({ isActiveMediaWindowCache: true });
-    if (typeof updateDynUI === "function") updateDynUI();
-    if (typeof renderQueue === "function") renderQueue();
-    syncStreamRendererPreviewCapture();
+    commitSongAudienceOutput(entry);
     return true;
   } catch (err) {
     if (!isCurrent()) return false;
@@ -10069,26 +10177,38 @@ async function scheduleSongFromLibrary(songSummary) {
 }
 
 async function showSongFromLibraryNow(songSummary) {
+  return audiencePlaybackCoordinator.runShowNow(
+    ["library-song", songSummary?.id ?? songSummary],
+    ({ isCurrent }) => performShowLibrarySongNow(songSummary, isCurrent),
+  );
+}
+
+async function performShowLibrarySongNow(songSummary, isCurrent) {
   const request = songLibraryIntentGate.begin(songSummary?.id || songSummary);
+  const ownsSelection = () => isCurrent() && songLibraryIntentGate.isCurrent(request);
   songWorkspaceLoadGate.invalidate();
   songEditorOpenGate.invalidate();
   try {
     const song = await loadFullLibrarySong(songSummary);
-    if (!songLibraryIntentGate.isCurrent(request)) return false;
+    if (!ownsSelection()) return false;
     const render = renderStateForLibrarySong(song);
     const loaded = await loadSongIntoWorkspace(song, {
       render,
       queueItem: null,
       libraryIntentRequest: request,
+      isCurrent,
     });
-    if (!loaded || !songLibraryIntentGate.isCurrent(request)) return false;
+    if (!loaded || !ownsSelection()) return false;
     document.querySelectorAll(".songs-list-item").forEach((el) => {
       el.classList.toggle("is-selected", el.dataset.songId === song.id);
     });
-    if (!songLibraryIntentGate.isCurrent(request)) return false;
-    return showSongTextNow();
+    return performShowSongTextNow({
+      songOwner: currentWorkspaceSong,
+      deckOwner: currentWorkspaceSongDeck,
+      isCurrent: ownsSelection,
+    });
   } catch (err) {
-    if (!songLibraryIntentGate.isCurrent(request)) return false;
+    if (!ownsSelection()) return false;
     console.error("Failed to show song:", err);
     showGnomeToast("Failed to show song");
     return false;
@@ -10726,6 +10846,7 @@ async function remoteSongOrDeckStepSlide(item, direction) {
 }
 
 export {
+  normalizedCueMatchText, queueIndexForCurrentDeck, queueIndexForCurrentWorkspaceSong,
   SONG_FOLDER_UNFILED,
   addDeckPage,
   addSlideShapeObject,
@@ -10846,173 +10967,3 @@ export {
   updateCurrentSlideTransitionFromControls,
   updateScheduleSongsWithUpdatedSong,
 };
-/*
- * Songs and slide-deck workspace implementation.
- *
- * Songs and decks share the same document/store backend, but the operator
- * UIs stay distinct: songs keep the lyric WYSIWYG drawer, decks keep the
- * object canvas. The renderer entry point owns cross-feature presentation
- * state.
- */
-
-import {
-  DEFAULT_CANVAS,
-  DEFAULT_DECK_THEME,
-  DEFAULT_SONG_RENDER,
-  DEFAULT_TEXT_FRAME,
-  SCRIPTURE_BODY_FONT_SIZE,
-  SCRIPTURE_FONT_FAMILY,
-  SCRIPTURE_FONT_WEIGHT,
-  SCRIPTURE_LINE_HEIGHT,
-  SCRIPTURE_LOOK_LOWER_THIRD,
-  SCRIPTURE_LOWER_THIRD_BAR_BACKGROUND,
-  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
-  SCRIPTURE_LOWER_THIRD_DEFAULT_FONT_SIZE,
-  SCRIPTURE_LOWER_THIRD_TEXT_COLOR,
-  SCRIPTURE_MIN_BODY_FONT_SIZE,
-  SONG_DECK_DOCUMENT_TYPE,
-  SONG_DRAG_MIME,
-  __dirname,
-  activeLowerThirdContentType,
-  activeMediaWindowContentType,
-  appliedPresentationTheme,
-  applyLowerThirdPreviewScale,
-  applyOperatorSelectionContrast,
-  applyScriptureRenderToPreview,
-  arrangementSequenceEntries,
-  audienceTextMessageForSend,
-  bibleDesignerState,
-  bibleLowerThirdLiveCueKey,
-  bibleLowerThirdOutputActive,
-  blocksToText,
-  clampLowerThirdSegmentIndex,
-  clearSongDragVisualState,
-  clearTextFromPresentationMessage,
-  clearTextObjectInlineStyles,
-  captureQueueInsertionPointAfterSelection,
-  createBlankDeck,
-  createBlankPage,
-  createImageObject,
-  createMediaWindow,
-  createShapeObject,
-  createTextObject,
-  currentLiveQueueItem,
-  currentQueueIndex,
-  deckDefaultRender,
-  deckQueuePath,
-  deckToTransientSong,
-  discardUnclaimedLowerThirdWindow,
-  enabledSongSections,
-  enrichLowerThirdPresentationMessage,
-  escapeHtml,
-  findPage,
-  getElementContentSize,
-  getPathForFile,
-  hasAudienceOutputSelected,
-  hasLiveAudienceTextPresentation,
-  hasLowerThirdOutputSelected,
-  img,
-  insertQueueEntriesAfterSelection,
-  installLowerThirdPreviewScaleObserver,
-  invalidateQueueUndoToastAfterMutation,
-  invoke,
-  isActiveMediaWindow,
-  isActiveMediaWindowCache,
-  isBibleLowerThirdFeatureEnabled,
-  isCurrentPreviewLoad,
-  isPlaying,
-  isQueueItemDeck,
-  isQueueItemSong,
-  isQueuePlaying,
-  isSlideDeckDocument,
-  isSlidesWorkspaceVisible,
-  isSongsWorkspaceVisible,
-  itemThemeForRole,
-  lastAudienceSongTextMessage,
-  lastLowerThirdBibleTextMessage,
-  liveThemeFields,
-  lowerThirdKeyOnlyMessage,
-  lowerThirdOutputUpdateToken,
-  lowerThirdPreferenceChromaKeyColor,
-  markSongAudiencePreviewSelection,
-  mediaPlaybackEndedPending,
-  mediaQueue,
-  mergeSongRenderState,
-  nextLowerThirdOutputUpdateToken,
-  normalizeItemSlideTransitionOverride,
-  normalizeItemTheme,
-  normalizeScriptureFontSize,
-  normalizeScriptureMinFontSize,
-  normalizeSlideDeck,
-  normalizeToSongAST,
-  normalizedCueMatchText,
-  openMediaLibraryPicker,
-  orderedDeckPages,
-  pageRenderOverrides,
-  parseDeckQueuePath,
-  parseSongQueuePath,
-  pathToMediaUrl,
-  pendingQueueSwitchIndex,
-  pendingQueueSwitchStartTime,
-  queueBasename,
-  queueEntryFromSong,
-  queueIndexInRange,
-  queueItemCueStartTime,
-  queueItemStageLabel,
-  queueItemSupportsCueStartTime,
-  readSlideTransitionControls,
-  reconcileSongPlayOrder,
-  recoverOutputHoldsToDeckPage,
-  recoverOutputHoldsToSongSection,
-  renderLowerThirdPreview,
-  renderOperatorPreviewState,
-  renderQueue,
-  reorderDeckPage,
-  resolvedPreviewMessagesMatch,
-  resolveThemeForTarget,
-  resolvedSongPresentation,
-  resolvedThemeForItem,
-  saveMediaFile,
-  selectedBiblePreviewOutputSize,
-  selectedDisplayValueFromSelect,
-  sendAudienceTextMessage,
-  sendBibleLowerThirdTextMessage,
-  setItemThemeRole,
-  setSharedRendererState,
-  showGnomeToast,
-  showRendererAlert,
-  showRendererConfirm,
-  showRendererPrompt,
-  showSlidesWorkspace,
-  showSongsWorkspace,
-  slideTransitionPayloadForQueueItem,
-  slidesAPI,
-  songAstToDeck,
-  songBlockText,
-  songDefaultRenderFromRender,
-  songDragSongId,
-  songLowerThirdState,
-  songQueuePath,
-  songRenderFromItem,
-  songRenderStateFromDefaultRender,
-  songSectionBlockTexts,
-  songSectionLyricsText,
-  songShowNowModeActive,
-  songShowNowSourceId,
-  songsAPI,
-  syncSlideTransitionControls,
-  syncStreamRendererPreviewCapture,
-  textToSegmentsBlocks,
-  themeLowerThirdMessageIfApplied,
-  updateDynUI,
-  userStopPresentationPending,
-  waitForTextFonts,
-} from "./app-renderer.mjs";
-import { activateAudienceSlipstream } from "../shared/audience-playback-activation.mjs";
-import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
-import {
-  createAsyncActionCoalescer,
-  createLatestRequestGate,
-} from "../shared/async-operation-ownership.mjs";
-import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
-import { SCHEDULE_NOTE_FIELDS } from "../shared/schedule-item-notes.mjs";

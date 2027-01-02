@@ -316,7 +316,7 @@ test("Media uses a GNOME path bar and shows child folders in the grid", async ()
 });
 
 test("selecting a schedule item leaves Media and shows the preview", async () => {
-  const source = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const source = await readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8");
   const activateStart = source.indexOf("async function onQueueItemActivate(");
   const activateEnd = source.indexOf("\nasync function pauseQueuePresentationAtBoundary(", activateStart);
   const activate = source.slice(activateStart, activateEnd);
@@ -349,7 +349,7 @@ test("Browse Media button in the headerbar toggles the media library", async () 
   const html = await readFile(new URL("../src/control-window/index.html", import.meta.url), "utf8");
   const template = await readFile(new URL("../src/shared/app-ui-templates.mjs", import.meta.url), "utf8");
   const workspace = await readFile(new URL("../src/control-window/app-media-library-workspace.mjs", import.meta.url), "utf8");
-  const renderer = await readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8");
+  const renderer = await readFile(new URL("../src/control-window/app-queue-playback.mjs", import.meta.url), "utf8");
   const chrome = await readFile(new URL("../src/control-window/app-operator-chrome.mjs", import.meta.url), "utf8");
   assert.match(html, /id="headerBrowseMediaButton"/);
   assert.match(html, />Browse Media<\/span>/);

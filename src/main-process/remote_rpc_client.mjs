@@ -61,6 +61,15 @@ export class RemoteRpcError extends Error {
   }
 }
 
+function invokeListener(label, run) {
+  const report = error => console.error(`[remote-rpc] ${label} failed:`, error);
+  try {
+    Promise.resolve(run()).catch(report);
+  } catch (error) {
+    report(error);
+  }
+}
+
 export class RemoteRpcClient {
   constructor({ app, devRoot, spawn = nodeSpawn, onDiagnostic = null }) {
     this.app = app;
@@ -126,7 +135,7 @@ export class RemoteRpcClient {
     child.stderr.on("data", (chunk) => {
       const message = String(chunk || "").trim();
       if (!message) return;
-      if (this.onDiagnostic) this.onDiagnostic(message);
+      if (this.onDiagnostic) invokeListener("diagnostic handler", () => this.onDiagnostic(message));
       else console.error(`[remote-rpc] ${message}`);
     });
     const fail = (error) => this.failSession(session, error);
@@ -154,11 +163,8 @@ export class RemoteRpcClient {
       pending.reject(error);
     }
     for (const listener of [...this.exitListeners]) {
-      try {
-        listener({ ...exit, expected: session.expected, error, exited: session.exited });
-      } catch (listenerError) {
-        console.error("[remote-rpc] exit listener failed:", listenerError);
-      }
+      invokeListener("exit listener", () =>
+        listener({ ...exit, expected: session.expected, error, exited: session.exited }));
     }
   }
 
@@ -220,14 +226,7 @@ export class RemoteRpcClient {
   serveNotification(message) {
     const handler = this.notificationHandlers.get(message.method);
     if (!handler) return;
-    try {
-      const result = handler(message.params ?? {});
-      if (result && typeof result.catch === "function") {
-        result.catch((error) => console.error(`[remote-rpc] ${message.method} handler failed:`, error));
-      }
-    } catch (error) {
-      console.error(`[remote-rpc] ${message.method} handler failed:`, error);
-    }
+    invokeListener(`${message.method} handler`, () => handler(message.params ?? {}));
   }
 
   async serveRequest(session, message) {
@@ -264,12 +263,19 @@ export class RemoteRpcClient {
       this.failSession(session, new Error("Remote sidecar is not reading its input"));
       return false;
     }
+    let frame;
     try {
-      child.stdin.write(`${JSON.stringify(payload)}\n`, "utf8", (error) => {
+      frame = JSON.stringify(payload);
+    } catch {
+      return false;
+    }
+    try {
+      child.stdin.write(`${frame}\n`, "utf8", (error) => {
         if (error) this.failSession(session, error);
       });
       return true;
-    } catch {
+    } catch (error) {
+      this.failSession(session, error);
       return false;
     }
   }

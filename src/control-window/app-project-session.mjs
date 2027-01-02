@@ -12,108 +12,98 @@ the Free Software Foundation, either version 3 of the License, or
  */
 
 import {
-  MEDIAPLAYER,
-  OUTPUT_HOLD_TRANSITION_MS,
-  activeLowerThirdContentType,
-  appliedPresentationTheme,
-  applyOutputHoldPreferences,
-  applyPinnedMediaSource,
-  bibleDesignerState,
-  bibleLowerThirdOutputActive,
-  bibleQueuePath,
-  bibleStyleDirtyState,
-  classifyQueueMediaType,
-  clearSlideUndoHistory,
-  closeSongEditor,
-  currentMode,
-  currentQueueIndex,
-  deckQueuePath,
-  deckToTransientSong,
-  applyRememberedBibleVersion,
-  fallbackUnavailableBibleTranslationsOnLoad,
-  generateProjectGuid,
-  getOutputHoldLogoSettings,
-  getPathForFile,
-  invalidateQueueUndoToastAfterMutation,
-  invoke,
-  isActiveMediaWindow,
-  isBiblePath,
-  isFileBackedMediaPath,
-  isNetworkStreamSource,
-  isQueueItemBible,
-  isQueueItemSong,
-  isQueueItemTransitionCapable,
-  isQueuePresentationActive,
-  isLocalAppWindowPresentationActive,
-  isScheduleItemCurrentlyPlayable,
-  isSongPath,
-  liveSourcePinnedModifiedTime,
-  loadQueueItemIntoControlWindow,
-  loadQueueItemIntoPreviewCue,
-  loopEnabledForQueueItem,
-  mediaPathSupportsLoop,
-  mediaPinPayloadForItem,
-  mediaQueue,
-  nextPreviewLoadToken,
-  normalizeItemSlideTransitionOverride,
-  normalizeItemTheme,
-  normalizeLiveSource,
-  normalizeOutputHoldPreferences,
-  normalizeProjectGuid,
-  normalizeSlideDeck,
-  overridesFromProjectScriptureText,
-  parseBibleQueuePath,
-  parseDeckQueuePath,
-  parseSongQueuePath,
-  previewCueIndex,
-  prewarmScheduleMediaPaths,
-  projectBibleQueueName,
-  projectBibleReferenceEntryForQueueItem,
-  projectBibleReferenceOnlyEntry,
-  projectScriptureOverrides,
-  projectScriptureTextFromOverrides,
-  projectStageConfig,
-  projectThemeDefaults,
-  queueClearBlockedByLivePresentation,
-  queueBasename,
-  queueIndexInRange,
-  queueItemCueStartTime,
-  queueItemLiveSource,
-  queueItemUsesPackagedMedia,
-  refreshMissingFlagsAndWarn,
-  resetPreviewSurfaceToEmptyState,
-  resetStageContentForProjectChange,
-  renderQueue,
-  resolvedBibleStyleDefaults,
-  restoreOperatingMode,
-  scheduleMediaWatchSync,
-  selectedQueueAnchorIndex,
-  send,
-  setSharedRendererState,
-  showGnomeToast,
-  songQueuePath,
-  stageContentCache,
-  syncBibleStyleControlsFromState,
-  syncCurrentPptxSlideForProjectSnapshot,
-  updateDynUI,
-  updatePreviewCueUI,
-} from "./app-renderer.mjs";
-import { clearBackgroundAudio, loadBackgroundAudioTrack } from "./app-background-audio.mjs";
-import { createSerializedAsyncQueue } from "../shared/async-operation-ownership.mjs";
-import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
+  bibleQueuePath, classifyQueueMediaType, isBiblePath, isFileBackedMediaPath, isSongPath,
+  normalizeLiveSource, queueBasename,
+} from "../shared/app-media-utils.mjs";
 import {
-  DEFAULT_SCHEDULE_GROUP_NAME,
-  scheduleGroupMembershipSteps,
-} from "../shared/schedule-item-availability.mjs";
-
+  applyOutputHoldPreferences, getOutputHoldLogoSettings, normalizeOutputHoldPreferences,
+  OUTPUT_HOLD_TRANSITION_MS,
+} from "../shared/app-output-hold.mjs";
+import {
+  deckQueuePath, deckToTransientSong, normalizeSlideDeck, parseDeckQueuePath,
+} from "../shared/app-slide-utils.mjs";
+import { parseSongQueuePath, songQueuePath } from "../shared/app-song-utils.mjs";
+import { invalidateQueueUndoToastAfterMutation, showGnomeToast } from "../shared/app-toasts.mjs";
+import { createSerializedAsyncQueue } from "../shared/async-operation-ownership.mjs";
 import { writeAutosaveChunks } from "../shared/autosave-stream.mjs";
+import {
+  generateProjectGuid, normalizeProjectGuid, projectGuidFromSnapshot,
+} from "../shared/project-guid.mjs";
+import {
+  overridesFromProjectScriptureText, projectScriptureTextFromOverrides,
+} from "../shared/project-scripture.mjs";
+import {
+  DEFAULT_SCHEDULE_GROUP_NAME, scheduleGroupMembershipSteps,
+} from "../shared/schedule-item-availability.mjs";
+import { scheduleNoteFields } from "../shared/schedule-item-notes.mjs";
+import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
+import { clearBackgroundAudio, loadBackgroundAudioTrack } from "./app-background-audio.mjs";
+import {
+  applyProjectBibleStyle, applyRememberedBibleVersion,
+  fallbackUnavailableBibleTranslationsOnLoad, parseBibleQueuePath, projectBibleQueueName,
+  projectBibleReferenceEntryForQueueItem, projectBibleReferenceOnlyEntry,
+  projectScriptureOverrides, resolvedBibleStyleDefaults, syncBibleStyleControlsFromState,
+} from "./app-bible-workspace.mjs";
+import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
+import { resetStageContentForProjectChange } from "./app-live-outputs.mjs";
+import {
+  applyPinnedMediaSource, invalidateQueueMediaChecks, liveSourcePinnedModifiedTime, loopEnabledForQueueItem,
+  mediaPathSupportsLoop, mediaPinPayloadForItem, queueItemUsesPackagedMedia,
+  refreshMissingFlagsAndWarn, scheduleMediaWatchSync,
+} from "./app-media-loop.mjs";
+import { isLocalAppWindowPresentationActive } from "./app-media-runtime.mjs";
+import {
+  installPreviewEventHandlers, setSBFormMediaPlayer, updateDynUI,
+} from "./app-operator-chrome.mjs";
+import {
+  loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI,
+} from "./app-presentation-playback.mjs";
+import { normalizeItemSlideTransitionOverride } from "./app-presentation-theme.mjs";
+import { syncCurrentPptxSlideForProjectSnapshot } from "./app-preview-controller.mjs";
+import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
+import { resetPreviewSurfaceToEmptyState } from "./app-preview-surfaces.mjs";
+import {
+  isQueueItemBible, isQueueItemSong, isQueueItemTransitionCapable,
+  isScheduleItemCurrentlyPlayable, queueIndexInRange,
+} from "./app-queue-items.mjs";
+import {
+  isQueuePresentationActive, queueClearBlockedByLivePresentation, queueItemCueStartTime,
+  setSelectedQueueAnchor,
+} from "./app-queue-playback.mjs";
+import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
+import {
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, currentQueueIndex,
+  isActiveMediaWindow, MEDIAPLAYER, mediaQueue, previewCueIndex, projectStageConfig,
+  projectThemeDefaults, setSharedRendererState, stageContentCache,
+} from "./app-renderer-state.mjs";
+import { renderQueue } from "./app-schedule-controller.mjs";
+import { clearSlideUndoHistory, closeSongEditor } from "./app-song-slides-workspace.mjs";
+
+function queueItemLiveSource(item) {
+  if (!item || isQueueItemBible(item) || !isFileBackedMediaPath(item.path)) {
+    return undefined;
+  }
+  const normalized = normalizeLiveSource(item.path, item.liveSource, {
+    type: item.type || classifyQueueMediaType(item.path),
+    originalPath: item.originalPath || item.path,
+    mode: currentProjectStorageMode === "packed" ? "packaged" : undefined,
+  });
+  item.liveSource = normalized;
+  return normalized;
+}
+
+function restoreOperatingMode(mode) {
+  const targetMode = MEDIAPLAYER;
+  if (currentMode === targetMode) return;
+  const radio = document.getElementById("MdPlyrRBtnFrmID");
+  if (radio) radio.checked = true;
+  setSBFormMediaPlayer();
+  installPreviewEventHandlers();
+}
 
 const PROJECT_SCHEMA_VERSION = 2;
 
 const AUTOSAVE_WRITE_DEBOUNCE_MS = 300;
-
-const PROJECT_GUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 let autosaveWriteTimer = null;
 
@@ -165,13 +155,6 @@ function forCurrentProject(action) {
 
 let autosaveInFlight = null;
 
-function projectGuidFromState(state) {
-  return (
-    normalizeProjectGuid(state?.projectGuid) ||
-    normalizeProjectGuid(state?.project?.guid)
-  );
-}
-
 function restoredQueueMediaType(savedType, itemPath) {
   if (["video", "audio", "image", "pptx", "file"].includes(savedType)) {
     return savedType;
@@ -222,6 +205,7 @@ function queueItemPreflightCheckPayload(item) {
     modifiedTime: liveSourcePinnedModifiedTime(liveSource) || item.modifiedTime,
     fileHash: liveSource?.pinnedFileHash || item.fileHash,
     fileHashAlg: item.fileHashAlg,
+    verifyHash: Boolean(item.pendingMediaUpdate || item.changedSinceSave),
   };
 }
 
@@ -746,12 +730,14 @@ function applyProjectStateSnapshot(state, opts = {}) {
 
     const nextProjectPath =
       typeof state.projectPath === "string" ? state.projectPath : currentProjectPath || "";
-    const nextProjectGuid = projectGuidFromState(state) || generateProjectGuid();
+    const nextProjectGuid = projectGuidFromSnapshot(state) || generateProjectGuid();
     const nextStorageMode = state.projectStorageMode === "packed" ? "packed" : "working";
     const sessionRevision = projectSessionRevision;
     const incomingThemes = state.projectThemes && typeof state.projectThemes === "object"
       ? structuredClone(state.projectThemes)
       : null;
+    const incomingScriptureOverrides = overridesFromProjectScriptureText(state.projectScriptureText);
+    const incomingBibleDefaults = resolvedBibleStyleDefaults(incomingScriptureOverrides);
     const incomingQueue = state.mediaQueue
       .map((x) => {
         if (!x || typeof x !== "object") return null;
@@ -769,6 +755,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
         const bibleEntry = isBibleItem
           ? projectBibleReferenceOnlyEntry(x.bible || {}, {
               pathEntry: parseBibleQueuePath(rawPath),
+              defaults: incomingBibleDefaults,
             })
           : null;
         if (x.type === "section") {
@@ -936,17 +923,13 @@ function applyProjectStateSnapshot(state, opts = {}) {
     } else {
       clearBackgroundAudio();
     }
-    if (opts.deferMainActivation !== true) {
-      await syncActiveProjectPathToMain(nextProjectPath);
-    }
+    // Keep the session identity, queue and defaults together across IPC waits.
+    const activation = opts.deferMainActivation === true ? null : syncActiveProjectPathToMain(nextProjectPath);
 
     if (Number.isInteger(state.currentMode)) {
       restoreOperatingMode(state.currentMode);
     }
-    Object.assign(
-      projectScriptureOverrides,
-      overridesFromProjectScriptureText(state.projectScriptureText),
-    );
+    applyProjectBibleStyle(incomingScriptureOverrides, incomingBibleDefaults);
     const preferredId = incomingThemes?.bindings?.song || incomingThemes?.bindings?.scripture;
     setSharedRendererState({
       projectThemeDefaults: incomingThemes,
@@ -968,16 +951,6 @@ function applyProjectStateSnapshot(state, opts = {}) {
       if (displaySelect && projectStageConfig.display) displaySelect.value = projectStageConfig.display;
       if (projectStageConfig.display) send("set-stage-display-index", projectStageConfig.display);
     }
-    bibleStyleDirtyState.fontFamily = false;
-    bibleStyleDirtyState.fontSize = false;
-    bibleStyleDirtyState.autosizeMode = false;
-    bibleStyleDirtyState.minFontSize = false;
-    bibleStyleDirtyState.autoSplit = false;
-    bibleStyleDirtyState.color = false;
-    bibleStyleDirtyState.backgroundColor = false;
-    bibleStyleDirtyState.backgroundPath = false;
-    bibleStyleDirtyState.lowerThirdColor = false;
-    bibleStyleDirtyState.lowerThirdChromaKeyColor = false;
     // Loading a project replaces the schedule wholesale. Invalidate a pending
     // Clear Undo before that replacement so its pre-clear snapshot can never be
     // applied over the newly opened project while post-load checks are pending.
@@ -988,8 +961,6 @@ function applyProjectStateSnapshot(state, opts = {}) {
     clearSlideUndoHistory();
     setSharedRendererState({ mediaQueue: incomingQueue });
     ensureProjectQueueIdentityAndGroups({ preserveExistingGroups: true });
-    Object.assign(bibleDesignerState, resolvedBibleStyleDefaults());
-    setSharedRendererState({ selectedQueueAnchorIndex: -1 });
     const firstPlayableIndex = mediaQueue.findIndex((item) =>
       isScheduleItemCurrentlyPlayable(item),
     );
@@ -1009,25 +980,21 @@ function applyProjectStateSnapshot(state, opts = {}) {
       );
       if (nextPlayableIndex >= 0) restoredCurrentIndex = nextPlayableIndex;
     }
-    setSharedRendererState({ currentQueueIndex: restoredCurrentIndex >= 0 ? restoredCurrentIndex : -1 });
-    setSharedRendererState({ previewCueIndex: Number.isInteger(state.previewCueIndex) &&
-      state.previewCueIndex >= 0 &&
-      state.previewCueIndex < mediaQueue.length &&
-      isScheduleItemCurrentlyPlayable(mediaQueue[state.previewCueIndex])
+    const restoredPreviewIndex = queueIndexInRange(state.previewCueIndex) &&
+      isScheduleItemCurrentlyPlayable(mediaQueue[state.previewCueIndex]) &&
+      (state.previewCueIndex !== restoredCurrentIndex || isQueuePresentationActive())
         ? state.previewCueIndex
-        : -1 });
-    if (
-      !isQueuePresentationActive() &&
-      previewCueIndex >= 0 &&
-      previewCueIndex === currentQueueIndex
-    ) {
-      setSharedRendererState({ previewCueIndex: -1 });
-    }
-    setSharedRendererState({ selectedQueueAnchorIndex: queueIndexInRange(previewCueIndex)
-      ? previewCueIndex
-      : queueIndexInRange(currentQueueIndex)
-        ? currentQueueIndex
-        : -1 });
+        : -1;
+    setSharedRendererState({
+      currentQueueIndex: restoredCurrentIndex >= 0 ? restoredCurrentIndex : -1,
+      previewCueIndex: restoredPreviewIndex,
+      manualBoundaryPauseIndex: -1,
+      pendingCueVolume: null,
+      cueVolumeDirty: false,
+    });
+    setSelectedQueueAnchor(queueIndexInRange(previewCueIndex) ? previewCueIndex : currentQueueIndex, {
+      explicit: false,
+    });
     renderQueue();
     updatePreviewCueUI();
     updateDynUI();
@@ -1049,6 +1016,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
         console.error("Failed to load restored preview:", err);
       }
     }
+    await activation;
     scheduleMediaWatchSync();
     return true;
   };
@@ -1308,11 +1276,12 @@ function acknowledgePreflightWarningForItem(item) {
 }
 
 async function relinkMissingFilesDialog(locateItem = null) {
+  const session = projectSessionRevision;
   const missingItems = mediaQueue
-    .map((item, index) => ({ item, index }))
+    .map((item, index) => ({ item, index, path: item?.path, originalPath: item?.originalPath }))
     .filter(({ item }) => item?.missing === true && (!locateItem || locateItem === item));
   const missingItemTargets = new Map(
-    missingItems.map(({ item, index }) => [index, item]),
+    missingItems.map(target => [target.index, target]),
   );
   if (missingItems.length === 0) {
     showGnomeToast("No missing files to relink");
@@ -1322,6 +1291,7 @@ async function relinkMissingFilesDialog(locateItem = null) {
   try {
     const selection = locateItem ? await invoke("show-media-files-dialog", { locate: true }) : null;
     const folder = locateItem ? { filePath: selection?.filePaths?.[0] } : await invoke("show-relink-folder-dialog");
+    if (session !== projectSessionRevision) return false;
     if (!folder || folder.canceled || !folder.filePath) return false;
     const result = locateItem ?
       { matches: [{ index: missingItems[0].index, path: folder.filePath }] } :
@@ -1340,16 +1310,21 @@ async function relinkMissingFilesDialog(locateItem = null) {
       })),
     });
 
+    if (session !== projectSessionRevision) return false;
     const matches = Array.isArray(result?.matches) ? result.matches : [];
     const relinkedItems = [];
     for (const match of matches) {
       if (!Number.isInteger(match.index)) continue;
-      const item = missingItemTargets.get(match.index);
+      const target = missingItemTargets.get(match.index);
+      const item = target?.item;
       const currentIndex = mediaQueue.indexOf(item);
       // Folder selection and recursive matching are asynchronous. The queue
       // may have been reordered, or this item may have been removed/relinked
       // by a newer request, while that work was in flight.
       if (!item || currentIndex < 0 || item.missing !== true) continue;
+      if (item.path !== target.path || item.originalPath !== target.originalPath) continue;
+      invalidateQueueMediaChecks(item);
+      acknowledgePreflightWarningForItem(item);
       const previousDefaultName = queueBasename(item.originalPath || item.path || "");
       item.path = match.path;
       item.type = classifyQueueMediaType(match.path);
@@ -1378,6 +1353,7 @@ async function relinkMissingFilesDialog(locateItem = null) {
         skipScheduleAutosave: true,
         clearPendingMediaUpdate: true,
       });
+      if (session !== projectSessionRevision) return false;
       renderQueue();
       const relinkedItemSet = new Set(relinkedItems);
       const currentCueItem = queueIndexInRange(previewCueIndex)
@@ -1393,7 +1369,9 @@ async function relinkMissingFilesDialog(locateItem = null) {
           previewLoadToken: nextPreviewLoadToken(),
         });
       }
+      if (session !== projectSessionRevision) return false;
       await refreshMissingFlagsAndWarn({ warn: false });
+      if (session !== projectSessionRevision) return false;
       scheduleAutosaveProjectState();
     }
     if (!locateItem) await invoke("show-relink-summary-dialog", {
@@ -1402,6 +1380,7 @@ async function relinkMissingFilesDialog(locateItem = null) {
       totalCount: missingItems.length,
       unresolved: Array.isArray(result?.unresolved) ? result.unresolved : [],
     });
+    if (session !== projectSessionRevision) return false;
     showGnomeToast(
       relinkedItems.length === missingItems.length
         ? "Missing files relinked"
@@ -1409,6 +1388,7 @@ async function relinkMissingFilesDialog(locateItem = null) {
     );
     return relinkedItems.length > 0;
   } catch (err) {
+    if (session !== projectSessionRevision) return false;
     console.error("Failed to relink missing files:", err);
     showGnomeToast("Failed to relink files");
     return false;
@@ -1672,8 +1652,8 @@ const requestPortableExport = forCurrentProject(exportPortableProjectDialog);
 const restoreProjectOnStartup = () => projectOpenQueue.run(restoreAutosavedProjectState);
 
 export {
+  queueItemLiveSource,
   AUTOSAVE_WRITE_DEBOUNCE_MS,
-  PROJECT_GUID_RE,
   PROJECT_SCHEMA_VERSION,
   acknowledgePreflightWarningForItem,
   applyProjectStateSnapshot,
@@ -1698,7 +1678,6 @@ export {
   openProjectDialog,
   pinQueueMediaSources,
   preflightWarningFingerprint,
-  projectGuidFromState,
   projectSessionIsActive,
   queueItemCanKeepOldMediaVersion,
   queueItemFingerprintSnapshotFields,

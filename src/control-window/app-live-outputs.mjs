@@ -13,113 +13,155 @@ the Free Software Foundation, either version 3 of the License, or
 
 import { resolveAlertTokens } from "../shared/alert-tokens.mjs";
 import {
-  NAVIGATION_STATES,
-  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR,
-  STREAMPLAYER,
-  activeLiveStream,
-  activeLowerThirdContentType,
-  activeMediaWindowContentType,
-  alertQueueRow,
-  appendQuickMessageGroup,
-  appliedPresentationTheme,
-  applyBiblePreview,
-  audienceTextMessageForSend,
-  bibleDesignerState,
-  bibleLowerThirdLiveCueKey,
-  bibleLowerThirdOutputActive,
-  bibleShowNowModeActive,
-  bibleUiEnabled,
-  buildSongLowerThirdMessage,
-  clearLiveBibleText,
-  clearLiveSongText,
-  closeSettingsControls,
-  createOutputCommand,
-  currentBibleScheduleOutputSize,
-  currentLiveQueueItem,
-  currentMode,
-  currentPreviewCue,
-  currentResolvedSongPresentation,
-  currentSongActiveSection,
-  currentSongPresentationItem,
-  currentSongRenderState,
-  currentWorkspaceSong,
   enrichLowerThirdPresentationMessage,
-  ensureBibleLowerThirdOutput,
-  hideBibleWorkspace,
-  invoke,
-  isActiveMediaWindow,
-  isBibleLowerThirdFeatureEnabled,
-  isPlaying,
-  isQueueItemAudio,
-  isQueueItemBible,
-  isQueueItemDeck,
-  isQueueItemImage,
-  isQueueItemPptx,
-  isQueueItemSong,
-  isQueueItemVideo,
-  isQueuePlaying,
-  isScheduleItemCurrentlyPlayable,
-  isSongsWorkspaceVisible,
-  lastAudienceBibleTextMessage,
-  lastAudienceSongTextMessage,
-  lastLowerThirdBibleTextMessage,
-  latestOutputStatus,
-  liveTextClearActive,
-  lowerThirdKeyOnlyMessage,
-  lowerThirdOutputUpdateToken,
-  lowerThirdPreferenceChromaKeyColor,
-  lowerThirdUiEnabled,
-  mergeSongRenderState,
-  navigationState,
-  navigationStateBeforeStage,
-  mediaQueue,
-  nextPlayableQueueItemStageText,
-  pathToMediaUrl,
-  projectScriptureOverrides,
-  projectStageConfig,
-  queueItemStageLabel,
-  renderSongLowerThirdControls,
-  renderSongSectionPreview,
-  reportWebBibleUsage,
-  resolveQueueItemMediaPath,
-  resolveThemeForTarget,
-  resolvedAudienceBackgroundFields,
-  resolvedBibleEntryForItem,
-  resolvedFontFamilyFields,
-  resolvedSongPresentation,
-  restoreLiveBibleText,
-  restoreLiveSongText,
-  scripturePresentation,
-  selectedBiblePreviewOutputSize,
-  send,
-  sendBibleLowerThirdTextMessage,
-  sendBibleLowerThirdTextToOutput,
-  sendSongLowerThirdForLiveItem,
-  setCurrentSongRenderState,
-  setSharedRendererState,
-  showGnomeToast,
-  songItemForAudienceResolution,
-  songLowerThirdState,
-  songShowNowModeActive,
-  stageContentCache,
-  stageContentFromPresentation,
-  stageSessionIdCache,
-  syncBuiltInLowerThirdFeatureAvailability,
-  syncConfidenceMonitorCarousel,
-  syncScheduleAfterBibleFeatureChange,
-  syncStageRendererPreviewCapture,
-  syncStreamRendererPreviewCapture,
-  themeAudienceMessageIfApplied,
-  updateOutputHoldButtonStates,
-} from "./app-renderer.mjs";
-
+  isBibleLowerThirdFeatureEnabled as isBuiltInBibleLowerThirdFeatureEnabled,
+  SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR, selectedBiblePreviewOutputSize,
+  syncLowerThirdFeatureAvailability as syncBuiltInLowerThirdFeatureAvailability,
+} from "../shared/app-bible-scripture-render.mjs";
+import { lowerThirdKeyOnlyMessage, pathToMediaUrl } from "../shared/app-media-utils.mjs";
+import { updateOutputHoldButtonStates } from "../shared/app-output-hold.mjs";
+import { mergeSongRenderState, resolvedSongPresentation } from "../shared/app-song-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
 import { createLatestRequestGate } from "../shared/async-operation-ownership.mjs";
+import { createBibleUsageReporter } from "../shared/bible-usage.mjs";
+import { NAVIGATION_STATES } from "../shared/global-navigation-state.mjs";
+import { createOutputCommand } from "../shared/output-compositor.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
 import {
-  mergeStageNotes,
-  scheduleGroupForItem,
-  scheduleItemStageNotes,
+  mergeStageNotes, scheduleGroupForItem, scheduleItemStageNotes,
 } from "../shared/schedule-item-notes.mjs";
+import { stageContentFromPresentation } from "../shared/stage-content.mjs";
+import {
+  resolvedAudienceBackgroundFields, resolvedFontFamilyFields,
+} from "../shared/theme-render-message.mjs";
+import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
+import {
+  applyBiblePreview, bibleDesignerState, clearLiveBibleText, currentBibleScheduleOutputSize,
+  ensureBibleLowerThirdOutput, projectScriptureOverrides, resolvedBibleEntryForItem,
+  restoreLiveBibleText, scripturePresentation, sendBibleLowerThirdTextMessage,
+  sendBibleLowerThirdTextToOutput,
+} from "./app-bible-workspace.mjs";
+import {
+  syncConfidenceMonitorCarousel, syncStageRendererPreviewCapture,
+  syncStreamRendererPreviewCapture,
+} from "./app-confidence-monitor.mjs";
+import { resolveQueueItemMediaPath } from "./app-media-loop.mjs";
+import { closeSettingsControls, navigationState } from "./app-operator-chrome.mjs";
+import { currentPreviewCue } from "./app-presentation-playback.mjs";
+import {
+  currentLiveQueueItem, isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemImage,
+  isQueueItemPptx, isQueueItemSong, isQueueItemVideo, isScheduleItemCurrentlyPlayable,
+} from "./app-queue-items.mjs";
+import { queueItemStageLabel, syncScheduleAfterBibleFeatureChange } from "./app-queue-playback.mjs";
+import { bibleAPI, invoke, send } from "./app-renderer-bridge.mjs";
+import {
+  activeLiveStream, activeLowerThirdContentType, activeMediaWindowContentType,
+  appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive,
+  bibleUiEnabled, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying,
+  lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage,
+  latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken,
+  lowerThirdPreferenceChromaKeyColor, lowerThirdUiEnabled, mediaQueue,
+  navigationStateBeforeStage, projectStageConfig, setSharedRendererState, songLowerThirdState,
+  songShowNowModeActive, stageContentCache, stageSessionIdCache, STREAMPLAYER,
+} from "./app-renderer-state.mjs";
+import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
+import {
+  buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation,
+  currentSongActiveSection, currentSongPresentationItem, currentSongRenderState,
+  currentWorkspaceSong, renderSongLowerThirdControls, renderSongSectionPreview,
+  restoreLiveSongText, sendSongLowerThirdForLiveItem, setCurrentSongRenderState,
+  songItemForAudienceResolution,
+} from "./app-song-slides-workspace.mjs";
+import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-shell.mjs";
+
+function isBibleLowerThirdFeatureEnabled() {
+  return isBuiltInBibleLowerThirdFeatureEnabled() && lowerThirdUiEnabled;
+}
+
+const { report: reportWebBibleUsage, clear: clearReportedWebBibleViews } =
+  createBibleUsageReporter((event) => bibleAPI.reportUsage(event));
+
+function reportLiveWebBibleUsage(type, payload) {
+  const viewId = payload?.attribution?.viewId;
+  if (!viewId || !String(payload?.bodyText || payload?.text || "").trim()) return;
+  reportWebBibleUsage({
+    version: payload.version,
+    viewId,
+    displayKind: type === "lower-third" ? "lower-third" : "live",
+    reference: payload.reference || payload.referenceText || "",
+  });
+}
+
+function audienceTextMessageForSend(type, message, options = {}) {
+  if (!message || typeof message !== "object") return message;
+  const outgoing = shouldApplyLiveTextClearState(type, options)
+    ? clearTextFromPresentationMessage(message)
+    : message;
+  reportLiveWebBibleUsage(type, outgoing);
+  return outgoing;
+}
+
+function alertQueueRow(alert, live = false, nursery = false) {
+  const row = document.createElement("div");
+  row.className = `alert-queue-row${live ? " is-live" : ""}`;
+  const label = document.createElement("span");
+  label.textContent = nursery ? alert.identifier : `${live ? "Live · " : "Queued · "}${alert.message}`;
+  row.appendChild(label);
+  if (!nursery && !live) {
+    const priority = document.createElement("button");
+    priority.type = "button";
+    priority.textContent = "Show Immediately";
+    priority.addEventListener("click", async () => updateAlertsSnapshot(await invoke("alerts:prioritize", alert.id)));
+    row.appendChild(priority);
+  }
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = live ? "Stop" : "Remove";
+  remove.setAttribute("aria-label", `Remove ${nursery ? "nursery alert" : "message alert"}`);
+  remove.addEventListener("click", async () => {
+    const channel = nursery ? "nursery-alerts:remove" : "alerts:remove";
+    updateAlertsSnapshot(await invoke(channel, alert.id));
+  });
+  row.appendChild(remove);
+  return row;
+}
+
+function appendQuickMessageGroup(select, label, messages) {
+  if (!messages.length) return;
+  const group = document.createElement("optgroup");
+  group.label = label;
+  for (const item of messages) {
+    const message = typeof item === "string" ? item : item.message;
+    if (!message) continue;
+    const option = document.createElement("option");
+    option.value = message;
+    option.textContent = message;
+    option.dataset.tokenDefinitions = JSON.stringify(
+      typeof item === "object" && item.tokenDefinitions ? item.tokenDefinitions : {},
+    );
+    option.dataset.dismissAtCountdownEnd = String(
+      typeof item === "object" && item.dismissAtCountdownEnd === true,
+    );
+    group.appendChild(option);
+  }
+  select.appendChild(group);
+}
+
+async function discardUnclaimedLowerThirdWindow(windowId) {
+  const expectedWindowId = Number(windowId);
+  if (!Number.isInteger(expectedWindowId) || expectedWindowId <= 0) return false;
+  // A superseding create/update resumes from the same main-process creation
+  // promise. Give its continuation one task to claim the window before
+  // deciding that the stale creator left an orphan behind.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (bibleLowerThirdOutputActive) return false;
+  try {
+    return await invoke("close-lower-third-window-now", { expectedWindowId });
+  } catch (error) {
+    console.error("Failed to discard an unclaimed lower-third window:", error);
+    return false;
+  }
+}
 
 const stageLayerRevisions = new Map();
 const liveThemeApplyGate = createLatestRequestGate();
@@ -1552,6 +1594,25 @@ function themedLowerThirdMessage(message, resolved) {
   }, pathToMediaUrl);
 }
 
+// Lower-third builders always run their output through
+// themeLowerThirdMessageIfApplied, so a theme applied in Theme Manager keeps
+// styling every subsequent lower third. Audience (fullscreen) sends had no
+// equivalent, so once the live re-push in applyThemeToLivePresentation fired
+// once, the very next bible/song cue would silently revert to the unthemed
+// look. Routing every audience send through this keeps them in sync too.
+function themeAudienceMessageIfApplied(message, contentKind) {
+  if (message?.resolvedTheme?.themeId) return message;
+  if (!appliedPresentationTheme || !message) return message;
+  const outputSize = selectedBiblePreviewOutputSize("dspSelct");
+  const resolved = resolveThemeForTarget({
+    theme: appliedPresentationTheme,
+    contentKind,
+    outputRole: "audience",
+    outputSize,
+  });
+  return themedAudienceMessage(message, resolved);
+}
+
 function themeLowerThirdMessageIfApplied(message, contentKind) {
   if (message?.resolvedTheme?.themeId) return message;
   if (!appliedPresentationTheme || !message) return message;
@@ -1624,6 +1685,8 @@ async function applyThemeToLivePresentation(theme) {
 }
 
 export {
+  audienceTextMessageForSend, clearReportedWebBibleViews, discardUnclaimedLowerThirdWindow,
+  isBibleLowerThirdFeatureEnabled, reportWebBibleUsage,
   LIVE_LAYER_PAGE_ORDER,
   READY_ALERT_MESSAGES,
   activeLiveLayersPage,

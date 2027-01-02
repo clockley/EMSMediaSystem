@@ -197,7 +197,9 @@ export async function toggleLogoHold() {
   logoHoldToggleInFlight = true;
   try {
     if (audienceHoldMode === OUTPUT_HOLD_LOGO) {
+      const revision = audienceHoldRevision;
       await outputHoldDeps.onLogoHoldDeactivated?.();
+      if (revision !== audienceHoldRevision) return false;
       return setAudienceHoldMode(OUTPUT_HOLD_NONE);
     }
     if (!canUseAudienceHold()) {

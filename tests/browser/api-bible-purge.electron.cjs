@@ -53,11 +53,13 @@ async function desktop() {
   const bundle = await build({
     stdin: {
       resolveDir: repo,
-      contents: `import * as renderer from "./src/control-window/app-renderer.mjs";
-        import { bibleEntryWithLookupText, renderBibleSearchResults } from "./src/control-window/app-bible-workspace.mjs";
-        window.renderSearch = renderBibleSearchResults;
-        window.resolveBible = bibleEntryWithLookupText;
-        window.renderer = renderer;`,
+      contents: `import "./src/control-window/app-renderer.mjs";
+        import * as state from "./src/control-window/app-renderer-state.mjs";
+        import * as workspace from "./src/control-window/app-bible-workspace.mjs";
+        import { bibleQueuePath } from "./src/shared/app-media-utils.mjs";
+        window.renderSearch = workspace.renderBibleSearchResults;
+        window.resolveBible = workspace.bibleEntryWithLookupText;
+        window.renderer = { state, workspace, bibleQueuePath };`,
     },
     bundle: true, platform: "browser", format: "iife", write: false,
   });
@@ -79,11 +81,11 @@ async function desktop() {
     const r = renderer;
     const entry = { version: "${version}", reference: "John 3:16", text: "fixture-removed",
       verseRows: [{ verseNumber: 16, text: "fixture-removed" }], attribution: { viewId: "fixture-removed" } };
-    Object.assign(r.bibleDesignerState, entry);
+    Object.assign(r.workspace.bibleDesignerState, entry);
     window.staleCopy = { ...entry };
-    r.bibleSearchState.results = [entry];
-    r.bibleSearchState.query = entry.text;
-    r.setSharedRendererState({
+    r.workspace.bibleSearchState.results = [entry];
+    r.workspace.bibleSearchState.query = entry.text;
+    r.state.setSharedRendererState({
       mediaQueue: [entry, { ...entry, version: "KJV", text: "local" }].map(bible => ({
         type: "bible", bible, path: r.bibleQueuePath(bible.reference, bible.version),
       })),
@@ -100,8 +102,8 @@ async function desktop() {
     const workspace = document.getElementById("bibleWorkspace") || document.body.appendChild(document.createElement("div"));
     workspace.id = "bibleWorkspace";
     workspace.hidden = true;
-    r.bibleSearchState.active = true;
-    r.scripturePresentation.dispatch({ type: "TAKE_REQUESTED", source: { id: "schedule:x", origin: "schedule", scheduleIndex: 0 } });
+    r.workspace.bibleSearchState.active = true;
+    r.workspace.scripturePresentation.dispatch({ type: "TAKE_REQUESTED", source: { id: "schedule:x", origin: "schedule", scheduleIndex: 0 } });
   })()`);
   // Search can show arbitrarily long matches. Check the actual layout at a
   // narrow width before verifying that the purge clears the result.
@@ -121,8 +123,8 @@ async function desktop() {
   assert.equal(await run("calls.views.length"), 0);
   assert.deepEqual(await run(`(() => {
     document.getElementById("bibleWorkspace").hidden = false;
-    renderer.reportVisibleBibleWorkspaceUsage();
-    renderer.reportVisibleBibleWorkspaceUsage();
+    renderer.workspace.reportVisibleBibleWorkspaceUsage();
+    renderer.workspace.reportVisibleBibleWorkspaceUsage();
     return calls.views.map(v => [v.viewId, v.displayKind]);
   })()`), [["fixture-removed", "search"]]);
   const audience = hiddenWindow();
@@ -153,7 +155,7 @@ async function desktop() {
   for (const win of [audience, lower]) context.trackBibleOutput(win, { version });
   const outcome = await context.purgeWebBibleDisplays();
   assert.ok(outcome.remote && outcome.live && outcome.operator);
-  assert.equal(await run("renderer.reportVisibleBibleWorkspaceUsage(); calls.views.length"), 1,
+  assert.equal(await run("renderer.workspace.reportVisibleBibleWorkspaceUsage(); calls.views.length"), 1,
     "a purge must not resubmit a removed search view");
   assert.ok(audience.isDestroyed() && lower.isDestroyed());
   assert.deepEqual(cleared, ["remote", ["stage", "content", null]]);
@@ -164,12 +166,12 @@ async function desktop() {
     const r = renderer;
     const fallback = await resolveBible(staleCopy);
     return {
-      status: r.scripturePresentation.state.status,
-      reference: r.mediaQueue[0].bible.reference, local: r.mediaQueue[1].bible.text,
-      restore: await r.restoreLiveBibleText({ quiet: true }),
+      status: r.workspace.scripturePresentation.state.status,
+      reference: r.state.mediaQueue[0].bible.reference, local: r.state.mediaQueue[1].bible.text,
+      restore: await r.workspace.restoreLiveBibleText({ quiet: true }),
       retained: document.body.textContent.includes("fixture-removed") ||
-        JSON.stringify([fallback, r.bibleDesignerState, r.bibleSearchState, r.mediaQueue[0], r.stageContentCache,
-          r.lastAudienceBibleTextMessage, r.lastLowerThirdBibleTextMessage]).includes("fixture-removed"),
+        JSON.stringify([fallback, r.workspace.bibleDesignerState, r.workspace.bibleSearchState, r.state.mediaQueue[0], r.state.stageContentCache,
+          r.state.lastAudienceBibleTextMessage, r.state.lastLowerThirdBibleTextMessage]).includes("fixture-removed"),
     };
   })()`);
   assert.deepEqual(result, { status: "idle", reference: "John 3:16", local: "local", restore: false, retained: false });

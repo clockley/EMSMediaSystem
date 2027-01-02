@@ -27,6 +27,7 @@ async function activateAudiencePlayback(
   {
     coordinator = audiencePlaybackCoordinator,
     playbackId = createAudiencePlaybackId(),
+    isCurrent,
     isAcknowledged = (activation) => Boolean(activation),
     acknowledgedPlaybackId = () => playbackId,
   } = {},
@@ -43,6 +44,10 @@ async function activateAudiencePlayback(
   const stagedPlaybackId = coordinator.stagePlayback(normalizedPlaybackId);
   try {
     const activation = await invokeActivation(normalizedPlaybackId);
+    // A newer take may still be resolving its source and have no staged ID yet.
+    if (isCurrent?.() === false) {
+      return { ok: false, reason: "superseded", playbackId: normalizedPlaybackId, activation };
+    }
     if (!isAcknowledged(activation)) {
       return {
         ok: false,
@@ -94,13 +99,18 @@ async function activateAudienceSlipstream(
   payload,
   options = {},
 ) {
+  // A successful in-place switch has already replaced the visible source.
+  // Check intent before dispatch. After dispatch only Stop or a different
+  // staged playback can disown the renderer's acknowledgement.
+  const { isCurrent, ...activationOptions } = options;
+  if (isCurrent?.() === false) return { ok: false, reason: "superseded" };
   return activateAudiencePlayback(
     (playbackId) => invokeSlipstream({
       ...(payload && typeof payload === "object" ? payload : {}),
       playbackId,
     }),
     {
-      ...options,
+      ...activationOptions,
       isAcknowledged: (activation) => activation === true || activation?.ok === true,
       acknowledgedPlaybackId: (activation, playbackId) =>
         activation?.playbackId || playbackId,

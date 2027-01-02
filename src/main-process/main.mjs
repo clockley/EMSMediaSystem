@@ -103,9 +103,11 @@ import {
 } from "../shared/live-background.min.mjs";
 import { AUTOSAVE_CHUNK_LENGTH } from "../shared/autosave-stream.min.mjs";
 import { createOutputStatus, mergeOutputStatus } from "../shared/output-status.min.mjs";
+import { normalizeProjectGuid, projectGuidFromSnapshot } from "../shared/project-guid.min.mjs";
+import { isRemoteMediaPath, isVirtualMediaPath } from "../shared/app-media-utils.min.mjs";
 import {
-  normalizeProjectGuid,
   normalizeSnapshotId,
+  queueItemOriginalPathForStaging,
 } from "./staging-index.min.mjs";
 import {
   sanitizeStageContentPayload,
@@ -665,6 +667,7 @@ function getPreferencesWindowBounds() {
 }
 
 let mediaWindow = null;
+let audienceWindowPlaybackId = "";
 let lowerThirdWindow = null;
 let stageWindow = null;
 let stageWindowPendingReconnect = false;
@@ -1754,19 +1757,28 @@ async function handleCloseMediaWindowNow() {
   return mediaClosed;
 }
 
-async function handleDiscardMediaWindowNow() {
-  if (!mediaWindow || mediaWindow.isDestroyed()) {
-    youtubeLiveSessions.set(mediaPresentationSession, false);
+async function handleDiscardMediaWindowNow(event, options) {
+  assertControlSender(event);
+  // A replacement can take over between the control window's last ownership
+  // check and this IPC, even without replacing the BrowserWindow itself.
+  if (
+    !mediaWindow || mediaWindow.isDestroyed() ||
+    mediaWindow.id !== options?.expectedWindowId ||
+    !audienceWindowPlaybackId || audienceWindowPlaybackId !== options?.expectedPlaybackId ||
+    suppressNextMediaClosedNotification
+  ) {
     return false;
   }
+  audienceWindowPlaybackId = "";
 
   // A renderer can finish bootstrapping successfully and still fail to receive
   // its first text payload (for example, a font load or Scripture lookup can
   // fail). That window was never a committed presentation, so closing it must
   // not look like a natural media end and advance or stop the schedule.
+  audienceContentKind = "none";
+  sendOutputLayer("audience", "content", null);
   if (hasActiveAlerts()) {
     const contentWindow = mediaWindow;
-    audienceContentKind = "none";
     youtubeResolutionRequests.invalidate(contentWindow.webContents);
     youtubeLiveSessions.set(mediaPresentationSession, false);
     audienceWindowOverlayOnly = true;
@@ -2117,10 +2129,12 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
         // belong exclusively to slipstream-media-window; recover stale control
         // state by replacing the window and honoring the complete argument set.
         const previousWindow = mediaWindow;
-        suppressNextMediaClosedNotification = true;
         await new Promise((resolve) => {
           previousWindow.once("closed", resolve);
-          previousWindow.close();
+          if (!suppressNextMediaClosedNotification) {
+            suppressNextMediaClosedNotification = true;
+            previousWindow.close();
+          }
         });
       } else {
         mediaWindow.setBounds(fullscreenWindowBoundsForDisplay(targetSelection.display));
@@ -2230,6 +2244,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       const wasActiveMediaWindow = mediaWindow === createdMediaWindow;
       if (wasActiveMediaWindow) {
         mediaWindow = null;
+        audienceWindowPlaybackId = "";
         audienceHealth = "inactive";
         audienceContentKind = "none";
         stopMediaPlaybackPowerHint();
@@ -2246,6 +2261,7 @@ async function handleCreateMediaWindow(event, windowOptions, displayIndex) {
       finalWindowOptions.webPreferences.additionalArguments,
       "__audience-playback=",
     );
+    audienceWindowPlaybackId = expectedPlaybackId;
     const bootstrap = waitForAudienceOutputBootstrap(
       createdMediaWindow,
       expectedPlaybackId,
@@ -5082,13 +5098,6 @@ async function trackActiveProjectSave(sender, operation) {
   }
 }
 
-function projectGuidFromSnapshot(snapshot) {
-  return (
-    normalizeProjectGuid(snapshot?.projectGuid) ||
-    normalizeProjectGuid(snapshot?.project?.guid)
-  );
-}
-
 function projectWriterAppInfo() {
   return {
     name: app.getName(),
@@ -5405,17 +5414,6 @@ let activeProjectGuid = "";
 
 function mediaStagingDir() {
   return path.join(app.getPath("userData"), "media-staging");
-}
-
-function queueItemOriginalPathForStaging(item) {
-  const liveSource = item?.liveSource;
-  if (typeof liveSource?.originalPath === "string" && liveSource.originalPath.length > 0) {
-    return liveSource.originalPath;
-  }
-  if (typeof item?.originalPath === "string" && item.originalPath.length > 0) {
-    return item.originalPath;
-  }
-  return typeof item?.path === "string" ? item.path : "";
 }
 
 function normalizeQueueForWorkerStaging(queue) {
@@ -6031,10 +6029,10 @@ async function handleGenerateVideoPoster(_, filePath) {
 
 async function handleCheckMediaPathsExist(_, paths) {
   if (!Array.isArray(paths) || !paths.length) return [];
-  // A remote path (null) is available without probing. An invalid path ("")
+  // Remote and virtual paths (null) are available without probing. An invalid path ("")
   // is missing. Multiple queue entries can resolve to the same local file.
   const localPaths = Array.from(paths, p => {
-    if (isRemoteMediaPath(p)) return null;
+    if (isRemoteMediaPath(p) || isVirtualMediaPath(p)) return null;
     try {
       return localFileSystemPathFromMediaPath(p);
     } catch {
@@ -6045,14 +6043,6 @@ async function handleCheckMediaPathsExist(_, paths) {
   const flags = files.length ? await mediaLibrary.checkMediaPathsExist(files) : [];
   const existing = new Set(files.filter((_, i) => flags[i]));
   return localPaths.map((file, i) => ({ path: paths[i], exists: file === null || existing.has(file) }));
-}
-
-function isRemoteMediaPath(p) {
-  return typeof p === "string" && /^(https?|m3u8|mpd|blob):/i.test(p);
-}
-
-function isVirtualMediaPath(p) {
-  return typeof p === "string" && /^(bible|song):\/\//i.test(p);
 }
 
 // Resolve registry tokens and file URLs here, keeping the original queue path
@@ -6080,6 +6070,7 @@ async function handlePreflightCheckMedia(_, items) {
     modifiedTime: item?.modifiedTime,
     fileHash: item?.fileHash,
     fileHashAlg: item?.fileHashAlg,
+    verifyHash: item?.verifyHash === true,
   })));
 }
 
@@ -6883,7 +6874,7 @@ function setIPC() {
       isLatestSlipstream() &&
       targetMediaWindow === mediaWindow &&
       !targetMediaWindow?.isDestroyed();
-    if (targetMediaWindow && !targetMediaWindow.isDestroyed()) {
+    if (targetMediaWindow && !targetMediaWindow.isDestroyed() && !suppressNextMediaClosedNotification) {
       applyMediaWindowPresentationMode(targetMediaWindow);
       targetMediaWindow.setSkipTaskbar(false);
       let activation = null;
@@ -6904,6 +6895,9 @@ function setIPC() {
           if (bibleService.purging || bibleService.purgeRetry) return false;
           apiBibleOutputs.add(targetMediaWindow);
         }
+        // Claim the window before handing off to the renderer. A delayed
+        // discard from startup must leave this in-flight activation alone.
+        audienceWindowPlaybackId = String(data?.playbackId || "");
         activation = await targetMediaWindow.webContents.executeJavaScript(
           `window.emsApplySlipstream(${JSON.stringify(slipstreamPayload)})`,
         );

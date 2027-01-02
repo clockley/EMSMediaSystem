@@ -24,6 +24,9 @@ export function createMediaWatchIdentityRegistry() {
       }
       return id;
     },
+    invalidate(item) {
+      return ids.delete(item);
+    },
     matches(item, id) {
       return Boolean(item && typeof item === "object" && ids.get(item) === String(id));
     },

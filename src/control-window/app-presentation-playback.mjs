@@ -11,246 +11,125 @@ the Free Software Foundation, either version 3 of the License, or
  * Preview cue loading and the take-live / advance / slipstream playback state machine.
  */
 
-import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
-import { syncPreviewMediaAudioTracks } from "../shared/preview-audio-tracks.mjs";
-
 import {
-  MEDIAPLAYER,
-  PREVIEW_SURFACE_CUE_IMAGE,
-  PREVIEW_SURFACE_CUE_VIDEO,
-  SCRIPTURE_LOOK_FULLSCREEN,
-  activeLiveStream,
-  activeMediaWindowContentType,
-  activePresentationOwnsPreviewAudio,
-  activePreviewResolvedMediaFile,
-  activeResolvedMediaFile,
-  appliedPresentationTheme,
-  applyVideoPoster,
-  attachNetworkMediaSourceToElement,
-  attachNetworkPreviewMirrorSource,
-  audienceTextMessageForSend,
-  audioOnlyFile,
-  beginNetworkPreviewStatus,
-  beginPreviewForwardingSuppression,
-  beginPreviewTransportLoad,
-  beginProjectionPlaybackStartupSync,
-  beginScriptureTake,
-  bibleShowNowModeActive,
-  buildBibleTextMessage,
-  classifyPresentationType,
-  classifyQueueMediaType,
-  cleanBibleVerseTextForDisplay,
-  clearLowerThirdForUnsupportedMediaSource,
-  clearSongShowNowPresentation,
-  clearUnsupportedQueueItemCueStartTime,
-  clearVideoPoster,
-  closeBibleLowerThirdOutput,
-  commitActiveCueVolume,
-  confirmScriptureTake,
-  consumePendingCueVolume,
-  consumedMediaWindowEndEpoch,
-  createMediaWindow,
-  cueVolumeDirty,
-  currentImplicitNextItem,
-  currentImplicitPreviousItem,
-  currentLiveQueueItem,
-  liveTakeTarget,
-  currentLivePresentationLabel,
-  currentMode,
-  currentQueueIndex,
-  currentTimeDisplay,
-  disableNativeVideoControls,
-  durationTimeDisplay,
-  endPreviewForwardingSuppression,
-  ensurePendingMediaUpdateApproved,
-  ensurePreviewAudioElement,
-  fileEnded,
-  finalizeQueueClearAfterAudienceClose,
-  finishPreviewTransportLoad,
-  finishProjectionPlaybackStartupSync,
-  getHostnameOrBasename,
-  getLivePreviewDisplayVolume,
-  handleImageDisplay,
-  handleMediaPlayback,
-  hasAudienceOutputSelected,
-  hasLowerThirdOutputSelected,
-  hideBiblePreview,
-  hideBibleWorkspace,
-  hideNetworkPreviewStatus,
-  hasLoadedPptxPreview,
-  hidePptxPreviewIfNeeded,
-  hideSlidesWorkspace,
-  hideSongsWorkspace,
-  installNetworkPreviewStatusHandlers,
-  invoke,
-  isActiveMediaWindow,
-  isActiveMediaWindowCache,
-  isAdvancingQueue,
-  isAudienceLogoHoldActive,
-  isAudioOnlyQueuePresentationActive,
-  isBiblePresentationActive,
-  isCurrentPreviewLoad,
-  isImg,
-  isLiveStream,
-  isLocalAppWindowPresentationActive,
-  isNetworkStreamSource,
-  isPlaying,
-  isQueueItemAudio,
-  isQueueItemBible,
-  isQueueItemDeck,
-  isQueueItemImage,
-  isQueueItemPptx,
-  isQueueItemSong,
-  isQueueItemVideo,
-  isQueuePlaying,
-  isQueuePresentationActive,
-  isScheduleItemCurrentlyPlayable,
-  itc,
-  liveMediaWindowEpoch,
-  loadBibleEntryIntoEditor,
-  loadDeckQueueItemIntoWorkspace,
-  loadPptxPreview,
-  loadSongItemIntoWorkspace,
-  localTimeStampUpdateIsRunning,
-  logoHoldOnlyPresentation,
-  logoHoldStagedPlayback,
-  loopEnabledForLiveMedia,
-  loopEnabledForQueueItem,
-  manualBoundaryPauseIndex,
-  masterPauseState,
-  mediaElementLoadedAudioOnly,
-  mediaFile,
-  mediaPathMatchesCurrentLiveMedia,
-  mediaPlaybackEndedPending,
-  mediaPlayerInputState,
-  mediaQueue,
-  networkPreviewCueDashManifestObjectUrl,
-  networkPreviewCueDashPlayer,
-  networkPreviewCueHlsInstance,
-  networkPreviewCueLiveEdge,
-  networkPreviewCueSource,
-  networkPreviewMirrorLiveEdge,
-  networkPreviewMirrorLiveEdgeMatches,
-  networkPreviewMirrorSource,
-  networkPreviewSourceHidesScrubber,
-  nextPlayableQueueIndexAfter,
-  nextPreviewLoadToken,
-  nextQueueBoundaryIndex,
-  normalizeLiveEdgeQueueItemsForSources,
-  normalizedQueueItemCueStartTime,
-  paintCountdownFor,
-  paintTransportTimeDisplay,
-  pathToMediaUrl,
-  pauseQueuePresentationAtBoundary,
-  pendingCueVolume,
-  pendingQueueClearPostClose,
-  pendingQueueSwitchIndex,
-  pendingQueueSwitchStartTime,
-  playAudioOnlyLocally,
-  playLivePreviewMirrorSafely,
-  playVideoSafely,
-  playbackStateSyncGeneration,
-  playingMediaAudioOnly,
-  pptxRegex,
-  pptxStartSlideForItem,
-  pptxPositionForItem,
-  sendPptxSlideToMediaWindow,
-  prepareQueueItemUnderLogoHold,
-  previewAudio,
-  previewAudioCueIndex,
-  previewCueIndex,
-  previewCueVideo,
-  previewCueVideoIndex,
-  previewLoadToken,
-  previewShowsSameClipAsPath,
-  primeNetworkPreviewElement,
-  queueIndexInRange,
-  queueIndexIsCurrentLivePresentation,
-  queueItemCueStartTime,
-  queueItemIsLiveEdgeStream,
-  queueItemMediaCacheBust,
-  queueItemNeedsPendingUpdateApproval,
-  queueItemSupportsCueStartTime,
-  queueSlipstreamTransitionInProgress,
-  recheckMissingItemForTake,
-  refreshPreviewControlsForCurrentMedia,
-  refreshStageNotesForLiveItem,
-  renderQueue,
-  resetAudienceOutputHold,
-  resetCountdownSync,
-  resetNetworkPreviewStatus,
-  resetVideoState,
-  resolveQueueItemMediaPath,
-  resolveQueuePresentationVideo,
-  resolveThemeForTarget,
-  resolvedBibleEntryForItem,
-  resolvedSongPresentation,
-  restoreCountdownForLiveMedia,
-  restoreLivePreviewMirrorMuteState,
-  restoreNonPptxPreviewSurface,
-  restorePreviewToLiveOutput,
-  restoreStagedPreviewPlayback,
-  restoreWorkspacePreviewForQueueItem,
-  saveMediaFile,
-  scripturePresentation,
-  seekMedia,
-  selectNavigationForQueueItem,
-  selectedBiblePreviewOutputSize,
-  send,
-  sendAudienceTextMessage,
-  sendBibleTextToOutput,
-  sendSongTextToOutput,
-  setCueStartTime,
-  setMediaCountdownOverlayVisible,
-  setMediaCountdownText,
-  setNetworkPreviewCueAudio,
-  setPreviewStackSurface,
-  setSelectedQueueAnchor,
-  setSharedRendererState,
-  setupCustomMediaControls,
-  shouldAdvanceAfterCurrentItemEnds,
-  shouldAutoTransitionToIndex,
-  showBibleWorkspace,
-  showGnomeToast,
-  showNetworkPreviewError,
-  showSlidesWorkspace,
-  showSongsWorkspace,
-  slideTransitionPayloadForQueueItem,
-  songItemForAudienceResolution,
-  stagedMediaUrlForItem,
-  startTime,
-  stopLiveAudioPresentation,
-  stopNetworkPreviewRtcCapture,
-  stopStreamRendererPreviewCapture,
-  syncAudienceOutputHoldAfterPresentationStart,
-  syncGtkSliderToCueState,
-  syncMediaLoopState,
-  syncPreviewAudioCueAudibility,
-  syncPreviewAudioTrackState,
-  syncPreviewMediaAfterPresentationStateChange,
-  syncPreviewStackSurface,
-  syncStageContentFromQueueItem,
-  targetTime,
-  teardownNetworkPreviewCueStreamingPlayers,
-  teardownNetworkPreviewStreamingPlayers,
-  timeline,
-  tracePlayback,
-  updateDynUI,
-  updateLowerThirdForSupportedScheduleItem,
-  updateNetworkPreviewTransportState,
-  updateQueueFileLabel,
-  userStopPresentationPending,
-  validMediaStartTime,
-  video,
-  waitForCueVideoMetadata,
-  waitForLoadedMetadata,
-  waitForMetadata,
+  classifyPresentationType, SCRIPTURE_LOOK_FULLSCREEN, selectedBiblePreviewOutputSize,
   waitForScriptureFonts,
-  waitForTextFonts,
-} from "./app-renderer.mjs";
-import { hideMediaLibraryWorkspaceForSchedulePreview } from "./app-media-library-workspace.mjs";
+} from "../shared/app-bible-scripture-render.mjs";
+import { paintTransportTimeDisplay } from "../shared/app-controls-utils.mjs";
+import {
+  paintCountdownFor, resetCountdownSync, restoreCountdownForLiveMedia,
+} from "../shared/app-countdown.mjs";
+import { waitForLoadedMetadata } from "../shared/app-media-loading-utils.mjs";
+import { classifyQueueMediaType, pathToMediaUrl } from "../shared/app-media-utils.mjs";
+import {
+  isAudienceLogoHoldActive, resetAudienceOutputHold,
+  syncAudienceOutputHoldAfterPresentationStart,
+} from "../shared/app-output-hold.mjs";
+import { resolvedSongPresentation } from "../shared/app-song-utils.mjs";
+import { showGnomeToast } from "../shared/app-toasts.mjs";
+import { requestAudienceOutputDevice } from "../shared/audience-output-device.mjs";
 import { activateAudienceSlipstream } from "../shared/audience-playback-activation.mjs";
 import { audiencePlaybackCoordinator } from "../shared/playback-transition-coordinator.mjs";
+import { syncPreviewMediaAudioTracks } from "../shared/preview-audio-tracks.mjs";
+import { waitForTextFonts } from "../shared/text-measure.mjs";
+import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
+import {
+  beginScriptureTake, buildBibleTextMessage, cleanBibleVerseTextForDisplay,
+  closeBibleLowerThirdOutput, confirmScriptureTake, isBiblePresentationActive,
+  loadBibleEntryIntoEditor, resolvedBibleEntryForItem, scripturePresentation,
+} from "./app-bible-workspace.mjs";
+import { isNetworkStreamSource, stopStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
+import {
+  audienceTextMessageForSend, clearLowerThirdForUnsupportedMediaSource,
+  hasAudienceOutputSelected, hasLowerThirdOutputSelected, refreshStageNotesForLiveItem,
+  sendAudienceTextMessage, syncStageContentFromQueueItem,
+  updateLowerThirdForSupportedScheduleItem,
+} from "./app-live-outputs.mjs";
+import { prepareQueueItemUnderLogoHold } from "./app-logo-hold.mjs";
+import { hideMediaLibraryWorkspaceForSchedulePreview } from "./app-media-library-workspace.mjs";
+import {
+  ensurePendingMediaUpdateApproved, loopEnabledForLiveMedia, loopEnabledForQueueItem,
+  queueItemMediaCacheBust, queueItemNeedsPendingUpdateApproval, recheckMissingItemForTake,
+  resolveQueueItemMediaPath, stagedMediaUrlForItem, syncMediaLoopState,
+} from "./app-media-loop.mjs";
+import {
+  createMediaWindow, ensurePreviewAudioElement, handleImageDisplay, handleMediaPlayback,
+  isAudioOnlyQueuePresentationActive, isImg, isLiveStream, isLocalAppWindowPresentationActive,
+  playAudioOnlyLocally, refreshPreviewControlsForCurrentMedia, resetVideoState, saveMediaFile,
+  setMediaCountdownOverlayVisible, setMediaCountdownText, stopLiveAudioPresentation,
+  syncPreviewAudioCueAudibility, syncPreviewAudioTrackState,
+  syncPreviewMediaAfterPresentationStateChange, waitForMetadata,
+} from "./app-media-runtime.mjs";
+import {
+  attachNetworkMediaSourceToElement, attachNetworkPreviewMirrorSource,
+  beginNetworkPreviewStatus, hideNetworkPreviewStatus, installNetworkPreviewStatusHandlers,
+  networkPreviewMirrorLiveEdgeMatches, networkPreviewSourceHidesScrubber,
+  primeNetworkPreviewElement, resetNetworkPreviewStatus, setNetworkPreviewCueAudio,
+  showNetworkPreviewError, stopNetworkPreviewRtcCapture,
+  teardownNetworkPreviewCueStreamingPlayers, teardownNetworkPreviewStreamingPlayers,
+  updateNetworkPreviewTransportState,
+} from "./app-network-preview.mjs";
+import {
+  consumePendingCueVolume, selectNavigationForQueueItem, setupCustomMediaControls,
+  syncGtkSliderToCueState, updateDynUI,
+} from "./app-operator-chrome.mjs";
+import { slideTransitionPayloadForQueueItem } from "./app-presentation-theme.mjs";
+import {
+  hasLoadedPptxPreview, hidePptxPreviewIfNeeded, loadPptxPreview, pptxPositionForItem,
+  pptxStartSlideForItem, restoreNonPptxPreviewSurface, sendPptxSlideToMediaWindow,
+} from "./app-preview-controller.mjs";
+import {
+  beginPreviewForwardingSuppression, beginPreviewTransportLoad,
+  beginProjectionPlaybackStartupSync, disableNativeVideoControls,
+  endPreviewForwardingSuppression, finishPreviewTransportLoad,
+  finishProjectionPlaybackStartupSync, isCurrentPreviewLoad, mediaElementLoadedAudioOnly,
+  nextPreviewLoadToken, playLivePreviewMirrorSafely, playVideoSafely,
+  resolveQueuePresentationVideo, restoreLivePreviewMirrorMuteState, seekMedia,
+  waitForCueVideoMetadata,
+} from "./app-preview-playback.mjs";
+import {
+  applyVideoPoster, clearVideoPoster, PREVIEW_SURFACE_CUE_IMAGE, PREVIEW_SURFACE_CUE_VIDEO,
+  restorePreviewToLiveOutput, restoreStagedPreviewPlayback,
+  restoreWorkspacePreviewForQueueItem, setPreviewStackSurface, syncPreviewStackSurface,
+} from "./app-preview-surfaces.mjs";
+import {
+  currentLiveQueueItem, isQueueItemAudio, isQueueItemBible, isQueueItemDeck, isQueueItemImage,
+  isQueueItemPptx, isQueueItemSong, isQueueItemVideo, isScheduleItemCurrentlyPlayable,
+  mediaPathMatchesCurrentLiveMedia, nextPlayableQueueIndexAfter, queueIndexInRange,
+} from "./app-queue-items.mjs";
+import {
+  activePresentationOwnsPreviewAudio, commitActiveCueVolume, currentImplicitNextItem,
+  currentImplicitPreviousItem, currentLivePresentationLabel, getLivePreviewDisplayVolume,
+  isQueuePresentationActive, liveTakeTarget, nextQueueBoundaryIndex,
+  normalizeLiveEdgeQueueItemsForSources, pauseQueuePresentationAtBoundary,
+  previewShowsSameClipAsPath, queueIndexIsCurrentLivePresentation, queueItemCueStartTime,
+  queueItemIsLiveEdgeStream, queueItemSupportsCueStartTime, setCueStartTime,
+  setSelectedQueueAnchor, shouldAdvanceAfterCurrentItemEnds, shouldAutoTransitionToIndex,
+  updateQueueFileLabel, validMediaStartTime,
+} from "./app-queue-playback.mjs";
+import { finalizeQueueClearAfterAudienceClose } from "./app-queue-undo.mjs";
+import { invoke, send, tracePlayback } from "./app-renderer-bridge.mjs";
+import {
+  activeLiveStream, activeMediaWindowContentType, appliedPresentationTheme, audioOnlyFile,
+  consumedMediaWindowEndEpoch, currentMode, currentQueueIndex, currentTimeDisplay,
+  durationTimeDisplay, isActiveMediaWindow, isActiveMediaWindowCache, isAdvancingQueue,
+  isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaFile, mediaPlaybackEndedPending,
+  MEDIAPLAYER, mediaPlayerInputState, mediaQueue, networkPreviewCueSource,
+  networkPreviewMirrorLiveEdge, pendingCueVolume, pendingQueueClearPostClose,
+  pendingQueueSwitchIndex, playbackStateSyncGeneration, playingMediaAudioOnly, previewAudio,
+  previewAudioCueIndex, previewCueIndex, previewCueVideo, previewCueVideoIndex,
+  queueSlipstreamTransitionInProgress, setSharedRendererState, startTime, timeline,
+  userStopPresentationPending, video,
+} from "./app-renderer-state.mjs";
+import { renderQueue } from "./app-schedule-controller.mjs";
+import {
+  clearSongShowNowPresentation, loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,
+  songItemForAudienceResolution,
+} from "./app-song-slides-workspace.mjs";
+import {
+  hideBiblePreview, hideBibleWorkspace, hideSlidesWorkspace, hideSongsWorkspace,
+  showBibleWorkspace, showSlidesWorkspace, showSongsWorkspace,
+} from "./app-workspace-shell.mjs";
 
 function isAudioPreviewCueActive() {
   const cue = currentPreviewCue();
@@ -964,10 +843,19 @@ async function reopenAudienceWindowForTransition(transitionToken, startTime = 0)
     return false;
   }
   audiencePlaybackCoordinator.setPendingClose(transitionToken, startTime);
-  setSharedRendererState({ pendingQueueSwitchIndex: targetIndex });
-  setSharedRendererState({ pendingQueueSwitchStartTime: startTime });
+  setSharedRendererState({
+    pendingQueueSwitchIndex: targetIndex,
+    pendingQueueSwitchStartTime: startTime,
+    mediaPlaybackEndedPending: false,
+  });
   try {
-    await closeActiveMediaWindowNow();
+    const closed = await closeActiveMediaWindowNow();
+    // False means the window was already absent. A fire-and-forget close
+    // returns null and still owes us a notification.
+    if (closed === false && audiencePlaybackCoordinator.owns(transitionToken) &&
+        audiencePlaybackCoordinator.pendingCloseItem() === transitionToken.item) {
+      await handleMediaWindowClosed();
+    }
   } catch (error) {
     if (audiencePlaybackCoordinator.owns(transitionToken)) {
       audiencePlaybackCoordinator.cancel();
@@ -1026,6 +914,7 @@ async function takeQueueItemLive(index, startTime = 0, opts = {}) {
       : 0;
   const transitionToken = audiencePlaybackCoordinator.begin(item, {
     startTime: safeStart,
+    pptxPosition: opts.pptxPosition,
     onTaken: opts.onTaken,
   });
   if (isAudioOnlyQueuePresentationActive()) {
@@ -1175,7 +1064,7 @@ async function stopQueuePresentationUserClosed() {
   }
 
   let isImgFile = isImg(mediaFile);
-  if (!pptxRegex.test(mediaFile || "")) hidePptxPreviewIfNeeded();
+  if (classifyQueueMediaType(mediaFile) !== "pptx") hidePptxPreviewIfNeeded();
   await awaitCleanup(() => restoreStagedPreviewPlayback(isImgFile));
   if (!ownsCleanup()) return;
 
@@ -1245,7 +1134,7 @@ async function loadQueueItemIntoControlWindow(item, opts) {
   resolveQueuePresentationVideo();
   let localVideo = video;
   const itemIsBible = isQueueItemBible(item);
-  const isImgFile = isImg(item.path);
+  const isImgFile = isQueueItemImage(item);
   const itemIsPptx = isQueueItemPptx(item);
   const itemIsLiveStream = queueItemIsLiveEdgeStream(item);
 
@@ -1748,8 +1637,7 @@ async function playCurrentQueueItem(opts) {
   }
   if (!transitionStillOwnsItem()) return false;
 
-  const iM = isImg(mediaFile);
-  if (iM) {
+  if (isQueueItemImage(item)) {
     const started = await createMediaWindow({ transitionToken });
     if (!transitionStillOwnsItem()) return false;
     if (!started) return failPlaybackStart("");
@@ -1928,6 +1816,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
     activeQueueSlipstreamPromise: slipstreamInFlightPromise,
   });
   let startupSyncStarted = false;
+  let handedOffToClose = false;
   let scriptureTakeRevision = null;
   let scriptureAudienceStarted = false;
   let scriptureLowerThirdStarted = false;
@@ -1940,7 +1829,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
   beginPreviewForwardingSuppression();
   try {
     const nextType = nextItem.type || classifyQueueMediaType(nextItem.path);
-    const isImgFile = isImg(nextItem.path);
+    const isImgFile = isQueueItemImage(nextItem);
     const isPptxFile = isQueueItemPptx(nextItem);
     const isBibleItem = isQueueItemBible(nextItem);
     const isSongItem = isQueueItemSong(nextItem);
@@ -1972,12 +1861,8 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
 
     // Audio must play in the local preview — destroy the media window as usual.
     if (!isImgFile && !isPptxFile && !isBibleItem && !isSongItem && (nextType === "audio" || audioOnlyFile)) {
-      audiencePlaybackCoordinator.setPendingClose(transitionToken, requestedStart);
-      setSharedRendererState({ pendingQueueSwitchIndex: index });
-      setSharedRendererState({ pendingQueueSwitchStartTime: requestedStart });
-      setSharedRendererState({ mediaPlaybackEndedPending: false });
-      await closeActiveMediaWindowNow();
-      return true;
+      handedOffToClose = true;
+      return await reopenAudienceWindowForTransition(transitionToken, requestedStart);
     }
 
     consumePendingCueVolume(index);
@@ -2154,6 +2039,7 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
         opts.reopenOnFailure === true &&
         slipstreamResult.reason === "rejected"
       ) {
+        handedOffToClose = true;
         await reopenAudienceWindowForTransition(transitionToken, requestedStart);
       }
       if (!slipstreamRecovered) {
@@ -2285,11 +2171,9 @@ async function slipstreamQueueItemAtIndex(index, opts = {}) {
         lowerThird: scriptureLowerThirdStarted,
       });
     }
-    if (
-      !transitionWasSupplied &&
-      audiencePlaybackCoordinator.owns(transitionToken) &&
-      audiencePlaybackCoordinator.pendingCloseItem() !== nextItem
-    ) {
+    // The close event may have consumed the pending item and started its
+    // replacement before close-media-window-now acknowledges the old window.
+    if (!transitionWasSupplied && !handedOffToClose && audiencePlaybackCoordinator.owns(transitionToken)) {
       audiencePlaybackCoordinator.cancel();
     }
     endPreviewForwardingSuppression();
@@ -2350,6 +2234,12 @@ async function closeActiveMediaWindowNow() {
 }
 
 async function handleMediaWindowClosed(event, id) {
+  const close = audiencePlaybackCoordinator.claimWindowClose(id);
+  if (close === "unrelated") return;
+  if (close === "superseded") {
+    setSharedRendererState({ userStopPresentationPending: false });
+    return;
+  }
   tracePlayback(
     "handleMediaWindowClosed",
     "queuePlaying=" + isQueuePlaying,
@@ -2359,10 +2249,6 @@ async function handleMediaWindowClosed(event, id) {
     "idx=" + currentQueueIndex,
     "loop=" + loopEnabledForLiveMedia(),
   );
-  // Once the audience window is gone, neither queued playback-state work nor
-  // an activation that was waiting on that renderer may retain ownership.
-  audiencePlaybackCoordinator.deactivatePlayback();
-  audiencePlaybackCoordinator.discardStagedPlayback();
   setSharedRendererState({
     playbackStateSyncGeneration: playbackStateSyncGeneration + 1,
     desiredProjectionPreviewPlayback: "paused",
@@ -2423,149 +2309,20 @@ async function handleMediaWindowClosed(event, id) {
       return;
     }
 
-    let idx = pendingSwitch.index;
-    const item = pendingSwitch.item;
-    const transitionToken = pendingSwitch.token;
-    const switchStartTime = pendingSwitch.startTime;
-    const ownsSwitch = () => audiencePlaybackCoordinator.owns(transitionToken) &&
-      mediaQueue[currentQueueIndex] === item;
-
+    const { index, token: transitionToken, startTime } = pendingSwitch;
     try {
-      setSharedRendererState({
-        currentQueueIndex: idx,
-        isQueuePlaying: true,
-        bibleShowNowModeActive: false,
-      });
-      clearSongShowNowPresentation();
-      setSelectedQueueAnchor(idx);
-      // Switching live items through a window close/reopen cycle is the fallback
-      // for transitions slipstream cannot do in place, so it needs the same
-      // lower-third handling the slipstream and direct-play paths perform.
-      await clearLowerThirdForUnsupportedMediaSource(item);
-      if (!ownsSwitch()) return;
-      const loaded = await loadQueueItemIntoControlWindow(item, {
+      setSharedRendererState({ currentQueueIndex: index, isQueuePlaying: true });
+      setSelectedQueueAnchor(index);
+      // Use the same cue preparation, output routing and failure cleanup as
+      // a direct take. Only the way we got to an empty audience differs.
+      const started = await playCurrentQueueItem({
         preservePreviewSeek: false,
-        startTime: switchStartTime,
-        isCurrent: ownsSwitch,
+        pptxPosition: transitionToken.pptxPosition,
+        startTime,
+        transitionToken,
       });
-      if (!ownsSwitch() || loaded === false) return;
-      idx = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
-      if (idx < 0) return;
-      setSharedRendererState({ currentQueueIndex: idx });
-      setSelectedQueueAnchor(idx);
-      renderQueue();
-
-      setSharedRendererState({ isPlaying: true });
-      syncPreviewAudioTrackState();
-      updateDynUI();
-
-      const iM = isImg(mediaFile);
-      if (iM) {
-        const started = await createMediaWindow({ transitionToken });
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        if (!started) throw new Error("Could not start the audience output");
-        void syncStageContentFromQueueItem(item).catch(() => {});
-        if (localVideo) {
-          localVideo.currentTime = 0;
-          if (!localVideo.paused) {
-            localVideo.removeAttribute("src");
-            localVideo.load();
-          }
-        }
-      } else if (isQueueItemBible(item)) {
-        const entry = await resolvedBibleEntryForItem(item, {
-          requireLookup: true,
-        });
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        if (!entry) throw new Error("Could not load the scheduled Scripture text");
-        if (
-          !hasAudienceOutputSelected() &&
-          !hasLowerThirdOutputSelected() &&
-          !(await requestAudienceOutputDevice({ invoke }))
-        ) {
-          if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-          setSharedRendererState({ isPlaying: false });
-          setSharedRendererState({ isQueuePlaying: false });
-          syncPreviewMediaAfterPresentationStateChange();
-          updateDynUI();
-          renderQueue();
-          return;
-        }
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        const lowerThirdStarted = await updateLowerThirdForSupportedScheduleItem(item);
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        const audienceStarted = hasAudienceOutputSelected()
-          ? await createMediaWindow({
-              textItem: item,
-              resolvedBibleEntry: entry,
-              transitionToken,
-            })
-          : false;
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        if (!audienceStarted && !lowerThirdStarted) {
-          showGnomeToast("No Bible output started");
-          setSharedRendererState({ isPlaying: false });
-          setSharedRendererState({ isQueuePlaying: false });
-          syncPreviewMediaAfterPresentationStateChange();
-          updateDynUI();
-          renderQueue();
-          return;
-        }
-        if (!audienceStarted && lowerThirdStarted) {
-          void syncStageContentFromQueueItem(item).catch(() => {});
-        }
-      } else if (isQueueItemSong(item)) {
-        if (
-          !hasAudienceOutputSelected() &&
-          !hasLowerThirdOutputSelected() &&
-          !(await requestAudienceOutputDevice({ invoke }))
-        ) {
-          if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-          setSharedRendererState({ isPlaying: false });
-          setSharedRendererState({ isQueuePlaying: false });
-          syncPreviewMediaAfterPresentationStateChange();
-          updateDynUI();
-          renderQueue();
-          return;
-        }
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        const lowerThirdStarted = await updateLowerThirdForSupportedScheduleItem(item);
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        const audienceStarted = hasAudienceOutputSelected()
-          ? await createMediaWindow({ textItem: item, songItem: true, transitionToken })
-          : false;
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        if (!audienceStarted && !lowerThirdStarted) {
-          showGnomeToast("No song output started");
-          setSharedRendererState({ isPlaying: false });
-          setSharedRendererState({ isQueuePlaying: false });
-          syncPreviewMediaAfterPresentationStateChange();
-          updateDynUI();
-          renderQueue();
-          return;
-        }
-        if (!audienceStarted && lowerThirdStarted) {
-          void syncStageContentFromQueueItem(item).catch(() => {});
-        }
-      } else if (
-        audioOnlyFile ||
-        classifyQueueMediaType(item.path) === "audio"
-      ) {
-        if (!(await playAudioOnlyLocally(switchStartTime, ownsSwitch))) {
-          throw new Error("Could not start the scheduled audio");
-        }
-      } else {
-        const started = await createMediaWindow({
-          transitionToken,
-          startTime: switchStartTime,
-          seekOnly: switchStartTime > 0,
-        });
-        if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-        if (!started) throw new Error("Could not start the audience output");
-        void syncStageContentFromQueueItem(item).catch(() => {});
-      }
-      if (!audiencePlaybackCoordinator.owns(transitionToken)) return;
-      idx = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
+      if (!started) return;
+      const idx = audiencePlaybackCoordinator.indexOf(transitionToken, mediaQueue);
       if (idx < 0) return;
       setSharedRendererState({ currentQueueIndex: idx });
       clearCueAfterTake(idx);
@@ -2626,7 +2383,8 @@ async function handleMediaWindowClosed(event, id) {
       setSharedRendererState({ targetTime: 0 });
       localVideo.currentTime = 0;
       await playVideoSafely(localVideo, "loop restart after window close");
-      await createMediaWindow();
+      const isCurrent = () => closeRequestRevision === audiencePlaybackCoordinator.requestRevision;
+      if (isCurrent()) await createMediaWindow({ isCurrent });
       return;
     }
   }
@@ -2673,7 +2431,7 @@ async function handleMediaWindowClosed(event, id) {
   if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 
   let isImgFile = isImg(mediaFile);
-  if (!pptxRegex.test(mediaFile || "")) hidePptxPreviewIfNeeded();
+  if (classifyQueueMediaType(mediaFile) !== "pptx") hidePptxPreviewIfNeeded();
   await restoreStagedPreviewPlayback(isImgFile);
   if (closeRequestRevision !== audiencePlaybackCoordinator.requestRevision) return;
 

@@ -9,9 +9,10 @@ import { createMediaWatchIdentityRegistry } from "../src/shared/media-watch-iden
 import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition-coordinator.mjs";
 import { setItemThemeRole } from "../src/shared/theme-item-overrides.mjs";
 
-const [rendererSource, operatorChromeSource, mediaLoopSource, playbackSource, mainSource, themeManagerSource] =
+const [bridgeSource, themeSource, operatorChromeSource, mediaLoopSource, playbackSource, mainSource, themeManagerSource] =
   await Promise.all([
-    readFile(new URL("../src/control-window/app-renderer.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-renderer-bridge.mjs", import.meta.url), "utf8"),
+    readFile(new URL("../src/control-window/app-presentation-theme.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-operator-chrome.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-media-loop.mjs", import.meta.url), "utf8"),
     readFile(new URL("../src/control-window/app-presentation-playback.mjs", import.meta.url), "utf8"),
@@ -27,7 +28,7 @@ function functionSource(source, startMarker, endMarker) {
 }
 
 test("renderer waits when the preload IPC bridge appears before window controls", async () => {
-  const code = functionSource(rendererSource, "async function waitForPreloadBridge(", "function attachElectronBridge(");
+  const code = functionSource(bridgeSource, "async function waitForPreloadBridge(", "export function attachElectronBridge(");
   const window = { electron: { ipcRenderer: {} } };
   const wait = vm.runInNewContext(`${code}\nwaitForPreloadBridge`, {
     window, setTimeout(callback) { window.windowControls = {}; callback(); },
@@ -112,6 +113,19 @@ test("MediaWatcher notifies renderer when stabilizing check settles unchanged an
   assert.equal(sent.at(-1)?.[1]?.status, "unchanged");
   markQueueItemMediaUpdate(sent.at(-1)[1]);
   assert.equal(item.pendingMediaUpdate, undefined);
+
+  // A confirmed pin match also settles a stale change found by preflight.
+  item.pendingMediaUpdate = { status: "ready" };
+  item.changedSinceSave = true;
+  watcher.handleSidecarChanged({
+    originalPath: item.path,
+    queueItemIds: [queueItemId],
+    status: "unchanged",
+    matchesPinned: true,
+  });
+  markQueueItemMediaUpdate(sent.at(-1)[1]);
+  assert.equal(item.pendingMediaUpdate, undefined);
+  assert.equal(item.changedSinceSave, false);
 
   // Ready notification whose digest matches the item's pinned hash also clears stabilizing.
   watcher.handleSidecarChanged({
@@ -210,7 +224,7 @@ test("Theme Manager item operations follow the item object across schedule reord
   });
 
   const openFn = functionSource(
-    rendererSource,
+    themeSource,
     "async function openThemeManagerForQueueItem(",
     "const GLOBAL_SLIDE_TRANSITION_STORAGE_KEY",
   );

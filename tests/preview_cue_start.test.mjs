@@ -9,7 +9,8 @@ import { PlaybackTransitionCoordinator } from "../src/shared/playback-transition
 import { syncPreviewMediaAudioTracks } from "../src/shared/preview-audio-tracks.mjs";
 
 const sourceFiles = await Promise.all([
-  "app-renderer.mjs", "app-media-runtime.mjs", "app-presentation-playback.mjs",
+  "app-queue-items.mjs", "app-queue-playback.mjs", "app-preview-playback.mjs",
+  "app-media-runtime.mjs", "app-presentation-playback.mjs",
   "app-operator-chrome.mjs", "app-logo-hold.mjs", "app-schedule-controller.mjs",
   "app-preview-surfaces.mjs", "app-media-library-workspace.mjs",
 ].map((name) => readFile(new URL(`../src/control-window/${name}`, import.meta.url), "utf8")));
@@ -96,7 +97,7 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     currentMode: "media", MEDIAPLAYER: "media", STREAMPLAYER: "stream",
     mediaFile: item.path, activePreviewResolvedMediaFile: item.path,
     mediaPlayerInputState: { filePaths: [item.path] },
-    isPlaying: false, isQueuePlaying: false, audioOnlyFile: audio,
+    isPlaying: false, isQueuePlaying: false, audioOnlyFile: audio, bibleLowerThirdOutputActive: false,
     playingMediaAudioOnly: false, liveAudioQueueIndex: -1, liveStartToken: 0,
     startTime: 0, presentationStartInProgress: false,
     networkPreviewMirrorLiveEdge: false, networkPreviewMirrorSource: "",
@@ -165,14 +166,14 @@ function harness({ audio = false, cue = false, paused = true } = {}) {
     "updateDynUI", "resolveQueuePresentationVideo", "hidePptxPreview", "cancelPendingPptxPreviewLoad",
     "releaseOutputHoldsForRecovery", "setSelectedQueueAnchor",
     "hideMediaLibraryWorkspaceForSchedulePreview", "syncPreviewStackSurface",
-    "clearLowerThirdForUnsupportedMediaSource", "consumePendingCueVolume",
+    "clearLowerThirdForUnsupportedMediaSource", "closeBibleLowerThirdOutput", "consumePendingCueVolume",
     "syncPreviewAudioTrackState", "addFilenameToTitlebar", "refreshLiveAudioControls",
     "syncPreviewMediaAfterPresentationStateChange", "updateTimestamp",
   ]) state[name] = () => {};
   vm.createContext(state);
   const names = [
     "queueItemSupportsCueStartTime", "queueItemCueStartTime", "normalizedQueueItemCueStartTime",
-    "validMediaStartTime", "previewMediaForQueueItem", "presentationStartTimeForQueueItem", "rememberPreviewSeek",
+    "validMediaStartTime", "previewMediaForQueueItem", "presentationStartTimeForQueueItem", "rememberPreviewSeek", "clearPreviewSeekForItem",
     "nextPreviewLoadToken", "liveTakeTarget", "executeLiveCommand",
     "releaseOutputHoldsAndGoLiveQueueIndex", "takeQueueItemLive",
     "currentPreviewCue", "isAudioPreviewCueActive", "isVideoPreviewCueActive",
@@ -227,6 +228,61 @@ test("a failed audience start restores the video cue's audio track", async () =>
   await state.playMedia();
   assert.equal(state.isPlaying, false);
   assert.equal(track.enabled, true);
+});
+
+for (const phase of ["display", "startup"]) {
+  test("a delayed direct stream start cannot replace Show Now during " + phase, async () => {
+    const { state } = harness();
+    state.currentMode = state.STREAMPLAYER;
+    state.mediaQueue = [];
+    state.currentQueueIndex = -1;
+    state.document.getElementById("mdFile").value = "https://example.test/clip.mp4";
+    const entered = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const opened = [];
+    state.hasAudienceOutputSelected = () => phase !== "display";
+    state.invoke = () => {};
+    state.requestAudienceOutputDevice = () => {
+      entered.resolve();
+      return pending.promise;
+    };
+    state.createMediaWindow = async options => {
+      entered.resolve();
+      if (phase === "startup") await pending.promise;
+      if (options?.isCurrent?.() === false) return false;
+      opened.push("stream");
+      return true;
+    };
+    const starting = state.playMedia();
+    await entered.promise;
+    await state.audiencePlaybackCoordinator.runShowNow(["song", "new"], async () => {
+      state.isPlaying = true;
+      state.audienceActive = true;
+      state.audiencePlaybackCoordinator.activatePlayback("new");
+      return true;
+    });
+    pending.resolve("display");
+    await starting;
+    assert.deepEqual(opened, []);
+    assert.equal(state.isPlaying, true);
+  });
+}
+
+test("a superseded stream and a failed replacement release the pending transport", async () => {
+  const { state } = harness();
+  state.currentMode = state.STREAMPLAYER;
+  state.mediaQueue = [];
+  state.currentQueueIndex = -1;
+  state.document.getElementById("mdFile").value = "https://example.test/clip.mp4";
+  const entered = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  state.createMediaWindow = () => { entered.resolve(); return pending.promise; };
+  const starting = state.playMedia();
+  await entered.promise;
+  await state.audiencePlaybackCoordinator.runShowNow(["song", "missing"], async () => false);
+  pending.resolve(false);
+  assert.equal(await starting, false);
+  assert.equal(state.isPlaying, false);
 });
 
 test("a failed direct media start restores preview audio", async () => {

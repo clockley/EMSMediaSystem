@@ -9,6 +9,7 @@ the Free Software Foundation, either version 3 of the License, or
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isFileBackedMediaPath } from "../shared/app-media-utils.mjs";
 
 const WATCH_DEBOUNCE_MS = 300;
 const WATCH_STABILITY_INTERVAL_MS = 500;
@@ -19,6 +20,7 @@ const WATCH_POLL_INTERVAL_MS = 5000;
 function normalizeLocalPath(filePath) {
   if (typeof filePath !== "string" || filePath.length === 0) return "";
   const trimmed = filePath.trim();
+  if (!trimmed) return "";
   try {
     const fsPath = /^file:/i.test(trimmed) ? fileURLToPath(trimmed) : trimmed;
     return path.resolve(fsPath);
@@ -143,11 +145,10 @@ export class MediaWatcher {
 
   normalizeWatchItem(raw) {
     if (!raw || typeof raw !== "object") return null;
-    const originalPath = normalizeLocalPath(raw.originalPath || raw.path);
+    const source = raw.originalPath || raw.path;
+    if (!isFileBackedMediaPath(source)) return null;
+    const originalPath = normalizeLocalPath(source);
     if (!originalPath) return null;
-    if (/^(https?|m3u8|mpd|blob|bible):/i.test(String(raw.originalPath || raw.path || ""))) {
-      return null;
-    }
     const pinnedFileHash =
       typeof raw.pinnedFileHash === "string" && raw.pinnedFileHash.length > 0
         ? raw.pinnedFileHash.toLowerCase()
@@ -270,6 +271,7 @@ export class MediaWatcher {
         originalPath,
         queueItemIds: this.queueItemIdsForItems(watchedItems),
         status: "unchanged",
+        matchesPinned: payload.matchesPinned === true,
       });
       return;
     }

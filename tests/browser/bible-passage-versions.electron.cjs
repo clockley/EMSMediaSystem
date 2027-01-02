@@ -35,9 +35,15 @@ app.whenReady().then(async () => {
   await win.webContents.insertCSS(css);
   const bundle = await build({
     stdin: { resolveDir: root, contents: `
-      import * as renderer from "./src/control-window/app-renderer.mjs";
+      import "./src/control-window/app-renderer.mjs";
+      import { setSharedRendererState } from "./src/control-window/app-renderer-state.mjs";
+      import { installMediaQueueListDelegation, renderQueue } from "./src/control-window/app-schedule-controller.mjs";
+      import { showBibleWorkspace } from "./src/control-window/app-workspace-shell.mjs";
+      import { generateMediaFormHTML } from "./src/shared/app-ui-templates.mjs";
+      import { bibleQueuePath } from "./src/shared/app-media-utils.mjs";
       import * as bible from "./src/control-window/app-bible-workspace.mjs";
-      window.r = renderer;
+      window.r = { setSharedRendererState, installMediaQueueListDelegation, renderQueue,
+        showBibleWorkspace, generateMediaFormHTML, bibleQueuePath };
       window.b = bible;
     ` },
     bundle: true, platform: "browser", format: "iife", write: false,

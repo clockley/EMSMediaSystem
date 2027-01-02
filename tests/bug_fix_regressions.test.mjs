@@ -5,6 +5,7 @@ import { PIDController } from "../src/shared/app-controls-utils.mjs";
 import {
   applyOutputHoldPreferences,
   configureOutputHold,
+  getAudienceHoldMode,
   getAudienceHoldRevision,
   OUTPUT_HOLD_LOGO,
   resetAudienceOutputHold,
@@ -126,6 +127,13 @@ test("toggleLogoHold ignores overlapping calls and tracks hold revisions", async
     assert.equal(await first, true);
     assert.ok(getAudienceHoldRevision() > before);
     assert.equal(setAudienceHoldMode(OUTPUT_HOLD_LOGO, { quiet: true }), false);
+    const resume = Promise.withResolvers();
+    configureOutputHold({ onLogoHoldDeactivated: () => resume.promise });
+    const releasing = toggleLogoHold();
+    setAudienceHoldMode("black", { quiet: true });
+    resume.resolve();
+    assert.equal(await releasing, false);
+    assert.equal(getAudienceHoldMode(), "black");
     resetAudienceOutputHold({ quiet: true, sendToAudience: false });
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
