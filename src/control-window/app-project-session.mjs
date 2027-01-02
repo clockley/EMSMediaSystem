@@ -58,7 +58,7 @@ import {
 import {
   loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue, updatePreviewCueUI,
 } from "./app-presentation-playback.mjs";
-import { normalizeItemSlideTransitionOverride } from "./app-presentation-theme.mjs";
+import { normalizeItemSlideTransitionOverride, projectThemeDefaults, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { syncCurrentPptxSlideForProjectSnapshot } from "./app-preview-controller.mjs";
 import { nextPreviewLoadToken } from "./app-preview-playback.mjs";
 import { resetPreviewSurfaceToEmptyState } from "./app-preview-surfaces.mjs";
@@ -71,7 +71,8 @@ import {
   setSelectedQueueAnchor,
 } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, MEDIAPLAYER, projectStageConfig, projectThemeDefaults, setSharedRendererState, stageContentCache } from "./app-renderer-state.mjs";
+import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, projectStageConfig, setStageDisplay, setStageProfile, stageContentCache } from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
 import {
   currentQueueIndex, mediaQueue, previewCueIndex,
@@ -931,7 +932,7 @@ function applyProjectStateSnapshot(state, opts = {}) {
     }
     applyProjectBibleStyle(incomingScriptureOverrides, incomingBibleDefaults);
     const preferredId = incomingThemes?.bindings?.song || incomingThemes?.bindings?.scripture;
-    setSharedRendererState({
+    setPresentationThemeState({
       projectThemeDefaults: incomingThemes,
       appliedPresentationTheme: preferredId ? incomingThemes.snapshots?.[preferredId]?.theme || null : null,
     });
@@ -940,11 +941,8 @@ function applyProjectStateSnapshot(state, opts = {}) {
     ));
     if (state.projectOutputs?.stage) {
       const profile = nextStageProfile;
-      stageContentCache.profile = profile;
-      setSharedRendererState({ projectStageConfig: {
-        display: String(state.projectOutputs.stage.display || ""),
-        profile,
-      } });
+      setStageProfile(profile);
+      setStageDisplay(String(state.projectOutputs.stage.display || ""));
       const profileSelect = document.getElementById("stageProfileSelect");
       if (profileSelect) profileSelect.value = profile;
       const displaySelect = document.getElementById("stageDisplaySelect");

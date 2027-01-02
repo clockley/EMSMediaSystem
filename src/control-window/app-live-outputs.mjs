@@ -46,6 +46,7 @@ import {
   syncStreamRendererPreviewCapture,
 } from "./app-confidence-monitor.mjs";
 import { resolveQueueItemMediaPath } from "./app-media-loop.mjs";
+import { appliedPresentationTheme, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { closeSettingsControls, navigationState } from "./app-operator-chrome.mjs";
 import { currentPreviewCue } from "./app-presentation-playback.mjs";
 import {
@@ -54,19 +55,14 @@ import {
 } from "./app-queue-items.mjs";
 import { queueItemStageLabel, syncScheduleAfterBibleFeatureChange } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send } from "./app-renderer-bridge.mjs";
-import { activeLowerThirdContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, setSharedRendererState, songLowerThirdState, songShowNowModeActive, stageContentCache, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { currentMode, setSharedRendererState, STREAMPLAYER } from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, songShowNowModeActive, stageContentCache } from "./app-output-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
 import {
   bibleUiEnabled, mediaQueue,
 } from "./app-schedule-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
-import {
-  buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation,
-  currentSongActiveSection, currentSongPresentationItem, currentSongRenderState,
-  currentWorkspaceSong, renderSongLowerThirdControls, renderSongSectionPreview,
-  restoreLiveSongText, sendSongLowerThirdForLiveItem, setCurrentSongRenderState,
-  songItemForAudienceResolution,
-} from "./app-song-slides-workspace.mjs";
+import { buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation, currentSongActiveSection, currentSongPresentationItem, currentSongRenderState, currentWorkspaceSong, renderSongLowerThirdControls, renderSongSectionPreview, restoreLiveSongText, sendSongLowerThirdForLiveItem, setCurrentSongRenderState, songItemForAudienceResolution, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
 import { hideBibleWorkspace, isSongsWorkspaceVisible } from "./app-workspace-shell.mjs";
 
 let lowerThirdUiEnabled = true;
@@ -1480,7 +1476,7 @@ async function clearLowerThirdForUnsupportedMediaSource(item) {
   // control cannot put the old cue back on air over the new schedule item.
   setSharedRendererState({ activeLowerThirdContentType: null });
   setBibleLowerThirdLiveCueKey("");
-  songLowerThirdState.liveKey = "";
+  clearSongLowerThirdLiveKey();
   // This is an imperative renderer reset, separate from the normal text
   // update/diff pipeline. It guarantees stale song object DOM is destroyed.
   send("clear-lower-third-text", {
@@ -1640,7 +1636,7 @@ async function applyThemeToLivePresentation(theme) {
   const request = liveThemeApplyGate.begin(theme?.id || theme);
   const size = await currentBibleScheduleOutputSize().catch(() => ({ width: 1920, height: 1080 }));
   if (!liveThemeApplyGate.isCurrent(request)) return false;
-  setSharedRendererState({ appliedPresentationTheme: theme });
+  setPresentationThemeState({ appliedPresentationTheme: theme });
   if (hasLiveAudienceTextPresentation("song") && lastAudienceSongTextMessage) {
     const resolved = resolveThemeForTarget({ theme, contentKind: "song", outputRole: "audience", outputSize: size });
     const message = themedAudienceMessage(lastAudienceSongTextMessage, resolved);

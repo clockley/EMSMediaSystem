@@ -37,6 +37,7 @@ function installOwnerAccessors(context) {
     context.mediaPlayerInputState.filePaths = [];
     context.mediaPlayerInputState.urlInpt = null;
   };
+  context.runPresentationUpdate ??= (update) => update();
   return context;
 }
 

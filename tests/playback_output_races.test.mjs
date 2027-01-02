@@ -516,7 +516,7 @@ for (const outcome of ["acknowledged", "rejected", "current"]) {
     const messages = [];
     const s = {
       lowerThirdOutputUpdateToken: 0, activeLowerThirdContentType: "song",
-      scripturePresentation: { state: { status: "idle" } }, songLowerThirdState: { liveKey: "old" },
+      scripturePresentation: { state: { status: "idle" } }, clearSongLowerThirdLiveKey() {},
       bibleDesignerState: {}, SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR: "#00ff00",
       lastLowerThirdBibleTextMessage: { text: "OLD" }, bibleLowerThirdOutputActive: true,
       mediaSourceSupportsLowerThird: () => false,

@@ -21,6 +21,7 @@ import {
   cloneScheduleQueueForUndo, restoreScheduleQueueFromUndo,
 } from "../shared/schedule-clear-undo.mjs";
 import { closeBibleLowerThirdOutput } from "./app-bible-workspace.mjs";
+import { projectThemeDefaults } from "./app-presentation-theme.mjs";
 import { isNetworkStreamSource } from "./app-confidence-monitor.mjs";
 import { isImg, saveMediaFile, stopLiveAudioPresentation } from "./app-media-runtime.mjs";
 import { networkPreviewTransportCurrentTime } from "./app-network-preview.mjs";
@@ -35,7 +36,8 @@ import {
 } from "./app-queue-items.mjs";
 import { queueItemIsLiveEdgeStream } from "./app-queue-playback.mjs";
 import { prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
-import { activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, MEDIAPLAYER, projectThemeDefaults, setSharedRendererState } from "./app-renderer-state.mjs";
+import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive } from "./app-output-state.mjs";
 import { isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, pendingQueueClearPostClose, playingMediaAudioOnly } from "./app-playback-state.mjs";
 import { mediaFile, targetTime, video } from "./app-preview-state.mjs";
 import {

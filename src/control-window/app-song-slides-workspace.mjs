@@ -50,6 +50,7 @@ import {
   itemThemeForRole, normalizeItemTheme, setItemThemeRole,
 } from "../shared/theme-item-overrides.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
+import { runPresentationUpdate } from "./app-presentation-events.mjs";
 import { bibleDesignerState, sendBibleLowerThirdTextMessage, setBibleLowerThirdLiveCueKey } from "./app-bible-workspace.mjs";
 import { syncStreamRendererPreviewCapture } from "./app-confidence-monitor.mjs";
 import {
@@ -61,10 +62,7 @@ import {
 import { openMediaLibraryPicker } from "./app-media-library-workspace.mjs";
 import { createMediaWindow, saveMediaFile } from "./app-media-runtime.mjs";
 import { updateDynUI } from "./app-operator-chrome.mjs";
-import {
-  normalizeItemSlideTransitionOverride, readSlideTransitionControls, resolvedThemeForItem,
-  slideTransitionPayloadForQueueItem, syncSlideTransitionControls,
-} from "./app-presentation-theme.mjs";
+import { normalizeItemSlideTransitionOverride, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import { isCurrentPreviewLoad } from "./app-preview-playback.mjs";
 import { currentLiveQueueItem, isQueueItemDeck, isQueueItemSong } from "./app-queue-items.mjs";
 import {
@@ -75,7 +73,8 @@ import {
   getPathForFile, invoke, showRendererAlert, showRendererConfirm, showRendererPrompt,
   slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { activeLowerThirdContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive } from "./app-renderer-state.mjs";
+import { setSharedRendererState, songDragSongId } from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, songShowNowModeActive } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow } from "./app-playback-state.mjs";
 import {
   currentQueueIndex, mediaQueue,
@@ -91,6 +90,30 @@ import {
 } from "./song-editor-style-controls.mjs";
 import { createSongLyricsEditor } from "./song-lyrics-editor.mjs";
 import { createSongSlidesOverviewController } from "./song-slides-overview.mjs";
+
+// Song lower-third cue state. Other modules reset or read it through the
+// functions below instead of touching the fields.
+const songLowerThirdState = {
+  sourceKey: "",
+  sectionId: "",
+  sourceText: "",
+  layoutKey: "",
+  segments: [],
+  index: 0,
+  liveKey: "",
+};
+
+export function clearSongLowerThirdLiveKey() {
+  songLowerThirdState.liveKey = "";
+}
+
+export function songLowerThirdCueIndex() {
+  return songLowerThirdState.index;
+}
+
+export function songLowerThirdCueCount() {
+  return songLowerThirdState.segments.length;
+}
 
 const SONG_DRAG_MIME = "application/x-ems-song-id";
 
@@ -4241,18 +4264,20 @@ function startSongAudienceOutput(item, isCurrent) {
 }
 
 function commitSongAudienceOutput(item) {
-  setSharedRendererState({
-    mediaPlaybackEndedPending: false,
-    pendingQueueSwitchIndex: null,
-    userStopPresentationPending: false,
-    currentQueueIndex: -1,
-    activeMediaWindowContentType: "song",
-    bibleShowNowModeActive: false,
-    isPlaying: true,
-    isQueuePlaying: false,
-    isActiveMediaWindowCache: true,
+  runPresentationUpdate(() => {
+    setSharedRendererState({
+      mediaPlaybackEndedPending: false,
+      pendingQueueSwitchIndex: null,
+      userStopPresentationPending: false,
+      currentQueueIndex: -1,
+      activeMediaWindowContentType: "song",
+      bibleShowNowModeActive: false,
+      isPlaying: true,
+      isQueuePlaying: false,
+      isActiveMediaWindowCache: true,
+    });
+    markSongShowNowPresentation(item);
   });
-  markSongShowNowPresentation(item);
   updateDynUI();
   renderQueue();
   syncStreamRendererPreviewCapture();

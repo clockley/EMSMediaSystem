@@ -49,6 +49,7 @@ function sessionHarness() {
     prewarmScheduleMediaPaths: async () => [], pinQueueMediaSources: async () => false,
     resetStageContentForProjectChange: async () => {},
     setSharedRendererState: patch => Object.assign(context, patch),
+    setPresentationThemeState: patch => Object.assign(context, patch),
     normalizeOutputHoldPreferences: prefs => ({ logoPath: "", ...prefs }),
     applyOutputHoldPreferences: prefs => { context.hold = prefs; },
     buildProjectStateSnapshot: (options = {}) => structuredClone({

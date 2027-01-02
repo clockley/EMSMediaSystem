@@ -80,9 +80,7 @@ import {
   isPreviewCueVolumeActive, loadQueueItemIntoControlWindow, loadQueueItemIntoPreviewCue,
   releaseMediaWindowEnd, takeQueueItemLive, trySlipstreamNextQueueItem,
 } from "./app-presentation-playback.mjs";
-import {
-  installGlobalSlideTransitionControls, resolveThemedQueueItemIndex,
-} from "./app-presentation-theme.mjs";
+import { installGlobalSlideTransitionControls, resolveThemedQueueItemIndex, setPresentationThemeState } from "./app-presentation-theme.mjs";
 import { remotePptxStepSlide, restorePptxPreviewForMediaTab } from "./app-preview-controller.mjs";
 import {
   disableNativeVideoControls, getPreviewControlMediaElement,
@@ -114,7 +112,7 @@ import { installMobileRemote } from "./app-remote-bridge.mjs";
 import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
-import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, MEDIAPLAYER, networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, pidController, playPauseBtn, playPauseIcon, repeatButton, setSharedRendererState, songLowerThirdState, STREAMPLAYER, streamVolume, TEXTPLAYER, timeline, videoWrapper } from "./app-renderer-state.mjs";
+import { controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, MEDIAPLAYER, networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, pidController, playPauseBtn, playPauseIcon, repeatButton, setSharedRendererState, STREAMPLAYER, streamVolume, TEXTPLAYER, timeline, videoWrapper } from "./app-renderer-state.mjs";
 import { activeMediaWindowContentType, consumedMediaWindowEndEpoch, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaPlaybackEndedPending, playingMediaAudioOnly, presentationStartInProgress, queueSlipstreamTransitionInProgress, userStopPresentationPending } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, audioOnlyFile, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, targetTime, video } from "./app-preview-state.mjs";
 import {
@@ -125,11 +123,7 @@ import {
   installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls,
   onClearMediaQueueClick, renderQueue,
 } from "./app-schedule-controller.mjs";
-import {
-  closeSongSlidesOverview, currentSongActiveSection, handleSongsDatabaseCleared,
-  renderSongLowerThirdControls, syncSongLowerThirdForSection, syncSongOperatorPreviewState,
-  toggleSongSlidesOverview,
-} from "./app-song-slides-workspace.mjs";
+import { closeSongSlidesOverview, currentSongActiveSection, handleSongsDatabaseCleared, renderSongLowerThirdControls, syncSongLowerThirdForSection, syncSongOperatorPreviewState, toggleSongSlidesOverview, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
 import {
   installBibleMediaControls, isPreviewWorkspaceOverlayVisible, isSongsWorkspaceVisible,
 } from "./app-workspace-shell.mjs";
@@ -1422,7 +1416,7 @@ function installIPCHandler() {
     scheduleAutosaveProjectState();
   });
   on("theme-applied", (_event, theme) => {
-    setSharedRendererState({ projectThemeDefaults: {
+    setPresentationThemeState({ projectThemeDefaults: {
       schema: "ems.project-themes.v1",
       bindings: { song: theme.id, scripture: theme.id, text: theme.id, lowerThird: theme.id },
       snapshots: { [theme.id]: { theme } },
@@ -1507,7 +1501,7 @@ function installIPCHandler() {
   on("lower-third-window-closed", () => {
     setSharedRendererState({ bibleLowerThirdOutputActive: false });
     setSharedRendererState({ activeLowerThirdContentType: null });
-    songLowerThirdState.liveKey = "";
+    clearSongLowerThirdLiveKey();
     renderSongLowerThirdControls();
     syncBibleOperatorPreviewState();
     syncSongOperatorPreviewState();

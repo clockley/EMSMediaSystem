@@ -27,9 +27,6 @@ import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
 import { isQueueItemBible, queueIndexInRange } from "./app-queue-items.mjs";
 import { invoke } from "./app-renderer-bridge.mjs";
 import {
-  appliedPresentationTheme, projectThemeDefaults, setSharedRendererState,
-} from "./app-renderer-state.mjs";
-import {
   mediaQueue,
 } from "./app-schedule-state.mjs";
 
@@ -50,6 +47,15 @@ function resolvedThemeForItem(item, contentKind, outputRole, outputSize) {
   });
 }
 
+// Committed theme and project theme bindings. This module is the only writer.
+export let appliedPresentationTheme = null;
+export let projectThemeDefaults = null;
+
+export function setPresentationThemeState(patch) {
+  if (Object.hasOwn(patch, "appliedPresentationTheme")) appliedPresentationTheme = patch.appliedPresentationTheme;
+  if (Object.hasOwn(patch, "projectThemeDefaults")) projectThemeDefaults = patch.projectThemeDefaults;
+}
+
 // Restores whatever theme was last applied in Theme Manager so audience and
 // lower-third output stay themed correctly after an app restart, instead of
 // silently reverting to the unthemed default until the operator re-applies.
@@ -57,7 +63,7 @@ async function loadActiveThemeFromSettings() {
   try {
     const result = await invoke("themes:getActiveTheme");
     if (result?.theme) {
-      setSharedRendererState({
+      setPresentationThemeState({
         appliedPresentationTheme: result.theme,
         projectThemeDefaults: projectThemeDefaults || {
           schema: "ems.project-themes.v1",

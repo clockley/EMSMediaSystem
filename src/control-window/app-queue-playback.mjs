@@ -62,7 +62,8 @@ import {
   previousPlayableQueueIndexBefore, queueIndexInRange,
 } from "./app-queue-items.mjs";
 import { prewarmScheduleMediaPaths } from "./app-renderer-bridge.mjs";
-import { bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, liveTextTitle, MEDIAPLAYER, setSharedRendererState, songShowNowModeActive } from "./app-renderer-state.mjs";
+import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { bibleLowerThirdOutputActive, bibleShowNowModeActive, liveTextTitle, songShowNowModeActive } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, userStopPresentationPending } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, cueVolumeDirty, mediaFile, pendingCueVolume, previewCueVideo, video } from "./app-preview-state.mjs";
 import {

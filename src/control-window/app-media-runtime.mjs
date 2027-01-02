@@ -36,6 +36,7 @@ import {
   audiencePlaybackCoordinator, createAudiencePlaybackId,
 } from "../shared/playback-transition-coordinator.mjs";
 import { syncPreviewMediaAudioTracks } from "../shared/preview-audio-tracks.mjs";
+import { runPresentationUpdate } from "./app-presentation-events.mjs";
 import {
   closeBibleLowerThirdOutput, resolvedBibleEntryForItem, scripturePresentation,
   sendBibleTextToOutput,
@@ -104,7 +105,8 @@ import {
 import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
 } from "./app-renderer-bridge.mjs";
-import { bibleLowerThirdOutputActive, currentMode, img, itc, MEDIAPLAYER, networkPreviewMirrorSource, pidController, playPauseIcon, setSharedRendererState, STREAMPLAYER, streamVolume, timeline } from "./app-renderer-state.mjs";
+import { currentMode, img, itc, MEDIAPLAYER, networkPreviewMirrorSource, pidController, playPauseIcon, setSharedRendererState, STREAMPLAYER, streamVolume, timeline } from "./app-renderer-state.mjs";
+import { bibleLowerThirdOutputActive } from "./app-output-state.mjs";
 import { activeLiveStream, activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, playbackStateSyncGeneration, playingMediaAudioOnly, presentationStartInProgress } from "./app-playback-state.mjs";
 import { audioOnlyFile, clearMediaPlayerInput, mediaFile, mediaPlayerInputState, pendingCueVolume, previewAudio, previewCueVideo, setMediaPlayerFilePaths, setMediaPlayerUrl, startTime, video } from "./app-preview-state.mjs";
 import {
@@ -2295,14 +2297,16 @@ async function createMediaWindow(options) {
         return false;
       }
     }
-    setSharedRendererState({
-      isActiveMediaWindowCache: false,
-      activeMediaWindowContentType: null,
-      activeResolvedMediaFile: "",
-      activePreviewResolvedMediaFile: "",
-      bibleShowNowModeActive: false,
+    runPresentationUpdate(() => {
+      setSharedRendererState({
+        isActiveMediaWindowCache: false,
+        activeMediaWindowContentType: null,
+        activeResolvedMediaFile: "",
+        activePreviewResolvedMediaFile: "",
+        bibleShowNowModeActive: false,
+      });
+      clearSongShowNowPresentation();
     });
-    clearSongShowNowPresentation();
     updateClearLiveTextButtonState();
     updateOutputHoldButtonStates();
     return false;

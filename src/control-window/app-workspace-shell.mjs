@@ -68,41 +68,14 @@ import { isQueuePresentationActive } from "./app-queue-playback.mjs";
 import {
   bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
-import { projectStageConfig, setSharedRendererState, songLowerThirdState, stageContentCache } from "./app-renderer-state.mjs";
+import { setSharedRendererState } from "./app-renderer-state.mjs";
+import { setStageDisplay, setStageProfile, stageContentCache } from "./app-output-state.mjs";
 import { isActiveMediaWindow } from "./app-playback-state.mjs";
 import { video } from "./app-preview-state.mjs";
 import {
   bibleUiEnabled,
 } from "./app-schedule-state.mjs";
-import {
-  addDeckPage, addSlideShapeObject, addSlideTextBox, applySongEditorTextStyle,
-  attachSlideCanvasInteractions, bindSlideUndoControlTransactions, bulkDeleteSelectedSongs,
-  bulkMoveSelectedSongs, bulkScheduleSelectedSongs, chooseSlideObjectImage, clearSongSelection,
-  closeSongEditor, closeSongFolderPrompt, closeSongSlidesOverview, createNewDeck, currentDeck,
-  currentDeckIsSongDocument, currentPage, currentSongEditorStyleScope, currentSongRenderState,
-  currentSongSectionId, currentWorkspaceSong, currentWorkspaceSongDeck, deleteCurrentDeck,
-  deleteDeckPage, deleteSongFromLibrary, duplicateCurrentDeck, duplicateDeckPage,
-  ensureSongFolder, ensureSongsBrowserLoaded, handleSongEditorAddSection,
-  handleSongEditorCanvasTextInput, handleSongEditorDeleteSection,
-  handleSongEditorMoveSectionDown, handleSongEditorMoveSectionUp,
-  handleSongEditorSectionMetaChange, importSongFromDialog, initSongEditorContextMenu,
-  initSongEditorTextBoxDragAndDrop, insertSongInSchedule,
-  installSongLowerThirdPreviewScaleObserver, markSongEditorChanged, navigateSongSection,
-  normalizedCueMatchText, openSlidesWorkspaceFromButton, openSongEditor, openSongFolderPrompt,
-  openSongsWorkspaceFromButton, readSongEditorRenderState, recordSlideUndoCheckpoint,
-  recordSlideUndoForMutation, redoSlideEdit, refreshSlidesFolderList, refreshSlidesList,
-  refreshSongFolders, refreshSongsBrowser, renameCurrentDeck, renderDeckPageStrip,
-  renderSlideCanvas, renderSlideEditorState, renderSongSectionPreview,
-  resetCurrentSongToThemeDefault, saveCurrentDeck, saveSongEditor, saveSongToSchedule,
-  scheduleCurrentDeck, scheduleSongPreviewRerender, setCurrentSongFolderFilter,
-  setCurrentSongRenderState, setCurrentWorkspaceSong, setDeckDirty, setSongLowerThirdCue,
-  showCuedSongLowerThird, showCurrentDeckNow, showSongTextNow, SONG_FOLDER_UNFILED,
-  songDeckDocumentFromSongDocument, songFolderMutationGate, songSectionsFromParsedSections,
-  syncActiveScheduledSongPresentation, syncCurrentWorkspaceSongDefaultRender,
-  syncSlidesWorkspaceTitle, syncSongBackgroundLabel, syncSongEditorWorkspaceStyles,
-  syncSongLowerThirdForSection, syncSongsMoveFolderSelect, toggleSongSlidesOverview,
-  undoSlideEdit, updateCurrentSlideTransitionFromControls, updateScheduleSongsWithUpdatedSong,
-} from "./app-song-slides-workspace.mjs";
+import { addDeckPage, addSlideShapeObject, addSlideTextBox, applySongEditorTextStyle, attachSlideCanvasInteractions, bindSlideUndoControlTransactions, bulkDeleteSelectedSongs, bulkMoveSelectedSongs, bulkScheduleSelectedSongs, chooseSlideObjectImage, clearSongSelection, closeSongEditor, closeSongFolderPrompt, closeSongSlidesOverview, createNewDeck, currentDeck, currentDeckIsSongDocument, currentPage, currentSongEditorStyleScope, currentSongRenderState, currentSongSectionId, currentWorkspaceSong, currentWorkspaceSongDeck, deleteCurrentDeck, deleteDeckPage, deleteSongFromLibrary, duplicateCurrentDeck, duplicateDeckPage, ensureSongFolder, ensureSongsBrowserLoaded, handleSongEditorAddSection, handleSongEditorCanvasTextInput, handleSongEditorDeleteSection, handleSongEditorMoveSectionDown, handleSongEditorMoveSectionUp, handleSongEditorSectionMetaChange, importSongFromDialog, initSongEditorContextMenu, initSongEditorTextBoxDragAndDrop, insertSongInSchedule, installSongLowerThirdPreviewScaleObserver, markSongEditorChanged, navigateSongSection, normalizedCueMatchText, openSlidesWorkspaceFromButton, openSongEditor, openSongFolderPrompt, openSongsWorkspaceFromButton, readSongEditorRenderState, recordSlideUndoCheckpoint, recordSlideUndoForMutation, redoSlideEdit, refreshSlidesFolderList, refreshSlidesList, refreshSongFolders, refreshSongsBrowser, renameCurrentDeck, renderDeckPageStrip, renderSlideCanvas, renderSlideEditorState, renderSongSectionPreview, resetCurrentSongToThemeDefault, saveCurrentDeck, saveSongEditor, saveSongToSchedule, scheduleCurrentDeck, scheduleSongPreviewRerender, setCurrentSongFolderFilter, setCurrentSongRenderState, setCurrentWorkspaceSong, setDeckDirty, setSongLowerThirdCue, showCuedSongLowerThird, showCurrentDeckNow, showSongTextNow, SONG_FOLDER_UNFILED, songDeckDocumentFromSongDocument, songFolderMutationGate, songSectionsFromParsedSections, syncActiveScheduledSongPresentation, syncCurrentWorkspaceSongDefaultRender, syncSlidesWorkspaceTitle, syncSongBackgroundLabel, syncSongEditorWorkspaceStyles, syncSongLowerThirdForSection, syncSongsMoveFolderSelect, toggleSongSlidesOverview, undoSlideEdit, updateCurrentSlideTransitionFromControls, updateScheduleSongsWithUpdatedSong, songLowerThirdCueCount, songLowerThirdCueIndex } from "./app-song-slides-workspace.mjs";
 import { bindSongSidebarResize } from "./song-sidebar-resize.mjs";
 
 const DECK_PAGES_WIDTH_STORAGE_KEY = "ems.deckPagesWidth";
@@ -730,14 +703,13 @@ function installBibleMediaControls() {
     if (event.target === event.currentTarget) closeSettingsControls();
   });
   document.getElementById("stageDisplaySelect")?.addEventListener("change", (event) => {
-    projectStageConfig.display = event.target.value || "";
+    setStageDisplay(event.target.value);
     send("set-stage-display-index", event.target.value || "");
     if (event.target.value) void ensureStageOutput();
     scheduleAutosaveProjectState();
   });
   document.getElementById("stageProfileSelect")?.addEventListener("change", async (event) => {
-    stageContentCache.profile = event.target.value;
-    projectStageConfig.profile = event.target.value;
+    setStageProfile(event.target.value);
     if (await ensureStageOutput()) await sendStageLayer("content", stageContentCache);
     scheduleAutosaveProjectState();
   });
@@ -1204,10 +1176,10 @@ function installBibleMediaControls() {
   });
 
   document.getElementById("songLowerThirdPrevBtn")?.addEventListener("click", () => {
-    setSongLowerThirdCue(songLowerThirdState.index - 1);
+    setSongLowerThirdCue(songLowerThirdCueIndex() - 1);
   });
   document.getElementById("songLowerThirdNextBtn")?.addEventListener("click", () => {
-    setSongLowerThirdCue(songLowerThirdState.index + 1);
+    setSongLowerThirdCue(songLowerThirdCueIndex() + 1);
   });
   document.getElementById("songLowerThirdShowBtn")?.addEventListener("click", () => {
     void showCuedSongLowerThird().catch((err) => {
@@ -1217,11 +1189,11 @@ function installBibleMediaControls() {
   });
   const songLowerThirdCueList = document.getElementById("songLowerThirdCueList");
   songLowerThirdCueList?.addEventListener("keydown", (event) => {
-    let target = songLowerThirdState.index;
+    let target = songLowerThirdCueIndex();
     if (event.key === "ArrowUp" || event.key === "PageUp") target -= 1;
     else if (event.key === "ArrowDown" || event.key === "PageDown") target += 1;
     else if (event.key === "Home") target = 0;
-    else if (event.key === "End") target = songLowerThirdState.segments.length - 1;
+    else if (event.key === "End") target = songLowerThirdCueCount() - 1;
     else if (event.key === "Enter") {
       event.preventDefault();
       void showCuedSongLowerThird().catch(console.error);

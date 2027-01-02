@@ -46,7 +46,7 @@ test("only the app entry loads the renderer and the state module has no feature 
     assert.doesNotMatch(source, /["']\.\/app-renderer\.mjs["']/, file);
     if (file === "app-renderer-state.mjs") {
       const localImports = [...source.matchAll(/from\s+["'](\.\/[^"']+)["']/g)].map(match => match[1]);
-      assert.deepEqual(localImports, ["./app-playback-state.mjs", "./app-presentation-events.mjs", "./app-preview-state.mjs", "./app-schedule-state.mjs"]);
+      assert.deepEqual(localImports, ["./app-output-state.mjs", "./app-playback-state.mjs", "./app-presentation-events.mjs", "./app-preview-state.mjs", "./app-schedule-state.mjs"]);
     }
     if (file === "app-presentation-events.mjs") {
       assert.doesNotMatch(source, /from\s+["']\.\//);
@@ -60,7 +60,7 @@ test("only the app entry loads the renderer and the state module has no feature 
 test("the shared renderer state bag cannot grow while it is being removed", async () => {
   const source = await readFile(new URL("app-renderer-state.mjs", controlDir), "utf8");
   const lets = source.match(/^export let /gm) || [];
-  assert.ok(lets.length <= 37, `app-renderer-state.mjs has ${lets.length} export lets; the ceiling is 37`);
+  assert.ok(lets.length <= 21, `app-renderer-state.mjs has ${lets.length} export lets; the ceiling is 21`);
   assert.doesNotMatch(source, /pendingQueueSwitchStartTime/);
 });
 

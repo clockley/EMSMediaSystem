@@ -46,7 +46,8 @@ import {
   findQueueIndexByPath, isQueuePresentationActive, queueItemStageLabel, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
-import { setSharedRendererState, stageContentCache } from "./app-renderer-state.mjs";
+import { setSharedRendererState } from "./app-renderer-state.mjs";
+import { stageContentCache } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isQueuePlaying } from "./app-playback-state.mjs";
 import { activeResolvedMediaFile, mediaFile, setMediaPlayerFilePaths, video } from "./app-preview-state.mjs";
 import {

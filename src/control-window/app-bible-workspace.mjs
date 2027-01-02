@@ -61,6 +61,7 @@ import { waitForTextFonts } from "../shared/text-measure.mjs";
 import { normalizeItemTheme } from "../shared/theme-item-overrides.mjs";
 import { renderScriptureForTarget } from "../shared/theme-render-message.mjs";
 import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
+import { runPresentationUpdate } from "./app-presentation-events.mjs";
 import {
   stopLowerThirdRendererPreviewCapture, stopStreamRendererPreviewCapture,
   syncConfidenceMonitorCarousel, syncLowerThirdRendererPreviewCapture,
@@ -83,11 +84,7 @@ import {
   clearPreviewCue, currentPreviewCue, loadQueueItemIntoControlWindow,
   loadQueueItemIntoPreviewCue, updatePreviewCueUI,
 } from "./app-presentation-playback.mjs";
-import {
-  normalizeItemSlideTransitionOverride, openThemeManagerForQueueItem,
-  readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem,
-  syncSlideTransitionControls,
-} from "./app-presentation-theme.mjs";
+import { normalizeItemSlideTransitionOverride, openThemeManagerForQueueItem, readSlideTransitionControls, resolvedThemeForItem, slideTransitionPayloadForQueueItem, syncSlideTransitionControls, appliedPresentationTheme } from "./app-presentation-theme.mjs";
 import {
   isCurrentPreviewLoad, nextPreviewLoadToken, previewLoadToken,
 } from "./app-preview-playback.mjs";
@@ -101,7 +98,8 @@ import {
   setSelectedQueueAnchor, switchQueueItemLive, updateQueueFileLabel,
 } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
-import { activeLowerThirdContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, MEDIAPLAYER, nextLowerThirdOutputUpdateToken, setSharedRendererState, songLowerThirdState } from "./app-renderer-state.mjs";
+import { currentMode, MEDIAPLAYER, setSharedRendererState } from "./app-renderer-state.mjs";
+import { activeLowerThirdContentType, bibleLowerThirdOutputActive, bibleShowNowModeActive, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken } from "./app-output-state.mjs";
 import { activeMediaWindowContentType, isActiveMediaWindow, isPlaying, isQueuePlaying } from "./app-playback-state.mjs";
 import { mediaFile, setMediaPlayerFilePaths } from "./app-preview-state.mjs";
 import {
@@ -110,9 +108,7 @@ import {
 import {
   hideScheduleSongContextMenu, renderQueue, selectedQueueItems,
 } from "./app-schedule-controller.mjs";
-import {
-  clearSongShowNowPresentation, renderSongLowerThirdControls,
-} from "./app-song-slides-workspace.mjs";
+import { clearSongShowNowPresentation, renderSongLowerThirdControls, clearSongLowerThirdLiveKey } from "./app-song-slides-workspace.mjs";
 import {
   markAudiencePreviewTextSelection, showBibleWorkspace, verseNumbersFromSelector,
   verseSelectorFromReference,
@@ -3617,7 +3613,7 @@ async function sendBibleLowerThirdTextToOutput(
   sendBibleLowerThirdTextMessage(message);
   setSharedRendererState({ activeLowerThirdContentType: "bible" });
   bibleLowerThirdLiveCueKey = bibleLowerThirdCueKey(message.lowerThirdSegmentIndex, entry);
-  songLowerThirdState.liveKey = "";
+  clearSongLowerThirdLiveKey();
   renderSongLowerThirdControls();
   syncBibleLookControls(message);
   return true;
@@ -3760,7 +3756,7 @@ async function closeBibleLowerThirdOutput() {
   setSharedRendererState({ activeLowerThirdContentType: null });
   bibleLowerThirdLiveCueKey = "";
   setSharedRendererState({ lastLowerThirdBibleTextMessage: null });
-  songLowerThirdState.liveKey = "";
+  clearSongLowerThirdLiveKey();
   stopLowerThirdRendererPreviewCapture();
   syncConfidenceMonitorCarousel();
   renderSongLowerThirdControls();
@@ -4780,19 +4776,21 @@ async function performShowBibleTextNow({ isCurrent = () => true, followLive = fa
       }
       // Keep the live cue and any pending queue switch intact during lookups.
       // A failed or cancelled take must never have to restore a stale index.
-      setSharedRendererState({
-        mediaPlaybackEndedPending: false,
-        pendingQueueSwitchIndex: null,
-        userStopPresentationPending: false,
-        currentQueueIndex: -1,
-        activeMediaWindowContentType: audienceStarted ? "bible" : null,
-        isPlaying: true,
-        isQueuePlaying: false,
-        bibleShowNowModeActive: true,
-        liveTextTitle: entry.name || entry.bible?.reference || "",
-        isActiveMediaWindowCache: audienceStarted,
+      runPresentationUpdate(() => {
+        setSharedRendererState({
+          mediaPlaybackEndedPending: false,
+          pendingQueueSwitchIndex: null,
+          userStopPresentationPending: false,
+          currentQueueIndex: -1,
+          activeMediaWindowContentType: audienceStarted ? "bible" : null,
+          isPlaying: true,
+          isQueuePlaying: false,
+          bibleShowNowModeActive: true,
+          liveTextTitle: entry.name || entry.bible?.reference || "",
+          isActiveMediaWindowCache: audienceStarted,
+        });
+        clearSongShowNowPresentation();
       });
-      clearSongShowNowPresentation();
       updateDynUI();
       renderQueue();
       if (shouldSlipstreamAudience && audienceStarted) syncStreamRendererPreviewCapture();

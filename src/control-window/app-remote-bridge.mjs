@@ -50,7 +50,7 @@ import {
 import {
   queueIndexIsLiveForDisplay, queueItemStageLabel, setSelectedQueueAnchor, switchQueueItemLive,
 } from "./app-queue-playback.mjs";
-import { bibleShowNowModeActive, lastAudienceBibleTextMessage } from "./app-renderer-state.mjs";
+import { bibleShowNowModeActive, lastAudienceBibleTextMessage } from "./app-output-state.mjs";
 import { isPlaying } from "./app-playback-state.mjs";
 import {
   currentQueueIndex, mediaQueue, pendingQueueSwitchIndex,
