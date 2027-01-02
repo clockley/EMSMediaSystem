@@ -63,8 +63,8 @@ import {
   syncGtkSliderToCueState,
 } from "./app-preview-playback.mjs";
 import {
-  isQueueItemAudio, isQueueItemBible, isQueueItemImage, isQueueItemPptx, isQueueItemSong,
-  mediaPathMatchesCurrentLiveMedia, normalizeMediaPathForCompare, removeFileProtocol,
+  firstPlayableQueueIndex, isQueueItemAudio, isQueueItemBible, isQueueItemImage, isQueueItemPptx,
+  isQueueItemSong, mediaPathMatchesCurrentLiveMedia, normalizeMediaPathForCompare, removeFileProtocol,
 } from "./app-queue-items.mjs";
 import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
@@ -1124,6 +1124,7 @@ function saveMediaFile() {
   resetPreviewWarningState();
   setMediaCountdownText("");
   const mdfileElement = document.getElementById("mdFile");
+  if (currentMode === STREAMPLAYER && !mdfileElement) return;
   if (mediaPlayerInputState.filePaths.length < 1) {
     if (!mdfileElement && mediaQueue.length === 0) {
       return;
@@ -1137,6 +1138,10 @@ function saveMediaFile() {
     }
   }
 
+  let queueItem = mediaQueue[currentQueueIndex];
+  if (mediaQueue.length && !queueItem?.path) queueItem = mediaQueue[firstPlayableQueueIndex()];
+  if (currentMode === MEDIAPLAYER && mediaQueue.length && !queueItem) return;
+
   if (playingMediaAudioOnly && currentMode === MEDIAPLAYER) {
     const f0 = mdfileElement?.files?.[0];
     if (f0 != null) {
@@ -1146,18 +1151,11 @@ function saveMediaFile() {
         return;
       }
     }
-    if (mediaQueue.length > 0) {
-      const qi =
-        currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
-          ? currentQueueIndex
-          : 0;
-      setPreviewState({ mediaFile: mediaQueue[qi].path });
-      return;
-    }
+    if (queueItem) setPreviewState({ mediaFile: queueItem.path });
     return;
   }
 
-  if (mdfileElement !== null && mdfileElement !== "undefined") {
+  if (mdfileElement) {
     const val = mdfileElement.value ?? "";
     if (
       (val === "" || val === undefined) &&
@@ -1169,20 +1167,10 @@ function saveMediaFile() {
 
     clearMediaPlayerInput();
 
-    if (mediaQueue.length > 0) {
-      const qi =
-        currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
-          ? currentQueueIndex
-          : 0;
-      setMediaPlayerFilePaths([mediaQueue[qi].path]);
-    }
+    if (queueItem) setMediaPlayerFilePaths([queueItem.path]);
     setMediaPlayerUrl(val.toLowerCase());
-  } else if (mediaQueue.length > 0) {
-    const qi =
-      currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
-        ? currentQueueIndex
-        : 0;
-    setMediaPlayerFilePaths([mediaQueue[qi].path]);
+  } else if (queueItem) {
+    setMediaPlayerFilePaths([queueItem.path]);
   }
   const isActiveMW = isActiveMediaWindow();
   if (isActiveMW) {
@@ -1190,7 +1178,7 @@ function saveMediaFile() {
   }
 
   setPreviewState({ mediaFile: currentMode === STREAMPLAYER
-      ? document.getElementById("mdFile").value
+      ? mdfileElement.value
       : mediaPlayerInputState.filePaths[0] });
 
   if (mediaFile) {

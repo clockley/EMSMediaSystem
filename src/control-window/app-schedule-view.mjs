@@ -511,8 +511,7 @@ function selectedQueueIndexForInsertion() {
   return queueIndexInRange(selectedQueueAnchorIndex) ? selectedQueueAnchorIndex : -1;
 }
 
-function queueInsertionIndexAfterSelection() {
-  const selectedIndex = selectedQueueIndexForInsertion();
+function queueInsertionIndexAfterSelection(selectedIndex = selectedQueueIndexForInsertion()) {
   return selectedIndex >= 0
     ? scheduleInsertionIndexAfterItem(mediaQueue, selectedIndex)
     : mediaQueue.length;
@@ -524,6 +523,7 @@ function captureQueueInsertionPoint(insertIndex, options = {}) {
     Math.min(Number.isInteger(insertIndex) ? insertIndex : mediaQueue.length, mediaQueue.length),
   );
   return Object.freeze({
+    queue: mediaQueue,
     before: safeInsertIndex < mediaQueue.length ? mediaQueue[safeInsertIndex] : null,
     after: safeInsertIndex > 0 ? mediaQueue[safeInsertIndex - 1] : null,
     atStart: safeInsertIndex === 0,
@@ -532,7 +532,12 @@ function captureQueueInsertionPoint(insertIndex, options = {}) {
 }
 
 function captureQueueInsertionPointAfterSelection() {
-  return captureQueueInsertionPoint(queueInsertionIndexAfterSelection());
+  const selectedIndex = selectedQueueIndexForInsertion();
+  // With no explicit selection, append even if other additions finish first.
+  if (selectedIndex < 0) return Object.freeze({ queue: mediaQueue });
+  return captureQueueInsertionPoint(queueInsertionIndexAfterSelection(selectedIndex), {
+    preference: "after",
+  });
 }
 
 function resolveQueueInsertionPoint(point) {
@@ -738,6 +743,8 @@ function setSelectedQueueAnchor(index, options = {}) {
 }
 
 function insertQueueEntriesAfterSelection(entries, insertionPoint = null) {
+  // Reordering keeps the queue object. Clear, Undo Clear and project loads replace it.
+  if (insertionPoint && insertionPoint.queue !== mediaQueue) return -1;
   const nextEntries = Array.isArray(entries) ? entries.filter(Boolean) : [];
   if (!nextEntries.length) return -1;
   const requestedIndex = insertionPoint

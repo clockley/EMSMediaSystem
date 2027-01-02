@@ -68,7 +68,7 @@ function scheduleHarness() {
   return {
     context, opens, loads, errors,
     edit(index) {
-      menu._queueIndex = index;
+      menu._queueItem = context.mediaQueue[index];
       menu.listeners.click({
         stopPropagation() {},
         target: { closest: () => ({ getAttribute: () => "edit" }) },

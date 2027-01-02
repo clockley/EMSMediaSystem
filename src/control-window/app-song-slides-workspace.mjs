@@ -1278,6 +1278,7 @@ async function bulkScheduleSelectedSongs() {
     for (const id of ids) {
       try {
         const song = await songsAPI.get(id);
+        if (mediaQueue !== insertionPoint.queue) return;
         const entry = buildSongQueueEntryFromDeck({
           deck: song,
           render: renderStateForLibrarySong(song),
@@ -1287,12 +1288,13 @@ async function bulkScheduleSelectedSongs() {
         console.error(`Failed to load song ${id} for schedule:`, err);
       }
     }
+    if (mediaQueue !== insertionPoint.queue) return;
     if (entries.length === 0) {
       showGnomeToast("Could not schedule selected songs");
       return;
     }
+    if (insertQueueEntriesAfterSelection(entries, insertionPoint) < 0) return;
     invalidateQueueUndoToastAfterMutation();
-    insertQueueEntriesAfterSelection(entries, insertionPoint);
     renderQueue();
     saveMediaFile();
     scheduled = true;
@@ -10188,20 +10190,21 @@ async function activateSongFromLibrary(songSummary, { openEditor = false } = {})
 async function scheduleSongFromLibrary(songSummary) {
   const insertionKey = `library-song:${songSummary?.id || songSummary?.title || "song"}`;
   return scheduleInsertionCoalescer.run(insertionKey, async () => {
+    const insertionPoint = captureQueueInsertionPointAfterSelection();
     try {
       const song = await loadFullLibrarySong(songSummary);
       const entry = buildSongQueueEntryFromDeck({
         deck: song,
         render: renderStateForLibrarySong(song),
       });
-      if (!entry) return false;
+      if (!entry || insertQueueEntriesAfterSelection([entry], insertionPoint) < 0) return false;
       invalidateQueueUndoToastAfterMutation();
-      insertQueueEntriesAfterSelection([entry]);
       renderQueue();
       saveMediaFile();
       showGnomeToast(`Scheduled ${entry.name}`);
       return true;
     } catch (err) {
+      if (mediaQueue !== insertionPoint.queue) return false;
       console.error("Failed to schedule song:", err);
       showGnomeToast("Failed to schedule song");
       return false;

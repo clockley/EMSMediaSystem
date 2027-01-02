@@ -38,7 +38,9 @@ import {
 import { activeLiveStream, isActiveMediaWindow } from "./app-playback-state.mjs";
 import { activePreviewResolvedMediaFile, activeResolvedMediaFile, mediaFile, previewCueVideo, video } from "./app-preview-state.mjs";
 import { mediaQueue } from "./app-schedule-state.mjs";
-import { insertQueueEntriesAfterSelection, renderQueue } from "./app-schedule-view.mjs";
+import {
+  captureQueueInsertionPointAfterSelection, insertQueueEntriesAfterSelection, renderQueue,
+} from "./app-schedule-view.mjs";
 import { isHlsNetworkSource } from "./app-media-kind.mjs";
 import { matchYouTubeNetworkUrl } from "./app-network-preview-helpers.mjs";
 import { waitForMediaElementFrame } from "./app-media-runtime-helpers.mjs";
@@ -256,18 +258,17 @@ async function enqueueNetworkScheduleItem(options) {
     setSBFormMediaPlayer();
   }
 
-  invalidateQueueUndoToastAfterMutation();
-  const queue = mediaQueue;
+  const insertionPoint = captureQueueInsertionPointAfterSelection();
   const itemDetails = await resolveNetworkItemDetails(url, options?.name);
-  if (mediaQueue !== queue) return false;
   const entry = createNetworkQueueEntry({
     url,
     name: itemDetails.displayName,
     kind: options?.kind,
     youtubeMetadata: itemDetails.youtubeMetadata,
   });
-  const firstNewIndex = insertQueueEntriesAfterSelection([entry]);
+  const firstNewIndex = insertQueueEntriesAfterSelection([entry], insertionPoint);
   if (firstNewIndex < 0) return false;
+  invalidateQueueUndoToastAfterMutation();
   renderQueue();
   saveMediaFile();
   showGnomeToast("Network item added");

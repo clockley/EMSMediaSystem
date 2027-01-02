@@ -781,7 +781,7 @@ test("removeSelectedQueueItems removes non-live items and skips a live item with
   const c = vm.createContext({
     mediaQueue,
     currentQueueIndex: 1,
-    isQueuePresentationActive: () => true,
+    queueIndexIsLiveForDisplay: index => mediaQueue[index] === live,
     audiencePlaybackCoordinator: { isTransitioningItem: () => false },
     showGnomeToast: msg => toasts.push(msg),
     removeFromQueue: idx => {

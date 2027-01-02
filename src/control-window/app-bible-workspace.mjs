@@ -97,7 +97,8 @@ import { clearSongShowNowPresentation, renderSongLowerThirdControls, clearSongLo
 import { chooseBiblePassageVersion } from "./bible-passage-versions.mjs";
 import { createBibleVersionPicker } from "./bible-version-picker.mjs";
 import {
-  dataTransferHasType, hideQueueDropIndicator, insertQueueEntriesAfterSelection, renderQueue,
+  captureQueueInsertionPointAfterSelection, dataTransferHasType, hideQueueDropIndicator,
+  insertQueueEntriesAfterSelection, renderQueue,
   selectedQueueItems, setSelectedQueueAnchor, updateQueueFileLabel,
 } from "./app-schedule-view.mjs";
 import { updateDynUI } from "./app-operator-refresh.mjs";
@@ -3087,9 +3088,16 @@ async function bibleEntryFromVerseDragPayload(payload) {
   };
 }
 
+function canScheduleBibleVersion(version, generation) {
+  return bibleUiEnabled && (generation === biblePurgeGeneration || !version?.startsWith("apibible."));
+}
+
 async function queueEntriesForBibleVerseDragPayload(payload) {
+  const generation = biblePurgeGeneration;
   const entry = await bibleEntryFromVerseDragPayload(payload);
-  return entry ? queueEntriesForBibleScheduleEntry(entry) : [];
+  if (!entry || !canScheduleBibleVersion(entry.version, generation)) return [];
+  const entries = await queueEntriesForBibleScheduleEntry(entry);
+  return canScheduleBibleVersion(entry.version, generation) ? entries : [];
 }
 
 function queueEntryFromBibleEntry(entry) {
@@ -4091,6 +4099,8 @@ async function syncBibleDesignerStateToPreviewedQueueItem() {
   const targetIndex = currentBibleEditorTargetIndex();
   if (targetIndex < 0) return false;
   const targetItem = mediaQueue[targetIndex];
+  const targetPath = targetItem.path;
+  const generation = biblePurgeGeneration;
   const entry = await currentBibleQueueEntry();
   if (!entry) return false;
   if (
@@ -4099,6 +4109,8 @@ async function syncBibleDesignerStateToPreviewedQueueItem() {
   ) return false;
   if (!(await bibleEntryMatchesQueueItem(entry.bible, targetItem))) return false;
   if (
+    targetItem.path !== targetPath ||
+    !canScheduleBibleVersion(entry.bible.version, generation) ||
     mediaQueue.indexOf(targetItem) < 0 ||
     mediaQueue[currentBibleEditorTargetIndex()] !== targetItem
   ) return false;
@@ -4106,7 +4118,7 @@ async function syncBibleDesignerStateToPreviewedQueueItem() {
   // reached the audience. syncLiveBiblePresentation commits this item only
   // after the audience update succeeds.
   if (
-    targetIndex === currentQueueIndex &&
+    targetItem === mediaQueue[currentQueueIndex] &&
     isQueuePlaying &&
     isActiveMediaWindow() &&
     activeMediaWindowContentType === "bible"
@@ -4840,45 +4852,38 @@ async function syncLiveBiblePresentation() {
   }
 }
 
+async function scheduleBibleSelection({ warnIfEmpty = false } = {}) {
+  const insertionPoint = captureQueueInsertionPointAfterSelection();
+  const generation = biblePurgeGeneration;
+  const entry = await currentBibleQueueEntry();
+  if (mediaQueue !== insertionPoint.queue) return false;
+  if (!entry) {
+    if (warnIfEmpty) showGnomeToast("Choose Bible text to schedule");
+    return false;
+  }
+  if (!canScheduleBibleVersion(entry.bible.version, generation)) return false;
+  const entries = await queueEntriesForBibleScheduleEntry(entry.bible);
+  if (!canScheduleBibleVersion(entry.bible.version, generation)) return false;
+  if (insertQueueEntriesAfterSelection(entries, insertionPoint) < 0) return false;
+  invalidateQueueUndoToastAfterMutation();
+  renderQueue();
+  saveMediaFile();
+  rememberRecentScripture(entry.bible);
+  showGnomeToast(
+    entries.length > 1
+      ? `Scheduled ${entries.length} Bible slides`
+      : `Scheduled ${entries[0]?.name || entry.name}`,
+  );
+  return true;
+}
+
 async function insertBibleInSchedule() {
-  return bibleScheduleInsertionCoalescer.run("bible:add", async () => {
-    const entry = await currentBibleQueueEntry();
-    if (!entry) return false;
-    const entries = await queueEntriesForBibleScheduleEntry(entry.bible);
-    invalidateQueueUndoToastAfterMutation();
-    insertQueueEntriesAfterSelection(entries);
-    renderQueue();
-    saveMediaFile();
-    rememberRecentScripture(entry.bible);
-    showGnomeToast(
-      entries.length > 1
-        ? `Scheduled ${entries.length} Bible slides`
-        : `Scheduled ${entries[0]?.name || entry.name}`,
-    );
-    return true;
-  });
+  return bibleScheduleInsertionCoalescer.run("bible:add", () => scheduleBibleSelection());
 }
 
 async function addSelectedBibleVersesToSchedule() {
-  return bibleScheduleInsertionCoalescer.run("bible:add-selected", async () => {
-    const entry = await currentBibleQueueEntry();
-    if (!entry) {
-      showGnomeToast("Choose Bible text to schedule");
-      return false;
-    }
-    const entries = await queueEntriesForBibleScheduleEntry(entry.bible);
-    invalidateQueueUndoToastAfterMutation();
-    insertQueueEntriesAfterSelection(entries);
-    renderQueue();
-    saveMediaFile();
-    rememberRecentScripture(entry.bible);
-    showGnomeToast(
-      entries.length > 1
-        ? `Scheduled ${entries.length} Bible slides`
-        : `Scheduled ${entries[0]?.name || entry.name}`,
-    );
-    return true;
-  });
+  return bibleScheduleInsertionCoalescer.run("bible:add-selected", () =>
+    scheduleBibleSelection({ warnIfEmpty: true }));
 }
 
 async function addEachSelectedBibleVerseToSchedule() {
@@ -4895,27 +4900,27 @@ async function addEachSelectedBibleVerseToSchedule() {
       return false;
     }
 
+    const insertionPoint = captureQueueInsertionPointAfterSelection();
+    const generation = biblePurgeGeneration;
+    const { book, chapter, version } = bibleDesignerState;
     const entries = (await Promise.all(
       versesToSchedule.map((verseNumber) => bibleEntryForSingleVerse(verseNumber)),
     ))
       .filter(Boolean);
+    if (mediaQueue !== insertionPoint.queue || !canScheduleBibleVersion(version, generation)) return false;
     const queueEntries = normalizeBibleScheduleEntryGroup(entries).map(queueEntryFromBibleEntry);
     if (!queueEntries.length) {
       showGnomeToast("No Bible verses found");
       return false;
     }
 
+    if (insertQueueEntriesAfterSelection(queueEntries, insertionPoint) < 0) return false;
     invalidateQueueUndoToastAfterMutation();
-    insertQueueEntriesAfterSelection(queueEntries);
     renderQueue();
     saveMediaFile();
     rememberRecentScripture({
-      reference: referenceForBibleVerseNumbers(
-        bibleDesignerState.book,
-        bibleDesignerState.chapter,
-        versesToSchedule,
-      ),
-      version: bibleDesignerState.version,
+      reference: referenceForBibleVerseNumbers(book, chapter, versesToSchedule),
+      version,
     });
     showGnomeToast(
       `Scheduled ${queueEntries.length} Bible verse${queueEntries.length === 1 ? "" : "s"}`,
@@ -7011,7 +7016,7 @@ function ensureScheduleBibleContextMenu() {
     const button = event.target.closest("[data-schedule-bible-action]");
     if (!button) return;
     const menuItem = menu._queueItem;
-    const index = menuItem ? mediaQueue.indexOf(menuItem) : menu._queueIndex;
+    const index = mediaQueue.indexOf(menuItem);
     hideScheduleBibleContextMenu();
     if (index < 0 || index >= mediaQueue.length) return;
     const action = button.getAttribute("data-schedule-bible-action");
@@ -7088,7 +7093,6 @@ function showScheduleBibleContextMenu(event, index) {
     changeButton.hidden = hideChangeVersion;
     changeButton.style.display = hideChangeVersion ? "none" : "";
   }
-  menu._queueIndex = index;
   menu._queueItem = item;
   if (selectedBibleItems.length > 1) {
     const targets = selectedBibleItems.map((entry) => ({
@@ -7126,6 +7130,10 @@ async function splitScheduledBiblePassageIntoVerses(index) {
   }
 
   const originalItem = mediaQueue[index];
+  const originalPath = originalItem.path;
+  const originalBible = originalItem.bible;
+  const generation = biblePurgeGeneration;
+  if (scheduledVersionChangeBlocked(originalItem)) return false;
   const entry = await resolvedBibleEntryForItem(originalItem);
   const rows = await bibleVerseRowsForEntry(entry);
   if (rows.length <= 1) return false;
@@ -7145,7 +7153,10 @@ async function splitScheduledBiblePassageIntoVerses(index) {
   copyScheduleNoteFields(originalItem, splitEntries[0]);
 
   const currentIndex = mediaQueue.indexOf(originalItem);
-  if (currentIndex < 0) {
+  if (
+    currentIndex < 0 || originalItem.path !== originalPath || originalItem.bible !== originalBible ||
+    !canScheduleBibleVersion(entry.version, generation) || scheduledVersionChangeBlocked(originalItem)
+  ) {
     showGnomeToast("The selected Scripture item is no longer available");
     return false;
   }

@@ -53,7 +53,8 @@ import {
 } from "./app-project-session.mjs";
 import {
   isQueueItemAudio, isQueueItemBible, isQueueItemSection, isScheduleItemCurrentlyPlayable,
-  isScheduleItemCurrentlyVisible, queueIndexInRange,
+  isScheduleItemCurrentlyVisible, nextPlayableQueueIndexAfter, previousPlayableQueueIndexBefore,
+  queueIndexInRange,
 } from "./app-queue-items.mjs";
 import { onQueueItemActivate, setCueStartTime } from "./app-queue-playback.mjs";
 import { captureQueueClearUndoState, finalizeQueueClearDestructive } from "./app-queue-undo.mjs";
@@ -92,7 +93,7 @@ import {
 } from "./app-presentation-playback.mjs";
 import { getCurrentProjectGuid } from "./app-project-media.mjs";
 import {
-  currentCueEditableQueueIndex, isQueuePresentationActive, queueClearBlockedByLivePresentation,
+  currentCueEditableQueueIndex, queueClearBlockedByLivePresentation, queueIndexIsLiveForDisplay,
   queueItemCueStartTime, queueItemSupportsCueStartTime,
 } from "./app-queue-queries.mjs";
 
@@ -389,11 +390,13 @@ function attachScheduleMenuItems(menu, index) {
       const button = event.target.closest("[data-schedule-note-action]");
       if (!button || !menu.contains(button)) return;
       event.stopPropagation();
-      const targetIndex = menu._queueIndex;
+      const targetItem = menu._queueItem;
+      const targetIndex = mediaQueue.indexOf(targetItem);
       menu.setAttribute("hidden", "");
+      if (targetIndex < 0) return;
       const action = button.getAttribute("data-schedule-note-action");
       if (action === "edit") {
-        requestAnimationFrame(() => openScheduleNoteEditor(targetIndex));
+        requestAnimationFrame(() => openScheduleNoteEditor(mediaQueue.indexOf(targetItem)));
       } else if (action === "stage") {
         setScheduleItemNoteOnStage(
           targetIndex,
@@ -495,13 +498,13 @@ function ensureScheduleItemContextMenu() {
     const button = event.target.closest("[data-schedule-item-action]");
     if (!button) return;
     event.stopPropagation();
-    const index = menu._queueIndex;
+    const index = mediaQueue.indexOf(menu._queueItem);
     const selectedItems = menu._selectedItems;
     hideScheduleItemContextMenu();
     if (button.getAttribute("data-schedule-item-action") === "remove") {
       if (Array.isArray(selectedItems) && selectedItems.length > 1) {
         removeSelectedQueueItems(selectedItems);
-      } else {
+      } else if (index >= 0) {
         removeFromQueue(index);
       }
     }
@@ -532,7 +535,7 @@ function showScheduleItemContextMenu(event, index, { multi = false, selectedItem
     hideScheduleItemContextMenu();
     if (target?.isConnected) target.focus({ preventScroll: true });
   };
-  menu._queueIndex = index;
+  menu._queueItem = mediaQueue[index];
   menu._selectedItems = multi ? selectedItems : null;
   const leadingSeparator = menu.querySelector(
     ".song-context-menu__separator:not([data-schedule-note-menu])",
@@ -1393,7 +1396,7 @@ function isQueueItemRemovalBlocked(item) {
   const index = mediaQueue.indexOf(item);
   if (index < 0) return true;
   if (audiencePlaybackCoordinator.isTransitioningItem(item)) return true;
-  return index === currentQueueIndex && isQueuePresentationActive();
+  return queueIndexIsLiveForDisplay(index);
 }
 
 function removeSelectedQueueItems(items) {
@@ -1424,7 +1427,7 @@ function removeSelectedQueueItems(items) {
 }
 
 function removeFromQueue(index) {
-  if (index < 0 || index >= mediaQueue.length) return;
+  if (!queueIndexInRange(index)) return;
   const removedItem = mediaQueue[index];
   const previewAudioItem = queueIndexInRange(previewAudioCueIndex)
     ? mediaQueue[previewAudioCueIndex]
@@ -1437,7 +1440,7 @@ function removeFromQueue(index) {
     return;
   }
   const removedCurrentItem = index === currentQueueIndex;
-  if (removedCurrentItem && isQueuePresentationActive()) {
+  if (queueIndexIsLiveForDisplay(index)) {
     showGnomeToast("Stop the presentation to remove the current item");
     return;
   }
@@ -1448,6 +1451,16 @@ function removeFromQueue(index) {
   }
   removeScheduleItem(index);
   synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
+  if (removedCurrentItem) {
+    // The next row now occupies the removed slot. Skip group headings and
+    // unavailable items in both directions, just as playback navigation does.
+    const next = nextPlayableQueueIndexAfter(index - 1);
+    setScheduleState({
+      currentQueueIndex: next >= 0 ? next : previousPlayableQueueIndexBefore(index),
+    }, { notify: false });
+  } else if (currentQueueIndex > index) {
+    setScheduleState({ currentQueueIndex: currentQueueIndex - 1 }, { notify: false });
+  }
   if (previewAudioItem) {
     if (previewAudioItem === removedItem) {
       stopPreviewAudioCue();
@@ -1458,17 +1471,17 @@ function removeFromQueue(index) {
   if (liveAudioItem) {
     setScheduleState({ liveAudioQueueIndex:
         liveAudioItem === removedItem ? -1 : mediaQueue.indexOf(liveAudioItem) }, { notify: false });
-    notifyPresentationChanged();
   }
   const pendingSwitchItem = audiencePlaybackCoordinator.pendingCloseItem();
   if (pendingSwitchItem) {
     const pendingIndex = mediaQueue.indexOf(pendingSwitchItem);
     setScheduleState({ pendingQueueSwitchIndex: pendingIndex >= 0 ? pendingIndex : null }, { notify: false });
-    notifyPresentationChanged();
   }
   selectedQueueItems.delete(removedItem);
   if (selectedQueueAnchorIndex === index) {
-    setScheduleState({ selectedQueueAnchorIndex: mediaQueue.length > 0 ? Math.min(index, mediaQueue.length - 1) : -1 }, { notify: false });
+    setScheduleState({
+      selectedQueueAnchorIndex: removedCurrentItem ? currentQueueIndex : Math.min(index, mediaQueue.length - 1),
+    }, { notify: false });
   } else if (selectedQueueAnchorIndex > index) {
     setScheduleState({ selectedQueueAnchorIndex: selectedQueueAnchorIndex - 1 }, { notify: false });
   } else if (selectedQueueAnchorIndex >= mediaQueue.length) {
@@ -1492,19 +1505,6 @@ function removeFromQueue(index) {
   } else if (queueIndexInRange(selectedQueueAnchorIndex)) {
     selectedQueueItems.add(mediaQueue[selectedQueueAnchorIndex]);
   }
-  if (currentQueueIndex > index) (setScheduleState({ currentQueueIndex: currentQueueIndex - 1 }, { notify: false }), notifyPresentationChanged());
-  else if (removedCurrentItem) {
-    if (mediaQueue.length === 0) {
-      setScheduleState({ currentQueueIndex: -1 }, { notify: false });
-      notifyPresentationChanged();
-    } else if (index >= mediaQueue.length) {
-      setScheduleState({ currentQueueIndex: mediaQueue.length - 1 }, { notify: false });
-      notifyPresentationChanged();
-    } else {
-      setScheduleState({ currentQueueIndex: index }, { notify: false });
-      notifyPresentationChanged();
-    }
-  } else if (currentQueueIndex >= mediaQueue.length) (setScheduleState({ currentQueueIndex: -1 }, { notify: false }), notifyPresentationChanged());
   if (manualBoundaryPauseIndex === index) {
     setScheduleState({ manualBoundaryPauseIndex: -1 }, { notify: false });
   } else if (manualBoundaryPauseIndex > index) {
@@ -1528,35 +1528,33 @@ function removeFromQueue(index) {
     // the still-active cue after the surrounding queue shrinks.
     if (previewCueVideoIndex > index) setScheduleState({ previewCueVideoIndex: previewCueVideoIndex - 1 }, { notify: false });
   } else if (previewCueIndex >= mediaQueue.length) setScheduleState({ previewCueIndex: -1 }, { notify: false });
+  notifyPresentationChanged();
   syncMediaLoopState({ notify: false });
   if (liveAudioItem && liveAudioItem !== removedItem) {
     refreshLiveAudioControls();
     syncPreviewAudioTrackState();
   }
-  if (mediaQueue.length === 0) {
+  if (mediaQueue.length === 0 || (removedCurrentItem && currentQueueIndex < 0)) {
+    nextPreviewLoadToken();
     resetPreviewSurfaceToEmptyState();
   }
   renderQueue();
   // Removing the cued item (or a neighbour of the live item) changes what
   // "Next" means on stage; the refresh dedupes, so it's a no-op otherwise.
   void refreshStageNotesForLiveItem().catch(() => {});
-  if (
-    removedCurrentItem &&
-    currentMode === MEDIAPLAYER &&
-    mediaQueue.length > 0 &&
-    !isQueuePresentationActive()
-  ) {
-    const previewIndex =
-      currentQueueIndex >= 0 && currentQueueIndex < mediaQueue.length
-        ? currentQueueIndex
-        : 0;
-    const previewItem = mediaQueue[previewIndex];
-    const loadToken = nextPreviewLoadToken();
-    void loadQueueItemIntoControlWindow(previewItem, {
-      previewLoadToken: loadToken,
-    }).catch(
-      (err) => console.error(err),
-    );
+  if (removedCurrentItem && currentMode === MEDIAPLAYER) {
+    if (currentQueueIndex >= 0) {
+      const previewItem = mediaQueue[currentQueueIndex];
+      const loadToken = nextPreviewLoadToken();
+      setPrePathname(previewItem.path);
+      void loadQueueItemIntoControlWindow(previewItem, {
+        previewLoadToken: loadToken,
+      }).catch(console.error);
+    }
+    // The preview loader already owns the new source. Avoid loading it twice.
+    scheduleAutosaveProjectState();
+    scheduleMediaWatchSync();
+    return;
   }
   saveMediaFile();
 }
@@ -1628,7 +1626,7 @@ function ensureScheduleSongContextMenu() {
     event.stopPropagation();
     const button = event.target.closest("[data-schedule-song-action]");
     if (!button) return;
-    const index = menu._queueIndex;
+    const index = mediaQueue.indexOf(menu._queueItem);
     hideScheduleSongContextMenu();
     if (button.getAttribute("data-schedule-song-action") !== "edit") return;
     const item = mediaQueue[index];
@@ -1676,7 +1674,7 @@ function showScheduleSongContextMenu(event, index) {
   hideScheduleBibleContextMenu();
   hideScheduleSectionContextMenu();
   const menu = ensureScheduleSongContextMenu();
-  menu._queueIndex = index;
+  menu._queueItem = mediaQueue[index];
   menu.hidden = false;
   menu.style.left = "0px";
   menu.style.top = "0px";
@@ -1711,7 +1709,7 @@ function ensureScheduleSectionContextMenu() {
     event.stopPropagation();
     const button = event.target.closest("[data-schedule-section-action]");
     if (!button) return;
-    const index = menu._queueIndex;
+    const index = mediaQueue.indexOf(menu._queueItem);
     const action = button.getAttribute("data-schedule-section-action");
     hideScheduleSectionContextMenu();
     if (!queueIndexInRange(index) || !isQueueItemSection(mediaQueue[index])) return;
@@ -1751,7 +1749,7 @@ function showScheduleSectionContextMenu(event, index, options = {}) {
   hideScheduleBibleContextMenu();
   hideScheduleSongContextMenu();
   const menu = ensureScheduleSectionContextMenu();
-  menu._queueIndex = index;
+  menu._queueItem = mediaQueue[index];
   const toggleButton = menu.querySelector('[data-schedule-section-action="toggle"]');
   if (toggleButton) {
     toggleButton.textContent = mediaQueue[index]?.collapsed === true ? "Expand" : "Collapse";
@@ -2169,6 +2167,7 @@ function installMediaQueueListDelegation() {
     requestQueueItemLiveFromDoubleClick(idx);
   });
 
+  let draggedItem = null;
   list.addEventListener("dragstart", (e) => {
     const row = e.target.closest(".queue-item[data-queue-index]");
     if (!row || !list.contains(row)) return;
@@ -2180,7 +2179,8 @@ function installMediaQueueListDelegation() {
     }
     e.stopPropagation();
     const idx = Number.parseInt(row.getAttribute("data-queue-index"), 10);
-    if (Number.isNaN(idx)) return;
+    if (!mediaQueue[idx]) return;
+    draggedItem = mediaQueue[idx];
     const selectionContainsSection = [...selectedQueueItems].some((item) =>
       isQueueItemSection(item),
     );
@@ -2205,6 +2205,7 @@ function installMediaQueueListDelegation() {
   });
 
   list.addEventListener("dragend", (e) => {
+    draggedItem = null;
     queueDragFromIndex = -1;
     hideQueueDropIndicator();
     list.querySelectorAll(".queue-item-dragging").forEach((el) => {
@@ -2216,6 +2217,9 @@ function installMediaQueueListDelegation() {
   });
 
   scheduleDropRoot.addEventListener("dragover", (e) => {
+    if (draggedItem && mediaQueue[queueDragFromIndex] !== draggedItem) {
+      queueDragFromIndex = mediaQueue.indexOf(draggedItem);
+    }
     const hasInternalQueueDrag = queueDragFromIndex >= 0;
     const hasSongDrag = Boolean(songDragSongId);
     const hasMediaLibraryDrag = mediaLibraryDragIsActive(e.dataTransfer);
@@ -2373,17 +2377,18 @@ function installMediaQueueListDelegation() {
     if (hasInternalQueueDrag) {
       e.preventDefault();
       e.stopPropagation();
-      const from = queueDragFromIndex;
-      const placement = queueDropPlacementFromEvent(list, e, {
-        sectionBlock: isQueueItemSection(mediaQueue[from]),
-        allowBeforeSection: !isQueueItemSection(mediaQueue[from]),
-      });
+      const from = mediaQueue.indexOf(draggedItem);
+      draggedItem = null;
+      queueDragFromIndex = -1;
       hideQueueDropIndicator();
       list.querySelectorAll(".queue-item-drag-over").forEach((el) => {
         el.classList.remove("queue-item-drag-over");
       });
-      queueDragFromIndex = -1;
-      if (Number.isNaN(from)) return;
+      if (from < 0) return;
+      const placement = queueDropPlacementFromEvent(list, e, {
+        sectionBlock: isQueueItemSection(mediaQueue[from]),
+        allowBeforeSection: !isQueueItemSection(mediaQueue[from]),
+      });
       if (isQueueItemSection(mediaQueue[from])) {
         reorderQueueEntriesAtInsertIndex(from, placement.insertIndex);
       } else {
