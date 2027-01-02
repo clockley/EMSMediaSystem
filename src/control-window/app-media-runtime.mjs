@@ -105,16 +105,11 @@ import {
   getPathForFile, invoke, playbackTraceEnabled, send, tracePlayback,
 } from "./app-renderer-bridge.mjs";
 import {
-  activeLiveStream, activeMediaWindowContentType, audioOnlyFile, bibleLowerThirdOutputActive, currentMode,
-  currentQueueIndex, img, isActiveMediaWindow, isPlaying,
-  isQueuePlaying, itc, liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
-  mediaFile, MEDIAPLAYER, mediaPlayerInputState, mediaQueue,
-  networkPreviewMirrorSource, pendingCueVolume, pidController,
-  playbackStateSyncGeneration, playingMediaAudioOnly, playPauseIcon,
-  presentationStartInProgress, previewAudio, previewAudioCueIndex, previewCueIndex,
-  previewCueVideo, setSharedRendererState, startTime, STREAMPLAYER, streamVolume, timeline,
-  video,
+  activeLiveStream, activeMediaWindowContentType, audioOnlyFile, bibleLowerThirdOutputActive, currentMode, img, isActiveMediaWindow, isPlaying, isQueuePlaying, itc, liveAudio, liveMediaWindowEpoch, mediaFile, MEDIAPLAYER, mediaPlayerInputState, networkPreviewMirrorSource, pendingCueVolume, pidController, playbackStateSyncGeneration, playingMediaAudioOnly, playPauseIcon, presentationStartInProgress, previewAudio, previewCueVideo, setSharedRendererState, startTime, STREAMPLAYER, streamVolume, timeline, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewAudioCueIndex, previewCueIndex,
+} from "./app-schedule-state.mjs";
 import { onClearMediaQueueClick, renderQueue } from "./app-schedule-controller.mjs";
 import {
   clearSongShowNowPresentation, markSongShowNowPresentation, sendSongTextToOutput,

@@ -113,17 +113,11 @@ import {
 import { finalizeQueueClearAfterAudienceClose } from "./app-queue-undo.mjs";
 import { invoke, send, tracePlayback } from "./app-renderer-bridge.mjs";
 import {
-  activeLiveStream, activeMediaWindowContentType, appliedPresentationTheme, audioOnlyFile,
-  consumedMediaWindowEndEpoch, currentMode, currentQueueIndex, currentTimeDisplay,
-  durationTimeDisplay, isActiveMediaWindow, isActiveMediaWindowCache,
-  isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaFile, mediaPlaybackEndedPending,
-  MEDIAPLAYER, mediaPlayerInputState, mediaQueue, networkPreviewCueSource,
-  networkPreviewMirrorLiveEdge, pendingCueVolume, pendingQueueClearPostClose,
-  pendingQueueSwitchIndex, playbackStateSyncGeneration, playingMediaAudioOnly, previewAudio,
-  previewAudioCueIndex, previewCueIndex, previewCueVideo, previewCueVideoIndex,
-  queueSlipstreamTransitionInProgress, setSharedRendererState, startTime, timeline,
-  userStopPresentationPending, video,
+  activeLiveStream, activeMediaWindowContentType, appliedPresentationTheme, audioOnlyFile, consumedMediaWindowEndEpoch, currentMode, currentTimeDisplay, durationTimeDisplay, isActiveMediaWindow, isActiveMediaWindowCache, isPlaying, isQueuePlaying, liveMediaWindowEpoch, mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState, networkPreviewCueSource, networkPreviewMirrorLiveEdge, pendingCueVolume, pendingQueueClearPostClose, playbackStateSyncGeneration, playingMediaAudioOnly, previewAudio, previewCueVideo, queueSlipstreamTransitionInProgress, setSharedRendererState, startTime, timeline, userStopPresentationPending, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex,
+} from "./app-schedule-state.mjs";
 import { renderQueue } from "./app-schedule-controller.mjs";
 import {
   clearSongShowNowPresentation, loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,

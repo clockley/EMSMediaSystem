@@ -40,11 +40,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { invoke, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, currentQueueIndex, isActiveMediaWindow, liveAudio,
-  liveAudioQueueIndex, mediaFile, mediaQueue, playingMediaAudioOnly,
-  previewAudio, previewCueIndex, previewCueVideo, repeatButton, selectedQueueAnchorIndex,
-  setSharedRendererState, video, videoWrapper,
+  activeMediaWindowContentType, isActiveMediaWindow, liveAudio, mediaFile, playingMediaAudioOnly, previewAudio, previewCueVideo, repeatButton, setSharedRendererState, video, videoWrapper,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex, selectedQueueAnchorIndex,
+} from "./app-schedule-state.mjs";
 import { renderQueue, selectedQueueIndexForDisplay } from "./app-schedule-controller.mjs";
 
 function setMediaLoopEnabled(enabled, options) {

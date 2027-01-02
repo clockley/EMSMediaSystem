@@ -102,14 +102,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send, showRendererConfirm } from "./app-renderer-bridge.mjs";
 import {
-  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme,
-  bibleLowerThirdOutputActive,
-  bibleShowNowModeActive, bibleUiEnabled, currentMode, currentQueueIndex, isActiveMediaWindow,
-  isPlaying, isQueuePlaying, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage,
-  lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, mediaFile, MEDIAPLAYER,
-  mediaPlayerInputState, mediaQueue, nextLowerThirdOutputUpdateToken, pendingQueueSwitchIndex,
-  previewCueIndex, setSharedRendererState, shiftQueueIndexesForInsertion, songLowerThirdState,
+  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying, lastAudienceBibleTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, mediaFile, MEDIAPLAYER, mediaPlayerInputState, nextLowerThirdOutputUpdateToken, setSharedRendererState, songLowerThirdState,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, splitScheduleItem,
+} from "./app-schedule-state.mjs";
 import {
   hideScheduleSongContextMenu, renderQueue, selectedQueueItems,
 } from "./app-schedule-controller.mjs";
@@ -7295,8 +7292,7 @@ async function splitScheduledBiblePassageIntoVerses(index) {
   }
 
   invalidateQueueUndoToastAfterMutation();
-  mediaQueue.splice(currentIndex, 1, ...splitEntries);
-  shiftQueueIndexesForInsertion(currentIndex + 1, splitEntries.length - 1);
+  splitScheduleItem(currentIndex, splitEntries);
   hideBibleSlideNavigator();
   setSelectedQueueAnchor(currentIndex);
   renderQueue();

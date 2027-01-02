@@ -47,10 +47,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, activeResolvedMediaFile, currentQueueIndex,
-  isActiveMediaWindow, isQueuePlaying, mediaFile, mediaPlayerInputState, mediaQueue,
-  setSharedRendererState, stageContentCache, video,
+  activeMediaWindowContentType, activeResolvedMediaFile, isActiveMediaWindow, isQueuePlaying, mediaFile, mediaPlayerInputState, setSharedRendererState, stageContentCache, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, mediaQueue,
+} from "./app-schedule-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 
 const PPTX_SIDEBAR_STORAGE_KEY = "ems.pptxSidebarWidth";

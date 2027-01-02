@@ -178,7 +178,7 @@ test("Scripture splitting re-resolves item identity after its asynchronous work"
   );
   const finalLookup = split.lastIndexOf("mediaQueue.indexOf(originalItem)");
   const membershipCopy = split.indexOf("splitEntry.groupId = originalItem.groupId");
-  const splice = split.indexOf("mediaQueue.splice(currentIndex");
+  const splice = split.indexOf("splitScheduleItem(currentIndex");
 
   assert.ok(finalLookup > split.indexOf("await queueEntriesForBibleScheduleEntry"));
   assert.ok(membershipCopy > finalLookup);

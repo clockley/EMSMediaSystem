@@ -55,15 +55,11 @@ import {
 import { queueItemStageLabel, syncScheduleAfterBibleFeatureChange } from "./app-queue-playback.mjs";
 import { bibleAPI, invoke, send } from "./app-renderer-bridge.mjs";
 import {
-  activeLiveStream, activeLowerThirdContentType, activeMediaWindowContentType,
-  appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive,
-  bibleUiEnabled, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying,
-  lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage,
-  latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken,
-  lowerThirdPreferenceChromaKeyColor, mediaQueue,
-  projectStageConfig, setSharedRendererState, songLowerThirdState,
-  songShowNowModeActive, stageContentCache, STREAMPLAYER,
+  activeLiveStream, activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, bibleShowNowModeActive, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying, lastAudienceBibleTextMessage, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, latestOutputStatus, liveTextClearActive, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, projectStageConfig, setSharedRendererState, songLowerThirdState, songShowNowModeActive, stageContentCache, STREAMPLAYER,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled, mediaQueue,
+} from "./app-schedule-state.mjs";
 import { nextPlayableQueueItemStageText } from "./app-schedule-controller.mjs";
 import {
   buildSongLowerThirdMessage, clearLiveSongText, currentResolvedSongPresentation,

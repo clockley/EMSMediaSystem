@@ -60,10 +60,11 @@ import {
   attachElectronBridge, getPathForFile, invoke, on, send, timeRemaining, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow,
-  liveAudio, localTimeStampUpdateIsRunning, mediaFile, MEDIAPLAYER, mediaQueue, previewAudio,
-  previewCueVideo, setSharedRendererState, video,
+  activeMediaWindowContentType, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow, liveAudio, localTimeStampUpdateIsRunning, mediaFile, MEDIAPLAYER, previewAudio, previewCueVideo, setSharedRendererState, video,
 } from "./app-renderer-state.mjs";
+import {
+  mediaQueue,
+} from "./app-schedule-state.mjs";
 import { applyDroppedMediaPaths } from "./app-schedule-controller.mjs";
 import { refreshSongFolders, refreshSongsBrowser } from "./app-song-slides-workspace.mjs";
 import { showMediaWorkspace } from "./app-workspace-shell.mjs";

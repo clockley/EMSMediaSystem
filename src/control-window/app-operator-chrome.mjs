@@ -115,19 +115,11 @@ import {
   attachCubicWaveShaper, invoke, on, send, timeRemaining, tracePlayback, waitForPreloadBridge,
 } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, activePreviewResolvedMediaFile,
-  audioOnlyFile, bibleUiEnabled, consumedMediaWindowEndEpoch, controlsOverlay,
-  currentMode, currentQueueIndex, currentTimeDisplay,
-  durationTimeDisplay, img, isActiveMediaWindow, isPlaying, isQueuePlaying,
-  liveAudio, liveAudioQueueIndex, liveMediaWindowEpoch,
-  mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState,
-  mediaQueue, networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge,
-  networkPreviewMirrorSource, pendingCueVolume, pidController, playingMediaAudioOnly,
-  playPauseBtn, playPauseIcon, presentationStartInProgress, previewAudio, previewCueIndex,
-  queueSlipstreamTransitionInProgress, repeatButton, setSharedRendererState,
-  songLowerThirdState, STREAMPLAYER, streamVolume, targetTime, TEXTPLAYER, timeline,
-  userStopPresentationPending, video, videoWrapper,
+  activeMediaWindowContentType, activePreviewResolvedMediaFile, audioOnlyFile, consumedMediaWindowEndEpoch, controlsOverlay, currentMode, currentTimeDisplay, durationTimeDisplay, img, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveMediaWindowEpoch, mediaFile, mediaPlaybackEndedPending, MEDIAPLAYER, mediaPlayerInputState, networkPreviewCueLiveEdge, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, pendingCueVolume, pidController, playingMediaAudioOnly, playPauseBtn, playPauseIcon, presentationStartInProgress, previewAudio, queueSlipstreamTransitionInProgress, repeatButton, setSharedRendererState, songLowerThirdState, STREAMPLAYER, streamVolume, targetTime, TEXTPLAYER, timeline, userStopPresentationPending, video, videoWrapper,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
+} from "./app-schedule-state.mjs";
 import {
   captureQueueInsertionPointAfterSelection, enqueuePathsFromFilePicker,
   installAddQueueSectionButton, installMediaQueueListDelegation, installQueueStartControls,

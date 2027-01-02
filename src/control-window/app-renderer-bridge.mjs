@@ -19,7 +19,9 @@ import {
   collectScheduleEmsMediaPaths, configureEmsMediaUrls, seedEmsMediaUrls,
 } from "../shared/app-media-utils.mjs";
 import { installEmsMediaCrossOriginPolicy } from "../shared/ems-media-url.mjs";
-import { mediaQueue } from "./app-renderer-state.mjs";
+import {
+  mediaQueue,
+} from "./app-schedule-state.mjs";
 
 export let bibleAPI;
 export let songsAPI;

@@ -69,9 +69,11 @@ import {
   bibleAPI, getPathForFile, invoke, on, send, showRendererPrompt, slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
 import {
-  bibleUiEnabled, isActiveMediaWindow, projectStageConfig,
-  setSharedRendererState, songLowerThirdState, stageContentCache, video,
+  isActiveMediaWindow, projectStageConfig, setSharedRendererState, songLowerThirdState, stageContentCache, video,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled,
+} from "./app-schedule-state.mjs";
 import {
   addDeckPage, addSlideShapeObject, addSlideTextBox, applySongEditorTextStyle,
   attachSlideCanvasInteractions, bindSlideUndoControlTransactions, bulkDeleteSelectedSongs,

@@ -51,9 +51,11 @@ import {
   queueIndexIsLiveForDisplay, queueItemStageLabel, setSelectedQueueAnchor, switchQueueItemLive,
 } from "./app-queue-playback.mjs";
 import {
-  bibleShowNowModeActive, currentQueueIndex, isPlaying, lastAudienceBibleTextMessage,
-  mediaQueue, pendingQueueSwitchIndex,
+  bibleShowNowModeActive, isPlaying, lastAudienceBibleTextMessage,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, mediaQueue, pendingQueueSwitchIndex,
+} from "./app-schedule-state.mjs";
 import { selectedQueueIndexForDisplay, updateQueueSelectionVisual } from "./app-schedule-controller.mjs";
 import {
   remoteCurrentLiveSongOrDeckSlides, remoteSongOrDeckListSlides, remoteSongOrDeckSelectSlide,

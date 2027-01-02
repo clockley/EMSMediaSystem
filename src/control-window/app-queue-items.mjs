@@ -24,8 +24,11 @@ import {
   isScheduleSectionItem, nextPlayableScheduleIndex, previousPlayableScheduleIndex,
 } from "../shared/schedule-item-availability.mjs";
 import {
-  activeResolvedMediaFile, bibleUiEnabled, currentQueueIndex, mediaFile, mediaQueue,
+  activeResolvedMediaFile, mediaFile,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled, currentQueueIndex, mediaQueue,
+} from "./app-schedule-state.mjs";
 
 function scheduleAvailabilityOptions() {
   return { bibleUiEnabled };

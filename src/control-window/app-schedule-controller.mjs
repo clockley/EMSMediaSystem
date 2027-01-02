@@ -81,13 +81,11 @@ import {
   getPathForFile, invoke, prewarmScheduleMediaPaths, showRendererPrompt, songsAPI,
 } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, bibleUiEnabled, currentMode, currentQueueIndex,
-  isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, liveAudioQueueIndex,
-  manualBoundaryPauseIndex, MEDIAPLAYER, mediaQueue, pendingQueueSwitchIndex,
-  playingMediaAudioOnly, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex,
-  queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex,
-  setSharedRendererState, shiftQueueIndexesForInsertion, songDragSongId, video,
+  activeMediaWindowContentType, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, MEDIAPLAYER, playingMediaAudioOnly, setSharedRendererState, songDragSongId, video,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled, currentQueueIndex, liveAudioQueueIndex, manualBoundaryPauseIndex, mediaQueue, pendingQueueSwitchIndex, previewAudioCueIndex, previewCueIndex, previewCueVideoIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, insertScheduleItems, removeScheduleItem, replaceScheduleQueue,
+} from "./app-schedule-state.mjs";
 import {
   buildSongQueueEntryFromDeck, currentWorkspaceSong, currentWorkspaceSongDeck, openSongEditor,
   renderStateForLibrarySong,
@@ -906,7 +904,7 @@ function restoreScheduleOrder(from, to) {
   }
   to.push(lastOrder);
   lastOrder = from.pop();
-  mediaQueue.splice(0, mediaQueue.length, ...items);
+  replaceScheduleQueue(items);
   synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
   if (needsPreview) {
     patch.currentQueueIndex = mediaQueue.findIndex(isScheduleItemCurrentlyPlayable);
@@ -1581,9 +1579,8 @@ function insertQueueEntriesAt(entries, insertIndex, options = {}) {
   for (const entry of nextEntries) {
     if (!isQueueItemSection(entry)) entry.groupId = destinationGroupId;
   }
-  mediaQueue.splice(index, 0, ...nextEntries);
+  insertScheduleItems(index, nextEntries);
   synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
-  shiftQueueIndexesForInsertion(index, nextEntries.length);
   revealNewQueueEntries(nextEntries);
   void prewarmScheduleMediaPaths(nextEntries);
   return index;
@@ -1793,7 +1790,7 @@ function reorderQueueEntriesAtInsertIndex(fromIndex, rawInsertIndex, options = {
   );
   if (!reordered.changed && !membershipChanged) return;
   if (reordered.changed) {
-    mediaQueue.splice(0, mediaQueue.length, ...reordered.items);
+    replaceScheduleQueue(reordered.items);
   }
   if (hasDestinationGroup) {
     for (const item of movingItems) {
@@ -2069,7 +2066,7 @@ function removeFromQueue(index) {
     // Removing a group keeps its cues; they become explicit top-level items.
     ungroupScheduleSectionMembers(mediaQueue, index);
   }
-  mediaQueue.splice(index, 1);
+  removeScheduleItem(index);
   synchronizeScheduleGroupMembership(mediaQueue, { preserveExisting: true });
   if (previewAudioItem) {
     if (previewAudioItem === removedItem) {

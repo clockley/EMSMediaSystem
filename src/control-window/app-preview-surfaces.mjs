@@ -53,10 +53,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { invoke } from "./app-renderer-bridge.mjs";
 import {
-  activePreviewResolvedMediaFile, activeResolvedMediaFile, currentMode, currentQueueIndex,
-  liveAudio, liveAudioQueueIndex, mediaFile, MEDIAPLAYER, mediaPlayerInputState, mediaQueue,
-  previewCueIndex, setSharedRendererState, video,
+  activePreviewResolvedMediaFile, activeResolvedMediaFile, currentMode, liveAudio, mediaFile, MEDIAPLAYER, mediaPlayerInputState, setSharedRendererState, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
+} from "./app-schedule-state.mjs";
 import { renderQueue } from "./app-schedule-controller.mjs";
 import {
   loadDeckQueueItemIntoWorkspace, loadSongItemIntoWorkspace,

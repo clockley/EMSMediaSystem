@@ -76,12 +76,11 @@ import {
   slidesAPI, songsAPI,
 } from "./app-renderer-bridge.mjs";
 import {
-  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme,
-  bibleLowerThirdOutputActive, currentQueueIndex, isActiveMediaWindow,
-  lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken,
-  lowerThirdPreferenceChromaKeyColor, mediaQueue, nextLowerThirdOutputUpdateToken,
-  setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive,
+  activeLowerThirdContentType, activeMediaWindowContentType, appliedPresentationTheme, bibleLowerThirdOutputActive, isActiveMediaWindow, lastAudienceSongTextMessage, lastLowerThirdBibleTextMessage, lowerThirdOutputUpdateToken, lowerThirdPreferenceChromaKeyColor, nextLowerThirdOutputUpdateToken, setSharedRendererState, songDragSongId, songLowerThirdState, songShowNowModeActive,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, mediaQueue,
+} from "./app-schedule-state.mjs";
 import { captureQueueInsertionPointAfterSelection, renderQueue } from "./app-schedule-controller.mjs";
 import {
   isSlidesWorkspaceVisible, isSongsWorkspaceVisible, markSongAudiencePreviewSelection,

@@ -42,11 +42,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import {
-  activeLowerThirdContentType, activeMediaWindowContentType, bibleLowerThirdOutputActive,
-  currentMode, isActiveMediaWindow, isQueuePlaying, itc, liveTextClearActive,
-  mediaQueue,
-  setSharedRendererState, STREAMPLAYER,
+  activeLowerThirdContentType, activeMediaWindowContentType, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow, isQueuePlaying, itc, liveTextClearActive, setSharedRendererState, STREAMPLAYER,
 } from "./app-renderer-state.mjs";
+import {
+  mediaQueue,
+} from "./app-schedule-state.mjs";
 import {
   currentDeck, currentWorkspaceSong, queueIndexForCurrentDeck,
   queueIndexForCurrentWorkspaceSong, restoreLiveSongText, selectDeckPage, selectSongSection,

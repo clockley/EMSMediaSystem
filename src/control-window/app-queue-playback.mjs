@@ -63,14 +63,11 @@ import {
 } from "./app-queue-items.mjs";
 import { prewarmScheduleMediaPaths } from "./app-renderer-bridge.mjs";
 import {
-  activeMediaWindowContentType, activePreviewResolvedMediaFile, activeResolvedMediaFile,
-  bibleLowerThirdOutputActive, bibleShowNowModeActive, bibleUiEnabled, cueVolumeDirty,
-  currentMode, currentQueueIndex, isActiveMediaWindow, isPlaying, isQueuePlaying,
-  liveTextTitle, mediaFile, MEDIAPLAYER, mediaQueue, pendingCueVolume, pendingQueueSwitchIndex,
-  previewCueIndex, previewCueVideo, queueInsertionSelectionExplicit, selectedQueueAnchorIndex,
-  setSharedRendererState, shiftQueueIndexesForInsertion, songShowNowModeActive,
-  userStopPresentationPending, video,
+  activeMediaWindowContentType, activePreviewResolvedMediaFile, activeResolvedMediaFile, bibleLowerThirdOutputActive, bibleShowNowModeActive, cueVolumeDirty, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying, liveTextTitle, mediaFile, MEDIAPLAYER, pendingCueVolume, previewCueVideo, setSharedRendererState, songShowNowModeActive, userStopPresentationPending, video,
 } from "./app-renderer-state.mjs";
+import {
+  bibleUiEnabled, currentQueueIndex, mediaQueue, pendingQueueSwitchIndex, previewCueIndex, queueInsertionSelectionExplicit, selectedQueueAnchorIndex, insertScheduleItems,
+} from "./app-schedule-state.mjs";
 import {
   queueDropIndicator, queueInsertionIndexAfterSelection, renderQueue,
   resolveQueueInsertionPoint, revealNewQueueEntries, selectedQueueIndexForDisplay,
@@ -636,8 +633,7 @@ function insertQueueEntriesAfterSelection(entries, insertionPoint = null) {
   for (const entry of nextEntries) {
     if (entry?.type !== "section") entry.groupId = destinationGroupId;
   }
-  mediaQueue.splice(insertIndex, 0, ...nextEntries);
-  shiftQueueIndexesForInsertion(insertIndex, nextEntries.length);
+  insertScheduleItems(insertIndex, nextEntries);
   revealNewQueueEntries(nextEntries);
   void prewarmScheduleMediaPaths(nextEntries);
   return insertIndex;

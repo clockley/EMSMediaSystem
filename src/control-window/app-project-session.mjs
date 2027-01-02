@@ -72,10 +72,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { getPathForFile, invoke, prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
 import {
-  activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, currentQueueIndex,
-  isActiveMediaWindow, MEDIAPLAYER, mediaQueue, previewCueIndex, projectStageConfig,
-  projectThemeDefaults, setSharedRendererState, stageContentCache,
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow, MEDIAPLAYER, projectStageConfig, projectThemeDefaults, setSharedRendererState, stageContentCache,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, mediaQueue, previewCueIndex,
+} from "./app-schedule-state.mjs";
 import { renderQueue } from "./app-schedule-controller.mjs";
 import { clearSlideUndoHistory, closeSongEditor } from "./app-song-slides-workspace.mjs";
 

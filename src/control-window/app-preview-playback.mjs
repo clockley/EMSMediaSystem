@@ -39,13 +39,11 @@ import {
   normalizedQueueItemCueStartTime, queueItemCueStartTime, queueItemSupportsCueStartTime,
 } from "./app-queue-playback.mjs";
 import {
-  activeMediaWindowContentType, activePreviewResolvedMediaFile, currentQueueIndex,
-  currentTimeDisplay, durationTimeDisplay,
-  isActiveMediaWindow, liveAudio, liveAudioQueueIndex,
-  mediaFile, mediaQueue, networkPreviewCueLiveEdge, networkPreviewMirrorSource,
-  playbackStateSyncGeneration, playPauseIcon, previewAudio, previewCueIndex, previewCueVideo,
-  setSharedRendererState, timeline, video,
+  activeMediaWindowContentType, activePreviewResolvedMediaFile, currentTimeDisplay, durationTimeDisplay, isActiveMediaWindow, liveAudio, mediaFile, networkPreviewCueLiveEdge, networkPreviewMirrorSource, playbackStateSyncGeneration, playPauseIcon, previewAudio, previewCueVideo, setSharedRendererState, timeline, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, liveAudioQueueIndex, mediaQueue, previewCueIndex,
+} from "./app-schedule-state.mjs";
 
 let previewSeek = null;
 

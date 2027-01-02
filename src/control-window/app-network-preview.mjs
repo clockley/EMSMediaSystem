@@ -42,12 +42,11 @@ import {
 } from "./app-queue-playback.mjs";
 import { invoke, send } from "./app-renderer-bridge.mjs";
 import {
-  activeLiveStream, activeMediaWindowContentType, activePreviewResolvedMediaFile,
-  activeResolvedMediaFile, currentMode, currentQueueIndex, isActiveMediaWindow, mediaFile,
-  MEDIAPLAYER, mediaQueue, networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer,
-  networkPreviewCueHlsInstance, networkPreviewCueSource, networkPreviewMirrorLiveEdge,
-  networkPreviewMirrorSource, previewCueVideo, setSharedRendererState, video,
+  activeLiveStream, activeMediaWindowContentType, activePreviewResolvedMediaFile, activeResolvedMediaFile, currentMode, isActiveMediaWindow, mediaFile, MEDIAPLAYER, networkPreviewCueDashManifestObjectUrl, networkPreviewCueDashPlayer, networkPreviewCueHlsInstance, networkPreviewCueSource, networkPreviewMirrorLiveEdge, networkPreviewMirrorSource, previewCueVideo, setSharedRendererState, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, mediaQueue,
+} from "./app-schedule-state.mjs";
 import { renderQueue } from "./app-schedule-controller.mjs";
 
 let networkPreviewHlsInstance = null;

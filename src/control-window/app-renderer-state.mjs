@@ -18,6 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { SCRIPTURE_LOWER_THIRD_CHROMA_KEY_COLOR } from "../shared/app-bible-scripture-render.mjs";
 import { MEDIAPLAYER, STREAMPLAYER, TEXTPLAYER } from "../shared/operating-mode.mjs";
 import { notifyPresentationChanged } from "./app-presentation-events.mjs";
+import { setScheduleState } from "./app-schedule-state.mjs";
 
 // The control window shares live ESM bindings. Keep this module independent of
 // feature modules so reading or updating state never starts the renderer.
@@ -31,7 +32,6 @@ export let projectStageConfig = { display: "", profile: "current-next" };
 export let streamVolume = 1;
 export let video = null;
 export let previewAudio = null;
-export let previewAudioCueIndex = -1;
 
 /**
  * Dedicated <video> overlay used for scrubbing a cued video item without
@@ -40,7 +40,6 @@ export let previewAudioCueIndex = -1;
  * the mirror playing the whole time. Hidden unless a video cue is loaded.
  */
 export let previewCueVideo = null;
-export let previewCueVideoIndex = -1;
 /**
  * Volume (0–1) for the actively-loaded cue. While a cue is loaded the GTK
  * slider writes here (and to mediaQueue[previewCueIndex].cueVolume) instead
@@ -52,7 +51,6 @@ export let pendingCueVolume = null;
 export let cueVolumeDirty = false;
 
 export let liveAudio = null;
-export let liveAudioQueueIndex = -1;
 
 export let networkPreviewCueHlsInstance = null;
 export let networkPreviewCueDashPlayer = null;
@@ -119,16 +117,8 @@ export let lowerThirdPreferenceChromaKeyColor = SCRIPTURE_LOWER_THIRD_CHROMA_KEY
 // only the message that happened to be live at apply time is not sufficient.
 export let appliedPresentationTheme = null;
 export let projectThemeDefaults = null;
-export let bibleUiEnabled = true;
 
-/** @type {{ path: string, name: string, type: string, cueStartTime?: number, cueVolume?: number, loop?: boolean, pptxSlideIndex?: number }[]} */
-export let mediaQueue = [];
-export let currentQueueIndex = -1;
-export let previewCueIndex = -1;
-export let selectedQueueAnchorIndex = -1;
-export let queueSelectionRangeAnchorIndex = -1;
 export let isQueuePlaying = false;
-export let manualBoundaryPauseIndex = -1;
 
 /** True after natural playback end (signaled before media window closes). */
 export let mediaPlaybackEndedPending = false;
@@ -150,8 +140,6 @@ export let userStopPresentationPending = false;
 export let presentationStartInProgress = false;
 export let queueSlipstreamTransitionInProgress = false;
 
-/** When set, closing the media window switches to this queue index instead of advancing/stopping. */
-export let pendingQueueSwitchIndex = null;
 
 export let playbackStateSyncGeneration = 0;
 
@@ -161,7 +149,6 @@ export let playbackStateSyncGeneration = 0;
  */
 export let pendingQueueClearPostClose = false;
 
-export let queueInsertionSelectionExplicit = false;
 export let songDragSongId = "";
 
 export let pidController;
@@ -175,24 +162,6 @@ export function nextLowerThirdOutputUpdateToken() {
   return lowerThirdOutputUpdateToken;
 }
 
-export function shiftQueueIndexesForInsertion(insertIndex, count) {
-  if (count <= 0) return;
-  if (currentQueueIndex >= insertIndex) currentQueueIndex += count;
-  if (previewCueIndex >= insertIndex) previewCueIndex += count;
-  if (selectedQueueAnchorIndex >= insertIndex) selectedQueueAnchorIndex += count;
-  if (queueSelectionRangeAnchorIndex >= insertIndex) queueSelectionRangeAnchorIndex += count;
-  if (previewAudioCueIndex >= insertIndex) previewAudioCueIndex += count;
-  if (previewCueVideoIndex >= insertIndex) previewCueVideoIndex += count;
-  if (liveAudioQueueIndex >= insertIndex) liveAudioQueueIndex += count;
-  if (manualBoundaryPauseIndex >= insertIndex) manualBoundaryPauseIndex += count;
-  if (
-    Number.isInteger(pendingQueueSwitchIndex) &&
-    pendingQueueSwitchIndex >= insertIndex
-  ) {
-    pendingQueueSwitchIndex += count;
-  }
-}
-
 const presentationKeys = [
   "lastAudienceBibleTextMessage", "lastAudienceSongTextMessage", "currentQueueIndex",
   "isPlaying", "isQueuePlaying", "userStopPresentationPending", "isActiveMediaWindowCache",
@@ -203,6 +172,7 @@ const presentationKeys = [
 // Queue transitions can update several fields before rendering the new queue.
 // Suppress intermediate presentation events until the schedule reflects the change.
 export function setSharedRendererState(patch, { notify = true } = {}) {
+  setScheduleState(patch, { notify: false });
   if (Object.hasOwn(patch, "previewAudio")) previewAudio = patch.previewAudio;
   if (Object.hasOwn(patch, "liveAudio")) liveAudio = patch.liveAudio;
   if (Object.hasOwn(patch, "activeLiveStream")) activeLiveStream = patch.activeLiveStream;
@@ -224,7 +194,6 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "lastAudienceSongTextMessage")) lastAudienceSongTextMessage = patch.lastAudienceSongTextMessage;
   if (Object.hasOwn(patch, "lowerThirdOutputUpdateToken")) lowerThirdOutputUpdateToken = patch.lowerThirdOutputUpdateToken;
   if (Object.hasOwn(patch, "lowerThirdPreferenceChromaKeyColor")) lowerThirdPreferenceChromaKeyColor = patch.lowerThirdPreferenceChromaKeyColor;
-  if (Object.hasOwn(patch, "bibleUiEnabled")) bibleUiEnabled = patch.bibleUiEnabled;
   if (Object.hasOwn(patch, "previewCueVideo")) previewCueVideo = patch.previewCueVideo;
   if (Object.hasOwn(patch, "pendingCueVolume")) pendingCueVolume = patch.pendingCueVolume;
   if (Object.hasOwn(patch, "cueVolumeDirty")) cueVolumeDirty = patch.cueVolumeDirty;
@@ -239,19 +208,10 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "liveMediaWindowEpoch")) liveMediaWindowEpoch = patch.liveMediaWindowEpoch;
   if (Object.hasOwn(patch, "consumedMediaWindowEndEpoch")) consumedMediaWindowEndEpoch = patch.consumedMediaWindowEndEpoch;
   if (Object.hasOwn(patch, "queueSlipstreamTransitionInProgress")) queueSlipstreamTransitionInProgress = patch.queueSlipstreamTransitionInProgress;
-  if (Object.hasOwn(patch, "previewAudioCueIndex")) previewAudioCueIndex = patch.previewAudioCueIndex;
-  if (Object.hasOwn(patch, "previewCueVideoIndex")) previewCueVideoIndex = patch.previewCueVideoIndex;
-  if (Object.hasOwn(patch, "liveAudioQueueIndex")) liveAudioQueueIndex = patch.liveAudioQueueIndex;
-  if (Object.hasOwn(patch, "queueSelectionRangeAnchorIndex")) queueSelectionRangeAnchorIndex = patch.queueSelectionRangeAnchorIndex;
-  if (Object.hasOwn(patch, "manualBoundaryPauseIndex")) manualBoundaryPauseIndex = patch.manualBoundaryPauseIndex;
   if (Object.hasOwn(patch, "pendingQueueClearPostClose")) pendingQueueClearPostClose = patch.pendingQueueClearPostClose;
-  if (Object.hasOwn(patch, "queueInsertionSelectionExplicit")) queueInsertionSelectionExplicit = patch.queueInsertionSelectionExplicit;
   if (Object.hasOwn(patch, "projectStageConfig")) projectStageConfig = patch.projectStageConfig;
   if (Object.hasOwn(patch, "appliedPresentationTheme")) appliedPresentationTheme = patch.appliedPresentationTheme;
   if (Object.hasOwn(patch, "projectThemeDefaults")) projectThemeDefaults = patch.projectThemeDefaults;
-  if (Object.hasOwn(patch, "mediaQueue")) mediaQueue = patch.mediaQueue;
-  if (Object.hasOwn(patch, "previewCueIndex")) previewCueIndex = patch.previewCueIndex;
-  if (Object.hasOwn(patch, "selectedQueueAnchorIndex")) selectedQueueAnchorIndex = patch.selectedQueueAnchorIndex;
   if (Object.hasOwn(patch, "stageContentCache")) stageContentCache = patch.stageContentCache;
   if (Object.hasOwn(patch, "video")) video = patch.video;
   if (Object.hasOwn(patch, "mediaFile")) mediaFile = patch.mediaFile;
@@ -276,7 +236,6 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "bibleLowerThirdOutputActive")) {
     bibleLowerThirdOutputActive = patch.bibleLowerThirdOutputActive;
   }
-  if (Object.hasOwn(patch, "currentQueueIndex")) currentQueueIndex = patch.currentQueueIndex;
   if (Object.hasOwn(patch, "isActiveMediaWindowCache")) {
     isActiveMediaWindowCache = patch.isActiveMediaWindowCache;
   }
@@ -284,9 +243,6 @@ export function setSharedRendererState(patch, { notify = true } = {}) {
   if (Object.hasOwn(patch, "isQueuePlaying")) isQueuePlaying = patch.isQueuePlaying;
   if (Object.hasOwn(patch, "mediaPlaybackEndedPending")) {
     mediaPlaybackEndedPending = patch.mediaPlaybackEndedPending;
-  }
-  if (Object.hasOwn(patch, "pendingQueueSwitchIndex")) {
-    pendingQueueSwitchIndex = patch.pendingQueueSwitchIndex;
   }
   if (Object.hasOwn(patch, "songDragSongId")) songDragSongId = patch.songDragSongId;
   if (Object.hasOwn(patch, "songShowNowModeActive")) {

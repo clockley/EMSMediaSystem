@@ -36,13 +36,11 @@ import {
 import { queueItemIsLiveEdgeStream } from "./app-queue-playback.mjs";
 import { prewarmScheduleMediaPaths, send } from "./app-renderer-bridge.mjs";
 import {
-  activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, currentQueueIndex,
-  isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, manualBoundaryPauseIndex,
-  mediaFile, MEDIAPLAYER, mediaQueue, pendingQueueClearPostClose, playingMediaAudioOnly,
-  previewCueIndex, projectThemeDefaults, queueInsertionSelectionExplicit,
-  queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex, setSharedRendererState, targetTime,
-  video,
+  activeLowerThirdContentType, bibleLowerThirdOutputActive, currentMode, isActiveMediaWindow, isPlaying, isQueuePlaying, liveAudio, mediaFile, MEDIAPLAYER, pendingQueueClearPostClose, playingMediaAudioOnly, projectThemeDefaults, setSharedRendererState, targetTime, video,
 } from "./app-renderer-state.mjs";
+import {
+  currentQueueIndex, manualBoundaryPauseIndex, mediaQueue, previewCueIndex, queueInsertionSelectionExplicit, queueSelectionRangeAnchorIndex, selectedQueueAnchorIndex,
+} from "./app-schedule-state.mjs";
 import { clearMediaQueue, renderQueue, selectedQueueItems } from "./app-schedule-controller.mjs";
 
 /** Complete runtime snapshot for the one-shot Undo shown after queue Clear. */

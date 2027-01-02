@@ -27,8 +27,11 @@ import { resolveThemeForTarget } from "../shared/theme-resolver.mjs";
 import { isQueueItemBible, queueIndexInRange } from "./app-queue-items.mjs";
 import { invoke } from "./app-renderer-bridge.mjs";
 import {
-  appliedPresentationTheme, mediaQueue, projectThemeDefaults, setSharedRendererState,
+  appliedPresentationTheme, projectThemeDefaults, setSharedRendererState,
 } from "./app-renderer-state.mjs";
+import {
+  mediaQueue,
+} from "./app-schedule-state.mjs";
 
 let globalSlideTransitionState = { ...DEFAULT_SLIDE_TRANSITION };
 
